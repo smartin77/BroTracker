@@ -8,39 +8,37 @@ MIDI/audio endpoints; CDC continuity is not a guarantee of external delivery.
 
 ## Corrected product ownership and lifecycle
 
-BTX must store exactly one internal current session with recoverable complete tune
-working state and UI (screen, cursor, waveform zoom and relevant view context).
-Startup automatically restores it and coordinates stopped-device musical restore;
-Teensy remains the application/realtime authority during operation. Persistence is
-independent of explicit BTT Save. BTT lives on Teensy SD, contains music only and
-shares the session musical boundary; no UI or undo history belongs in BTT. Session
-undo persistence is deferred. New Project means New Tune and replaces the one
-session; project folders, sample collection/copies and project cache are deferred.
+The owner's revised contract puts exactly one current session on Teensy SD,
+preserving the complete recoverable working tune and portable UI continuation.
+Teensy remains application, realtime and session authority. A different terminal
+must continue using the same Teensy/SD without files from the previous terminal.
+Host caches are optional. Explicit BTT Save stores music only, neither UI nor undo,
+and does not replace session saving. New Tune/New Project replaces the one current
+session; no user-visible history or persistent undo is required.
 
-The authoritative [ownership contract](FILE_FORMATS.md#btx-current-session-ownership-contract-2026-11-28)
-defines the complete snapshot, save ordering, failures and migration. The existing
-device-session/readback implementation below is **legacy behavior**, not proof
-that BTX already persists its session internally. Temporary retained-BTT blocking
-of session saves is an implementation gap, not the intended product policy.
+See the authoritative [ownership contract](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
+The current SD implementation below has incomplete music/UI coverage. It needs
+in-place evolution, not durable ownership handoff to BTX. Keep all current session/
+recovery files and boot/autosave safeguards until validated replacement commits.
+Retained-BTT session-save blocking is a gap; complete accepted-BTT export remains
+an independent capability, not a session store.
 
-Distinguish startup after a verified stopped-device restart from attachment to a
-powered Playing/Paused or independently edited device. The former coordinates
-complete session restore; the latter discovers live state without STOP/load/replay.
-Automatic host UI restore cannot authorize overwriting live music. Boot identity,
-content/generation and recovery evidence must identify the safe path. Fresh-host
-adoption versus explicit conflict resolution, stopped conflicting devices and
-standalone boot without BTX need product decisions. Preserve both recoverable
-sides pending resolution. Existing matching readback, uncertainty holds, narrow
-stopped preview recovery and STOP availability remain in force; no automatic START.
+On device restart, boot restores the validated SD session stopped; a fresh terminal
+reads live state and compatible saved view. Switching terminals on a powered device
+must discover its current RAM state without STOP/load/replay. A surviving host keeps
+its UI and retained draft under the existing readback/recovery hold. IDLE alone is
+not permission to replace conflicting work. Missing/corrupt/unsupported SD sessions,
+readback failures and optional UI incompatibility have distinct handling; optional
+presentation cannot block musical recovery. No automatic START/CONTINUE.
 
-Do not delete legacy session/recovery files or disable their writer before a
-versioned durable host handoff is verified. Device-only work must be discovered
-and imported/reconciled, not silently replaced by an older host session. Later
-device checkpoints can be subordinate recovery evidence, never a second current-
-session authority. Waveform cache is derived data and cannot stand in for music
-or UI persistence. Cache cleanup waits for confirmed durable lineage transition.
+Saved logical screen, cursor, focus, selection, scroll and waveform zoom must adapt
+to terminal capabilities and geometry. Unsupported screens fall back safely and
+coordinates clamp without changing music or executing stale actions. These broader
+fields and exchange are still missing; current saved view is four bytes only.
+Waveform caches remain disposable, keyed by confirmed device durable lineage;
+cache cleanup cannot delete recoverable work on uncertain identity.
 
-## Current session and explicit files (legacy implementation)
+## Current session and explicit files (implemented, incomplete payload)
 
 The current temporary BTM encoding in `/BroTracker/current.btsession` writes
 one working pattern and its BPM; on restore, published pattern and tempo are
@@ -71,8 +69,8 @@ A valid previous copy can be read with a `backup-retained` warning. Interrupted
 replacement files are retained for manual recovery and block subsequent writes.
 
 Ordinary Pattern edits are sent through automatic working preview. Open Pattern
-Load/Save with Ctrl+Left or Select+D-pad Left. Entry waits for confirmed STOP and
-a session SAVE. Load validates the selected file before replacement and returns
+Load/Save with Ctrl+Left or Select+D-pad Left. Entry uses the confirmed-IDLE shortcut, or waits for acknowledged STOP,
+then readiness/edit synchronization and a successful session SAVE before activation. Load validates the selected file before replacement and returns
 stopped. Save writes the last successfully loaded Pattern source when one is
 known. Rejected loads retain current work. See
 [Pattern Load/Save controls](BTX_CONTROLS.md#pattern-loadsave).

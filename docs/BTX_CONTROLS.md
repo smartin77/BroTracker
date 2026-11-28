@@ -229,16 +229,17 @@ synchronizes the latest edits, and closes only after session SAVE acknowledgemen
 If STOP or session SAVE fails, BTX logs the specific failure and closes automatically.
 Pattern Save remains a manual action.
 
-The preceding exit behavior describes the current legacy device-session path.
-Required target: BTX saves its one internal current session (complete recoverable
-music plus screen/cursor/waveform zoom and view context), independently of manual
-BTT Save. LOAD/SAVE activation must continue to wait for confirmed STOP/IDLE,
-settled edits and successful session persistence; failure or uncertainty retains
-the caller and prior recoverable session. BTT is tune-only on Teensy SD, without
-UI or undo history. New Project means New Tune and replaces the one session;
-session undo persistence is deferred. Failed-exit keep-open/retry versus explicit
-unsaved-exit UX is proposed, not implemented. See the
-[ownership and transaction contract](FILE_FORMATS.md#btx-current-session-ownership-contract-2026-11-28).
+The preceding exit behavior is implemented using the incomplete device session.
+Required target: the one Teensy SD current session retains complete working music
+plus portable screen/cursor/focus/selection/scroll/waveform context. BTX may cache
+it, but recovery and terminal switching cannot depend on host files. LOAD/SAVE
+continues to save that SD session before activation: confirmed IDLE needs no new
+STOP; otherwise require acknowledged STOP, followed by settled edits/readiness and
+successful SAVE. Failure/uncertainty retains the caller and prior recoverable work.
+Explicit BTT Save is independent, music-only on Teensy SD, without UI or undo.
+New Project means New Tune and replaces the one session; persistent undo is deferred.
+Failed-exit keep-open/retry versus explicit unsaved-exit UX remains proposed.
+See [ownership and transaction contract](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
 
 Details: [Instrument editing](INSTRUMENT_FOUNDATION.md),
 [session and file rules](FILE_FORMATS.md), [reconnect recovery](RECONNECT_CONTINUITY.md),

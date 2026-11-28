@@ -148,14 +148,17 @@ behavior is documented below.
 
 ## Session snapshot
 
-Product ownership correction (2026-11-28): the following temporary device snapshot
-is legacy implementation. BTX must retain the complete tune and UI in one internal
-session independently of explicit tune-only BTT Save on Teensy SD. Full instrument
-collection, original saved parameters and unresolved references come from the
-lossless document, never just the representable runtime slots/facts. Session view
-includes active screen/selection/return context and waveform zoom/range as features
-exist; persistent undo remains deferred. Teensy remains the live application and
-realtime authority. See [the ownership contract](FILE_FORMATS.md#btx-current-session-ownership-contract-2026-11-28).
+Revised ownership (2026-11-28): exactly one current session on Teensy SD must
+retain the complete working tune and portable UI, independently of explicit BTT
+Save. Teensy owns application/realtime/session authority; terminal switching must
+not require the previous host's files. The current bounded BTM snapshot below
+is incomplete: its whole development definition table is not the whole lossless
+BTT instrument collection. Preserve original saved paths/settings, unused and
+unavailable definitions and optional unknown data through the lossless document;
+never reconstruct them solely from representable runtime slots/facts. Screen,
+focus, selection, scroll, return context and waveform zoom must be retained where
+applicable, with safe cross-terminal fallback. Persistent undo is deferred.
+See [the ownership contract](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
 
 See [format](FILE_FORMATS.md#instrument-foundation-session-snapshot-2026-11-09).
 Legacy stopped Instrument entry requires snapshot-capable firmware; otherwise
@@ -574,8 +577,8 @@ BTX. The live generation guard remains independent of disk identity.
 
 This cache is rebuildable terminal-derived data, not the authoritative current
 session or a complete musical snapshot. Its current durable lineage originates
-from the legacy Teensy save acknowledgment. Future BTX session handoff must switch
-cache identity/cleanup only after the new session is durable and reconciled;
+from the Teensy SD save acknowledgment. Session format evolution must switch
+cache identity/cleanup only after the device checkpoint is durable and reconciled;
 unknown/uncertain identities must not delete recoverable state. Preserve source
 validation, live-generation guards and current quota behavior. Project cache
 packaging, sample copying and new filesystem/benchmark work remain deferred.

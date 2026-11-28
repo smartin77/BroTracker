@@ -1,50 +1,54 @@
 # TODO List
 
-## Current task: complete accepted-BTT candidate export
+## Current task: extend the Teensy SD current session
 
-* [x] Review actual legacy session, startup/reconnect, cache and stopped BTT
-  implementations; document corrected BTX/Teensy ownership and gaps. Evidence:
-  `build/btx-session-ownership/REPORT.md`. That review was documentation only.
-* [x] Implement negotiated stopped-only export of the accepted
-  complete immutable BTT to a validated BTX-owned candidate, reusing Document/
-  ReaderOwner/Validate. Bound credits/chunks, pin lifetime and request/generation
-  integrity; retain the old candidate on failure. Components: `tools/btt`, shared
-  bringup protocol, Teensy `pattern_bringup.cpp`, host `bringup_serial`, host tests.
-  Prove all patterns/order/three FX slots, unavailable/unsupported definitions and
-  optional unknown bytes survive; reject stale/short/corrupt/changed-source replies.
-  No restore, migration, editor unlocking or automatic session replacement yet.
-  Actual exporter/BTX-client tests and Debug/Release regressions, normal Teensy and
-  Windows/ArkOS deliveries, production memory comparison and dedicated-card real
-  Windows BTX byte verification are recorded in `build/btt-export/REPORT.md`.
-  Candidate success remains distinct from durable current-session persistence.
-* [ ] **Next:** define/version the shared musical snapshot generation and edit-overlay
-  boundary, including legacy one-pattern conversion and working versus applied
-  intent. Classify mute/gains and future mixer settings explicitly; do not persist
-  playback execution state or assume automatic resume.
-* [ ] Add one internal BTX session store with complete musical bytes and separate
-  extensible UI state. Test atomic/recoverable promotion and write/sync/close/reopen,
-  capacity, corruption and interrupted transaction failures; preserve prior work.
-  Host location/envelope/durability primitives remain proposed. Undo is deferred.
-* [ ] Add complete stopped restore/import staging with lossless backing retention,
-  separate resource/projection admission, real application ACK and full readback.
-  Unsupported FX/missing resources must keep saved intent and show a blocked or
-  unavailable state; do not silently reduce the tune to the runtime projection.
-* [ ] Resolve fresh-host live conflict/adoption, stopped conflict, failed-exit UX
-  and standalone Teensy boot policies before automatic lifecycle wiring. Preserve
-  running/paused authority, reconnect holds, STOP and existing narrow recovery.
-* [ ] Add independent session autosave and confirmed LOAD/SAVE entry, exit and BTT
-  Save generation bookkeeping. Track pending/dirty/uncertain per store; never use
-  deferred/lost ACK as success. Test equal corresponding musical checkpoints plus
-  independent UI restore and later-edit dirtiness.
-* [ ] Add protected New Tune/BTT Load replacement and crash reconciliation across
-  device ACK/host promotion. Keep prior recoverable bytes on failure/cancellation.
-* [ ] Implement versioned legacy session/recovery import and durable ownership
-  handoff, then retire legacy long-term autosave/boot precedence. No competing
-  authority or silent device-work loss; switch waveform lineage only after commit.
+* [x] Correct ownership after the owner's revised decision: one current session on
+  Teensy SD contains complete working music and portable UI; host caches optional.
+  The recent BTX-owned-session proposal is superseded. Implementation gaps and
+  source evidence: `build/sd-session-ownership/REPORT.md` (documentation only).
+* [x] Complete accepted-BTT export to a validated BTX-owned candidate. Preserve this
+  independent transfer capability and its fault/cancellation reporting; it does
+  not establish session persistence. Evidence: `build/btt-export/REPORT.md`.
+* [ ] **Next focused implementation:** add a versioned complete accepted-BTT musical
+  payload to the existing SD current-session transaction and boot decoder, retaining
+  the existing cursor/mute/lineage metadata. Reuse WorkingSessionStore recovery,
+  SdPatternFiles leases, Document/ReaderOwner/Validate and bounded streaming copy/
+  comparison. Pin and checkpoint the complete accepted backing, not its selected
+  pattern or runtime instrument table; require no previous-host files. Exact payload
+  envelope is proposed. Keep legacy readers, protect previous recovery bytes, and
+  do not unlock retained-BTT edits or redesign export. Separate boot lossless
+  acceptance from runtime admission; unsupported FX/resources retain music and
+  report blocked playback. Checks: multiple patterns/order/three FX lanes, original
+  paths/settings/optional unknown bytes, unused/unavailable instruments, legacy
+  BTM/BTWS conversion, missing/corrupt/interrupted/short-write/sync/close/reopen/
+  capacity failures preserving the prior session, no START or host-file dependency.
+  Components: `src/bringup/working_session.h`, Teensy `sd_pattern_storage.h` and
+  boot/save capture in `pattern_bringup.cpp`, `tools/btt` codec/backing adapters,
+  `tests/test_pattern_storage.cpp`, `tests/test_btt_stopped_load.cpp` and startup tests.
+* [ ] Define coherent working/applied generation and edit overlays for ordinary
+  one-pattern editing versus accepted full documents; convert legacy state without
+  inventing missing arrangements. Preserve all saved settings; classify mute/gains.
+  The preceding accepted-document slice is not complete working-session recovery.
+* [ ] Extend SD UI metadata and negotiated capture/readback for logical screen,
+  cursor, focus, selection, scroll, return context and waveform zoom where available.
+  Test Windows/ArkOS/other-terminal switching, clamping, unsupported screens and
+  invalid optional UI with independently valid music; autosaves need latest
+  acknowledged view, not just the last explicit four-byte snapshot.
+* [ ] Integrate complete session checkpointing with autosave, LOAD/SAVE, exit and
+  BTT Save generation tracking. Preserve confirmed-IDLE shortcut/acknowledged STOP,
+  settled edits/readiness and SAVE-before-activation. Deferred/lost ACK stays dirty/
+  uncertain. Resolve failed-exit UX; keep no-I/O-while-Playing and failure latch.
+* [ ] Add protected New Tune/BTT Load replacement and crash reconciliation within
+  device SD authority; preserve previous recoverable bytes through application ACK
+  and durable promotion. No host handoff, second session authority or visible history.
+* [ ] Validate versioned upgrades and stopped boot from old sessions; preserve live
+  device authority/reconnect holds and explicit host-draft conflict recovery. Cache
+  cleanup follows confirmed device durable lineage, never uncertain identities.
 
-Authoritative scope and proposals: [session ownership](FILE_FORMATS.md#btx-current-session-ownership-contract-2026-11-28).
-Project directories, sample copies/collection, project cache packaging and session
-undo persistence remain deferred. No filesystem preference or new SD benchmark.
+Authoritative scope and proposals: [session ownership](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
+Undo persistence, project directories, sample copies/collection and project cache
+packaging remain deferred. No new storage framework, filesystem preference or SD
+benchmark. No runtime behavior is changed by the ownership documentation correction.
 
 ## BTT Foundation implementation record and remaining work
 

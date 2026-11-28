@@ -1155,16 +1155,20 @@ must be deferred, bounded and batched. Evaluate work placement primarily by
 Teensy playback performance and resource use. Use terminal resources to reduce
 Teensy work wherever this preserves correctness.
 
-Persistence ownership clarification (2026-11-28): BTX internally stores exactly
-one current session containing complete recoverable musical working state and UI,
-independent of explicit BTT Save. Teensy remains the operational application and
-realtime authority. BTT is tune-only on Teensy SD, without UI or undo. Startup
-restores the session subject to live-device/reconnect recovery barriers, never
-automatic playback resume. New Project means New Tune; persistent session undo,
-project directory/sample collection and project cache packaging are deferred.
-Legacy device-session files remain recovery evidence pending an acknowledged
-migration, not the long-term session authority. See the authoritative
-[ownership contract](FILE_FORMATS.md#btx-current-session-ownership-contract-2026-11-28).
+Persistence ownership decision revised (2026-11-28): exactly one current session
+belongs on Teensy SD and must contain complete recoverable working music plus
+portable UI continuation. This supersedes the recent BTX-owned-session proposal.
+Teensy remains application, realtime and session authority. Switching Windows,
+ArkOS or another terminal must not require previous-host files; BTX caches are
+optional. BTT is explicit tune-only Save on Teensy SD, without UI or undo, and
+cannot substitute for session persistence. Retain LOAD/SAVE's confirmed-IDLE
+shortcut or acknowledged STOP, readiness/edit barriers and successful session SAVE
+before screen activation. Device startup restores stopped; reconnect respects live
+state. New Tune/New Project replaces the one session. Persistent undo, project
+folders/sample collection and cache packaging remain deferred. Extend the existing
+incomplete SD session in place; preserve recovery files and existing boot authority.
+The completed complete-BTT export remains an independent validated transfer, not a
+host-session requirement. See [ownership, gaps and proposed transactions](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
 
 ## D0042 — Instrument Module Architecture
 

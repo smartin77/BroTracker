@@ -297,21 +297,22 @@ can promise those actions. Arrangement does not redefine stored pattern length.
 ### 9. Project Settings
 
 Established persistence scope: New Project means **New Tune**, replacing the one
-internal BTX current session. That session automatically preserves complete musical
-working state and UI (active screen, cursor/selection, scroll/page/focus, waveform
-zoom/range and return context), independently of manual BTT Save. Session undo
-persistence is deferred. Startup restores UI and coordinates music into a verified
-restarted stopped Teensy; attaching to a running or conflicting device retains live
-authority and recovery holds. No automatic playback resume is implied.
+current session on Teensy SD. It must preserve complete working music and portable
+UI (screen, cursor, focus, selection, scroll/page, waveform zoom/range and return
+context) independently of BTT Save. Current BTM has only one pattern/definition
+table and four view bytes; broad musical/UI persistence is still missing. Different
+terminals must recover from the same Teensy/SD without previous-host files. Clamp
+logical coordinates and fall back from unsupported screens; optional presentation
+must not prevent musical recovery. No undo persistence or automatic playback resume.
 
-BTT resides on Teensy SD and contains only tune settings, all instrument definitions/
-references/parameters, all patterns, order and FX; no UI or undo. Session and BTT
-recover the same musical content for the corresponding persisted generation.
-LOAD/SAVE entry must wait for successful session persistence before activation;
-failed/uncertain replacement preserves the prior recoverable session. Project
-folders, sample collection/copies and project cache packaging remain deferred.
-See [the ownership contract](FILE_FORMATS.md#btx-current-session-ownership-contract-2026-11-28)
-for implementation proposals and open conflict/exit/migration decisions.
+Teensy owns application, realtime and session state. Startup restores SD music
+stopped; attaching to a powered device discovers live state, retaining reconnect
+holds. BTT on Teensy SD contains tune settings, definitions/references/parameters,
+all patterns/order/three FX lanes, without UI or undo. LOAD/SAVE entry retains the
+confirmed-IDLE shortcut; otherwise wait for acknowledged STOP. Readiness, settled
+edits and successful SD session SAVE precede activation. Failed/uncertain replacement
+preserves prior recoverable work. Project folders, sample collection/copies and
+project cache packaging remain deferred. See [ownership and proposals](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
 
 The planned Right destination from Pattern is Project Settings. Propose New /
 Load / Save / Save As, project name, BPM, description, pattern management and
