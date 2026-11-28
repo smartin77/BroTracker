@@ -20,9 +20,9 @@ const char* mutations[]={"BTTEMPO1 SET 1 1 16000","BTMUTE1 SET 1 1 255","BTVOL1 
     "BTINS1 VISIT BEGIN 1 1","BTINS1 VISIT END 1 1","BTINS1 CANCEL 1 1","BTWAV1 PLAY 1 1 Samples/a.wav",
     "BTWAV1 CANCEL 1 1","BTPUBLISH1 BEGIN 2 1 16 8 128 12500","BTPUBLISH1 CELL 1 1 0 60 0 0",
     "BTPUBLISH1 COMMIT 1 1 128 42","BTPREVIEW1 BEGIN 1 1 16 8 128","BTPREVIEW1 DBEGIN 1 1 0 1",
-    "BTSTORE1 SAVE 1","BTSTORE1 SAVE 2 0 0 0 0","BTSTORE1 LOAD 1 patern1","BTSTORE1 RESTORE 1",
+    "BTSTORE1 LOAD 1 patern1","BTSTORE1 RESTORE 1",
     "BTSTORE1 NEW 1 64","BTSTORE1 DRAFTLOAD 1","BTSTORE1 DRAFTSAVE 1","BTSTORE1 PATTERNSAVE 1 mine",
-    "BTSTORE1 SEED 1","BTSTORE1 MIGRATE 1","BTSTORE1 REPLACE 3","BTSTORE1 READY 1","BTSTORE1 LIST 1 1 0"};
+    "BTSTORE1 SEED 1","BTSTORE1 MIGRATE 1","BTSTORE1 REPLACE 3","BTSTORE1 LIST 1 1 0"};
 const char* readback[]={"BTPATTERN1 GET 1 1","BTPATTERN1 GET 2 1","BTPREVIEW1 GET 1 1 0","BTPREVIEW1 GET 1 1 1",
     "BTWAVE1 GET 1 1 0 @53616d706c65732f612e776176","BTWAVE1 GET 2 1 0 @53616d706c65732f612e776176",
     "BTWAVE1 NEXT 1 1 0","BTWAVE1 RESUME 1 1 0","BTWAVE1 RANGE 1 1 0 64","BTWAVE1 CANCEL 1 1"};
@@ -59,6 +59,7 @@ struct ReconnectPeer:SerialTransport {
         if(policy==D::Reject){rejected.push_back(line);rx+="BTBTT1 ERROR retained-tune-or-load-busy\n";return;}
         if(policy==D::EphemeralLineage){++claims;rx+="BTSESSION1 LINEAGE 1 0 -\n";return;}
         const auto command=ClassifyBttSerialCommand(line);char reply[256];uint32_t f[6]{};
+        if(command==BttSerialCommand::LineageClaim){++claims;if(lineage.empty())lineage=line.substr(19);rx+="BTSESSION1 LINEAGE 1 0 "+lineage+"\n";return;}
         if(line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS") {
             if(command==BttSerialCommand::Hello){++hellos;clock.NewConnection();}
             connected=true;
@@ -149,7 +150,7 @@ TEST_CASE(BttSerial_reconnect_setup_is_explicit_and_never_allowed_while_busy) {
         CHECK_EQ(BttSerialPolicy(line,false,true),D::Dispatch);
         CHECK_EQ(BttSerialPolicy(line,true,true),D::Reject);CHECK_EQ(BttSerialPolicy(line,true,false),D::Reject);
     }
-    CHECK_EQ(BttSerialPolicy(claim,false,true),D::EphemeralLineage);
+    CHECK_EQ(BttSerialPolicy(claim,false,true),D::Dispatch);
     CHECK_EQ(BttSerialPolicy(claim,true,true),D::Reject);
     CHECK_EQ(BttSerialPolicy(claim,false,false),D::Dispatch);
     for(const auto line:{"BTTEST1 START","BTTEST1 STOP","BTTEST1 PAUSE","BTTEST1 CONTINUE","BTBTT1 LOAD 303 Tunes/a.btt"}) {
@@ -183,10 +184,24 @@ TEST_CASE(BttSerial_actual_BTX_connect_and_reconnect_setup_never_enables_edits) 
     CHECK(wire->Sent("BTCLOCK1 SET 1 "));CHECK(wire->claims>0);CHECK(wire->clock_sets>0);CHECK(wire->rejected.empty());
     wire->healthy=false;pump(160,161);CHECK(!client.Connected());pump(161,400);CHECK(client.Connected());
     CHECK(client.AudioTransportReady());CHECK(client.MidiDelayReady());CHECK(wire->hellos>=2);CHECK(wire->claims>=2);
-    CHECK(wire->lineage.empty());CHECK(!wire->persisted);CHECK_EQ(wire->pattern.active_rows,3);
+    CHECK(!wire->lineage.empty());CHECK(!wire->persisted);CHECK_EQ(wire->pattern.active_rows,3);
     CHECK(!wire->Sent("BTTEST1 START"));CHECK(!wire->Sent("BTSTORE1 "));CHECK(wire->rejected.empty());
     CHECK(wire->Sent("BTPREVIEW1 GET 1 "));
     // The same established connection still refuses every tune-edit/storage verb.
     for(const auto line:mutations)wire->Dispatch(line);
     CHECK_EQ(wire->rejected.size(),sizeof(mutations)/sizeof(*mutations));CHECK_EQ(wire->pattern.active_rows,3);
+}
+
+TEST_CASE(BttSession_policy_stopped_checkpoint_only_and_blocked_boot_never_plays) {
+    for(const auto line:{"BTSTORE1 SAVE 1","BTSTORE1 SAVE 2 2 7 1 0","BTSTORE1 READY 1"}) {
+        CHECK_EQ(BttSerialPolicy(line,false,true,false,true),D::Dispatch);
+        CHECK_EQ(BttSerialPolicy(line,true,true,false,true),D::Reject);
+        CHECK_EQ(BttSerialPolicy(line,false,true,false,false),D::Reject);
+        CHECK_EQ(BttSerialPolicy(line,false,true,true,true),D::Reject);
+        CHECK_EQ(BttSerialPolicy(line,false,true,false,true,true),D::Reject);
+    }
+    for(const auto line:{"BTSTORE1 SAVE 2 2 7 1 0 extra","BTSTORE1 SAVE 2 0 0 9 0","BTSTORE1 READY 1 extra"})
+        CHECK_EQ(BttSerialPolicy(line,false,true),D::Reject);
+    for(const auto line:{"BTTEST1 START","BTTEST1 CONTINUE"})CHECK_EQ(BttSerialPolicy(line,false,true,false,true,false,true),D::Reject);
+    CHECK_EQ(BttSerialPolicy("BTTEST1 STOP",false,true,false,true,false,true),D::Dispatch);
 }

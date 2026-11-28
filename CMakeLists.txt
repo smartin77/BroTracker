@@ -452,7 +452,7 @@ endif()
 
 # Foreground Teensy TX byte ring and slow-reader/backpressure invariants.
 add_executable(BroTrackerBttStoppedLoadTests tests/test_main.cpp tests/test_btt_stopped_load.cpp
-    tools/btt/stopped_load.cpp tools/btt/export.cpp tools/btt/fs_save.cpp tools/btt/foundation.cpp tools/btt/resource_admission.cpp tools/btt/sd_source_service.cpp
+    tools/btt/stopped_load.cpp tools/btt/sd_session.cpp tools/btt/export.cpp tools/btt/fs_save.cpp tools/btt/foundation.cpp tools/btt/resource_admission.cpp tools/btt/sd_source_service.cpp
     libraries/sd_access/src/sd_access.cpp libraries/scheduler/src/musical_timing.cpp
     libraries/scheduler/src/musical_tick_cursor.cpp libraries/scheduler/src/pattern_position.cpp)
 target_include_directories(BroTrackerBttStoppedLoadTests PRIVATE tests/stubs/btt_device tests/stubs/sd

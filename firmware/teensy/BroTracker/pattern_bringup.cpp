@@ -440,7 +440,14 @@ namespace
             char view[80];std::snprintf(view,sizeof(view),"BTSESSION1 VIEW 1 %u %u %u %u\n",g_session.view.row,g_session.view.channel,g_session.view.field,g_session.view.header);(void)QueueLine(view); (void)QueueLine("BTSTORE1 READYCAP 1\n");
             (void)QueueLine("BTSTORE1 SDCAP 1\n");
             (void)QueueLine(g_storage_backend.ready ? "BTSTORE1 SD 1 available\n" : "BTSTORE1 SD 1 unavailable\n");
-                    StorageReply("session-boot",g_session_saved_valid?"ok":PatternFileResultName(g_boot_session_result)); }
+                    StorageReply("session-boot",g_session_saved_valid?"ok":PatternFileResultName(g_boot_session_result));
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+            if(g_btt_load.RetainsTune()) {
+                char state[192];std::snprintf(state,sizeof(state),"BTBTT1 STATE 1 %u %s %lu %lu %u 1\n",unsigned(g_btt_load.phase()),
+                    g_btt_load.reason(),(unsigned long)g_btt_load.pattern_id(),(unsigned long)g_btt_load.tempo(),g_btt_load.omitted());(void)QueueLine(state);
+            }
+#endif
+        }
 #endif
         if(advertise_snapshot)(void)QueueLine("BTVOL1 CAP 1\n");
         QueueVolume();
@@ -653,7 +660,7 @@ namespace
         if(before!=g_btt_load.phase())BttReply();
     }
     BttSerialDisposition BttCommandPolicy(std::string_view line) {
-        return BttSerialPolicy(line,g_btt_load.Busy(),g_btt_load.RetainsTune(),g_btt_load.SaveRecoveryPending(),BttIdle(),g_btt_load.ExportActive());
+        return BttSerialPolicy(line,g_btt_load.Busy(),g_btt_load.RetainsTune(),g_btt_load.SaveRecoveryPending(),BttIdle(),g_btt_load.ExportActive(),g_btt_load.PlaybackBlocked());
     }
 #endif
     void ClockCommand(const char* line,std::size_t count,std::uint32_t now) {
@@ -1039,6 +1046,18 @@ namespace
         if(op==StorageOperation::Invalid) {StorageReply(operation,"malformed");return;}
         if(!g_protocol_connected) {StorageReply(operation,"not-connected");return;}
         if(!(op==StorageOperation::Load && selection.IsNone()) && !g_storage_backend.ready) {StorageReply(operation,"sd-unavailable");return;}
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+        if(op==StorageOperation::Save && g_btt_load.RetainsTune()) {
+            if(g_session_recovery_blocked || !BttIdle()) {StorageReply(operation,g_session_recovery_blocked?"recovery-required":"busy-or-not-ready");return;}
+            const auto status=Snapshot();g_session.mute_mask=status.mute_mask;
+            if(snapshot)g_session.view={static_cast<uint8_t>(view[0]),static_cast<uint8_t>(view[1]),static_cast<uint8_t>(view[2]),static_cast<uint8_t>(view[3])};
+            g_session_result=g_btt_load.Checkpoint(g_session,true);
+            g_session_save.Completed(g_session_result);
+            if(g_session_result==PatternFileResult::Ok)g_session_saved_valid=true;
+            else if(g_session_result==PatternFileResult::RecoveryRequired || g_session_result==PatternFileResult::BackupRetained)g_session_recovery_blocked=true;
+            StorageReply(operation,PatternFileResultName(g_session_result));return;
+        }
+#endif
         if(op==StorageOperation::Save && g_session_recovery_blocked) {StorageReply(operation,"recovery-required");return;}
         if(op==StorageOperation::Save && Snapshot().transport==PatternTransportState::Playing) {
             // Preserve deferred host view intent in main-owned RAM; no playing SD I/O.
@@ -1731,7 +1750,7 @@ namespace
 #endif
     }
 }
-    void PatternBringUpPlatformInit()
+    FLASHMEM void PatternBringUpPlatformInit()
     {
         Serial.begin(115200);
         g_identity.Initialize();
@@ -1789,8 +1808,38 @@ namespace
         g_working.working=g_active_pattern;
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
         if(g_storage_backend.ready) {
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+            bool complete_seen=false;
+            g_session_result=SelectWorkingSession([&](const char* path) {
+                auto result=g_btt_load.RestoreSession(path,g_session);complete_seen|=g_btt_load.SessionRecognized();
+                if(!g_btt_load.SessionRecognized() && result==PatternFileResult::Unsupported)
+                    result=g_session_files.ReadFile(g_storage_backend,path,g_session);
+                return result;
+            },[&](const char* path){SdReadScope lease;return lease && g_storage_backend.Exists(path);});
+            if(g_btt_load.RetainsTune() || (complete_seen && g_session_result!=PatternFileResult::Ok && g_session_result!=PatternFileResult::BackupRetained)) {
+                if(!g_btt_load.RetainsTune())g_btt_load.BlockPlayback("session-storage-recovery-required");
+                // Lossless recovery wins even when it cannot be played. Never
+                // substitute a development fixture for an unavailable saved tune.
+                g_active_pattern={};g_working.working=g_active_pattern;g_selected_bindings={};g_instrument_definitions.Reset(false);
+                g_boot_tempo=ValidInteractiveTempo(g_btt_load.tempo())?g_btt_load.tempo():kDefaultTempo;
+                g_published_tempo=g_boot_tempo;g_boot_mute=g_session.mute_mask;
+                if(!g_btt_load.PlaybackBlocked()) {
+                    auto& validator=g_control.OutputPlayer();
+                    if(validator.Configure(g_boot_tempo,44100,g_btt_load.projection(),g_btt_load.bindings())==PatternPlayerStatus::Success) {
+                        g_active_pattern=g_btt_load.projection();g_working.working=g_active_pattern;
+                        g_selected_bindings=g_btt_load.bindings();g_instrument_definitions=g_btt_load.definitions();
+                    } else g_btt_load.BlockPlayback("session-player-configuration-blocked");
+                }
+                g_session.view=ValidatedSessionView(g_session.view,g_active_pattern);
+            }
+#else
             g_session_result=g_session_files.Load(g_storage_backend,g_session);
-            if(g_session_result==PatternFileResult::Ok || g_session_result==PatternFileResult::BackupRetained) {
+#endif
+            if((g_session_result==PatternFileResult::Ok || g_session_result==PatternFileResult::BackupRetained)
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+                && !g_btt_load.RetainsTune()
+#endif
+            ) {
                 // Derive slot bindings from immutable prepared development assets by WAV identity.
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
                 const auto restored_bindings=PrepareSessionBindings(g_session.definitions,

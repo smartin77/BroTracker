@@ -30,7 +30,7 @@ inline bool fail_write=false;
 inline std::string fail_write_path,fail_close_path;
 inline std::string fail_read_path,fail_sync_path,fail_remove_path;
 inline std::string fail_open_path;
-inline size_t short_write=0,short_read=0;
+inline size_t short_write=0,short_read=0,max_file_bytes=SIZE_MAX;
 inline unsigned rename_calls=0,fail_rename=0,fail_rename_second=0;
 inline std::function<void(const std::string&)> read_open_hook;
 // Optional actual SdFat failure shape: inner close shuts the file even when
@@ -74,6 +74,7 @@ public:
     int read(void* p,size_t n){if(!entry_ || path_==DeviceSd::fail_read_path)return -1;n=std::min(n,size()-std::min(size(),at_));if(DeviceSd::short_read && n>=DeviceSd::short_read)n=DeviceSd::short_read-1;if(n)std::memcpy(p,entry_->bytes.data()+at_,n);at_+=n;return int(n);}
     size_t write(const void* p,size_t n){++DeviceSd::write_calls;if(!entry_ || !writable_ || DeviceSd::fail_write || path_==DeviceSd::fail_write_path)return 0;
         DeviceSd::AllocationScope allocation;
+        if(at_+n>DeviceSd::max_file_bytes)return 0;
         if(DeviceSd::short_write && n>=DeviceSd::short_write)n=DeviceSd::short_write-1;
         if(at_+n>entry_->bytes.size())entry_->bytes.resize(at_+n);std::memcpy(entry_->bytes.data()+at_,p,n);at_+=n;return n;}
     bool truncate(uint32_t n){if(!entry_ || !writable_ || n>size())return false;entry_->bytes.resize(n);at_=n;return true;}

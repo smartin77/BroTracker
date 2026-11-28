@@ -159,6 +159,11 @@ never reconstruct them solely from representable runtime slots/facts. Screen,
 focus, selection, scroll, return context and waveform zoom must be retained where
 applicable, with safe cross-terminal fallback. Persistent undo is deferred.
 See [the ownership contract](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
+Accepted-BTT explicit stopped session SAVE/boot now preserves the whole lossless
+document in [BTSC v1](FILE_FORMATS.md#complete-accepted-btt-sd-session-btsc-version-1),
+including unavailable/unused definitions and original settings/paths. Runtime
+admission is separate and may block playback without losing saved music. Ordinary
+working overlays and broader UI metadata remain deferred.
 
 See [format](FILE_FORMATS.md#instrument-foundation-session-snapshot-2026-11-09).
 Legacy stopped Instrument entry requires snapshot-capable firmware; otherwise

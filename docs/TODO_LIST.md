@@ -9,23 +9,15 @@
 * [x] Complete accepted-BTT export to a validated BTX-owned candidate. Preserve this
   independent transfer capability and its fault/cancellation reporting; it does
   not establish session persistence. Evidence: `build/btt-export/REPORT.md`.
-* [ ] **Next focused implementation:** add a versioned complete accepted-BTT musical
-  payload to the existing SD current-session transaction and boot decoder, retaining
-  the existing cursor/mute/lineage metadata. Reuse WorkingSessionStore recovery,
-  SdPatternFiles leases, Document/ReaderOwner/Validate and bounded streaming copy/
-  comparison. Pin and checkpoint the complete accepted backing, not its selected
-  pattern or runtime instrument table; require no previous-host files. Exact payload
-  envelope is proposed. Keep legacy readers, protect previous recovery bytes, and
-  do not unlock retained-BTT edits or redesign export. Separate boot lossless
-  acceptance from runtime admission; unsupported FX/resources retain music and
-  report blocked playback. Checks: multiple patterns/order/three FX lanes, original
-  paths/settings/optional unknown bytes, unused/unavailable instruments, legacy
-  BTM/BTWS conversion, missing/corrupt/interrupted/short-write/sync/close/reopen/
-  capacity failures preserving the prior session, no START or host-file dependency.
-  Components: `src/bringup/working_session.h`, Teensy `sd_pattern_storage.h` and
-  boot/save capture in `pattern_bringup.cpp`, `tools/btt` codec/backing adapters,
-  `tests/test_pattern_storage.cpp`, `tests/test_btt_stopped_load.cpp` and startup tests.
-* [ ] Define coherent working/applied generation and edit overlays for ordinary
+* [x] Add BTSC v1 complete accepted-BTT payload to the existing SD session
+  transaction and boot reader, preserving cursor/mute/lineage and legacy readers.
+  Pin/stream/validate/compare complete bytes, retain prior recovery on failure,
+  separate blocked runtime admission and preserve the original BTT Save destination.
+  Debug/optimized Release tests, normal firmware memory and dedicated-card fresh
+  boot/export/Save verification: `build/sd-session-complete-btt/REPORT.md`.
+  This covers explicit stopped session SAVE, not automatic retained-document
+  autosave, ordinary edit overlays or broad portable UI.
+* [ ] **Next:** define coherent working/applied generation and edit overlays for ordinary
   one-pattern editing versus accepted full documents; convert legacy state without
   inventing missing arrangements. Preserve all saved settings; classify mute/gains.
   The preceding accepted-document slice is not complete working-session recovery.
@@ -48,7 +40,7 @@
 Authoritative scope and proposals: [session ownership](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
 Undo persistence, project directories, sample copies/collection and project cache
 packaging remain deferred. No new storage framework, filesystem preference or SD
-benchmark. No runtime behavior is changed by the ownership documentation correction.
+benchmark. The ownership correction was documentation-only; the BTSC slice above is now implemented.
 
 ## BTT Foundation implementation record and remaining work
 
@@ -149,7 +141,8 @@ benchmark. No runtime behavior is changed by the ownership documentation correct
   snapshot, Candidate/source admission, stable-ID projection, coherent existing
   audio handoff/ACK, legacy completion acknowledgement and full saved ownership.
   The initial projection refuses FX and unavailable required behavior. Legacy
-  session writes/editing are blocked for the ephemeral retained tune. Real
+  session writes/editing were blocked in this initial slice; BTSC now permits
+  explicit stopped session SAVE while editing remains blocked. Real
   coordinator/producer fake-SD tests, target build/maps/lifecycle figures and
   read-only device status are under `build/btt-stopped-load/`.
   [Contract and limitations](FILE_FORMATS.md#stopped-only-developer-btt-load-2026-11-27)

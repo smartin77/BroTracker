@@ -7,6 +7,7 @@
 #include "wall_clock.h"
 #include "btt_save_protocol.h"
 #include "btt_export_protocol.h"
+#include "pattern_storage_protocol.h"
 
 namespace BroTracker {
 // Shared with the production dispatcher. A request is classified by its complete
@@ -14,13 +15,16 @@ namespace BroTracker {
 // readiness, identity, parameter-range and resource checks.
 enum class BttSerialCommand { Unknown, Query, PatternRead, WaveformRead, Hello,
     Transport, AudioSetup, MidiDelaySetup, ClockSetup, LineageClaim, Load, LoadStatus, Cancel,
-    Save, SaveStatus, Recover, Media, Export };
+    Save, SaveStatus, Recover, Media, Export, SessionSave, StorageReady };
 enum class BttSerialDisposition { Dispatch, Reject, EphemeralLineage };
 inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept {
     using C=BttSerialCommand;
     if(line=="BTBTT1 STATUS")return C::LoadStatus;
     if(line=="BTBTT1 CANCEL")return C::Cancel;
     if(line=="BTBTT1 MEDIA 1")return C::Media;
+    uint32_t view[4]{};
+    if(line=="BTSTORE1 SAVE 1" || ParseSessionSnapshotSave(line.data(),line.size(),view))return C::SessionSave;
+    if(line=="BTSTORE1 READY 1")return C::StorageReady;
     BttExportRequest export_request;
     if(ParseBttExportRequest(line,export_request))return C::Export;
     BttSaveRequest save;
@@ -60,8 +64,9 @@ inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept
     return C::Unknown;
 }
 inline BttSerialDisposition BttSerialPolicy(std::string_view line,bool busy,bool retained,
-    bool recovery=false,bool settled=true,bool exporting=false) noexcept {
+    bool recovery=false,bool settled=true,bool exporting=false,bool playback_blocked=false) noexcept {
     using D=BttSerialDisposition;using C=BttSerialCommand;
+    if(playback_blocked && (line=="BTTEST1 START" || line=="BTTEST1 CONTINUE"))return D::Reject;
     if(exporting) {
         const auto c=ClassifyBttSerialCommand(line);
         return c==C::Export || c==C::Query || c==C::LoadStatus || c==C::SaveStatus ||
@@ -79,15 +84,15 @@ inline BttSerialDisposition BttSerialPolicy(std::string_view line,bool busy,bool
         }
     }
     switch(command) {
+    case C::SessionSave:case C::StorageReady:return !busy && settled?D::Dispatch:D::Reject;
     case C::Export:case C::Query:case C::LoadStatus:case C::Cancel:case C::Save:case C::SaveStatus:case C::Recover:case C::Media:return D::Dispatch;
     // LOAD still goes through the real stopped/admission guard. It cannot
     // overwrite a submitted owner's storage or silently stop transport.
     case C::Load:return busy?D::Reject:D::Dispatch;
     case C::PatternRead:case C::WaveformRead:case C::Hello:case C::Transport:
     case C::AudioSetup:case C::MidiDelaySetup:case C::ClockSetup:return busy?D::Reject:D::Dispatch;
-    // BTX claims empty lineage on reconnect. A retained BTT is ephemeral: ACK
-    // that exchange without establishing a legacy session identity or saving.
-    case C::LineageClaim:return busy?D::Reject:D::EphemeralLineage;
+    // A retained tune can now checkpoint on SD. Claims still do not write SD.
+    case C::LineageClaim:return busy?D::Reject:D::Dispatch;
     default:return D::Reject;
     }
 }

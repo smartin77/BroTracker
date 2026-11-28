@@ -4,6 +4,7 @@
 #include "fs_backend.h"
 #include "fs_save.h"
 #include "export.h"
+#include "sd_session.h"
 #include "sd_source_service.h"
 #include "bringup/instrument_commit.h"
 #include "bringup/pattern_file_store.h"
@@ -42,7 +43,9 @@ class StoppedLoad {
     int active_=-1;
     unsigned staging_=0;
     FsFile input_;
-    ReaderOwner sealed_;
+    ReaderOwner sealed_,recovered_;
+    SdBttSession session_;
+    bool playback_blocked_=false,session_recognized_=false;
     Document document_;
     Workspace work_;
     // Only one is live: load decoding or synchronous Save comparison. Neither
@@ -56,7 +59,7 @@ class StoppedLoad {
     bool comparing_=false;
     FsSave save_;
     Export export_;
-    uint32_t accepted_generation_=0;
+    uint32_t accepted_generation_=0,accepted_pattern_=0;
     SaveReport last_save_,transaction_;
     RecoveryReport last_recovery_;
     AdmissionScratch scratch_;
@@ -94,11 +97,19 @@ public:
     bool ExportActive() const noexcept {return export_.Active();}
     void ExportDisconnect() noexcept {export_.NewConnection();}
     BTT_FLASHMEM("load_export") const char* ExportCommand(const BroTracker::BttExportRequest& r,const char* boot,bool ready,uint32_t now,char* reply) noexcept {
-        return export_.Command(r,active_>=0?owners_[active_].backing():ReaderOwner{},accepted_generation_,
+        return export_.Command(r,AcceptedBacking(),accepted_generation_,
             active_>=0?maps_[active_].whole_crc:0,boot,ready && !Busy() && !SaveRecoveryPending(),now,reply);
     }
     BTT_FLASHMEM("load_export_poll") bool ExportPoll(uint32_t now,bool ready,char* reply) noexcept {return export_.Poll(now,ready,reply);}
     bool RetainsTune() const noexcept {return active_>=0;}
+    ReaderOwner AcceptedBacking() const noexcept {return recovered_?recovered_:active_>=0?owners_[active_].backing():ReaderOwner{};}
+    bool PlaybackBlocked() const noexcept {return playback_blocked_;}
+    bool SessionRecognized() const noexcept {return session_recognized_;}
+    // Only boot, before any audio callbacks/live owners. Music recovery succeeds
+    // independently of playback admission; reason/PlaybackBlocked expose that gap.
+    BTT_FLASHMEM("session_restore") PatternFileResult RestoreSession(const char*,WorkingSession&) noexcept;
+    BTT_FLASHMEM("session_save") PatternFileResult Checkpoint(WorkingSession&,bool ready) noexcept;
+    void BlockPlayback(const char* reason) noexcept {playback_blocked_=true;reason_=reason;}
     const char* active_path() const noexcept {return active_path_;}
     bool SaveRecoveryPending() const noexcept {return !save_.CanDestroy();}
     // ready is sampled with the existing initialized IDLE/settled core+MIDI,

@@ -300,7 +300,9 @@ Established persistence scope: New Project means **New Tune**, replacing the one
 current session on Teensy SD. It must preserve complete working music and portable
 UI (screen, cursor, focus, selection, scroll/page, waveform zoom/range and return
 context) independently of BTT Save. Current BTM has only one pattern/definition
-table and four view bytes; broad musical/UI persistence is still missing. Different
+table and four view bytes; BTSC now retains complete accepted BTT music plus the
+same limited view through explicit stopped session SAVE and boot. Ordinary working
+overlays and broader UI persistence remain missing. Different
 terminals must recover from the same Teensy/SD without previous-host files. Clamp
 logical coordinates and fall back from unsupported screens; optional presentation
 must not prevent musical recovery. No undo persistence or automatic playback resume.

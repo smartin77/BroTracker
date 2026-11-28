@@ -20,8 +20,9 @@ See the authoritative [ownership contract](FILE_FORMATS.md#teensy-sd-current-ses
 The current SD implementation below has incomplete music/UI coverage. It needs
 in-place evolution, not durable ownership handoff to BTX. Keep all current session/
 recovery files and boot/autosave safeguards until validated replacement commits.
-Retained-BTT session-save blocking is a gap; complete accepted-BTT export remains
-an independent capability, not a session store.
+Complete accepted-BTT stopped checkpoint/boot recovery now uses BTSC v1 on the
+same SD session path. Ordinary overlays, retained-document autosave and broader UI
+remain gaps; complete accepted-BTT export remains an independent capability.
 
 On device restart, boot restores the validated SD session stopped; a fresh terminal
 reads live state and compatible saved view. Switching terminals on a powered device
@@ -40,14 +41,20 @@ cache cleanup cannot delete recoverable work on uncertain identity.
 
 ## Current session and explicit files (implemented, incomplete payload)
 
-The current temporary BTM encoding in `/BroTracker/current.btsession` writes
+The legacy-pattern path still writes temporary BTM in `/BroTracker/current.btsession`;
+complete accepted BTT checkpoints use [BTSC v1](FILE_FORMATS.md#complete-accepted-btt-sd-session-btsc-version-1).
+BTSC retains exact complete bytes, original Save destination and current view/mute/
+lineage. Boot keeps music even when FX/resources block playback, and stays stopped.
+It does not depend on a previous terminal or replay a cached host session.
+
+The temporary BTM encoding writes
 one working pattern and its BPM; on restore, published pattern and tempo are
 reconstructed from that working record. Unpublished edits delivered through
 working preview are therefore recoverable, but the earlier published baseline is
 not stored separately by the current writer. Older BTWS sessions remain readable
 and can contain separate published/working records and tempos. See
-`src/bringup/working_session.h:136-139` (current writer), `:80-82` (BTM restore)
-and `:103-118` (older BTWS decoding).
+`src/bringup/working_session.h` (`WorkingSessionStore::Save`, `DecodeWorkingSession`
+BTM branch versus the older BTWS branch).
 The current BTM format also retains Instrument definitions, view and acknowledged
 channel mute. Gains, master volume, transport position,
 voice phase, host-only edits, routing, Sample PCM and external instrument state

@@ -23,7 +23,7 @@ SaveReport StoppedLoad::Save(uint32_t id,bool ready) noexcept {
     // Rebuild the complete index from the active accepted immutable snapshot.
     // No runtime projection is consulted and the active owner's pins stay put.
     ReleaseDocument();UseComparison();
-    auto validated=Validate(owners_[active_].backing(),document_,work_);
+    auto validated=Validate(AcceptedBacking(),document_,work_);
     // Keep the original acceptance fingerprint, even though the index is
     // rebuilt. A substituted valid document must not become a new Save source.
     if(validated==Result::Ok && document_.whole_crc!=maps_[active_].whole_crc)validated=Result::Backing;
@@ -62,6 +62,76 @@ RecoveryReport StoppedLoad::Recover(uint32_t id,uint32_t target,bool ready) noex
     else if(save_.Cleanup(true)){report.status=RecoveryStatus::Cleaned;report.reason="cleaned";}
     else {report.status=RecoveryStatus::Required;report.reason="recovery-required";}
     return last_recovery_=report;
+}
+PatternFileResult StoppedLoad::Checkpoint(WorkingSession& metadata,bool ready) noexcept {
+    if(!ready || Busy() || ExportActive() || SaveRecoveryPending() || !RetainsTune())return PatternFileResult::Busy;
+    ReleaseDocument();UseComparison();
+    auto result=Validate(AcceptedBacking(),document_,work_);
+    if(result!=Result::Ok || document_.whole_crc!=maps_[active_].whole_crc) {ReleaseDocument();return PatternFileResult::Invalid;}
+    if(!metadata.lineage[0]) {
+        char id[33];std::snprintf(id,sizeof(id),"%08lx%08lx%08lx%08lx",(unsigned long)document_.whole_crc,
+            (unsigned long)document_.saved_bytes,(unsigned long)accepted_pattern_,(unsigned long)accepted_generation_);
+        metadata.EstablishLineage(id); // Content/generation fallback when no terminal claim exists.
+    }
+    BttSessionInfo info;info.view=metadata.view;info.mute=metadata.mute_mask;
+    std::memcpy(info.lineage,metadata.lineage,sizeof(info.lineage));std::strcpy(info.destination,active_path_);info.pattern=accepted_pattern_;
+    const auto saved=session_.Checkpoint(document_,info,buffers_.comparison,work_);
+    ReleaseDocument();
+    if(saved==PatternFileResult::Ok || saved==PatternFileResult::BackupRetained)metadata.lineage_persisted=true;
+    return saved;
+}
+PatternFileResult StoppedLoad::RestoreSession(const char* path,WorkingSession& metadata) noexcept {
+    session_recognized_=false;
+    if(Busy() || RetainsTune() || token_live_[0] || token_live_[1])return PatternFileResult::Busy;
+    UsePattern();ReleaseDocument();BttSessionInfo info;
+    auto result=session_.Open(path,info,document_,work_);session_recognized_=session_.recognized();
+    const auto close=[&](){ReleaseDocument();return session_.FinishRead();};
+    if(result!=PatternFileResult::Ok){if(!close())return PatternFileResult::RecoveryRequired;return result;}
+    // Snapshot the committed body into ordinary owned immutable backing. Never
+    // retain a pathname into a mutable canonical/candidate/previous transaction.
+    bool directory=false;
+    {LoadWriteScope lease;directory=lease && (SD.sdfs.exists(BTT_BACKING_DIRECTORY) || SD.sdfs.mkdir(BTT_BACKING_DIRECTORY,true));}
+    if(!directory){close();return PatternFileResult::Io;}
+    staging_=0;
+    auto created=backings_.CreateFresh(output_,tokens_[0]);
+    FsBackings::Resources resources;token_live_[0]=backings_.InspectResources(tokens_[0],resources);
+    bool copied=created==Code::Ok;
+    for(uint32_t at=0;copied && at<info.bytes;) {
+        const auto n=std::min<uint32_t>(512,info.bytes-at);
+        copied=document_.backing->read(at,work_.block.data(),n)==n && output_.write(at,work_.block.data(),n)==n;at+=n;
+    }
+    const bool closed=close();
+    const bool sealed=copied && closed && output_.Finish(recovered_)==Code::Ok;
+    if(!sealed) {
+        (void)output_.Cancel();recovered_.reset();
+        if(token_live_[0] && backings_.Discard(tokens_[0])==Code::Ok)token_live_[0]=false;
+        return created==Code::Capacity?PatternFileResult::ResourceCapacity:PatternFileResult::RecoveryRequired;
+    }
+    if(Validate(recovered_,document_,work_)!=Result::Ok || document_.whole_crc!=info.crc || document_.saved_bytes!=info.bytes) {
+        close();recovered_.reset();if(backings_.Discard(tokens_[0])==Code::Ok)token_live_[0]=false;return PatternFileResult::Invalid;
+    }
+    // Lossless recovery is now established, even if runtime admission fails.
+    active_=0;accepted_generation_=1;accepted_pattern_=info.pattern;maps_[0].whole_crc=info.crc;
+    std::strcpy(active_path_,info.destination);pattern_id_=info.pattern;tempo_=document_.bpm;
+    metadata.view=info.view;metadata.mute_mask=info.mute;metadata.RestoreLineage(info.lineage);
+    playback_blocked_=true;reason_="session-runtime-blocked";phase_=LoadPhase::Complete;
+    if(ValidInteractiveTempo(tempo_) && owners_[0].Begin(document_,{pattern_id_,{}},work_,buffers_.pattern,scratch_)==Result::Ok) {
+        bool supported=buffers_.pattern.rows<=kRealtimePatternRowCapacity && buffers_.pattern.channels<=kRealtimePatternChannelCapacity;
+        for(unsigned i=0;i<buffers_.pattern.rows*buffers_.pattern.channels;++i)
+            for(unsigned fx=0;fx<3;++fx)supported&=!buffers_.pattern.fx[i][fx];
+        if(supported) {
+            // Boot-only bounded admission: no audio callbacks or transport yet.
+            Admission state=Admission::Progress;
+            for(unsigned i=0;i<8192 && (state==Admission::Progress || state==Admission::Scanned);++i) {
+                (void)sources_.Service();state=owners_[0].Step(sources_,scratch_);
+            }
+            if(state==Admission::Ready && Project()) {playback_blocked_=false;reason_="session-restored";}
+            else reason_="session-resources-unavailable";
+        } else reason_="session-effects-or-geometry-unsupported";
+    }
+    // Project failure uses the ordinary load-failure path; boot retains music.
+    phase_=LoadPhase::Complete;ReleaseDocument();
+    return PatternFileResult::Ok;
 }
 bool StoppedLoad::CloseInput() noexcept {
     if(!input_.isOpen())return true;
@@ -265,6 +335,8 @@ bool StoppedLoad::Complete(const PatternAppliedRequest& applied,InstrumentDefini
         for(unsigned i=0;i<bindings.count;++i)if(bindings.bindings[i].instrument==slot)availability[slot]=InstrumentAvailability::Ready;
     }
     const int previous=active_;active_=staging_;
+    recovered_.reset();playback_blocked_=false;
+    accepted_pattern_=pattern_id_;
     ++accepted_generation_; // Only successful real ACK establishes a new lifetime.
     std::strcpy(active_path_,path_); // Only a successfully acknowledged tune owns this destination.
     definitions_.Reset(false);bindings_={};

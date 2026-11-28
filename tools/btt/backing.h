@@ -138,6 +138,19 @@ public:
         s.created=true;s.state=State::Writing;s.writer=true;
         candidate.pool_=this;candidate.token_=s.token;token=s.token;return Code::Ok;
     }
+    // Boot recovery never removes an earlier boot's private files. Skip only
+    // positively observed collisions, with a fixed bound; never retry an IO error.
+    BTT_FLASHMEM("backing_fresh") Code CreateFresh(Output& candidate,Token& token) noexcept {
+        unsigned index=0;while(index<kSlots && slots_[index].state!=State::Free)++index;
+        if(index==kSlots || candidate.pool_)return Code::Capacity;
+        for(unsigned attempt=0;attempt<256 && next_;++attempt) {
+            char path[96];std::snprintf(path,sizeof(path),BTT_BACKING_DIRECTORY "/%08lx-%u-%08lx.btt",
+                static_cast<unsigned long>(domain_),index,static_cast<unsigned long>(next_));
+            if(!backend_.Exists(path))return Create(candidate,token);
+            ++next_;
+        }
+        return Code::Capacity;
+    }
     Code Acquire(Token token,ReaderOwner& candidate) noexcept {
         auto* s=Lookup(token);if(!s)return Code::Stale;
         if(s->state==State::Retired && s->created && s->sealed) {

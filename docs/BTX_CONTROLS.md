@@ -229,7 +229,10 @@ synchronizes the latest edits, and closes only after session SAVE acknowledgemen
 If STOP or session SAVE fails, BTX logs the specific failure and closes automatically.
 Pattern Save remains a manual action.
 
-The preceding exit behavior is implemented using the incomplete device session.
+The preceding exit behavior uses device session SAVE. Retained accepted BTT now
+checkpoints through BTSC v1 on Teensy SD; ordinary pattern editing uses legacy BTM.
+Both retain the current four-byte view; broader UI and ordinary overlays remain
+incomplete. Retained edits remain locked; BTT export is still an independent transfer.
 Required target: the one Teensy SD current session retains complete working music
 plus portable screen/cursor/focus/selection/scroll/waveform context. BTX may cache
 it, but recovery and terminal switching cannot depend on host files. LOAD/SAVE

@@ -65,6 +65,7 @@ class FsBackend {
         Lease lease(true,ready_);return lease && h.close();
     }
     bool Remove(const char* path) noexcept {Lease lease(true,ready_);return lease && SD.sdfs.remove(path);}
+    bool Exists(const char* path) noexcept {Lease lease(false,ready_);return lease && SD.sdfs.exists(path);}
 public:
     explicit FsBackend(bool ready=false) noexcept:ready_(ready){}
 };
