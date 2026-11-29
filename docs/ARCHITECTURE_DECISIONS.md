@@ -1166,6 +1166,20 @@ patterns ahead of playback, with all three FX lanes; no host-timed individual-no
 delivery. Teensy keeps bounded current/optional-next pattern, required instrument/
 runtime state and sample buffers, rather than the full editor or arrangement.
 
+Bulk snapshot transfer priorities (2026-11-29), in strict order:
+
+1. Protect Teensy realtime audio/MIDI and sample-refill deadlines.
+2. Minimize Teensy RAM and non-realtime processing; move suitable work to BTX.
+3. Maximize useful USB throughput within those constraints.
+
+The existing 64-byte ASCII/hex request-response BTT export is a compatibility
+baseline, not the target bulk transport. The recommended design is negotiated,
+windowed binary framing on the existing CDC bulk endpoints, retaining the USB
+identity and audio/MIDI interfaces. This is a proposal, not implemented behavior;
+see [bulk snapshot transfer](FILE_FORMATS.md#proposed-bidirectional-bulk-snapshot-transfer-2026-11-29).
+Full-file storage transfer remains stopped-only. Upload/commit does not apply
+playback, reconcile working models or authorize automatic START/CONTINUE.
+
 BTT music files and exactly one current session remain on Teensy SD. BTX loads
 complete BTT contents and returns complete snapshots for verified storage; it
 composes session music and portable UI while Teensy stores/returns it with checked
@@ -1177,9 +1191,10 @@ Undo persistence remains deferred.
 Retain stopped LOAD/SAVE, confirmed-IDLE or acknowledged STOP, settled edits/
 readiness, successful session SAVE before screen activation, playback priority and
 recovery safeguards. No automatic START/CONTINUE or cache overwrite on reconnect.
-Prefetch depth/deadlines, exhaustion/disconnect safety, reconnect reconciliation,
-bounded instrument preparation and complete snapshot upload remain open; no verbs
-or policies are selected here. The next implementation must follow this boundary,
+Prefetch depth/deadlines, exhaustion/disconnect safety, reconnect reconciliation
+and bounded instrument preparation remain open. Complete snapshot upload has the
+bulk transport proposal above; its verbs/limits are not implemented and select no
+playback or reconnect reconciliation policy. The next implementation must follow this boundary,
 not extend the Teensy editor model or implement the audit's duplicate-overlay
 refactor. Current code still implements the older selected-pattern coordinator.
 See [ownership, implementation and open design](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).

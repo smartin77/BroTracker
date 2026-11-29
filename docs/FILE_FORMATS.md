@@ -311,10 +311,11 @@ SD benchmark, project directory/sample copies or cache packaging is requested.
 Design must resolve prefetch depth and deadlines; safe behavior when prepared
 pattern data runs out or BTX disconnects; reconnect reconciliation of BTX working,
 device playback and SD-durable generations; bounded instrument preparation and
-resource lifetimes; and complete snapshot upload with checked completion. No new
-protocol verbs, starvation/disconnect policy or reconciliation winner is chosen
-here. Realtime service must not block waiting for the host; indefinite arrangement
-progress after prepared data is exhausted is not an established guarantee.
+resource lifetimes. Complete snapshot upload now has the proposed bulk design
+below; its verbs/limits are not implemented. No playback starvation/disconnect
+policy or reconnect reconciliation winner is chosen here. Realtime service must
+not block waiting for the host; indefinite arrangement progress after prepared
+data is exhausted is not an established guarantee.
 
 The host-only working-model API above establishes complete RAM ownership; the next
 integration task must use it and preserve the bounded Teensy playback/storage
@@ -336,6 +337,536 @@ including reusable storage/recovery work. It is not a reclaimable-byte promise;
 net savings require implementation and measurement. The audit is reused without
 new sizing, builds or hardware work. Retain validated codec/export/SD recovery and
 audio work; do not replace it wholesale.
+
+## Proposed bidirectional bulk snapshot transfer (2026-11-29)
+
+**Recommended design; not implemented or measured.** Use negotiated binary framing
+on the existing CDC interface, with 512-byte DATA payloads and four-frame cumulative
+credit windows. Keep the current ASCII/hex export as a compatibility baseline,
+not the throughput target. This selects a bulk transport/storage proposal, not
+future pattern-prefetch, playback-exhaustion or working-model reconciliation policy.
+
+Priorities, in order: (1) realtime audio/MIDI and sample-refill deadlines,
+(2) minimum Teensy RAM/non-realtime work with suitable work in BTX, (3) useful
+USB throughput within those constraints. No complete tune, decoded pattern bank
+or additional full editor/index bank is introduced on Teensy.
+
+### Inspected implementation and evidence boundary
+
+Inspected installed `framework-arduinoteensy` 1.162.0, Teensy4 `usb_desc.{h,c}`,
+`usb_serial.{h,c}`, `usb_dev.h`, `usb.c`, `usb_audio.cpp` and `usb_midi.c`.
+`platformio.ini` selects `USB_MIDI_AUDIO_SERIAL`; project-local `usb_names.c`
+changes the product string, not endpoints. The version-locked audio/MIDI/lifecycle
+patches in `tools/teensy_usb_audio` remain required. Existing receipts/symbols are
+historical build evidence, not a new build or confirmation of connected hardware.
+
+| Source fact | Constraint |
+| --- | --- |
+| VID/PID 16c0:048a; interfaces 0/1 CDC, 2 MIDI, 3/4/5 Audio | Keep identity/discovery and class bindings unchanged initially. |
+| EP0 control 64 bytes; EP2 IN CDC notification maximum 16 bytes | Notification is not another bulk channel; EP1 is unassigned in this profile. |
+| EP3 OUT/IN CDC bulk, maximum packet 512 bytes at high speed, 64 at full speed | Application frames need not equal USB packets; arbitrary fragmentation is normal. |
+| EP4 OUT/IN MIDI bulk, maximum 512/64 bytes | Shares host/controller/bus and bulk scheduling with CDC. |
+| EP5 OUT/IN audio isochronous maximum 180 bytes; EP6 IN feedback | Preserve cadence, callback ownership and feedback service. |
+| Stereo 16-bit PCM, 44,100 Hz, active/zero-bandwidth alternates; high-speed audio interval 4 (1 ms) | 176,400 PCM bytes/s per active direction is format arithmetic, not measured bus usage or proof of active endpoints. |
+| CDC TX four 2,048-byte buffers; RX eight 512-byte buffers | Existing reservations are 8,192 + 4,096 bytes even at full speed. |
+| CDC auto-flush timer 75 microseconds; core write timeout 120 ms | Do not submit a large potentially waiting write without admission. |
+
+`availableForWrite()` sums free *non-head* 2,048-byte TX transfers; it does not
+expose all remaining head space and can conservatively report zero. Use it as a
+non-waiting admission check, never spin. Positive `Serial.write` means accepted
+bytes, not host receipt/storage. `flush`/`send_now` is not a checked completion
+primitive. CDC line coding and host 115200 settings are not link-rate controls
+(`Serial.begin` ignores baud). Nominal 480/12 Mbit/s modes establish no useful
+throughput claim; actual speed, topology and concurrent traffic remain unmeasured.
+
+Windows `ui/windows/serial_transport.cpp` has one worker, 4,096-byte RX ring,
+512-byte reads (up to four per iteration), synchronous WriteFile with a 100 ms
+timeout and a 5 ms wait. The worker write prefix is only **96 bytes**
+(`serial_write_limits.h` / `kPatternSnapshotLineCapacity`), despite the shared
+640-byte command capacity. Retain partial-write ownership; propose a host-only
+2,048-byte write prefix and priority control queue. Overlapped or independently
+serviced worker reads/writes are required before claiming responsive control
+during stalled WriteFile. No blocking OS calls on the SDL thread. A proposed
+16 KiB host RX ring is host RAM, not Teensy RAM.
+
+ArkOS `ui/arkos/serial_transport.cpp` uses raw ttyACM, O_NONBLOCK, DTR/RTS,
+no software/hardware flow control, and handles EAGAIN/EINTR/partial IO. Preserve
+raw bytes/polling. Both platforms retain `SerialTransport` semantics: zero means
+no progress, positive bytes belong to the outstanding buffer, negative is fatal.
+The host shared code currently consumes at most 2,048 bytes per Tick via a line
+parser. Device serial service consumes at most 128 bytes/one line and emits at
+most 64 bytes per flush. These are software limits to change in the negotiated
+pump, not USB capabilities. The 6,376-byte command TX queue includes 6,144 payload
+bytes and is text-only; binary must not go through strlen.
+
+Reuse reports under `build/btx-working-tune`, `btt-export`,
+`sd-session-complete-btt`, `btt-save-backend` and `btt-streaming-memory-review`.
+Target symbol costs below use the edit-persistence report's recorded artifact;
+its exact equivalence to this HEAD is not established. This narrow transport
+inspection does not repeat the architecture/memory audit or qualify timing.
+
+### Transport choice and transition
+
+| Choice | Consequences | Recommendation |
+| --- | --- | --- |
+| Binary on existing CDC bulk | Reuse COM/ttyACM discovery, drivers and byte transports; change negotiated parser/mux and batching. Shared stream requires bounded head-of-line traffic and complete writer arbitration. No descriptor or new runtime library/package dependency. | Select this smallest change. |
+| New vendor bulk interface/pair | New descriptor/core setup and buffers, interface discovery, Windows driver binding (e.g. WinUSB), Linux access/backend and packaging/install review. A second CDC also adds port selection/buffers. Still shares the controller/bus. | Defer unless measurements show a CDC-specific bottleneck worth those costs; it provides no realtime isolation. |
+
+Old firmware/BTX continues ASCII negotiation and 64-byte export. New firmware
+advertises proposed `BTBULK1 CAP 1 512 4` only when the complete framed link works;
+object kinds have separate capabilities. Without it, use legacy download export
+and report upload unsupported. New capability discovery never adopts data or
+mutates storage/playback. Old terminals ignore the capability and stay in text
+mode. Eventual binaries need normal delivery validation; this design changes no
+drivers, descriptors, identities, packages or deliveries. EP1 offers a possible
+spare pair in this profile; deferral is about software/binding/qualification cost,
+not a claim that the controller has no endpoint capacity.
+
+### Link negotiation, framing and coexistence
+
+Proposed entry exchange (not existing commands): host
+`BTBULK1 ENTER 1 <fresh-128-bit-link-nonce-as-32-hex>`; device
+`BTBULK1 READY 1 <same-nonce> <device-boot> 512 4`. Enter at confirmed IDLE,
+settled edits/readiness, with no other file operation/export or partial protocol
+transaction. Device drains the complete READY line before framed output. After
+a complete matching READY, host sends zero delimiter and framed LINK_ACK; device
+replies framed LINK_OK. No OPEN/DATA before LINK_OK; no optimistic binary to an
+old line parser. Do not advertise mutation-capable bulk without boot identity.
+
+Thereafter **all** bytes in each direction are COBS records terminated by zero,
+including text/control, telemetry and logs. One TX mux owns the stream. Existing
+text lines travel inside TEXT records and reassemble in their bounded line
+parsers; a 640-byte line can span records. Never insert raw ASCII into a frame.
+Coalesce/suppress nonessential telemetry/dumps during transfer. Host logs record
+summaries, not payloads. Gate every Serial writer, including startup/debug paths,
+before enabling capability. Unexpected raw output is a link error, not permission
+to search for text inside arbitrary binary.
+
+Decoded record, little endian, never a native C++ struct:
+
+| Bytes | Field |
+| --- | --- |
+| 0..3 | version u8 (=1), kind u8, flags u16 (bit 0 upload direction; other bits zero in v1) |
+| 4..19 | 128-bit link nonce |
+| 20..35 | 128-bit operation/transfer ID; zero only for link, ordinary TEXT/control or read-only QUERY discovery |
+| 36..39 | offset u32, kind-specific |
+| 40..43 | value u32, kind-specific |
+| 44..47 | payload length u16 (0..512), reserved u16 (=0) |
+| 48.. | Payload, then CRC32 u32 covering complete header and payload |
+
+Use existing reflected CRC32 0xEDB88320, initial/final XOR 0xFFFFFFFF. Maximum
+decoded size is 48+512+4 = **564 bytes**; COBS plus delimiter needs at most
+**568 wire bytes**, fitting a 576-byte aligned workspace. Bound encoded runs and
+decoded length; never allocate from wire lengths. CRC is fault detection, not
+authentication or malicious-collision protection.
+
+Proposed kinds: 1 LINK_ACK, 2 LINK_OK, 3 TEXT, 4 OPEN, 5 ACCEPT, 6 DATA,
+7 WINDOW, 8 END, 9 VERIFIED, 10 COMMIT, 11 RESULT, 12 QUERY, 13 STATUS,
+14 CANCEL, 15 CANCELLED, 16 ERROR, 17 KEEPALIVE, 18 STOP. TEXT carries ordinary
+commands; priority STOP uses kind 18, not TEXT. STOP has empty payload, zero
+operation ID/flags/offset/value and the current link nonce. CANCEL remains kind
+14 with its bound operation ID. STOP dispatch bypasses transfer/SD readiness and
+command-FIFO room gates. Direction belongs to the operation's upload/download
+choice and is retained in its frames, not inferred from endpoint. Reject unknown
+versions, kinds, flags, nonce/ID, lengths, CRC or phase before storage/playback
+side effects.
+
+After complete frame/CRC/link validation (and CANCEL operation-ID validation),
+dispatch STOP/CANCEL directly on the priority path, never through the normal
+TEXT command assembler. Abandon any partially assembled normal command and put
+that assembler in discard-through-next-TEXT-LF state. Only bytes of subsequent
+validated TEXT records can satisfy that LF boundary; binary/control bytes cannot.
+No discarded prefix or suffix executes. Priority dispatch neither appends bytes
+to the partial command nor waits for its missing suffix or the discard boundary.
+The sender finishes any already-started encoded frame, drops the unsent remainder
+of the abandoned TEXT command, and sends a standalone TEXT LF before a new normal
+command. If an old suffix arrives instead, discard it through its LF. All other
+typed records remain independently dispatchable while TEXT is discarding. Legacy
+unframed STOP is unchanged; in negotiated mode a completed STOP command in normal
+TEXT is rejected rather than used as an ambiguous priority encoding. This rule
+does not make STOP/CANCEL completion preempt a synchronous SD call or undo commit.
+
+Recovery uses actual delimiters, not magic-word/plausible-length scanning. On
+truncation/oversize/CRC failure discard that record through zero, abort the
+affected operation and retain uncertain artifacts. Keep decoding known boundaries
+for valid framed STOP/CANCEL/QUERY. Sender uncertainty permits an explicit zero
+then framed STOP, never raw STOP inside an uncertain frame. No record executes
+before CRC validation; apparent HELLO bytes never trigger a legacy-parser switch.
+
+Disconnect, observed DTR loss or USB reset revokes link credits/IDs and aborts
+transfer ownership without discarding live playback or recoverable SD files.
+Re-entry requires observed reset to text mode and fresh nonce/READY/LINK exchange.
+Host may lower DTR, discard its own queues and reopen; a delay alone cannot prove
+device service observed DTR low. Only a fresh matching exchange proves sync. If
+it fails, require confirmed USB reconfiguration/reconnect, never guess mode or
+replay mutations. Preserve running realtime authority and held BTX working RAM
+for reconciliation; no automatic cache overwrite or START/CONTINUE.
+
+### Operations, limits and cumulative credits
+
+V1 permits exactly **one full-file operation total: either upload or download**,
+never one per direction. Both directions share the budgeted DATA slots, RX/TX
+workspaces and operation state. While it owns those resources, any competing
+well-formed OPEN (same or opposite direction, including a repeated OPEN) receives
+STATUS Busy (value 9) correlated to the rejected OPEN's ID/direction. Do not
+replace/rebind the active operation, allocate/create another candidate, release
+its pins, or change its target, offsets, credits, buffers or progress deadlines.
+The Busy reply is not cancellation/failure of the active operation. A new OPEN
+requires that the existing operation and any retained recovery ownership have
+been explicitly settled/released; QUERY handles uncertainty, not repeated OPEN.
+
+DATA is sequential, 512 bytes except the final remainder. Reject gaps, overlaps,
+duplicates or bytes past the declared end. USB retries are below this protocol; v1 has no speculative DATA retransmit
+or resume after link loss. QUERY is the recovery path, not replaying OPEN/COMMIT.
+Use a fresh random 128-bit operation ID per explicit operation and bind it to
+direction, object, target and content. Link IDs reject stale queued frames.
+
+OPEN payload: object kind u16, options u16, host snapshot revision u64, total u32,
+raw-file CRC32 u32, embedded BTT CRC32 u32, base-present u32 (0/1), base length
+u32, base CRC32 u32, path length u16, reserved u16, UTF-8 path bytes. Options and
+reserved are zero in v1. Upload supplies known length/CRCs from an immutable host
+snapshot. Download sends zero total/raw CRC to request metadata; ACCEPT supplies
+pinned source length/embedded CRC; END supplies raw CRC accumulated while sending,
+avoiding an extra prepass merely to populate OPEN. ACCEPT also fixes object kind,
+payload/window limits; no peer may silently increase them. Object kinds are
+1 BTT and 2 SESSION_V2. Upload ACCEPT includes the initial accept_limit in value;
+download waits for the host's initial WINDOW before DATA. END follows all declared
+bytes; receiver returns VERIFIED or ERROR after complete validation. Download
+completion releases the pinned source, without COMMIT, storage or host-adoption
+side effects. Other kind-specific offset/value fields are zero unless defined;
+END payload contains final length u32 and raw CRC32 u32; VERIFIED echoes both.
+DATA offset is its first object byte and value is zero. ACCEPT payload reuses
+OPEN's descriptor with actual lengths and normalized checked target; value is
+initial upload credit (zero on download). COMMIT/CANCEL/QUERY have empty payload,
+zero offset/value and the bound operation ID; they cannot retarget it. RESULT/
+STATUS/ERROR value identifies state/error. RESULT/STATUS/ERROR payload reports
+accepted/staged/total u32, raw CRC32 u32, artifact flags u32, object kind u16,
+path length u16, host snapshot revision u64, then at most 245 target bytes (277
+bytes maximum). STATUS values: 0 discovery-end, 1 receiving, 2 verifying,
+3 verified, 4 committing, 5 committed, 6 cancelled, 7 recovery-required,
+8 unknown, 9 busy. ERROR values: 1 protocol, 2 bounds, 3 CRC, 4 IO, 5 capacity,
+6 conflict, 7 unsupported, 8 timeout, 9 cancelled. Artifact bits: candidate 1,
+previous 2, invalid 4, intent 8, result 16, uncertain 32; other bits zero. KEEPALIVE
+uses offset for progress and value for phase. LINK and TEXT use zero offset/value;
+TEXT fragments are ordered bytes, not independently executed partial commands.
+
+BTT maximum is **1,048,576 bytes**. Proposed SESSION v2 maximum is **1,052,800
+bytes** (128 header + 1 MiB BTT + 4 KiB metadata). Reject zero/over-limit/wrapping
+lengths before creation/credit. BTT targets follow checked relative-path rules,
+maximum 245 bytes for sibling suffix space, reserved namespace/session/recovery
+exclusion and FAT alias checks. SESSION has no caller-selected path: exactly
+`/BroTracker/current.btsession`. Reject unsafe/unresolvable aliases; string
+inequality alone does not prove separate files. Base-present/length/CRC must
+match the checked target, or explicit creation must find it absent. Mismatch is
+a conflict, never overwrite permission. Fingerprints are storage facts, not host
+revision IDs or FAT timestamps. Exclude target mutation through commit; uncertain
+prior transactions block new mutations. The registry's 1 MiB limit remains for
+embedded BTT; session envelopes use the session store's bounded outer-file handle
+and BTT subreader, not an unexplained increase of every registry slot's capacity.
+
+Receiver grants an absolute exclusive **accept_limit**, initially at most
+min(total, 2,048), representing four 512-byte DATA slots. Sender batches four
+frames without per-frame ACK but cannot cross that grant. WINDOW offset is next
+CRC-checked accepted byte; value is accept_limit; payload is staged-to-file
+offset u32 (retained-RAM offset on host downloads). Bounds are monotonic, at most
+total; accepted-minus-staged is at most 2,048. Extend credit only on slot release,
+not on USB write acceptance. Coalesce WINDOW after two releases or 2 ms when
+progress is possible; force an update to release a stalled sender/finish a batch.
+Duplicate/stale cumulative WINDOW never creates extra credit.
+
+On upload all four slots can hold validated data during an SD stall, leaving
+the separate decoder free for subsequent STOP/CANCEL/control. Do not backpressure
+the whole parser just because SD or the text TX queue is full. Grant no fifth
+DATA slot. Download uses the same four slots as producer storage, not another
+bank; host credits reflect actual RAM retention. An SD stall grants no further
+credit but still allows control service. No queue is sized to the whole file.
+Zero-byte progress never implies completion; interpret according to the checked
+transport/backend contract.
+
+Both peers retain an encoded frame's unsent suffix through partial writes;
+frame bytes cannot interleave. Pending control stops bulk creation before the
+next frame. Bound OS write-ahead: four uncredited DATA frames (2,048 useful /
+2,272 wire bytes) across queues, current frame counted once, one bounded host
+transport request and a priority control queue. Bulk cannot fill the existing
+8 KiB CDC TX ring with extra uncredited traffic. Control may still wait behind
+submitted bytes, OS stalls or an SD call: shared CDC is not out-of-band STOP.
+A separate endpoint alone would not fix CPU/SD stalls. While bulk is active allow
+at most one nonessential TEXT frame ahead of priority control; coalesce the rest
+at its source. Other editor/storage commands return Busy without SD work. STOP/
+CANCEL use the reserved path rather than waiting behind the text FIFO backlog.
+
+Proposed device quantum: at most 1,024 wire bytes or 100 microseconds of parser/
+CRC/encode work, whichever comes first, then yield to audio/MIDI/refill/control.
+At most one 512-byte SD operation per foreground turn after higher-priority
+service. If RX bytes remain, use subsequent parser quanta before starting an SD
+call, yielding to realtime work between quanta. No SD/encoding in audio/MIDI ISR,
+no masking interrupts around bulk and
+no busy-wait for Serial room. Submit only availableForWrite-admitted bytes and
+retain suffixes; replacing the 64-byte flush cap must not reintroduce the core's
+120 ms wait. Keep one writer across check/submission and prove that the core
+wait/yield path is never entered; if admission cannot guarantee this, add a narrow
+non-waiting try-write adapter before enabling bulk. Lower rate/quanta if health
+worsens; increases need qualification.
+
+Bounded bytes do not bound SD latency. Existing FsFile calls and validation/save
+loops are synchronous: introduce cooperative step boundaries, but write/sync/
+close can still stall. Dispatch STOP before starting another SD step; it cannot
+preempt an in-progress synchronous call. Hard STOP latency remains unknown until
+backend qualification or a bounded-latency primitive exists. The recorded sample
+diagnostic includes a 22.563 ms seek/read maximum on one card, neither a write
+bound nor justification for a 2 ms SD deadline.
+
+### Receive, verify, commit, application and recovery
+
+Upload states are distinct and queryable:
+
+1. ACCEPT/RECEIVING: exclusive private candidate, identity/target/base checks,
+   credit-controlled writes. Report accepted and staged offsets separately.
+2. END/VERIFYING: exact length, frame/end raw CRC agreement, checked sync/close,
+   reopen and complete raw CRC/length plus BTT schema/whole/section validation.
+   BTT whole CRC excludes bytes 20..23; transport CRC covers **all** file bytes.
+   Session also checks envelope/metadata. Host validation replaces none of this.
+3. VERIFIED: immutable verified temporary file only; no canonical replacement,
+   session durability, working-model adoption or audio application.
+4. Explicit COMMIT with matching operation/target/base: persist intent, perform
+   checked canonical/candidate/previous promotion/recovery, then checked receipt.
+   RESULT COMMITTED_BTT or COMMITTED_SESSION advances only that durable object's
+   acknowledged fingerprint/operation identity. Backup-retained, failed or uncertain
+   close/promotion/receipt is a distinct non-success outcome.
+5. Playback application remains a separate explicit operation with runtime/
+   resource admission and audio-owner ACK. Never call it from END/COMMIT or use
+   host revision as an audio publication identity.
+
+BTX freezes `BttWorkingSnapshot::Document().backing` and `Revision()` for upload;
+later edits keep their own revision. Upload completion cannot mark later edits
+saved; BTT commit does not imply session checkpoint success. Download pins an
+immutable source or excludes mutation of its checked SD path through correlated
+completion/cancel;
+an identity cannot merely name a mutable path. Host receives/validates complete
+RAM bytes and exposes an explicit candidate to `BttWorkingTune::AdoptCandidate`.
+Adoption remains a caller choice. Session handling needs a host session/UI codec;
+the current tune API alone does not compose complete portable UI.
+
+Reuse FsBackend exclusive create/read/write/sync/close, immutable backing pins,
+shared BTT validation, SD exclusion, FsSave promotion/rollback and
+PromoteWorkingSession/boot selection. Release pins before rename/close;
+quarantine ambiguous handles. FsSave::Run currently rewrites an accepted registry
+source; SdBttSession::Checkpoint writes its own BTSC v1 header and validates/
+compares synchronously. Neither is a resumable uploaded-candidate transaction.
+Add a narrow cooperative adopt-verified-candidate entry point using those checked
+primitives, without rerunning host editing or building a Teensy tune. Reopen
+validation/recomputed CRC binds received storage to advertised immutable content
+under the existing CRC fault model, not a cryptographic/adversarial byte proof.
+
+Lost completion needs durable operation identity; current boot-local export IDs
+are insufficient. Propose one **512-byte checked SD intent record** and one
+**512-byte last-result record**, not session history. Each records version,
+operation ID, object, target/path, expected preimage, uploaded length/raw CRC/BTT
+CRC, host snapshot revision, phase and record CRC; unused bytes zero. Place them
+in a reserved `/BroTracker/.bulk` namespace excluded from user BTT targets. Apply
+candidate/previous protection to these records too. Persist/check the initial
+intent before granting upload DATA credit, then persist verified phase after
+validation, and committing intent before canonical rename. Check result after
+promotion. Do not persist each block's ACK: after reboot, inspect actual candidate
+length/integrity rather than trusting an old offset. Sidecars never modify music-only
+BTT bytes. Retain at most one pending and one last result; older IDs return
+UNKNOWN when the result slot is deliberately replaced by another explicit
+operation. These are recovery metadata, not a second session or database.
+
+QUERY is read-only: RECEIVING, VERIFIED, COMMITTING, COMMITTED, CANCELLED,
+RECOVERY_REQUIRED or UNKNOWN, plus observed offsets/fingerprints/artifact facts.
+Duplicate COMMIT returns known state or requires QUERY/recovery; it never blindly
+repeats renames. Reboot between rename and receipt gives RECOVERY_REQUIRED until
+explicit stopped recovery validates canonical/candidate/previous and settles
+intent. Timestamps, RAM state or an ID alone cannot establish success. No automatic
+mutation retry on reconnect, no previous-terminal files needed for SD recovery.
+QUERY with zero operation ID discovers the bounded pending/last-result IDs,
+returning at most two STATUS records plus zero-ID STATUS/value 0 as terminator;
+this never creates or resumes an operation. Another terminal can inspect recovery
+without previous-host operation files. Orphan/incomplete artifacts without a valid
+intent remain RECOVERY_REQUIRED, never inferred committed from their names.
+While Playing, QUERY can return cached last-known state only; full SD validation
+waits for stopped readiness. Cached receipts do not prove present media integrity.
+
+Proposed timeouts: link entry 2 s; no protocol progress 15 s; KEEPALIVE every 1 s
+during known SD/verification work; no-offset/no-phase-progress stall limit 60 s.
+KEEPALIVE grants no credit, proves no durability and cannot extend that 60 s
+limit. Use rollover-safe monotonic clocks. Timers cannot interrupt blocked SD;
+after return latch uncertainty and retain artifacts. Timeout never replays
+OPEN/COMMIT or claims rollback. Invalid lengths/CRC/schema, full SD, short IO or
+sync/close errors preserve previous committed work. CANCEL revokes unsent work/
+credits and waits for an active SD action; CANCELLED requires that no commit ran
+and cleanup/ownership outcome is known. After promotion report committed/uncertain,
+never promise undo. Recover retained files explicitly, without blind deletion.
+
+Full-file reads/writes/verification/commit require confirmed IDLE and settled
+readiness throughout, including recovery. Preserve Load/Save's session-save-before-
+screen-activation barrier and acknowledged STOP when not already IDLE. Reject
+Playing/Paused file operations; no playback transition while a storage operation
+owns the gate. Bulk must not send STOP automatically to enter it. Priority STOP
+remains available. Prevent legacy autosave/storage races, including a stale
+Teensy editor checkpoint overwriting a newly committed BTX session: durable
+lineage/autosave rebinding is an integration gate, not permission to disable
+recovery. Complete prepared-pattern delivery while Playing is a future RAM-only
+consumer requiring separate admission/deadline/prefetch design; it does not enable
+full-file SD saves during playback.
+
+### Proposed portable complete-session container
+
+Keep independent music-only BTT and one current SD session. Propose BTSC
+**version 2**, never reinterpret the implemented 320-byte v1 header/four-byte view.
+V2: 128-byte header, exact complete BTT, at most 4,096 metadata/portable UI bytes.
+Header offsets: magic BTSC at 0; major u16=2 at 4; header size u16=128 at 6;
+BTT bytes u32 at 8; metadata bytes u32 at 12; BTT whole CRC u32 at 16;
+metadata raw CRC u32 at 20; header CRC u32 at 24 (exclude its own four bytes);
+flags u32=0 at 28; host snapshot revision u64 at 32; music offset u32=128 at 40;
+metadata offset u32 at 44 (=128+BTT bytes); remaining bytes zero. Exact file
+length must match spans. Transport raw CRC is independent of both embedded CRCs.
+
+Metadata TLVs: tag u16, encoding u8, flags u8, length u32; at most 64 unique tags.
+Reuse scratch for bounds/duplicates. Required tag 1 is session lineage (encoding
+4, 16 bytes); required tag 2 is original BTT destination (encoding 5, checked
+UTF-8, at most 245 bytes). Flag bit 0 denotes required, others zero; reject
+unknown required metadata, preserve unknown optional metadata. Portable view
+records use logical screen, stable pattern/order/instrument selection, cursor,
+focus, scroll/return context and waveform range, never pixels/OS handles.
+Preserve optional unknown records exactly. Their encodings/capability fallback
+still require the versioned portable UI schema before SESSION v2 advertisement;
+do not serialize a host struct. BTX interprets UI; Teensy checks framing, required
+storage metadata and independent music integrity without a 4 KiB UI buffer.
+Invalid/unsupported optional presentation falls back on host; independently
+valid music remains recoverable. Integrity failure is reported, not excused as
+an unsupported screen. No undo, voices or transport phase; restore stopped.
+
+Keep BTSC v1/BTM/BTWS/BTSS readers and canonical/candidate/previous/invalid recovery.
+V2/boot/import, portable UI composition and durable operation records are gaps.
+Unsupported versions preserve recovery bytes; conversion invents no missing
+music and requires no old host files. SESSION v2 capability stays absent until
+these gaps close. BTT bulk can be enabled independently after qualification.
+Migration from v1 is explicit stopped work, never an implicit rewrite during
+download/reconnect. After v2 is stored, an older text terminal may use supported
+readbacks/control, but legacy checkpoints that cannot preserve its complete
+music/metadata must be rejected. Keep projection/readback compatibility separate
+from permission to downgrade the durable session.
+
+### Teensy RAM: known existing costs and proposed reservations
+
+Existing costs below are not incremental savings or a new budget audit. Payloads
+exclude alignment, other USB bookkeeping, AudioStream blocks and engine storage.
+Recorded symbols come from `build/btt-pattern-edit-persistence/current-symbols.txt`;
+installed core declarations corroborate sizes, not current linked totals.
+
+| Existing reservation | Known bytes / placement |
+| --- | --- |
+| CDC payload | 8,192 TX + 4,096 RX = 12,288 RAM2. |
+| CDC descriptors | (4+8)*32 = 384 RAM1; transfer_t has eight uint32 fields. |
+| MIDI payload/descriptors | 2,048 TX + 3,072 RX = 5,120 RAM2; (4+6)*32 = 320 RAM1. Never bulk scratch. |
+| Audio staging/feedback | 180 TX + 180 RX + 4 feedback = 364 RAM2; three 32-byte descriptors = 96 RAM1; separate 180-byte usb_audio_transmit_buffer in RAM1. Preserve graph blocks/patches too. |
+| Controller heads / EP0 descriptors | 896 + 64 RAM1; endpoint section alignment adds uncounted layout cost. |
+| Text FIFO | 6,376 RAM1 including 6,144 payload; retain for legacy text/framed TEXT sources. |
+| Stopped validation scratch, from existing audit | Document 6,192; buffers_ union reserves 7,684, usable as comparison index instead of Pattern; work_ 1,136 includes 512 IO + 512 tags + spans/counters. Exclusive reuse, not additional allocations. |
+
+USB payload subtotal above: **17,772 RAM2 bytes**. Descriptor/controller-head/
+EP0/transmit-array subtotal: **1,940 RAM1 bytes**. These partial totals exclude
+other globals, alignment and graph memory; they are not the total USB footprint.
+The 38,720-byte coordinator includes reusable storage/recovery responsibilities;
+none of it is promised reclaimable by this proposal.
+
+Proposed additional fixed reservations, one direction at a time:
+
+| Reservation | Proposed bytes | Placement / ownership |
+| --- | ---: | --- |
+| Four DATA slots | 2,048 | RAM2, aligned 32; upload SD queue or download producer, not both banks. |
+| Incremental COBS/CRC RX workspace | 576 | RAM2; decoded only, no second encoded RX array. Check complete CRC before copying/dispatch. |
+| Encoded TX workspace | 576 | RAM2; frozen through partial writes. Encode from source/slots without a second raw-frame array. |
+| Parser/transfer state, IDs, offsets, pins/counters | 192 cap | RAM1, fixed-width fields and compile-time size guard; actual layout not measured. |
+| Two priority-control result slots | 256 | RAM1; two 128-byte bounded message/state slots encoded through TX workspace. Preserve pending STOP/cleanup results. |
+
+That is exactly **3,200 bytes of proposed RAM2 arrays/workspaces**, plus a proposed
+**448-byte RAM1 state/control cap**, not measured linked deltas or proven ABI sizes.
+USB-stack growth is **zero** for this recommendation. No new full Document/index
+or decoded Pattern is budgeted. Reuse the coordinator's inactive comparison union
+and work_ sequentially for validation, metadata, receipt IO and recovery inspection;
+preserve active source pins. If busy, reject rather than borrow unsafely. Acquire
+handles/registry slots from existing bounded owners; exhaustion is failure, not
+eviction. Reuse existing transaction path arrays/handles instead of duplicating
+them in the pump. Receipt IO borrows the 512-byte block; its two files cost SD
+space, not two RAM copies. No dynamic allocation on device.
+
+Unknown until implementation: FsFile-dependent adapter/state layout, any necessary
+independent handle/control, padding/cache alignment, nested stack/IRQ peak, SD
+latency and code/ITCM-bank delta. If exclusive reuse or the 192-byte cap cannot be
+proved, report added layout and review it; do not hide another bank or release
+publication/audio rollback owners. Cold encode/validate/storage helpers use the
+established placement policy outside realtime hot paths; check the recorded
+eight-bank margin at later firmware integration. Host RAM is accounted separately.
+No new layout probe, allocation measurement or firmware build was performed here.
+
+### Focused measurement plan and smallest implementation slice
+
+No benchmark implementation, test sweep/build or hardware work accompanies this
+design. Later measure both directions on Windows/ArkOS with identified USB mode,
+negotiated speed, host/hub/cable, audio alternates, MIDI load and card. Use 4 KiB,
+64 KiB and near-limit files, dense/sparse multi-pattern BTT and maximum metadata;
+compare receiver bytes with the frozen host source. Compare compatibility hex
+export on matching workloads; never infer speedup from bus rate or baud settings.
+
+Record useful validated bytes/s and end-to-end *committed* bytes/s separately;
+transport/verify/sync/commit durations; CPU cycles/service p50/p99/max; static RAM,
+stack/heap evidence; window occupancy, partial IO, OS/CDC backpressure and SD stall
+distributions. Measure STOP dispatch/ACK and cancel latency with full windows,
+zero credit, stalled readers, fragments and blocked SD. Include non-preemptible
+SD time, not just parser duration; separate read/write/sync/close failure tails.
+
+Proposed qualification gates, not measurements: fixed caps above, no unbounded
+allocation/wait, no added audio/MIDI/sample underrun/deadline/lifecycle faults
+versus baseline, synthetic no-SD STOP dispatch within four foreground turns;
+platform p99 control completion <=10 ms and maximum <=50 ms on the qualified
+stopped-storage workload. SD stalls beyond that fail control qualification;
+lowering a window alone cannot fix them. Target at least 4x compatibility-export
+useful download throughput on matching non-stalled workloads without worsening
+priority 1/2 gates. Upload has no legacy baseline: report its measured useful
+rate and limiting stage independently. Throughput shortfalls never authorize
+relaxing realtime or RAM/work priorities.
+
+Qualify full-file IO only stopped/settled, including active USB audio bridge
+carrying stopped output where configured. Label meaningful audio/MIDI metrics;
+silence proves no sample-playing health. During Playing/Paused verify rejection
+of file OPEN/COMMIT and responsive control with unchanged audio/MIDI/refill
+health. Later RAM-only prepared-pattern traffic requires its own concurrent-
+playing qualification. This plan enables no playing full-file SD IO. Include
+timeout, corrupt length/CRC, short/full SD, reboot/unplug, lost END/COMMIT/result,
+uncertain close and mixed-version recovery. Reuse existing fault tests before
+future separately authorized physical qualification.
+
+**One small next implementation task:** host-neutral framed codec, explicit
+mode gate and cumulative-credit pump against fake byte transport and stalled
+source/sink only. No SD promotion, session migration, endpoint/core changes,
+live-editor routing or packaging in that slice. Acceptance:
+
+- All split points/embedded zeros/newlines roundtrip; >568 encoded/>564 decoded,
+  bad CRC/nonce/ID/offset produce no side effects.
+- Four frames proceed without per-frame ACK; outstanding useful DATA <=2,048;
+  zero credit/all occupied slots still allow framed STOP/CANCEL, with STOP
+  dispatched within four no-SD foreground quanta after its bytes are queued.
+- Assemble normal TEXT `BTTEST1 STA` without LF, then receive dedicated STOP or
+  valid CANCEL while withholding `RT\n`. Priority dispatch must occur without
+  waiting for that suffix, without concatenation and without executing START.
+  Verify both a later `RT\n` suffix and a standalone TEXT LF are discarded as
+  boundaries, then a fresh normal command assembles independently. Repeat with
+  fragmented priority frames, full DATA slots and zero credit; no control bytes
+  enter the TEXT assembler and no ordinary command executes from discarded data.
+- With upload active, competing upload/download OPEN returns Busy and leaves
+  all active state/resources/deadlines unchanged; repeat with download active.
+  Include repeated OPEN with the active ID: it must not restart or retarget it.
+- Recovery only through delimiter plus a valid correlated frame; partial writes
+  retain one frozen suffix; reset requires fresh negotiation.
+- Demonstrate 3,200-byte buffer and 448-byte state/control caps with host layout
+  guards, explicitly not a Teensy ABI measurement. Focused Debug/optimized Release
+  fake tests and Windows/ArkOS shared-code compilation.
+
+Actual SD adoption, durable receipts, SESSION v2/UI schema, bounded storage service
+and physical throughput/control-latency qualification are later gates.
 
 ## Complete accepted-BTT export to a BTX candidate (2026-11-28)
 

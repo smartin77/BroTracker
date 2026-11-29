@@ -13,20 +13,33 @@
   Preserve FX/opaque content; no live-editor/reconnect rerouting or durability claim.
   Focused preservation/failure/lifetime tests and host memory/platform evidence:
   `build/btx-working-tune/REPORT.md`.
-* [ ] Next integration: use the BTX working-model API to establish the live editor
+* [ ] Remaining integration: use the BTX working-model API to establish the live editor
   and bounded Teensy playback/storage boundary, reusing the existing memory audit,
   validated codecs/export, SD transaction/recovery and audio engine.
   Do not further extend the Teensy editor model or implement the audit's proposed
   duplicate-overlay refactor as the next task.
+* [x] Specify one proposed bidirectional complete-snapshot bulk transport:
+  negotiated binary CDC framing, 512-byte payloads, four-frame windows, separate
+  verification/commit/application and bounded RAM/recovery. Priority is realtime
+  audio/MIDI/refill, then Teensy RAM/work reduction, then useful throughput.
+  Existing 64-byte hex export remains compatibility-only. Design evidence:
+  `build/btt-bulk-transfer-design/REPORT.md` and
+  [protocol proposal](FILE_FORMATS.md#proposed-bidirectional-bulk-snapshot-transfer-2026-11-29).
+* [ ] Small next task: implement only the negotiated framed byte-stream codec,
+  link state and credit pump against fake transport/SD sinks. Prove 512-byte/four-
+  frame bounds, partial IO, STOP/cancel priority and delimiter recovery; no actual
+  SD promotion, editor routing, descriptors or delivery changes in that slice.
+  Acceptance criteria and later platform measurement gates are in the proposal.
 * [ ] Resolve prefetch depth/deadlines and safe prepared-data exhaustion/BTX
   disconnect behavior; do not select a policy implicitly. Complete prepared
   patterns include all three FX lanes; no host-timed individual-note delivery.
 * [ ] Design reconnect reconciliation among BTX working state, bounded device
   playback and SD-durable generations; no automatic START/CONTINUE or cache
   overwrite. Another terminal needs no previous-terminal files.
-* [ ] Design bounded instrument preparation and complete snapshot upload with
-  checked SD completion. Preserve playback priority and stopped Load/Save,
-  settled-edit/readiness and successful session-save activation barriers.
+* [ ] Design bounded instrument preparation; implement the proposed complete
+  snapshot upload and checked SD completion only after its framing slice. Preserve
+  playback priority, stopped Load/Save, settled-edit/readiness and successful
+  session-save activation barriers.
 * [ ] Move full editing/arrangement and portable UI composition to BTX, with
   verified complete BTT/session snapshots on Teensy SD. Host RAM/cache and unsent
   or uncheckpointed edits are unsaved. BTT is music only; session adds portable UI;
