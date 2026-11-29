@@ -33,6 +33,14 @@
   Production dispatch/capability, real SD verification/commit, durable receipts,
   session migration, editor routing and physical timing/throughput remain pending;
   the proposal's remaining qualification gates are unchanged.
+* [x] Add isolated generated-data CDC diagnostic firmware and Windows/ArkOS client
+  with real link negotiation, bounded admission/host batching and focused adapter/
+  legacy checks. No SD or production dispatch. Evidence and memory inventory:
+  `build/btt-bulk-usb-diagnostic/REPORT.md`.
+* [ ] Establish the current normal-firmware/working-state restoration route, then
+  physically measure diagnostic transfers, stalls, STOP/CANCEL and reconnect on
+  Windows/ArkOS; restore normal firmware and verify IDLE/closed serial. Build/PTY
+  results do not qualify actual USB throughput or playback/refill/MIDI health.
 * [ ] Resolve prefetch depth/deadlines and safe prepared-data exhaustion/BTX
   disconnect behavior; do not select a policy implicitly. Complete prepared
   patterns include all three FX lanes; no host-timed individual-note delivery.

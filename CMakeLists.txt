@@ -487,3 +487,43 @@ add_test(NAME BroTrackerBttSerialPolicyTests COMMAND BroTrackerBttSerialPolicyTe
 add_executable(BroTrackerSerialTxQueueTests tests/test_main.cpp tests/test_serial_tx_queue.cpp)
 target_include_directories(BroTrackerSerialTxQueueTests PRIVATE tests src)
 add_test(NAME BroTrackerSerialTxQueueTests COMMAND BroTrackerSerialTxQueueTests)
+
+# Explicit developer-only generated-data CDC client; no storage or UI routing.
+option(BROTRACKER_BUILD_BULK_USB_DIAGNOSTIC "Build isolated CDC bulk diagnostic" OFF)
+if(BROTRACKER_BUILD_BULK_USB_DIAGNOSTIC)
+    if(WIN32)
+        set(BULK_DIAG_SERIAL ui/windows/serial_transport.cpp)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(BULK_DIAG_SERIAL ui/arkos/serial_transport.cpp)
+    else()
+        message(FATAL_ERROR "CDC diagnostic requires Windows or Linux")
+    endif()
+    add_executable(BroTrackerBulkUsbDiagnostic tools/bulk_usb/client.cpp ${BULK_DIAG_SERIAL}
+        src/ui/host_logging.cpp src/ui/host_config.cpp)
+    target_include_directories(BroTrackerBulkUsbDiagnostic PRIVATE src libraries/scheduler/src ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(BroTrackerBulkUsbDiagnostic PRIVATE BroTrackerBulk Threads::Threads)
+    if(WIN32)
+        target_link_libraries(BroTrackerBulkUsbDiagnostic PRIVATE setupapi advapi32)
+    endif()
+    add_executable(BroTrackerBulkUsbAdapterTests tests/test_main.cpp tests/test_bulk_usb.cpp)
+    target_include_directories(BroTrackerBulkUsbAdapterTests PRIVATE tests src libraries/scheduler/src ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(BroTrackerBulkUsbAdapterTests PRIVATE BroTrackerBulk)
+    add_test(NAME BroTrackerBulkUsbAdapterTests COMMAND BroTrackerBulkUsbAdapterTests)
+    # Only the affected legacy publication fixture, not the full core sweep.
+    add_executable(BroTrackerBulkUsbLegacyTests tests/test_main.cpp tests/test_host_pattern_publication.cpp
+        src/ui/font.cpp src/ui/text_renderer.cpp src/ui/pattern_screen.cpp src/renderer/framebuffer.cpp
+        src/ui/serial_unavailable.cpp)
+    target_include_directories(BroTrackerBulkUsbLegacyTests PRIVATE tests)
+    target_link_libraries(BroTrackerBulkUsbLegacyTests PRIVATE BroTrackerBringUp BroTrackerCore)
+    add_test(NAME BroTrackerBulkUsbLegacyTests COMMAND BroTrackerBulkUsbLegacyTests)
+    set_tests_properties(BroTrackerBulkUsbLegacyTests PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(BroTrackerBulkUsbPtyTests tests/bulk_usb_pty.cpp)
+        target_include_directories(BroTrackerBulkUsbPtyTests PRIVATE src ${CMAKE_CURRENT_SOURCE_DIR})
+        target_link_libraries(BroTrackerBulkUsbPtyTests PRIVATE BroTrackerBulk Threads::Threads)
+        add_test(NAME BroTrackerBulkUsbPtyTests COMMAND BroTrackerBulkUsbPtyTests
+            $<TARGET_FILE:BroTrackerBulkUsbDiagnostic> ${CMAKE_CURRENT_BINARY_DIR}/pty-generated.csv)
+        set_tests_properties(BroTrackerBulkUsbPtyTests PROPERTIES TIMEOUT 190)
+    endif()
+
+endif()

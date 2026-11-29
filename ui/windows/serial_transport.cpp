@@ -24,12 +24,13 @@ class WindowsSerialTransport final : public SerialTransport {
     enum State { Idle, Discovering, Opened, Failed };
     std::atomic<State> state_{Idle};
     std::atomic<bool> stop_{false};
+    std::atomic<bool> binary_{false};
     std::thread worker_;
     std::mutex mutex_;
     std::condition_variable wake_;
     std::array<char, 4096> rx_{};
     unsigned head_ = 0, size_ = 0;
-    std::array<char, kWindowsSerialWriteCapacity> tx_{};
+    std::array<char, kWindowsSerialBinaryCapacity> tx_{};
     unsigned tx_size_ = 0;
     int tx_result_ = 0;
     char error_[256]{};
@@ -110,7 +111,7 @@ class WindowsSerialTransport final : public SerialTransport {
         bool first_state = true;
         char received_line[256]{}; unsigned received_used = 0;
         while (!stop_) {
-            char outgoing[kWindowsSerialWriteCapacity]{}; unsigned outgoing_size = 0;
+            char outgoing[kWindowsSerialBinaryCapacity]{}; unsigned outgoing_size = 0;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (tx_size_ && !tx_result_) {
@@ -146,7 +147,7 @@ class WindowsSerialTransport final : public SerialTransport {
                 if (!count) break;
                 // Timestamp only startup landmarks and the first protocol state.
                 // The shared parser still owns handshake/command semantics.
-                for (DWORD i = 0; i < count; ++i) {
+                for (DWORD i = 0; !binary_ && i < count; ++i) {
                     const char c = incoming[i];
                     if (c == '\r') continue;
                     if (c == '\n') {
@@ -183,7 +184,7 @@ public:
         if (state_ == Opened && !stop_) return true;
         if (state_ == Discovering || (stop_ && state_ == Opened)) return false;
         if (worker_.joinable()) worker_.join(); // worker has already finished
-        log_ = log; stop_ = false; head_ = size_ = tx_size_ = 0; tx_result_ = 0;
+        log_ = log; binary_ = false; stop_ = false; head_ = size_ = tx_size_ = 0; tx_result_ = 0;
         state_ = Discovering;
         worker_ = std::thread([this] { Run(); });
         return false;
@@ -206,11 +207,12 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if (tx_result_) { int result = tx_result_; tx_result_ = 0; tx_size_ = 0; return result; }
         if (!tx_size_) {
-            count = WindowsSerialWritePrefix(count);
+            count = WindowsSerialBinaryPrefix(count,binary_);
             std::memcpy(tx_.data(), data, count); tx_size_ = count; wake_.notify_one();
         }
         return 0;
     }
+    void BinaryMode(bool enabled) override { binary_=enabled; }
     const char* Error() const override { return error_; }
 };
 }

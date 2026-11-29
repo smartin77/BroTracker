@@ -354,7 +354,20 @@ legacy ENTER/READY facts and borrows the existing 640-byte TEXT workspace; no
 production serial owner or capability is wired. Verification/commit callbacks are
 simulated adapter outcomes, not SD durability. Host ABI sizes, fixed storage/stack
 inventory and platform compile evidence: `build/btt-bulk-codec/REPORT.md`. The
-remaining transport/SD/session/qualification work below is still a proposal.
+remaining SD/session/qualification work below is still a proposal.
+
+An opt-in `teensy41_bulk_usb_diagnostic` and shared Windows/ArkOS diagnostic client
+now connect this pump to CDC using generated/checkable streams, real legacy
+CAP/ENTER/READY/LINK negotiation and a boot identity. The normal firmware does not
+advertise bulk capability. The diagnostic preserves the USB audio/MIDI/serial
+profile and existing patches; its build-local serial admission helper never enters
+core waiting writes. Windows binary batching is opt-in; legacy write prefixes stay
+unchanged. All diagnostic Open/Verify/Commit outcomes are simulations: no SD,
+validated BTT, session storage or playback application. Fixed pump caps remain;
+additional diagnostic/core/stack storage is accounted separately. Host/firmware
+build and PTY evidence, plus hardware/restoration blockers and unmeasured physical
+metrics: `build/btt-bulk-usb-diagnostic/REPORT.md`. This is not production realtime
+or useful USB throughput qualification.
 
 Use negotiated binary framing on the existing CDC interface, with 512-byte DATA
 payloads and four-frame cumulative credit windows. Keep the current ASCII/hex
