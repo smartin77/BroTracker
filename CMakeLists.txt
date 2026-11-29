@@ -24,6 +24,10 @@ endif()
 find_package(Threads REQUIRED)
 add_library(BroTrackerBringUp STATIC src/ui/bringup_serial.cpp src/ui/bringup_controls.cpp src/ui/host_config.cpp src/ui/host_logging.cpp src/ui/sample_waveform.cpp src/ui/waveform_disk_cache.cpp src/ui/btt_candidate.cpp tools/btt/foundation.cpp)
 target_sources(BroTrackerBringUp PRIVATE src/ui/btt_working_tune.cpp)
+
+# Isolated, device-suitable native codec/pump. No production serial linkage.
+add_library(BroTrackerBulk STATIC src/bulk/bulk.cpp)
+target_include_directories(BroTrackerBulk PUBLIC src)
 target_link_libraries(BroTrackerBringUp PUBLIC Threads::Threads)
 target_include_directories(BroTrackerBringUp PUBLIC src libraries/scheduler/src)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -139,6 +143,10 @@ if(BROTRACKER_BUILD_WINDOWS_TERMINAL)
 endif()
 
 enable_testing()
+add_executable(BroTrackerBulkTests tests/test_bulk.cpp)
+target_include_directories(BroTrackerBulkTests PRIVATE tests)
+target_link_libraries(BroTrackerBulkTests PRIVATE BroTrackerBulk)
+add_test(NAME BroTrackerBulkTests COMMAND BroTrackerBulkTests)
 set(BROTRACKER_BTT_TEST_ARTIFACT_ROOT "${CMAKE_CURRENT_BINARY_DIR}/artifacts" CACHE PATH
     "Output root for BTT fixture/measurement tests (defaults inside this binary directory)")
 add_executable(BroTrackerBttWorkingTuneTests tests/test_btt_working_tune.cpp)

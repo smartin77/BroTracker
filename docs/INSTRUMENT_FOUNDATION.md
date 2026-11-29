@@ -1,5 +1,9 @@
 # Instrument foundation
 
+See the [native instrument-file foundation draft](INSTRUMENT_FILE_FOUNDATION.md)
+for saved presets, engine-scoped parameters and the approved BTX/runtime ownership
+boundary. The live behavior below remains the current implementation record.
+
 Agreed Instrument behavior on feature/instrument-screen. Changes to these rules
 require explicit agreement with the project owner and a corresponding documentation
 update. Physical verification is recorded separately from automated tests.

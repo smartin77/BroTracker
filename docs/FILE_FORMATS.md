@@ -1,5 +1,9 @@
 # BroTracker File Formats
 
+The [native instrument-file foundation](INSTRUMENT_FILE_FOUNDATION.md) is a focused
+draft for standalone presets and shared BTT definitions with engine-scoped
+parameters. It introduces no implemented format or change to existing BTT tags.
+
 BroTracker uses three related formats for tunes, projects and project distribution.
 
 The BTT/BTP/BTM sections are a **BTT Foundation documentation draft** refining
@@ -340,9 +344,21 @@ audio work; do not replace it wholesale.
 
 ## Proposed bidirectional bulk snapshot transfer (2026-11-29)
 
-**Recommended design; not implemented or measured.** Use negotiated binary framing
-on the existing CDC interface, with 512-byte DATA payloads and four-frame cumulative
-credit windows. Keep the current ASCII/hex export as a compatibility baseline,
+**Reviewed design; isolated codec/pump slice implemented, not production enabled
+or physically measured.** `src/bulk/bulk.{h,cpp}` provides transport-neutral native
+COBS/CRC framing, explicit link gates, cumulative credits, one shared upload OR
+download operation and independent STOP/CANCEL dispatch. Focused fake-transport
+Debug/optimized Release tests exercise partial IO, stalls, identity/phase rejection,
+TEXT abandonment, Busy isolation, reset and rollover. The caller supplies validated
+legacy ENTER/READY facts and borrows the existing 640-byte TEXT workspace; no
+production serial owner or capability is wired. Verification/commit callbacks are
+simulated adapter outcomes, not SD durability. Host ABI sizes, fixed storage/stack
+inventory and platform compile evidence: `build/btt-bulk-codec/REPORT.md`. The
+remaining transport/SD/session/qualification work below is still a proposal.
+
+Use negotiated binary framing on the existing CDC interface, with 512-byte DATA
+payloads and four-frame cumulative credit windows. Keep the current ASCII/hex
+export as a compatibility baseline,
 not the throughput target. This selects a bulk transport/storage proposal, not
 future pattern-prefetch, playback-exhaustion or working-model reconciliation policy.
 

@@ -25,11 +25,14 @@
   Existing 64-byte hex export remains compatibility-only. Design evidence:
   `build/btt-bulk-transfer-design/REPORT.md` and
   [protocol proposal](FILE_FORMATS.md#proposed-bidirectional-bulk-snapshot-transfer-2026-11-29).
-* [ ] Small next task: implement only the negotiated framed byte-stream codec,
-  link state and credit pump against fake transport/SD sinks. Prove 512-byte/four-
-  frame bounds, partial IO, STOP/cancel priority and delimiter recovery; no actual
-  SD promotion, editor routing, descriptors or delivery changes in that slice.
-  Acceptance criteria and later platform measurement gates are in the proposal.
+* [x] Implement the isolated native framed codec/link/credit pump with fake
+  transports/sources/sinks: 512-byte/four-frame bounds, partial/zero IO, independent
+  STOP/CANCEL with partial TEXT, Busy isolation, delimiter recovery and rollover.
+  Fixed buffer/state guards, no-pump-heap checks, focused Debug/optimized Release
+  tests and Windows/ArkOS compilation: `build/btt-bulk-codec/REPORT.md`.
+  Production dispatch/capability, real SD verification/commit, durable receipts,
+  session migration, editor routing and physical timing/throughput remain pending;
+  the proposal's remaining qualification gates are unchanged.
 * [ ] Resolve prefetch depth/deadlines and safe prepared-data exhaustion/BTX
   disconnect behavior; do not select a policy implicitly. Complete prepared
   patterns include all three FX lanes; no host-timed individual-note delivery.
@@ -265,6 +268,11 @@ project directories, sample collection and cache packaging remain deferred.
   playback open for processing, consistent-snapshot and SD I/O cost analysis.
 
 ## Instrument and Sample
+
+* [ ] Review the [native instrument-file foundation](INSTRUMENT_FILE_FOUNDATION.md):
+  shared BTT/preset schema, engine-scoped parameters, preservation, resource context
+  and acknowledged Load/Save integration. Extension/layout/IDs and instrument
+  Save-during-playback policy remain open; no codec or plugin loader added.
 
 * [ ] Add Instrument-screen A audition of the acknowledged Sample at default pitch.
   Keep A on Load WAV opening the Sample Browser. [Controls](BTX_CONTROLS.md#instrument)
