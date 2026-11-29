@@ -15,12 +15,29 @@ separately documented behavior.
 
 ## Teensy SD current-session ownership contract (2026-11-28)
 
-The owner's revised decision supersedes the recent BTX-owned-session proposal.
-Teensy owns the application, realtime engine and durable session. The requirements
-below are product scope; the existing SD session is only partially complete.
-Complete accepted-BTT SD checkpoint/boot recovery is now implemented below.
-Selected-pattern/BPM overlays are implemented below; broader portable UI remains incomplete; no new
-storage framework is introduced.
+The approved architecture of 2026-11-29 explicitly supersedes the earlier
+requirement that Teensy own the full working editor/session model, including the
+2026-11-28 application/session-authority wording. Durable location on Teensy SD
+is retained; it does not imply ownership of the in-memory editor model.
+
+- **BTX owns the complete in-memory working tune**, editing, order-list planning
+  and session composition, including musical and portable UI content.
+- **Teensy owns realtime playback**: timing, audio/MIDI, effect execution and
+  sample streaming from its SD, plus checked SD storage operations.
+- BTX sends complete prepared pattern data ahead of playback, including all three
+  FX lanes. Individual notes must not be delivered on host timing. Teensy retains
+  bounded playback state: current pattern, optionally the next prepared pattern,
+  required instrument/runtime data and sample buffers. The complete editor model
+  and arrangement need not reside in Teensy RAM.
+- BTT files remain on Teensy SD. BTX loads their complete contents for editing and
+  sends complete snapshots back for verified storage. Teensy stores and returns
+  the one current session with checked completion; BTX composes its contents.
+- Host RAM/cache is not durable session storage. Unsent or uncheckpointed edits
+  are unsaved; playback acceptance is not a durable checkpoint.
+
+This is approved target architecture, not a claim about current implementation.
+The existing selected-pattern overlays, BTSC checkpoint/boot reader and legacy
+readbacks below remain implementation records until deliberately replaced.
 
 - Exactly **one current session belongs on the Teensy SD card**. It preserves the
   complete recoverable working tune plus UI continuation state, independently of
@@ -153,6 +170,13 @@ Evidence: `build/btt-pattern-edit-persistence/REPORT.md`.
 
 ### Startup, terminal switching and reconnect
 
+The following live-state/readback rules describe the current implementation and
+its safeguards. The approved BTX model requires reconnect reconciliation design;
+device playback state alone cannot reconstruct uncheckpointed BTX editor content.
+Preserve these guards during transition without treating the device as full editor
+authority. A different terminal recovers checkpointed work from Teensy SD; unsent
+or uncheckpointed edits cannot be promised to survive terminal loss.
+
 Device boot owns SD discovery, validation, recovery selection and stopped restore.
 A fresh terminal reads live music, saved portable view and capability facts; it must
 not require the previous terminal's files. An already-powered Playing/Paused device
@@ -199,7 +223,7 @@ proposed. Do not erase old work just because a blank tune or candidate was queue
 
 The complete accepted-document slice below extends the existing SD transaction
 and boot reader, retaining the current four view bytes. Broader portable UI and
-broader working overlays remain proposed. Reuse `btt::Document`, owned
+BTX working-model integration remain open. Reuse `btt::Document`, owned
 immutable readers, `Validate`, lossless streamed `Rewrite`/comparison and existing
 SD recovery/lease code where suitable. A session need not be a standalone BTT file;
 a durable reference must own recoverable bytes/lifetime, not just a volatile backing
@@ -207,8 +231,9 @@ token or disposable `.btt-load` path. Do not duplicate the engine or decoded tun
 
 Legacy BTM/BTWS/BTSS remain readable. Convert their actual one-pattern/table state
 without inventing a lost arrangement or optional data; retain original recovery
-bytes until a validated new checkpoint commits. There is no ownership migration
-to a host. Do not disable existing autosave or boot precedence. Reconcile live RAM
+bytes until a validated new checkpoint commits. Working-model ownership moves
+to BTX; durable session storage stays on Teensy SD. Do not disable existing
+autosave or boot precedence. Reconcile live RAM
 with validated SD generations, never FAT timestamps alone. Cache identity follows
 confirmed device durable lineage; caches remain derived and disposable.
 
@@ -225,6 +250,37 @@ must retain the saved document and report blocked/unavailable playback, not lose
 music. Exact envelope, optional UI compatibility and blocked boot admission need
 focused implementation design. No new storage framework, filesystem preference,
 SD benchmark, project directory/sample copies or cache packaging is requested.
+
+### Open design details and next implementation direction (2026-11-29)
+
+Design must resolve prefetch depth and deadlines; safe behavior when prepared
+pattern data runs out or BTX disconnects; reconnect reconciliation of BTX working,
+device playback and SD-durable generations; bounded instrument preparation and
+resource lifetimes; and complete snapshot upload with checked completion. No new
+protocol verbs, starvation/disconnect policy or reconciliation winner is chosen
+here. Realtime service must not block waiting for the host; indefinite arrangement
+progress after prepared data is exhausted is not an established guarantee.
+
+The next implementation task must establish BTX working-model ownership and the
+bounded Teensy playback/storage boundary, rather than extend Teensy editor
+models/overlays. The duplicate-overlay refactor proposed in
+`build/btt-streaming-memory-review/REPORT.md` is superseded as the next task and is
+not authorized by this documentation change.
+
+Reuse that audit's evidence: validated BTT codecs, lossless rewrite/comparison,
+complete export, checked SD transaction/recovery and immutable backing lifetimes,
+resource admission/source pins, sample streaming and the audio engine remain
+valuable. Full-document editor coordination in `StoppedLoad`, retained edit and
+projection copies, legacy working-session payloads/codec buffers and duplicated
+foreground editing/readback scratch become removal or reduction candidates as
+the new boundary replaces their responsibilities. Frozen transfers, audio handoff
+and resource rollback lifetimes still require proof before any removal.
+
+The audited 38,720-byte `g_btt_load` reservation combines several responsibilities,
+including reusable storage/recovery work. It is not a reclaimable-byte promise;
+net savings require implementation and measurement. The audit is reused without
+new sizing, builds or hardware work. Retain validated codec/export/SD recovery and
+audio work; do not replace it wholesale.
 
 ## Complete accepted-BTT export to a BTX candidate (2026-11-28)
 
@@ -1946,23 +2002,22 @@ that all production and candidate state fits together at runtime.
 
 #### Proposed current/next-pattern buffering and deferred validation
 
-Keep one current validated pattern buffer pinned and fill a separate next buffer
-in foreground work. A repeated order ID can reuse a clean resident definition;
-never store a second definition merely because order repeats it. SD reads,
-CRC checks and decoding occur outside the realtime audio callback/ISR. Audio
-sample refill has priority over pattern prefetch; reads and decode work need
-bounded scheduling/quanta and cancellation before this can become a device path.
-Tune/Project/Module Load/Save remain stopped-only; prefetch here means accessing
-another pattern in the **same already loaded tune**, not opening another tune
-during playback. Confirmed device IDLE/no pending transport remains sufficient
-for the stopped precondition, with Sample/instrument exceptions as documented.
+The earlier device-file prefetch proposal is superseded by the approved
+2026-11-29 ownership boundary: BTX plans orders and sends complete prepared
+patterns, including three FX lanes, ahead of playback. Teensy keeps the current
+pattern and optionally a next pattern; prefetch depth/deadlines remain open.
+Validation and preparation stay outside the realtime callback/ISR, and sample
+refill/audio service has priority over pattern transfer/preparation. No host-timed
+individual-note delivery. Tune/Project/Module Load/Save remain stopped-only;
+confirmed device IDLE/no pending transport remains sufficient for the stopped
+precondition, with Sample/instrument exceptions as documented.
 
 A transition requires a complete validated target and prepared playable sources;
 preloading an instrument definition alone does not meet that condition. Unknown
 FX are retained without execution. Future jumps can invalidate sequential
-prefetch and require target lookup/cancellation. Dirty edited patterns cannot
-simply be evicted: a separately budgeted edited-pattern store/backing policy and
-consistent save snapshot are prerequisites. FX runtime state (effect memory,
+prefetch and require target lookup/cancellation. BTX owns dirty edited patterns
+and consistent complete snapshot composition; do not add a full edited-pattern
+store to Teensy to fulfill this requirement. FX runtime state (effect memory,
 slides, delayed events, loops and channel/voice state) may outlive a buffer and
 must remain separate from saved cell storage. Do not clear it merely on reuse.
 
@@ -2492,7 +2547,8 @@ This does not change BTDP, BTWS or any session-persistence behavior.
 ### Startup precedence and automatic working-session scheduling
 
 This subsection records implemented device-session behavior. The SD ownership
-contract above retains this authority and requires a more complete payload.
+contract above retains SD durability and recovery safeguards while moving the
+complete working editor model and session composition to BTX.
 
 Production Teensy keeps the RTC in UTC. The SD callback adds the active
 terminal's current local UTC offset once when packing classic FAT calendar

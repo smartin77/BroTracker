@@ -38,7 +38,13 @@ The highest priorities of the Teensy core are:
 - deterministic sequencing;
 - storage and data handling.
 
-The UI application is responsible for translating the core state into the BroTracker visual interface.
+BTX owns the complete in-memory working tune, editing, order-list planning and
+session composition, as approved on 2026-11-29. Teensy owns realtime playback and
+checked SD storage; it need not hold the complete editor model. BTX prepares
+complete patterns including all three FX lanes ahead of playback. Durable BTT
+files and the one current session stay on Teensy SD. See the
+[ownership contract](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
+The current implementation still has the older Teensy selected-pattern model.
 
 BroTracker does not depend on a GPU, HDMI output, or a desktop graphical environment.
 

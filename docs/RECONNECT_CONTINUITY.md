@@ -8,21 +8,24 @@ MIDI/audio endpoints; CDC continuity is not a guarantee of external delivery.
 
 ## Corrected product ownership and lifecycle
 
-The owner's revised contract puts exactly one current session on Teensy SD,
-preserving the complete recoverable working tune and portable UI continuation.
-Teensy remains application, realtime and session authority. A different terminal
-must continue using the same Teensy/SD without files from the previous terminal.
-Host caches are optional. Explicit BTT Save stores music only, neither UI nor undo,
-and does not replace session saving. New Tune/New Project replaces the one current
-session; no user-visible history or persistent undo is required.
+The approved 2026-11-29 architecture puts the complete in-memory working tune,
+editing, order-list planning and session composition in BTX. It supersedes the
+previous full Teensy editor/session-model requirement. Teensy owns realtime
+playback and checked storage; exactly one current session and BTT files remain on
+Teensy SD. A different terminal must recover checkpointed music and portable UI
+without previous-terminal files. BTT contains music only; undo persistence is
+deferred. Host cache is not durable and unsent/uncheckpointed edits are unsaved.
 
-See the authoritative [ownership contract](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
-The current SD implementation below has incomplete music/UI coverage. It needs
-in-place evolution, not durable ownership handoff to BTX. Keep all current session/
-recovery files and boot/autosave safeguards until validated replacement commits.
-Complete accepted-BTT stopped checkpoint/boot recovery now uses BTSC v1 on the
-same SD session path. Ordinary overlays, retained-document autosave and broader UI
-remain gaps; complete accepted-BTT export remains an independent capability.
+See the authoritative [ownership contract and open design details](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
+Prefetch/deadlines, safe exhaustion/disconnect behavior, reconnect reconciliation,
+bounded instrument preparation and complete snapshot upload remain undecided.
+No automatic START/CONTINUE or host-cache overwrite is permitted on reconnect.
+Playback priority and stopped Load/Save safeguards remain required.
+
+The remainder records current implementation and existing safeguards, not the
+future full editor ownership model. Keep session/recovery files and boot/autosave
+guards until validated replacement commits. Current live readbacks do not imply
+that future bounded playback state contains a complete BTX working tune.
 
 On device restart, boot restores the validated SD session stopped; a fresh terminal
 reads live state and compatible saved view. Switching terminals on a powered device

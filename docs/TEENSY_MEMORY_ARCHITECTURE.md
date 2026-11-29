@@ -24,6 +24,25 @@ RAM1 is used as tightly coupled memory and is divided between instruction and da
 
 RAM2 is the preferred internal memory region for DMA-capable buffers and larger working data.
 
+## Approved working-model placement (2026-11-29)
+
+BTX owns the complete in-memory tune/editor, order-list planning and session
+composition. Teensy retains bounded realtime playback state: current pattern,
+optionally the next complete prepared pattern (all three FX lanes), required
+instrument/runtime data and sample buffers. Complete editor/arrangement residency
+on Teensy is no longer required. Durable BTT and one current session remain on
+Teensy SD; durable location does not imply RAM ownership.
+
+The existing [memory audit](../build/btt-streaming-memory-review/REPORT.md) records
+current implementation, not this target. Reuse its measurements without assuming
+all 38,720 bytes of the coordinator can be reclaimed. Storage/recovery, validated
+codecs/export and audio/sample streaming remain reusable. Editor coordination,
+legacy session payloads and duplicate editing scratch are candidates for reduction
+only after replacement and lifetime proof. The audit's proposed duplicate-overlay
+refactor is superseded as the next task. Prefetch/deadlines, exhaustion/disconnect,
+reconnect, bounded instrument preparation and complete snapshot upload remain open
+in the [ownership contract](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
+
 ## Working Memory Model
 
 ### ITCM

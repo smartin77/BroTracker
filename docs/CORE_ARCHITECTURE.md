@@ -13,9 +13,26 @@ It is responsible for integrating the shared core with Teensy-specific hardware 
 
 The Teensy runtime must not contain the graphical or text-based UI.
 
-The Teensy runtime must not depend on a UI client being connected.
+The realtime service must not block on a connected UI client. Continued
+arrangement progress after prepared data runs out is an open design detail.
 
-The realtime core must remain fully operational when no UI client is present.
+## Approved ownership boundary (2026-11-29)
+
+BTX owns the complete working tune, editing, order-list planning and session
+composition. Teensy owns realtime timing, audio/MIDI, effect execution, SD sample
+streaming and checked storage. BTX sends complete prepared patterns ahead of
+playback, including three FX lanes; there is no host-timed note delivery. Teensy
+retains bounded current/optional-next pattern and required runtime/instrument/
+sample-buffer state. The full editor model and arrangement need not reside there.
+BTT files and exactly one durable current session remain on Teensy SD; BTX loads
+complete music and composes complete snapshots and portable session UI for verified
+storage. Host cache is not durable. This supersedes full Teensy editor/session
+ownership. The subsystem diagram below is a logical decomposition, not a mandate
+to place the full tracker model on Teensy.
+
+Current implementation still uses the older selected-pattern editor/player and
+retained BTT coordinator. See the [ownership contract and open design details](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28)
+for transition constraints and the next implementation direction.
 
 Detailed Teensy audio architecture is documented in [TEENSY_AUDIO_ARCHITECTURE.md](TEENSY_AUDIO_ARCHITECTURE.md).
 

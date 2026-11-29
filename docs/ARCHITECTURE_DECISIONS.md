@@ -1128,9 +1128,11 @@ The core system must remain deterministic and functional on the minimum supporte
 - The host may provide wall-clock information such as date and time, but wall-clock time must never become the BroTracker application or realtime timing authority.
 - The host should offload as much non-realtime work from the Teensy as practical.
 - Host-side processing should assist the Teensy wherever practical, but must never block, delay, pace or otherwise burden Teensy realtime execution.
-- Teensy must never wait for the host to continue realtime playback.
+- Teensy realtime service must never block waiting for the host. Prepared-data
+  exhaustion and disconnect behavior remain open under the 2026-11-29 decision.
 - UI rendering, input handling, project/file management, configuration, import/export, caching and other non-realtime work should be performed on the host whenever practical.
-- If the host application is delayed, disconnected or restarted, Teensy realtime playback must continue independently.
+- Teensy executes available prepared playback data independently of host timing;
+  indefinite arrangement progress after that data runs out is not guaranteed.
 - UI/UX platform priorities are:
         - ArkOS handheld — primary UI/UX platform;
         - Windows — supported, starting with Windows 11;
@@ -1142,7 +1144,7 @@ The core system must remain deterministic and functional on the minimum supporte
 
 **Host helps Teensy; Teensy never waits for the host.**
 
-Teensy remains the application authority and realtime playback engine. Supported
+BTX owns the complete working editor model; Teensy remains the realtime playback engine. Supported
 PC, Mac and handheld terminals are assumed to have more general-purpose
 computing resources. Use them for presentation, descriptive metadata processing,
 caching and other suitable auxiliary work. Playback-critical state and timing
@@ -1155,20 +1157,32 @@ must be deferred, bounded and batched. Evaluate work placement primarily by
 Teensy playback performance and resource use. Use terminal resources to reduce
 Teensy work wherever this preserves correctness.
 
-Persistence ownership decision revised (2026-11-28): exactly one current session
-belongs on Teensy SD and must contain complete recoverable working music plus
-portable UI continuation. This supersedes the recent BTX-owned-session proposal.
-Teensy remains application, realtime and session authority. Switching Windows,
-ArkOS or another terminal must not require previous-host files; BTX caches are
-optional. BTT is explicit tune-only Save on Teensy SD, without UI or undo, and
-cannot substitute for session persistence. Retain LOAD/SAVE's confirmed-IDLE
-shortcut or acknowledged STOP, readiness/edit barriers and successful session SAVE
-before screen activation. Device startup restores stopped; reconnect respects live
-state. New Tune/New Project replaces the one session. Persistent undo, project
-folders/sample collection and cache packaging remain deferred. Extend the existing
-incomplete SD session in place; preserve recovery files and existing boot authority.
-The completed complete-BTT export remains an independent validated transfer, not a
-host-session requirement. See [ownership, gaps and proposed transactions](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
+Ownership decision revised (2026-11-29): BTX owns the complete in-memory working
+tune, editing, order-list planning and musical/UI session composition. This
+explicitly supersedes the earlier full Teensy editor/session-model ownership
+requirement. Teensy owns realtime timing, audio/MIDI, effect execution, sample
+streaming from SD and checked SD storage operations. BTX prepares complete
+patterns ahead of playback, with all three FX lanes; no host-timed individual-note
+delivery. Teensy keeps bounded current/optional-next pattern, required instrument/
+runtime state and sample buffers, rather than the full editor or arrangement.
+
+BTT music files and exactly one current session remain on Teensy SD. BTX loads
+complete BTT contents and returns complete snapshots for verified storage; it
+composes session music and portable UI while Teensy stores/returns it with checked
+completion. Another terminal must continue from the SD without previous-terminal
+files. Host RAM/cache is not durable storage: unsent or uncheckpointed work is
+unsaved. BTT contains music only; session additionally contains portable UI.
+Undo persistence remains deferred.
+
+Retain stopped LOAD/SAVE, confirmed-IDLE or acknowledged STOP, settled edits/
+readiness, successful session SAVE before screen activation, playback priority and
+recovery safeguards. No automatic START/CONTINUE or cache overwrite on reconnect.
+Prefetch depth/deadlines, exhaustion/disconnect safety, reconnect reconciliation,
+bounded instrument preparation and complete snapshot upload remain open; no verbs
+or policies are selected here. The next implementation must follow this boundary,
+not extend the Teensy editor model or implement the audit's duplicate-overlay
+refactor. Current code still implements the older selected-pattern coordinator.
+See [ownership, implementation and open design](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
 
 ## D0042 — Instrument Module Architecture
 

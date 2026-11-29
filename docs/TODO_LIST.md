@@ -1,11 +1,35 @@
 # TODO List
 
-## Current task: extend the Teensy SD current session
+## Current task: BTX-managed working tune and bounded Teensy playback
 
-* [x] Correct ownership after the owner's revised decision: one current session on
-  Teensy SD contains complete working music and portable UI; host caches optional.
-  The recent BTX-owned-session proposal is superseded. Implementation gaps and
-  source evidence: `build/sd-session-ownership/REPORT.md` (documentation only).
+* [x] Document the owner's approved 2026-11-29 ownership split: BTX working model,
+  editing, order planning and musical/UI session composition; Teensy realtime
+  playback and checked storage; BTT and exactly one current session on Teensy SD.
+  Supersedes full Teensy editor/session-model ownership. Documentation only.
+* [ ] Next implementation: establish this boundary using the existing memory
+  audit, validated codecs/export, SD transaction/recovery and audio engine.
+  Do not further extend the Teensy editor model or implement the audit's proposed
+  duplicate-overlay refactor as the next task.
+* [ ] Resolve prefetch depth/deadlines and safe prepared-data exhaustion/BTX
+  disconnect behavior; do not select a policy implicitly. Complete prepared
+  patterns include all three FX lanes; no host-timed individual-note delivery.
+* [ ] Design reconnect reconciliation among BTX working state, bounded device
+  playback and SD-durable generations; no automatic START/CONTINUE or cache
+  overwrite. Another terminal needs no previous-terminal files.
+* [ ] Design bounded instrument preparation and complete snapshot upload with
+  checked SD completion. Preserve playback priority and stopped Load/Save,
+  settled-edit/readiness and successful session-save activation barriers.
+* [ ] Move full editing/arrangement and portable UI composition to BTX, with
+  verified complete BTT/session snapshots on Teensy SD. Host RAM/cache and unsent
+  or uncheckpointed edits are unsaved. BTT is music only; session adds portable UI;
+  undo persistence remains deferred.
+* [ ] Review removal/reduction candidates after replacement: Teensy full-document
+  editor coordination, retained edit/projection copies, legacy session buffers
+  and duplicated foreground scratch. Prove transfer/audio/rollback lifetimes;
+  do not promise recovery of the whole 38,720-byte coordinator reservation.
+
+### Current implementation record (older Teensy model)
+
 * [x] Complete accepted-BTT export to a validated BTX-owned candidate. Preserve this
   independent transfer capability and its fault/cancellation reporting; it does
   not establish session persistence. Evidence: `build/btt-export/REPORT.md`.
@@ -24,29 +48,16 @@
   snapshots for stopped checkpoint/export/BTT Save; preserve FX, unrelated music,
   definitions/paths and optional unknown data. Evidence:
   `build/btt-pattern-edit-persistence/REPORT.md`.
-* [ ] Extend overlays beyond selected cells/BPM and convert legacy state without
-  inventing missing arrangements. Instrument-definition editing, resizing, pattern
-  creation/deletion and arrangement remain deferred; classify mute/gains separately.
-* [ ] Extend SD UI metadata and negotiated capture/readback for logical screen,
-  cursor, focus, selection, scroll, return context and waveform zoom where available.
-  Test Windows/ArkOS/other-terminal switching, clamping, unsupported screens and
-  invalid optional UI with independently valid music; autosaves need latest
-  acknowledged view, not just the last explicit four-byte snapshot.
-* [ ] Integrate complete session checkpointing with autosave, LOAD/SAVE, exit and
-  BTT Save generation tracking. Preserve confirmed-IDLE shortcut/acknowledged STOP,
-  settled edits/readiness and SAVE-before-activation. Deferred/lost ACK stays dirty/
-  uncertain. Resolve failed-exit UX; keep no-I/O-while-Playing and failure latch.
-* [ ] Add protected New Tune/BTT Load replacement and crash reconciliation within
-  device SD authority; preserve previous recoverable bytes through application ACK
-  and durable promotion. No host handoff, second session authority or visible history.
-* [ ] Validate versioned upgrades and stopped boot from old sessions; preserve live
-  device authority/reconnect holds and explicit host-draft conflict recovery. Cache
-  cleanup follows confirmed device durable lineage, never uncertain identities.
+These completed slices record the current implementation; they do not establish
+the new BTX working-model boundary. Broader editing/arrangement must be designed
+in BTX rather than by extending device overlays. Portable UI, autosave, protected
+replacement, legacy conversion and exit failure UX still need integration with
+complete checked SD checkpoints. Preserve prior recovery bytes, stopped boot,
+confirmed-IDLE/acknowledged STOP, readiness and separate session/BTT durability.
 
-Authoritative scope and proposals: [session ownership](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
-Undo persistence, project directories, sample copies/collection and project cache
-packaging remain deferred. No new storage framework, filesystem preference or SD
-benchmark. The ownership correction was documentation-only; the BTSC slice above is now implemented.
+Authoritative scope: [ownership and open design](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
+Audit reused: `build/btt-streaming-memory-review/REPORT.md`. Undo persistence,
+project directories, sample collection and cache packaging remain deferred.
 
 ## BTT Foundation implementation record and remaining work
 

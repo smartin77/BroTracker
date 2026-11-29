@@ -307,7 +307,12 @@ terminals must recover from the same Teensy/SD without previous-host files. Clam
 logical coordinates and fall back from unsupported screens; optional presentation
 must not prevent musical recovery. No undo persistence or automatic playback resume.
 
-Teensy owns application, realtime and session state. Startup restores SD music
+BTX owns the complete working tune, editing, order planning and session musical/
+portable UI composition (approved 2026-11-29), superseding full Teensy editor
+ownership. Teensy owns realtime playback and checked storage; BTT and exactly one
+current session remain on its SD. Host RAM/cache is not durable, and unsent or
+uncheckpointed edits are unsaved. Reconnect reconciliation remains open; no cache
+overwrite or automatic START/CONTINUE. Current implementation restores SD music
 stopped; attaching to a powered device discovers live state, retaining reconnect
 holds. BTT on Teensy SD contains tune settings, definitions/references/parameters,
 all patterns/order/three FX lanes, without UI or undo. LOAD/SAVE entry retains the
