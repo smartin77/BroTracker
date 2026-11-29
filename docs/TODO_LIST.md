@@ -6,8 +6,16 @@
   editing, order planning and musical/UI session composition; Teensy realtime
   playback and checked storage; BTT and exactly one current session on Teensy SD.
   Supersedes full Teensy editor/session-model ownership. Documentation only.
-* [ ] Next implementation: establish this boundary using the existing memory
-  audit, validated codecs/export, SD transaction/recovery and audio engine.
+* [x] Implement the host-only shared BTX complete BTT working-model API: explicit
+  validated export-candidate adoption into independent RAM, stable-ID read access,
+  local note/assignment/OFF timing edits to multiple existing patterns and BPM,
+  immutable validated complete snapshots and separate working/snapshot revisions.
+  Preserve FX/opaque content; no live-editor/reconnect rerouting or durability claim.
+  Focused preservation/failure/lifetime tests and host memory/platform evidence:
+  `build/btx-working-tune/REPORT.md`.
+* [ ] Next integration: use the BTX working-model API to establish the live editor
+  and bounded Teensy playback/storage boundary, reusing the existing memory audit,
+  validated codecs/export, SD transaction/recovery and audio engine.
   Do not further extend the Teensy editor model or implement the audit's proposed
   duplicate-overlay refactor as the next task.
 * [ ] Resolve prefetch depth/deadlines and safe prepared-data exhaustion/BTX

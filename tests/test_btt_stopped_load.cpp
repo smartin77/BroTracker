@@ -1,6 +1,7 @@
 #include "test_framework.h"
 #include "stopped_load.h"
 #include "btt_pattern_layout.h"
+#include "ui/btt_working_tune.h"
 #include "firmware/teensy/BroTracker/sd_wav_audition.h"
 #include "bringup/midi_output.h"
 #include <memory>
@@ -712,6 +713,26 @@ TEST_CASE(BttExport_actual_client_complete_exact_independent_candidate_and_repea
     f.Export();CHECK(CandidateBytes(f.client->BttCandidate())==expected);
     const auto independent=f.client->BttCandidate();f.wire->healthy=false;f.Pump(1);
     CHECK(CandidateBytes(independent)==expected);CHECK(!f.device.load->ExportActive());
+}
+TEST_CASE(BttWorkingTune_explicit_actual_client_adoption_outlives_disconnect_and_client) {
+    BroTracker::BttWorkingTune model;std::vector<uint8_t> expected;
+    {
+        ClientFixture f;f.Export();
+        CHECK_EQ(model.AdoptCandidate(f.client->BttCandidate()),btt::Result::Ok);
+        CHECK_EQ(model.SnapshotRevision(),0u);
+        BroTracker::BttWorkingSnapshot baseline;
+        CHECK_EQ(model.Snapshot(baseline),btt::Result::Ok);
+        // This legacy fixture omits Sample defaults that Rewrite inserts.
+        expected=CandidateBytes(baseline.Document().backing);
+        f.wire->healthy=false;f.Pump(1);f.client.reset();
+    }
+    CHECK(model.Ready());CHECK_EQ(model.SnapshotRevision(),model.Revision());
+    BroTracker::BttWorkingSnapshot snapshot;
+    CHECK_EQ(model.Snapshot(snapshot),btt::Result::Ok);
+    CHECK_EQ(CandidateBytes(snapshot.Document().backing),expected);
+    CHECK_EQ(model.EditBpm(14600),btt::Result::Ok);
+    CHECK_EQ(model.SnapshotRevision(),snapshot.Revision());
+    CHECK_EQ(model.Snapshot(snapshot),btt::Result::Ok);CHECK_EQ(snapshot.Document().bpm,14600u);
 }
 TEST_CASE(BttExport_actual_client_rejects_malformed_corrupt_duplicate_stale_boot_and_preserves_prior) {
     for(const auto* fault:{"hex","crc","duplicate","identity","truncated","boot","substitute","source-read","offset","generation","capacity","challenge"}) {

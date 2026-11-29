@@ -168,6 +168,61 @@ requiring the old terminal or original input file. Automatic retained autosave,
 broader UI, undo and crash reconciliation for tune replacement remain separate.
 Evidence: `build/btt-pattern-edit-persistence/REPORT.md`.
 
+### BTX complete RAM working tune API (2026-11-29)
+
+Implemented in shared host code `src/ui/btt_working_tune.{h,cpp}` as
+`BroTracker::BttWorkingTune`. This is an API-only step: the existing live editor,
+reconnect handling and Teensy implementation are unchanged. The model is compiled
+in the shared Windows/ArkOS host library, not linked into Teensy firmware.
+
+Explicitly call `AdoptCandidate(client.BttCandidate())` (or pass the existing
+`BttCandidateReceiver::Candidate()` owner). Adoption copies the complete exported
+bytes into independently owned immutable RAM and runs the existing BTT validator
+before replacing the previous model. Invalid input, short reads or allocation
+failure preserve the old tune, edits and revisions. Disconnect, receiver/client
+destruction and temporary candidate cleanup cannot invalidate adopted RAM.
+
+`Settings`, `InstrumentIds`/`ReadInstrument`, `Order`, `PatternIds`/`ReadPattern`
+provide saved-data access using stable IDs. `OriginalSection` exposes original
+section bytes, including resource paths and opaque settings/TLVs; it deliberately
+does not compose local edits. Repeated order entries refer to one definition.
+`EditCell` changes note, instrument assignment and NOTE OFF timing in an existing
+pattern without changing its geometry or FX. New assignments require zero or an
+existing stable instrument ID, never a runtime slot; an existing unresolved
+assignment can be retained while editing note/timing. Missing resources and
+unsupported optional instrument settings do not prevent local editing. Local BPM
+edits use hundredths in the current 3200..30000 range. Other adopted unsupported
+saved values remain preserved. All three FX lanes, other patterns/order, original
+definitions/paths and unknown optional sections/TLVs survive complete snapshots.
+
+Edits to multiple patterns accumulate by stable ID. `Snapshot` composes them via
+one existing lossless rewrite per edited definition (one pass if none), validating
+each complete intermediate before using it and exposing only a validated immutable
+`BttWorkingSnapshot`. The rewriter's existing insertion of absent Sample tuning
+defaults is retained; explicit original settings are not normalized away. Failure,
+including a caller snapshot byte-budget refusal, preserves the model, prior output
+and last successful snapshot revision. Snapshots remain valid after later edits
+or replacement of the working tune. `Revision` advances on adoption and effective
+local edits; `SnapshotRevision` records the last successful local snapshot and
+resets on adoption. Repeated snapshots do not advance the working revision.
+Neither revision is playback acceptance, SD-session durability or BTT Save success.
+
+Host RAM grows with complete input bytes, metadata and distinct edited patterns
+(one compact decoded pattern per edited definition, with vector capacity overhead).
+Snapshot composition additionally holds temporary complete RAM files and costs
+one full-file rewrite/validation per edited pattern. Caller-retained immutable
+snapshots each retain their own RAM backing. These are host costs, not Teensy RAM
+or a durable host session. Measured capacities, focused fault/preservation tests,
+Debug/optimized Release results and platform build evidence are recorded in
+`build/btx-working-tune/REPORT.md`; the earlier memory audit is reused, not rerun.
+
+Remaining integration: explicitly connect the live editor to this model, design
+complete snapshot upload/checkpointing, portable session composition and reconnect
+reconciliation, then prepared-pattern playback and bounded instrument preparation.
+No automatic adoption/reconnect writes, new UI controls, durable host storage,
+upload protocol, prefetch, device-overlay refactor, resize/create/delete, arrangement
+or instrument-definition editing, FX execution or undo is added by this step.
+
 ### Startup, terminal switching and reconnect
 
 The following live-state/readback rules describe the current implementation and
@@ -261,9 +316,9 @@ protocol verbs, starvation/disconnect policy or reconciliation winner is chosen
 here. Realtime service must not block waiting for the host; indefinite arrangement
 progress after prepared data is exhausted is not an established guarantee.
 
-The next implementation task must establish BTX working-model ownership and the
-bounded Teensy playback/storage boundary, rather than extend Teensy editor
-models/overlays. The duplicate-overlay refactor proposed in
+The host-only working-model API above establishes complete RAM ownership; the next
+integration task must use it and preserve the bounded Teensy playback/storage
+boundary, rather than extend Teensy editor models/overlays. The duplicate-overlay refactor proposed in
 `build/btt-streaming-memory-review/REPORT.md` is superseded as the next task and is
 not authorized by this documentation change.
 
