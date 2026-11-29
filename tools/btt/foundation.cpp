@@ -293,8 +293,31 @@ BTT_FLASHMEM("copy") Result Copy(const Reader& r,uint32_t at,uint32_t n,Workspac
     }
     return Result::Ok;
 }
-BTT_FLASHMEM("emit") Result Emit(const Document& d,const Entry& e,Workspace& w,uint32_t bpm,Sink& sink) {
+BTT_FLASHMEM("emit") Result Emit(const Document& d,const Entry& e,Workspace& w,uint32_t bpm,Sink& sink,
+    uint32_t pattern_id,const Pattern* pattern) {
     auto& r=*d.backing;
+    if(pattern && Type(e,"PATT") && e.id==pattern_id) {
+        Status status;auto result=Fields(r,e,w,status);if(result!=Result::Ok)return result;
+        uint32_t rows=0;if((result=Scalar(r,w.fields[1],rows))!=Result::Ok)return result;
+        if(!pattern->ready || pattern->rows!=rows || pattern->channels!=d.channels)return Result::Invalid;
+        // Preserve all TLVs and their order. Only cells and their codec change.
+        for(uint32_t at=e.offset;at<e.offset+e.length;) {
+            uint8_t h[8];if(!Read(r,at,h,8))return Result::Io;
+            const auto tag=LE(h,2),n=LE(h+4,4);at+=8;
+            if(tag==2)Put(h+4,rows*d.channels*15,4);
+            if(!sink.bytes(h,8))return Result::Io;
+            if(tag==2) {
+                for(unsigned i=0;i<rows*d.channels;++i) {
+                    const auto c=pattern->At(i);uint8_t b[15];b[0]=c.note;b[1]=c.timing;Put(b+2,c.instrument,4);
+                    for(unsigned f=0;f<3;++f){Put(b+6+f*3,c.fx[f],2);b[8+f*3]=c.values[f];}
+                    if(!sink.bytes(b,15))return Result::Io;
+                }
+            } else if(tag==3) {uint8_t b[2]={3,0};if(!sink.bytes(b,2))return Result::Io;}
+            else if((result=Copy(r,at,n,w,sink))!=Result::Ok)return result;
+            at+=n;
+        }
+        return Result::Ok;
+    }
     if(!Type(e,"INST") && !(Type(e,"TUNE") && bpm))return Copy(r,e.offset,e.length,w,sink);
     Status status;auto result=Fields(r,e,w,status);if(result!=Result::Ok)return result;
     if(Type(e,"TUNE")) {
@@ -317,8 +340,9 @@ BTT_FLASHMEM("wire") void Wire(const Entry& e,uint8_t* b) {
     std::memcpy(b,e.type,4);Put(b+4,e.id,4);Put(b+8,e.offset,4);Put(b+12,e.length,4);Put(b+16,e.crc,4);Put(b+20,e.flags,4);
 }
 }
-Result Rewrite(const Document& d,Writer& output,Workspace& w,uint32_t bpm) {
+Result Rewrite(const Document& d,Writer& output,Workspace& w,uint32_t bpm,uint32_t pattern_id,const Pattern* pattern) {
     if(!d.accepted || !d.backing || !output.identity() || output.identity()==d.backing->identity())return Result::Backing;
+    if(pattern && (!pattern_id || !Find(d,"PATT",pattern_id)))return Result::Invalid;
     // Check immutable backing integrity again before touching temporary output.
     uint8_t h[32];if(!Read(*d.backing,0,h,32))return Result::Io;
     if(d.backing->size()!=d.saved_bytes || LE(h+20,4)!=d.whole_crc)return Result::Backing;
@@ -329,7 +353,7 @@ Result Rewrite(const Document& d,Writer& output,Workspace& w,uint32_t bpm) {
     // Directory is generated from one dry section at a time; no duplicate index.
     for(unsigned i=0;i<d.count;++i) {
         const auto& e=d.entries[i];Sink dry{nullptr,end};
-        if((result=Emit(d,e,w,bpm,dry))!=Result::Ok)return result;
+        if((result=Emit(d,e,w,bpm,dry,pattern_id,pattern))!=Result::Ok)return result;
         Entry changed=e;changed.offset=end;changed.length=dry.at-end;changed.crc=dry.crc^0xffffffffu;
         if(changed.length>65536 || dry.at>1048576)return Result::Capacity;
         uint8_t b[24];Wire(changed,b);if(output.write(32+i*24,b,24)!=24)return Result::Io;
@@ -342,12 +366,12 @@ Result Rewrite(const Document& d,Writer& output,Workspace& w,uint32_t bpm) {
     uint32_t at=32+d.count*24;
     for(unsigned i=0;i<d.count;++i) {
         const auto& e=d.entries[i];Sink dry{nullptr,at};
-        if((result=Emit(d,e,w,bpm,dry))!=Result::Ok)return result;
+        if((result=Emit(d,e,w,bpm,dry,pattern_id,pattern))!=Result::Ok)return result;
         Entry changed=e;changed.offset=at;changed.length=dry.at-at;changed.crc=dry.crc^0xffffffffu;
         uint8_t b[24];Wire(changed,b);whole=Step(whole,b,24);at=dry.at;
     }
     Sink sink{&output,32+d.count*24};sink.crc=whole;
-    for(unsigned i=0;i<d.count;++i)if((result=Emit(d,d.entries[i],w,bpm,sink))!=Result::Ok)return result;
+    for(unsigned i=0;i<d.count;++i)if((result=Emit(d,d.entries[i],w,bpm,sink,pattern_id,pattern))!=Result::Ok)return result;
     Put(h+20,sink.crc^0xffffffffu,4);
     if(output.write(0,h,32)!=32)return Result::Io;
     return Result::Ok;

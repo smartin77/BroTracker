@@ -137,7 +137,8 @@ TEST_CASE(BttSaveProtocol_version_identity_and_recovery_policy) {
     CHECK_EQ(BttSerialPolicy(claim,false,true,true,false),D::Reject);
 }
 TEST_CASE(BttSerial_mutations_unknown_verbs_and_prefix_lookalikes_remain_blocked) {
-    for(const auto line:mutations)for(bool busy:{false,true})CHECK_EQ(BttSerialPolicy(line,busy,true),D::Reject);
+    for(const auto line:mutations)for(bool busy:{false,true})CHECK_EQ(BttSerialPolicy(line,busy,true),
+        !busy && ClassifyBttSerialCommand(line)==BttSerialCommand::MusicalEdit?D::Dispatch:D::Reject);
     for(const auto line:{"BTTEST1 RESET","BTTEST1 HELLO extra","BTBTT1 ERASE","BTBTT1 LOAD 0 Tunes/a.btt",
         "BTDEVICE1 GET 1 extra","BTINS1 GET 4 0","BTINS1 GET 3 99","BTINS1 GET 3 1 extra",
         "BTAUDIO1 SET 2 bridge 1 extra","BTMIDIDELAY1 RESET 1 1","BTCLOCK1 ERASE 1",
@@ -172,7 +173,7 @@ TEST_CASE(BttSerial_submitted_publication_remains_frozen_until_its_real_ack) {
     CHECK(publication.Complete(ack.publication_id,true,old));CHECK_EQ(control.Snapshot().transport,PatternTransportState::Stopped);
     CHECK_EQ(old.active_rows,3);CHECK_EQ(control.Snapshot().tempo,14500u);
 }
-TEST_CASE(BttSerial_actual_BTX_connect_and_reconnect_setup_never_enables_edits) {
+TEST_CASE(BttSerial_actual_BTX_connect_and_reconnect_setup_preserves_narrow_edit_policy) {
     auto peer=std::make_unique<ReconnectPeer>();auto* wire=peer.get();BringUpSerial client(nullptr,std::move(peer));
     client.SetAudioOutputPreference(AudioOutputChoice::Bridge);client.SetSwapChannelsPreference(true);client.SetMidiNoteDelay(82);
     LocalPatternEditor editor;
@@ -187,9 +188,10 @@ TEST_CASE(BttSerial_actual_BTX_connect_and_reconnect_setup_never_enables_edits) 
     CHECK(!wire->lineage.empty());CHECK(!wire->persisted);CHECK_EQ(wire->pattern.active_rows,3);
     CHECK(!wire->Sent("BTTEST1 START"));CHECK(!wire->Sent("BTSTORE1 "));CHECK(wire->rejected.empty());
     CHECK(wire->Sent("BTPREVIEW1 GET 1 "));
-    // The same established connection still refuses every tune-edit/storage verb.
+    // Only parsed pattern/BPM commands pass; other mutations stay blocked.
     for(const auto line:mutations)wire->Dispatch(line);
-    CHECK_EQ(wire->rejected.size(),sizeof(mutations)/sizeof(*mutations));CHECK_EQ(wire->pattern.active_rows,3);
+    unsigned blocked=0;for(const auto line:mutations)blocked+=ClassifyBttSerialCommand(line)!=BttSerialCommand::MusicalEdit;
+    CHECK_EQ(wire->rejected.size(),blocked);CHECK_EQ(wire->pattern.active_rows,3);
 }
 
 TEST_CASE(BttSession_policy_stopped_checkpoint_only_and_blocked_boot_never_plays) {

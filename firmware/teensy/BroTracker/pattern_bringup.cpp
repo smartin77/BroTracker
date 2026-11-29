@@ -1169,6 +1169,10 @@ namespace
                 const char* phase="REJECTED";
                 if (applied.request == PatternRequest::Preview) {
                     const bool ok=applied.result==PatternPlayerStatus::Success;
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+                    if(ok && g_btt_load.RetainsTune() && g_preview.Submitted() && g_preview.Identity()==applied.publication_id)
+                        if(g_btt_load.AcceptEdits(*g_preview.Frozen())){g_session.lineage_persisted=false;g_session_saved_valid=false;}
+#endif
                     (void)g_working.Accepted(g_preview,applied.publication_id,ok);
                     phase=ok ? "ACCEPTED" : "REJECTED";
                 } else if (applied.request == PatternRequest::PreviewApplied) {
@@ -1203,6 +1207,12 @@ namespace
                     applied.result == PatternPlayerStatus::Success,g_active_pattern);
                 char reply[96];
                 if (synchronized && applied.result == PatternPlayerStatus::Success) {
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+                    if(!btt_completed && g_btt_load.RetainsTune()) {
+                        (void)g_btt_load.AcceptEdits(g_active_pattern);g_btt_load.AcceptTempo(applied.tempo);
+                        g_session.lineage_persisted=false;g_session_saved_valid=false;
+                    }
+#endif
                     g_published_tempo=applied.tempo;
                     g_working.Published(g_active_pattern,applied.publication_id);
                     std::snprintf(reply,sizeof(reply),"BTPUBLISH1 APPLIED 1 %" PRIu32 "\n",applied.publication_id);
@@ -1294,6 +1304,10 @@ namespace
             if (QueueLine(error)) reported_failures = status.failures;
         }
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+        const auto music_before=g_btt_load.MusicalGeneration();g_btt_load.AcceptTempo(status.tempo);
+        if(music_before!=g_btt_load.MusicalGeneration()){g_session.lineage_persisted=false;g_session_saved_valid=false;}
+#endif
         if(status.mute_mask!=g_session_mute) {g_session_mute=status.mute_mask;g_session_save.Changed();}
         if(status.tempo && status.tempo!=g_session_tempo) {g_session_tempo=status.tempo;g_session_save.Changed();}
         if(
@@ -1623,6 +1637,11 @@ namespace
                         g_pattern_transfer.HasData() || g_publication.Busy());
                     if(result==PublicationStatus::Ready) {
                         (void)g_preview.Freeze(); PatternRequestStatus accepted;
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+                        if(g_btt_load.RetainsTune() && !g_btt_load.CanEdit(*g_preview.Frozen())) {
+                            g_preview.Finish();PublicationError(message.fields[0],PublicationStatus::Dimensions,true);continue;
+                        }
+#endif
                         { InterruptGuard guard; accepted=g_control.SubmitPreview(*g_preview.Frozen(),g_preview.Identity()); }
                         if(accepted!=PatternRequestStatus::Accepted) {g_preview.Finish();PublicationError(message.fields[0],PublicationStatus::QueueFull,true);}
                         else {char response[64];std::snprintf(response,sizeof(response),"BTPREVIEW1 SUBMITTED 1 %" PRIu32 "\n",message.fields[0]);(void)QueueLine(response);}
@@ -1663,6 +1682,11 @@ namespace
                     const auto result = transfer.Accept(message,now,g_pattern_transfer.HasData() || other.Busy());
                     if (result == PublicationStatus::Ready) {
                         (void)transfer.Freeze();
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+                        if(g_btt_load.RetainsTune() && !g_btt_load.CanEdit(*transfer.Frozen())) {
+                            transfer.Finish();PublicationError(message.fields[0],PublicationStatus::Dimensions,preview);continue;
+                        }
+#endif
                         PatternRequestStatus accepted;
                         { InterruptGuard guard; accepted = preview ? g_control.SubmitPreview(*transfer.Frozen(),transfer.Identity()) : g_control.SubmitPattern(*transfer.Frozen(),transfer.Identity(),transfer.Tempo()); }
                         if (accepted != PatternRequestStatus::Accepted) {

@@ -44,6 +44,11 @@ class StoppedLoad {
     unsigned staging_=0;
     FsFile input_;
     ReaderOwner sealed_,recovered_;
+    ReaderOwner edited_;
+    FsBackings::Token edited_token_{},edit_candidate_{};
+    bool edit_candidate_live_=false,edit_dirty_=false;
+    RealtimePattern edit_pattern_;
+    uint32_t edit_tempo_=0,edited_crc_=0;
     SdBttSession session_;
     bool playback_blocked_=false,session_recognized_=false;
     Document document_;
@@ -60,6 +65,7 @@ class StoppedLoad {
     FsSave save_;
     Export export_;
     uint32_t accepted_generation_=0,accepted_pattern_=0;
+    uint32_t session_generation_=0,btt_generation_=0;
     SaveReport last_save_,transaction_;
     RecoveryReport last_recovery_;
     AdmissionScratch scratch_;
@@ -83,6 +89,7 @@ class StoppedLoad {
     BTT_FLASHMEM("load_project") bool Project() noexcept;
     void UsePattern() noexcept;
     void UseComparison() noexcept;
+    BTT_FLASHMEM("edit_snapshot") bool SnapshotEdits() noexcept;
 public:
     explicit StoppedLoad(SdSampleStreaming& producer) noexcept:sources_(producer){}
     ~StoppedLoad() {if(comparing_)buffers_.comparison.~Document();else buffers_.pattern.~Pattern();}
@@ -97,12 +104,22 @@ public:
     bool ExportActive() const noexcept {return export_.Active();}
     void ExportDisconnect() noexcept {export_.NewConnection();}
     BTT_FLASHMEM("load_export") const char* ExportCommand(const BroTracker::BttExportRequest& r,const char* boot,bool ready,uint32_t now,char* reply) noexcept {
+        if(r.verb==BttExportVerb::Begin && ready && !Busy() && !ExportActive() && !SaveRecoveryPending() && !SnapshotEdits())ready=false;
         return export_.Command(r,AcceptedBacking(),accepted_generation_,
-            active_>=0?maps_[active_].whole_crc:0,boot,ready && !Busy() && !SaveRecoveryPending(),now,reply);
+            AcceptedCrc(),boot,ready && !Busy() && !SaveRecoveryPending(),now,reply);
     }
     BTT_FLASHMEM("load_export_poll") bool ExportPoll(uint32_t now,bool ready,char* reply) noexcept {return export_.Poll(now,ready,reply);}
     bool RetainsTune() const noexcept {return active_>=0;}
-    ReaderOwner AcceptedBacking() const noexcept {return recovered_?recovered_:active_>=0?owners_[active_].backing():ReaderOwner{};}
+    ReaderOwner AcceptedBacking() const noexcept {return edited_?edited_:recovered_?recovered_:active_>=0?owners_[active_].backing():ReaderOwner{};}
+    uint32_t AcceptedCrc() const noexcept {return edited_?edited_crc_:active_>=0?maps_[active_].whole_crc:0;}
+    // RAM only. Call only after the ordinary audio-owner acceptance, before
+    // releasing frozen storage. A queued/submitted/rejected edit is not accepted.
+    BTT_FLASHMEM("edit_check") bool CanEdit(const RealtimePattern& p) const noexcept;
+    BTT_FLASHMEM("edit_accept") bool AcceptEdits(const RealtimePattern& p) noexcept;
+    BTT_FLASHMEM("edit_tempo") void AcceptTempo(uint32_t bpm) noexcept;
+    uint32_t MusicalGeneration()const noexcept{return accepted_generation_;}
+    uint32_t SessionGeneration()const noexcept{return session_generation_;}
+    uint32_t BttGeneration()const noexcept{return btt_generation_;}
     bool PlaybackBlocked() const noexcept {return playback_blocked_;}
     bool SessionRecognized() const noexcept {return session_recognized_;}
     // Only boot, before any audio callbacks/live owners. Music recovery succeeds
@@ -111,7 +128,7 @@ public:
     BTT_FLASHMEM("session_save") PatternFileResult Checkpoint(WorkingSession&,bool ready) noexcept;
     void BlockPlayback(const char* reason) noexcept {playback_blocked_=true;reason_=reason;}
     const char* active_path() const noexcept {return active_path_;}
-    bool SaveRecoveryPending() const noexcept {return !save_.CanDestroy();}
+    bool SaveRecoveryPending() const noexcept {return edit_candidate_live_ || !save_.CanDestroy();}
     // ready is sampled with the existing initialized IDLE/settled core+MIDI,
     // publication, audition and storage exclusion under interrupt protection.
     // Do not hold interrupt exclusion during these synchronous foreground calls.

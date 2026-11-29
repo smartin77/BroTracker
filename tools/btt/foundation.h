@@ -129,7 +129,8 @@ BTT_FLASHMEM("inspect_instrument") Result InspectInstrument(const Document&,uint
 // bpm=0 retains saved BPM. Inserts each absent Sample tuning default independently.
 // Writes only a distinct temporary backing. Caller must finish/sync/close, reopen,
 // Validate and compare before promotion; original ownership survives every failure.
-BTT_FLASHMEM("rewrite") Result Rewrite(const Document&, Writer& temporary, Workspace&, uint32_t bpm=0);
+BTT_FLASHMEM("rewrite") Result Rewrite(const Document&, Writer& temporary, Workspace&, uint32_t bpm=0,
+    uint32_t pattern_id=0, const Pattern* pattern=nullptr);
 // Abstract host transaction. finish() checks sync/close; reopen() returns owned
 // immutable candidate storage. promote() must retain the previous valid bytes on
 // every failure. fs_save.h supplies the bounded FsFile adapter; the abstract

@@ -19,7 +19,7 @@ The owner's revised decision supersedes the recent BTX-owned-session proposal.
 Teensy owns the application, realtime engine and durable session. The requirements
 below are product scope; the existing SD session is only partially complete.
 Complete accepted-BTT SD checkpoint/boot recovery is now implemented below.
-Ordinary working overlays and broader portable UI remain incomplete; no new
+Selected-pattern/BPM overlays are implemented below; broader portable UI remains incomplete; no new
 storage framework is introduced.
 
 - Exactly **one current session belongs on the Teensy SD card**. It preserves the
@@ -83,7 +83,7 @@ most of this persisted UI are not implemented today.
 
 | Area | Implemented today | Required gap |
 | --- | --- | --- |
-| Musical pattern/BPM | Legacy BTM writes one working pattern/BPM; BTSC v1 retains the entire accepted BTT, selected stable pattern ID and original destination | Ordinary working/applied edit overlays and complete editor integration remain separate |
+| Musical pattern/BPM | BTSC v1 retains the complete BTT with accepted selected-pattern note/instrument/OFF edits and BPM, selected stable pattern ID and original destination | Resizing, other patterns' editing, arrangement and definitions editing remain separate |
 | FX | BTSC retains all three lanes/values exactly; legacy BTSS has only note/instrument/OFF timing | Selected-pattern FX execution remains unsupported; boot retains music and blocks playback |
 | Definitions | BTM retains current development table; BTSC retains complete BTT definitions/settings, optional unknown types/fields and stable IDs | Ordinary editor changes must eventually update the lossless model without losing saved intent |
 | Resource paths | BTSC preserves accepted original paths/encodings/settings exactly, including unavailable resources; BTM retains supported path strings | Resource availability/playability remains separate; no sample collection or PCM embedding |
@@ -96,10 +96,60 @@ persisted records. Older BTWS readers support separate published/working records
 and tempos. BTM versions 3/4 add explicit MIDI channels and optional lineage;
 5/6 add Sample tuning. No current BTM variant contains complete BTT bytes.
 
-A retained BTT now supports explicit stopped session SAVE and boot recovery using
-BTSC v1 below. Its automatic legacy one-pattern autosave remains blocked; ordinary
-working overlays and retained editing are not enabled. The completed validated BTT
-export remains independent and unchanged; its host candidate is not a session.
+A retained BTT supports explicit stopped session SAVE and boot recovery using
+BTSC v1 below. Its automatic legacy one-pattern autosave remains blocked. Narrow
+selected-pattern/BPM editing is enabled as described next. Complete validated BTT
+export remains independent; its host candidate is not a session.
+
+### Retained selected-pattern and BPM edits (2026-11-29)
+
+The existing shared BTX preview/publication workflow accepts notes, runtime
+instrument assignments and NOTE OFF arrival/end timing within the selected
+pattern's existing rows/channels, plus BPM. Parsed pattern transfers and tempo SET
+are the only newly admitted commands. Before submission, dimensions and instrument
+slots must match the accepted projection/mapping. Instrument-definition edits,
+pattern resize/create/delete, arrangement, FX execution and broad UI remain blocked.
+Existing mute/gain ownership and their retained-command policy are unchanged.
+
+Frozen submitted data is not an accepted edit. Only successful ordinary preview
+acceptance or matching publication completion captures the bounded RAM overlay;
+rejection, queued intent, timeout and reconnect cannot capture a host draft.
+Accepted preview intent can precede its playback application; published playback
+is still separately owned. Tempo capture follows the audio owner's actual tempo,
+including its existing pending/cancellation rules. HELLO never discards accepted
+RAM edits. No persistence reads/writes occur per edit or while Playing.
+
+At the existing confirmed-IDLE, settled save/export boundary the device validates
+the owned source and its accepted CRC, materializes only the selected pattern in
+reused scratch, and merges note/instrument/OFF timing. Runtime slots are translated
+through the accepted mapping to stable IDs; empty assignment becomes stable ID 0.
+All three FX lanes come from the retained pattern. Other patterns, order, IDs,
+unknown optional sections/TLVs, original instrument settings and resource paths
+remain in the complete document. The streamed rewriter emits the selected pattern
+as dense codec 3, retaining its other TLVs. Existing Rewrite's absent Sample tuning
+default insertion is unchanged; explicit values and original fields are retained.
+
+A fresh exclusive registry backing is sealed, reopened, fully validated and
+compared against a second bounded rewrite before replacing the previous complete
+snapshot. Three registry slots cover original owners, prior edited snapshot and
+new candidate. No second decoded bank/engine or whole-file buffer is added.
+Failed snapshots retain RAM intent and the previous verified source; uncertain
+close/cleanup retains its artifact and blocks further storage/mutation. Existing
+BTT SAVE/SAVEGET/RECOVER exposes and explicitly cleans owned snapshot recovery;
+no automatic cleanup retry follows uncertainty. A session candidate's independent
+recovery latch remains governed by the existing session rules.
+
+Session checkpoint, complete export and explicit BTT Save use that same verified
+musical generation; none can label original stale bytes as edited music. Building
+an immutable snapshot/export candidate does not establish durability. Separate
+boot-lifetime musical/session/BTT generations advance on accepted changes and on
+the respective verified successful transactions; backup-retained/failed/uncertain
+outcomes do not advance durable generations. Accepting edits clears live session
+durability. SD session and explicit BTT destination remain separate transactions.
+Fresh boot restores the checkpointed complete edited document, stopped, without
+requiring the old terminal or original input file. Automatic retained autosave,
+broader UI, undo and crash reconciliation for tune replacement remain separate.
+Evidence: `build/btt-pattern-edit-persistence/REPORT.md`.
 
 ### Startup, terminal switching and reconnect
 
@@ -149,7 +199,7 @@ proposed. Do not erase old work just because a blank tune or candidate was queue
 
 The complete accepted-document slice below extends the existing SD transaction
 and boot reader, retaining the current four view bytes. Broader portable UI and
-ordinary working overlays remain proposed. Reuse `btt::Document`, owned
+broader working overlays remain proposed. Reuse `btt::Document`, owned
 immutable readers, `Validate`, lossless streamed `Rewrite`/comparison and existing
 SD recovery/lease code where suitable. A session need not be a standalone BTT file;
 a durable reference must own recoverable bytes/lifetime, not just a volatile backing
@@ -198,16 +248,17 @@ two lowercase digits per byte. No pathname crosses this interface.
 
 R is a nonzero increasing request ID within a connection. Reused/older BEGIN
 rejects; a fresh HELLO/disconnect resets this request namespace, not the accepted
-tune identity. HELLO is blocked while exporting. G is a boot-lifetime accepted-
-tune generation incremented only by successful real Load application ACK, not
-by the latest LOAD attempt. X is a fresh, nonzero 32-digit lowercase host random
+tune identity. HELLO is blocked while exporting. G is a boot-lifetime musical
+generation advanced by successful real Load application ACK, accepted working
+pattern edits and observed applied BPM changes, never by a rejected LOAD/edit
+attempt or snapshot/export completion. X is a fresh, nonzero 32-digit lowercase host random
 challenge, required and echoed on every request/reply. It correlates even repeated
 R/G values after a new connection. BOOT is the existing 32-digit boot nonce or
 explicit `unavailable`, and must match BTX's discovered device facts. No boot UUID
 is invented when those optional facts are unavailable. The pinned transfer and
 X/R/G/L/C identify this export; they do not prove restart continuity for a future
 session restore. L is the complete accepted backing length,
-32..1,048,576 bytes. C is its original acceptance whole-document CRC32. Source
+32..1,048,576 bytes. C is the verified immutable generation's whole-document CRC32. Source
 identity includes X/BOOT/G/L/C, separate from runtime slots and input filename.
 
 Each NEXT grants exactly one read/reply at the exact next offset O. N is 64 except
@@ -386,8 +437,8 @@ Foreground definitions, availability, full-tune ownership and readback synchroni
 at the matching ACK before further command/readback consumption. The old owner
 stays pinned until that point and until the producer publishes detached voices.
 
-While a BTT is retained, ordinary legacy storage/definition/edit commands and
-automatic one-pattern autosave remain blocked. Explicit stopped session SAVE,
+While a BTT is retained, ordinary legacy storage/definition commands, editing
+beyond selected cells/BPM and automatic one-pattern autosave remain blocked. Explicit stopped session SAVE,
 readiness and lineage claims now use BTSC v1 below; BTT Save remains independent.
 The production dispatcher uses a shared, fully parsed command policy;
 protocol namespace prefixes are not permission to mutate state. Safe status/fact
@@ -406,14 +457,15 @@ synchronizes RTC/timezone metadata. These setup operations do not edit tune data
 or authorize legacy persistence. HELLO and setup writes are blocked while busy.
 A settled retained tune accepts a session-lineage CLAIM without writing SD;
 checkpoint promotion makes it durable. BTT Save-recovery holds retain their
-existing ephemeral-claim policy. Volume/mute/gain SET, tune/instrument/pattern
+existing ephemeral-claim policy. Narrow pattern/BPM transfers are enabled by the
+2026-11-29 overlay above. Volume/mute/gain SET, other tune/instrument/pattern
 mutations, audition/visits and other legacy BTSTORE commands (including listing)
 remain blocked. Reconnect never starts playback.
 
 A successful BTT load clears the old saved lineage in RAM without touching SD
 sessions. Until explicit stopped session SAVE succeeds, reboot restores the
 preexisting session. After BTSC checkpoint success it restores the complete BTT.
-UI editing, ordinary working overlays and broader replacement remain future work.
+Broader UI editing, overlays beyond selected cells/BPM and replacement remain future work.
 Ordinary lossless BTT Save remains a distinct tune transaction; it does not itself
 checkpoint the current session.
 
@@ -989,8 +1041,9 @@ BTT, including Save/recovery. Explicit BTT Save does not establish session
 durability; the independent stopped BTSC checkpoint now does. Retained settled
 lineage claims are accepted outside a BTT Save-recovery hold.
 
-Save rebuilds the complete validated index from the active immutable backing,
-checks it against the original acceptance CRC retained with that owner,
+Save first folds accepted selected-pattern/BPM edits into a verified immutable
+snapshot as described above, then rebuilds its complete validated index and
+checks it against the fingerprint retained with that owner,
 then calls FsSave with BPM override 0. It preserves tune identity, every pattern,
 order/FX slot, opaque optional data and explicit unsupported settings, inserting
 only documented absent tuning defaults. The immutable active snapshot remains
@@ -2193,8 +2246,9 @@ No whole-file RAM buffer, second engine or decoded bank was added. The existing
 Document/Pattern comparison union, 512-byte workspace and shared SD leases are
 reused. Normal BTT export and explicit BTT Save use the same accepted owned bytes;
 the latter still uses lossless Rewrite and its original destination. UI is still
-only four bytes; ordinary overlays, automatic retained-document checkpoints, broad
-portable UI, editing unlocks, New Tune/crash replacement and undo remain follow-ups.
+only four bytes. Selected-pattern/BPM overlays now extend this slice as described
+above; automatic retained-document checkpoints, broad portable UI, other editing,
+New Tune/crash replacement and undo remain follow-ups.
 Evidence and exact limitations: `build/sd-session-complete-btt/REPORT.md`.
 
 ### Temporary BTM session version 1

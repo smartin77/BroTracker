@@ -231,8 +231,16 @@ Pattern Save remains a manual action.
 
 The preceding exit behavior uses device session SAVE. Retained accepted BTT now
 checkpoints through BTSC v1 on Teensy SD; ordinary pattern editing uses legacy BTM.
-Both retain the current four-byte view; broader UI and ordinary overlays remain
-incomplete. Retained edits remain locked; BTT export is still an independent transfer.
+Both retain the current four-byte view; broader UI remains incomplete. Retained
+BTTs now support the existing selected-pattern note, instrument-assignment, NOTE
+OFF timing and BPM controls within existing geometry. Preview acceptance, playback
+application/publication and SD durability remain separate: edits while Playing
+stay in bounded RAM until an acknowledged stopped session SAVE. Complete export
+and explicit BTT Save use the same coherent edited music; export alone is not a
+save. Rejected/uncertain edits keep the existing readback/reconnect hold and never
+authorize replay of a cached draft. Instrument definitions, pattern resizing and
+arrangement remain locked; mute/gain policy is unchanged. Details:
+[retained edits](FILE_FORMATS.md#retained-selected-pattern-and-bpm-edits-2026-11-29).
 Required target: the one Teensy SD current session retains complete working music
 plus portable screen/cursor/focus/selection/scroll/waveform context. BTX may cache
 it, but recovery and terminal switching cannot depend on host files. LOAD/SAVE

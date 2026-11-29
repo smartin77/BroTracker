@@ -8,6 +8,7 @@
 #include "btt_save_protocol.h"
 #include "btt_export_protocol.h"
 #include "pattern_storage_protocol.h"
+#include "pattern_publication.h"
 
 namespace BroTracker {
 // Shared with the production dispatcher. A request is classified by its complete
@@ -15,7 +16,7 @@ namespace BroTracker {
 // readiness, identity, parameter-range and resource checks.
 enum class BttSerialCommand { Unknown, Query, PatternRead, WaveformRead, Hello,
     Transport, AudioSetup, MidiDelaySetup, ClockSetup, LineageClaim, Load, LoadStatus, Cancel,
-    Save, SaveStatus, Recover, Media, Export, SessionSave, StorageReady };
+    Save, SaveStatus, Recover, Media, Export, SessionSave, StorageReady, MusicalEdit };
 enum class BttSerialDisposition { Dispatch, Reject, EphemeralLineage };
 inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept {
     using C=BttSerialCommand;
@@ -25,6 +26,11 @@ inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept
     uint32_t view[4]{};
     if(line=="BTSTORE1 SAVE 1" || ParseSessionSnapshotSave(line.data(),line.size(),view))return C::SessionSave;
     if(line=="BTSTORE1 READY 1")return C::StorageReady;
+    PublicationMessage publication;SparsePreviewMessage sparse;uint32_t tempo[2]{};
+    if(ParsePublication(line.data(),line.size(),publication,false) ||
+       ParsePublication(line.data(),line.size(),publication,true) ||
+       ParseSparsePreview(line.data(),line.size(),sparse) ||
+       SnapshotFields(line.data(),line.size(),"BTTEMPO1 SET 1 ",tempo,2))return C::MusicalEdit;
     BttExportRequest export_request;
     if(ParseBttExportRequest(line,export_request))return C::Export;
     BttSaveRequest save;
@@ -84,6 +90,7 @@ inline BttSerialDisposition BttSerialPolicy(std::string_view line,bool busy,bool
         }
     }
     switch(command) {
+    case C::MusicalEdit:return busy || playback_blocked?D::Reject:D::Dispatch;
     case C::SessionSave:case C::StorageReady:return !busy && settled?D::Dispatch:D::Reject;
     case C::Export:case C::Query:case C::LoadStatus:case C::Cancel:case C::Save:case C::SaveStatus:case C::Recover:case C::Media:return D::Dispatch;
     // LOAD still goes through the real stopped/admission guard. It cannot

@@ -17,10 +17,16 @@
   boot/export/Save verification: `build/sd-session-complete-btt/REPORT.md`.
   This covers explicit stopped session SAVE, not automatic retained-document
   autosave, ordinary edit overlays or broad portable UI.
-* [ ] **Next:** define coherent working/applied generation and edit overlays for ordinary
-  one-pattern editing versus accepted full documents; convert legacy state without
-  inventing missing arrangements. Preserve all saved settings; classify mute/gains.
-  The preceding accepted-document slice is not complete working-session recovery.
+* [x] Retained BTT selected-pattern note, instrument-assignment and NOTE OFF timing
+  edits within existing geometry, plus BPM, through shared BTX preview/publication.
+  Keep accepted working intent, published playback and session/BTT durability
+  separate. Merge through stable-ID mapping into verified streamed complete
+  snapshots for stopped checkpoint/export/BTT Save; preserve FX, unrelated music,
+  definitions/paths and optional unknown data. Evidence:
+  `build/btt-pattern-edit-persistence/REPORT.md`.
+* [ ] Extend overlays beyond selected cells/BPM and convert legacy state without
+  inventing missing arrangements. Instrument-definition editing, resizing, pattern
+  creation/deletion and arrangement remain deferred; classify mute/gains separately.
 * [ ] Extend SD UI metadata and negotiated capture/readback for logical screen,
   cursor, focus, selection, scroll, return context and waveform zoom where available.
   Test Windows/ArkOS/other-terminal switching, clamping, unsupported screens and
