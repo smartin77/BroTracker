@@ -424,7 +424,7 @@ add_test(NAME BroTrackerProductionAudioTests COMMAND BroTrackerProductionAudioTe
 
 add_executable(BroTrackerDeviceFactsTests tests/test_main.cpp tests/test_device_facts.cpp
     tests/test_production_audio_output.cpp firmware/teensy/BroTracker/production_audio_output.cpp)
-target_include_directories(BroTrackerDeviceFactsTests PRIVATE tests/stubs/production_audio tests src ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(BroTrackerDeviceFactsTests PRIVATE tests/stubs/production_audio tests src libraries/scheduler/src ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(BroTrackerDeviceFactsTests PRIVATE AUDIO_INTERFACE)
 add_test(NAME BroTrackerDeviceFactsTests COMMAND BroTrackerDeviceFactsTests)
 

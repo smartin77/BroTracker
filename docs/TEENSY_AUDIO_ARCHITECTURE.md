@@ -361,14 +361,27 @@ override must keep its existing stable numeric identity or this field reports
 `unavailable`. `boot` is a once-per-application-start 128-bit hardware-random nonce,
 32 lowercase hex digits, or `unavailable`. No SD/EEPROM writes are involved.
 
-The boot-only adapter uses the installed Entropy library's i.MX RT TRNG setup,
-which resets its configuration and discards stale hardware output. It checks for
-hardware error and four available cached words before reading, with a 50 ms and
-iteration bound before audio/MIDI timer startup. Timeout, error or all-zero data
-latches unavailable for this boot; protocol requests never retry generation.
-Ordinary Arduino `random()` has a fixed default seed and is not used. Application
-startup clears this ordinary BSS state on warm reset; USB/serial reconnect does
-not. Fresh entropy is expected on warm reset but remains physically unverified.
+Production and the isolated diagnostic share the installed Entropy library's
+TRNG initialization and a cache-free hardware adapter. Initialization runs once,
+after blocking serial/SD/session boot preparation, so that work cannot consume
+the identity deadline. It does not wait for entropy. The shared startup policy
+polls at most one bounded step per foreground turn for up to **1,000 ms**; audio
+and MIDI remain interrupt-owned, and refill plus existing serial/storage/live
+services run before identity servicing. No identity polling occurs in an ISR,
+protocol request or SD operation. A ready healthy block supplies four words;
+reading ENT15 acknowledges/discards the rest. There is no duplicated entropy
+cache, waiting random() call, heap allocation, sleep or spin loop.
+
+Pending facts keep the existing `unavailable` boot field. Error, startup timeout
+or all-zero words latch unavailable; only valid nonzero hardware entropy becomes
+a nonce. Existing validation/formatting is reused (the low-level validator's
+50 ms default remains available; production/diagnostic use its shared 1 s startup
+policy). GET/HELLO/STATUS only read snapshots and never retry generation. A late
+valid nonce fills a missing RAM session lineage once, without overwriting a
+restored/claimed lineage or issuing SD writes. It does not establish durability.
+Ordinary Arduino random(), timestamps, board serial and host/constant fallbacks
+are not used. Application startup clears this BSS state on warm reset;
+USB/serial reconnect does not.
 For independent uniform nonces, one pair collides with probability 2^-128; after
 n boots the birthday approximation is n(n-1)/2^129. Hardware health, bias or defects
 can invalidate that statistical model. This is not authentication or a monotonic
@@ -397,8 +410,13 @@ compare: same board/same boot = reconnect, same board/different boot = evidence
 of a new application boot, different board = wrong device, unavailable = unknown.
 It must additionally verify stopped transport, restored work and matching audio
 selection ACK. Facts never substitute for `BTAUDIO1 SELECTED`, and identity changes
-never send START/CONTINUE. Tests simulate fresh entropy/application objects; they
-do not physically prove reboot, entropy quality or USB re-enumeration.
+never send START/CONTINUE. Automated host tests simulate delayed readiness, failure and new application
+objects. Separately, automated physical protocol verification on 2026-11-30
+confirmed the production nonce stayed stable across serial reconnects and changed
+after a controlled application restart, with the fixed normal image left IDLE
+and serial closed. Evidence: `build/production-boot-identity/REPORT.md`.
+This does not qualify entropy distribution, listening, audio/MIDI/sample-refill
+load or realtime worst-case latency. No production bulk capability was added.
 
 ### Driver ownership and routing
 

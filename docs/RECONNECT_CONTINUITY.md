@@ -122,6 +122,15 @@ edits lost in a crash are not recoverable. See
 
 ## Reconnect protection
 
+Production `BTDEVICE1` facts now obtain the boot nonce through bounded foreground
+startup servicing, below realtime/refill work. Pending/unavailable identity means
+unknown, not a fresh boot or permission to replay work. Queries only read cached
+facts. Once valid, the nonce survives CDC reconnect and changes on a new application
+boot; 2026-11-30 automated physical protocol checks verified both transitions.
+See [identity behavior and limits](TEENSY_AUDIO_ARCHITECTURE.md#read-only-device-and-application-boot-facts)
+and `build/production-boot-identity/REPORT.md`. Identity does not establish saved
+music, playback continuity or automatic START/CONTINUE authority.
+
 A surviving BTX retains its draft/baseline before disconnected Sync could clear it.
 After complete baseline and working/pending readbacks, matching contents release
 the hold without writing. The editor cursor is retained, including field/header

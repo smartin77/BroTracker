@@ -39,10 +39,12 @@ current normal build with confirmed identity/IDLE and closed serial. It did not
 format SD or delete files. Physical ArkOS and production realtime health remain
 pending; see the task report for actual results, logs and limitations.
 
-The diagnostic now polls hardware entropy during startup for at most one second,
-once per foreground turn; no fabricated fallback identity or production policy
-change. Core CDC initialization is sufficient, so optional blocking Serial.begin
-is omitted. Missing/error/zero entropy still withholds CAP. There is no startup
+Production and diagnostic now share a cache-free hardware source and startup
+policy: at most one bounded foreground entropy poll per turn for up to one second,
+with no fabricated fallback. Production starts after blocking boot preparation
+and services identity after realtime/refill work. Its reconnect/restart protocol
+verification is in build/production-boot-identity/REPORT.md. The isolated diagnostic
+omits optional blocking Serial.begin because core CDC initialization is sufficient. Missing/error/zero entropy still withholds CAP. There is no startup
 spin/sleep or new frame buffer.
 
 With the required owner authorization/restoration route established, upload only

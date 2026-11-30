@@ -1777,7 +1777,6 @@ namespace
     FLASHMEM void PatternBringUpPlatformInit()
     {
         Serial.begin(115200);
-        g_identity.Initialize();
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
         g_midi_timer.priority(208);
         g_midi_timer_ready=g_midi_timer.begin(ServiceMidi,100);
@@ -1893,12 +1892,13 @@ namespace
         g_boot_session_result=g_session_result;
         if(g_session_result!=PatternFileResult::Ok && g_session_result!=PatternFileResult::BackupRetained)
             g_session.RestoreLineage();
-        g_session.EstablishLineage(g_identity.Facts().boot);
         g_session_recovery_blocked=g_session_result!=PatternFileResult::Ok && g_session_result!=PatternFileResult::Missing;
         if(g_session_recovery_blocked && (g_session_result==PatternFileResult::Invalid || g_session_result==PatternFileResult::Unsupported))
             g_session_recovery_blocked=!g_session_files.PreserveInvalid(g_storage_backend);
         g_session_tempo=g_boot_tempo;
 #endif
+        // Start the bounded identity deadline AFTER blocking SD/session boot work.
+        g_identity.Initialize();
         // Hardware, connections and AudioMemory activate on selection or first transport command.
         // Until then no DMA callbacks run; SD preparation and protocol remain available.
     }
@@ -1914,6 +1914,13 @@ namespace
 #if defined(BROTRACKER_PATTERN_VARIABLE_RATE) && defined(BROTRACKER_PATTERN_SD_PREPARE)
         ServiceLiveJobs(refill_serviced);
 #endif
+        // Audio/MIDI remain interrupt-owned; refill and all foreground services win.
+        if(g_identity.Service()) {
+#ifdef BROTRACKER_PATTERN_SD_PREPARE
+            // RAM only; existing/restored/host-claimed lineage is never overwritten.
+            g_session.EstablishLineage(g_identity.Facts().boot);
+#endif
+        }
     }
 }
 #endif

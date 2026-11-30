@@ -13,9 +13,9 @@ public:
         if(state_!=State::NotStarted)return;
         began_=now;state_=State::Pending;source.Begin();
     }
-    template<class Source> void Poll(Source& source,std::uint32_t now) {
+    template<class Source> void Poll(Source& source,std::uint32_t now,std::uint32_t timeout_ms=TimeoutMs) {
         if(state_!=State::Pending)return;
-        if(now-began_>=TimeoutMs) {Fail();return;}
+        if(now-began_>=timeout_ms) {Fail();return;}
         std::uint32_t words[4]{};
         const auto result=source.ReadWords(words);
         if(result==Read::Failed) {Fail();return;}

@@ -370,9 +370,12 @@ The six 4 KiB/64 KiB/1 MiB upload/download streams passed exact byte/CRC checks,
 full-window stalls, priority STOP/correlated CANCEL and fresh reconnect. Device
 reported high-speed USB and zero receive/transmit audio streaming alternates at
 STATS checkpoints. Normal firmware was restored with matching build identity and
-confirmed IDLE; serial closed. Diagnostic-only entropy startup now polls without
-blocking for up to one second and remains fail-closed, leaving production identity
-unchanged. Its optional blocking Serial.begin is removed. A host 1 ms read-poll
+confirmed IDLE; serial closed. Production and diagnostic device identity now share
+bounded, fail-closed, cache-free foreground startup servicing for up to one second;
+production initialization follows blocking boot work and polling follows realtime/
+refill services. Production reconnect/restart identity verification is separately
+recorded in `build/production-boot-identity/REPORT.md`. The isolated diagnostic's
+optional blocking Serial.begin remains removed; no production bulk was enabled. A host 1 ms read-poll
 trial gave no consistent large-stream improvement and was reverted; no transfer
 buffer or pump cap increased. STOP timings are host observation intervals, not
 direct execution latency. Physical ArkOS remains pending reachability/USB access;

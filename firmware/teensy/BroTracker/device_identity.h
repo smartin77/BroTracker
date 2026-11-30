@@ -2,13 +2,13 @@
 #include <Arduino.h>
 #include <Entropy.h>
 #include <usb_names.h>
-#include "../../../src/bringup/boot_identity.h"
+#include "../../../src/bringup/startup_identity.h"
 #include "../../../src/bringup/device_facts.h"
 
 namespace BroTracker {
 class DeviceIdentity {
 public:
-    // Called before audio activation/MIDI timer at application startup only.
+    // Called once after blocking boot/SD preparation; begins entropy, never waits.
     void Initialize() {
         if(boot_.Status()!=BootIdentity::State::NotStarted)return;
         const auto& serial=usb_string_serial_number;
@@ -22,11 +22,15 @@ public:
         }
         EntropySource source;
         boot_.Begin(source,millis());
-        // Clock-independent iteration ceiling also protects against a stalled tick.
-        for(unsigned i=0;i<1000000 && boot_.Status()==BootIdentity::State::Pending;++i)
-            boot_.Poll(source,millis());
-        boot_.Fail();
     }
+    // Called last in foreground servicing, after realtime/refill and other work.
+    // True only on the pending -> valid transition (for optional RAM lineage).
+    bool Service() {
+        const bool pending=Pending();EntropySource source;
+        boot_.Poll(source,millis());
+        return pending && boot_.Status()==BootIdentity::State::Valid;
+    }
+    bool Pending()const {return boot_.Status()==BootIdentity::State::Pending;}
     DeviceFacts Facts()const {
         DeviceFacts facts;std::strcpy(facts.board,board_);std::strcpy(facts.boot,boot_.Text());
         return facts;
@@ -35,15 +39,17 @@ private:
     struct EntropySource {
         void Begin() {Entropy.Initialize();} // Resets TRNG and discards stale hardware data.
         BootIdentity::Read ReadWords(std::uint32_t (&words)[4]) {
-            // Entropy.available() copies data even on ERR; do not accept that path.
-            if(TRNG_MCTL & TRNG_MCTL_ERR)return BootIdentity::Read::Failed;
-            if(Entropy.available()<4)return BootIdentity::Read::Waiting;
-            if(TRNG_MCTL & TRNG_MCTL_ERR)return BootIdentity::Read::Failed;
-            for(auto& word:words)word=Entropy.random(); // Available cached words: no waiting.
-            return BootIdentity::Read::Ready;
+            // Read only a healthy complete hardware block. Do not use the
+            // Entropy library cache/available error path or waiting random().
+            const auto status=TRNG_MCTL;
+            if(status & TRNG_MCTL_ERR)return BootIdentity::Read::Failed;
+            if(!(status & TRNG_MCTL_ENT_VAL))return BootIdentity::Read::Waiting;
+            for(unsigned i=0;i<4;++i)words[i]=*(&TRNG_ENT0+i);
+            (void)TRNG_ENT15; // Acknowledge/discard the rest of this hardware block.
+            return (TRNG_MCTL & TRNG_MCTL_ERR)?BootIdentity::Read::Failed:BootIdentity::Read::Ready;
         }
     };
     char board_[11]{};
-    BootIdentity boot_;
+    StartupIdentity boot_;
 };
 }

@@ -13,6 +13,13 @@
   Preserve FX/opaque content; no live-editor/reconnect rerouting or durability claim.
   Focused preservation/failure/lifetime tests and host memory/platform evidence:
   `build/btx-working-tune/REPORT.md`.
+* [ ] During BTX working-model integration, inventory the then-current pattern
+  copies and remove superseded Teensy editor/session/snapshot storage. The previous
+  audit found **14 pattern-bearing structures**, approximately **21.5 kB** payload
+  (21,532 bytes), **not 14 complete BTT files**. Retain only justified bounded
+  realtime/prefetch state and report measured RAM reclaimed. Do not assume all
+  copies can be removed; no migration is implemented by the boot-identity task.
+  Reuse `build/btt-streaming-memory-review/REPORT.md`.
 * [ ] Remaining integration: use the BTX working-model API to establish the live editor
   and bounded Teensy playback/storage boundary, reusing the existing memory audit,
   validated codecs/export, SD transaction/recovery and audio engine.
@@ -46,8 +53,11 @@
 * [ ] Repeat physical CDC measurements on reachable ArkOS with a suitable USB path;
   separately qualify production audio/MIDI scheduling and sample-refill health.
   Isolated high-speed/silent-audio results do not close those gates.
-  Normal firmware still reports unavailable boot identity; resolve its readiness
-  separately before enabling mutation-capable production bulk.
+* [x] Correct production boot-identity readiness with once-only TRNG initialization
+  after blocking boot work and bounded low-priority foreground polling. Reuse the
+  diagnostic source/policy without caches/buffers; verify stable reconnect and new
+  identity on controlled restart, leaving normal firmware IDLE and serial closed.
+  `build/production-boot-identity/REPORT.md`. No production bulk integration.
 * [ ] Resolve prefetch depth/deadlines and safe prepared-data exhaustion/BTX
   disconnect behavior; do not select a policy implicitly. Complete prepared
   patterns include all three FX lanes; no host-timed individual-note delivery.
