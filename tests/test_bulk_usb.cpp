@@ -1,4 +1,5 @@
 #include "test_framework.h"
+#include "tools/bulk_usb/startup_identity.h"
 #include "tools/bulk_usb/legacy.h"
 #include "tools/bulk_usb/host_transport.h"
 #include "ui/windows/serial_write_limits.h"
@@ -50,6 +51,7 @@ TEST_CASE(DiagnosticGeneratorChecksAllSizesAndPreservesNoFullFileBank) {
 }
 TEST_CASE(WindowsBinaryBatchingIsOptInAndBoundedLegacyUnchanged) {
     CHECK_EQ(kWindowsSerialWriteCapacity,96u);
+
     CHECK_EQ(WindowsSerialBinaryPrefix(568,false),96u);
     CHECK_EQ(WindowsSerialBinaryPrefix(568,true),568u);
     CHECK_EQ(WindowsSerialBinaryPrefix(2048,true),1024u);
@@ -111,4 +113,20 @@ TEST_CASE(DiagnosticDownloadOpenRemainsUnknownLengthUntilMatchingAccept) {
     auto wrong=device.Describe();wrong.total=65536;wrong.raw_crc=Crcs[1];
     CHECK(!host.Accepted(wrong));CHECK_EQ(host.Describe().total,0u);
     CHECK(host.Accepted(device.Describe()));CHECK_EQ(host.Describe().total,4096u);CHECK_EQ(host.Describe().raw_crc,Crcs[0]);
+}
+
+TEST_CASE(DiagnosticEntropyStartupYieldsPastFiftyMsAndFailsClosed) {
+    struct Source {
+        unsigned begins=0,reads=0;BroTracker::BootIdentity::Read result=BroTracker::BootIdentity::Read::Waiting;uint32_t value=1;
+        void Begin(){++begins;}
+        BroTracker::BootIdentity::Read ReadWords(uint32_t (&out)[4]){++reads;for(auto& x:out)x=value;return result;}
+    } source;
+    StartupIdentity boot;boot.Begin(source,UINT32_MAX-100);
+    boot.Poll(source,0);CHECK(!boot.Done());CHECK(!*boot.Text());CHECK_EQ(source.reads,1u);
+    source.result=BroTracker::BootIdentity::Read::Ready;boot.Poll(source,100);
+    CHECK(boot.Done());CHECK(std::strlen(boot.Text())==32);boot.Poll(source,200);CHECK_EQ(source.reads,2u);CHECK_EQ(source.begins,1u);
+    for(auto result:{BroTracker::BootIdentity::Read::Waiting,BroTracker::BootIdentity::Read::Failed,BroTracker::BootIdentity::Read::Ready}) {
+        Source bad;bad.result=result;bad.value=0;StartupIdentity rejected;rejected.Begin(bad,0);rejected.Poll(bad,999);rejected.Poll(bad,1000);
+        CHECK(rejected.Done());CHECK(!*rejected.Text());
+    }
 }

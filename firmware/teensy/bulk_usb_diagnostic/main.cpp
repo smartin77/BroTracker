@@ -1,18 +1,19 @@
 // Isolated generated-data CDC diagnostic. No SD/audio graph/editor/storage.
 #include <Arduino.h>
 #include <usb_dev.h>
-#include "../BroTracker/device_identity.h"
+#include "identity.h"
 #include "tools/bulk_usb/legacy.h"
 using namespace BroTracker::Bulk;
 using namespace BroTracker::BulkDiagnostic;
 extern "C" int brotracker_diag_serial_try_write(const void*,uint32_t);
 extern volatile uint8_t usb_high_speed;
+extern "C" uint8_t usb_audio_receive_setting,usb_audio_transmit_setting;
 extern "C" volatile uint32_t brotracker_midi_generation;
 DMAMEM Buffers buffers;
 TextStorage text;
 Pump pump(Role::Device,buffers,text);
 Generated endpoint;
-BroTracker::DeviceIdentity identity;
+Identity identity;
 struct Time final:Clock {uint32_t Micros()override{return micros();}} clock_source;
 struct Cdc {
     int Read(uint8_t* p,unsigned n) {
@@ -34,8 +35,10 @@ ByteAdapter<Cdc> transport(cdc,endpoint.metrics);
 Legacy legacy;
 bool connected=false;
 uint32_t last_tick=0,generation=0;
-void setup() {identity.Initialize();Serial.begin(115200);}
+// CDC is initialized by the core; optional Serial.begin waits up to 2 seconds.
+void setup() {identity.Initialize();}
 void Service() {
+    if(!identity.Service())return; // Bounded startup poll; USB IRQs continue.
     if(generation!=brotracker_midi_generation){
         generation=brotracker_midi_generation;
         pump.Reset(true,endpoint);legacy.Clear();connected=false;
@@ -59,7 +62,8 @@ void Service() {
     m.peak_slots=std::max(m.peak_slots,uint32_t(pump.Occupied()));
     if(endpoint.stats_pending) {
         // Same TX owner: this is TEXT-framed, never Serial.print in binary mode.
-        int n=snprintf(legacy.reply,sizeof(legacy.reply),"BTDIAG1 STATS %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu\n",(unsigned long)m.ticks,(unsigned long)m.max_us,(unsigned long)m.max_gap_us,(unsigned long)m.peak_slots,(unsigned long)m.reads,(unsigned long)m.writes,(unsigned long)m.zero_reads,(unsigned long)m.zero_writes,(unsigned long)m.partial_writes,(unsigned long)m.stops,(unsigned long)m.cancels,(unsigned long)m.verified,(unsigned long)m.commits);
+        static const char format[] PROGMEM="BTDIAG1 STATS %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %u %u\n";
+        int n=snprintf(legacy.reply,sizeof(legacy.reply),format,(unsigned long)m.ticks,(unsigned long)m.max_us,(unsigned long)m.max_gap_us,(unsigned long)m.peak_slots,(unsigned long)m.reads,(unsigned long)m.writes,(unsigned long)m.zero_reads,(unsigned long)m.zero_writes,(unsigned long)m.partial_writes,(unsigned long)m.stops,(unsigned long)m.cancels,(unsigned long)m.verified,(unsigned long)m.commits,unsigned(usb_audio_receive_setting),unsigned(usb_audio_transmit_setting));
         if(n>0&&unsigned(n)<sizeof(legacy.reply)&&pump.TextFragment({reinterpret_cast<const uint8_t*>(legacy.reply),uint16_t(n)}))endpoint.stats_pending=false;
     }
 }
