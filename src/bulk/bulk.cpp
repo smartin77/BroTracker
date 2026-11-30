@@ -2,14 +2,17 @@
 #include "bringup/btt_export_protocol.h"
 #include <algorithm>
 #include <cstring>
+#ifndef BROTRACKER_BULK_FLASH
+#define BROTRACKER_BULK_FLASH
+#endif
 
 namespace BroTracker::Bulk {
 namespace {
-bool Zero(const Id& id) {for(auto b:id)if(b)return false;return true;}
-uint32_t Le(const uint8_t* p,unsigned n) {uint32_t v=0;for(unsigned i=0;i<n;++i)v|=uint32_t(p[i])<<(8*i);return v;}
-void Put(uint8_t* p,uint64_t v,unsigned n) {for(unsigned i=0;i<n;++i)p[i]=uint8_t(v>>(8*i));}
-uint8_t Raw(const void* p,unsigned i) {return static_cast<const uint8_t*>(p)[i];}
-uint8_t HeaderByte(const Header& h,unsigned i) {
+BROTRACKER_BULK_FLASH bool Zero(const Id& id) {for(auto b:id)if(b)return false;return true;}
+BROTRACKER_BULK_FLASH uint32_t Le(const uint8_t* p,unsigned n) {uint32_t v=0;for(unsigned i=0;i<n;++i)v|=uint32_t(p[i])<<(8*i);return v;}
+BROTRACKER_BULK_FLASH void Put(uint8_t* p,uint64_t v,unsigned n) {for(unsigned i=0;i<n;++i)p[i]=uint8_t(v>>(8*i));}
+BROTRACKER_BULK_FLASH uint8_t Raw(const void* p,unsigned i) {return static_cast<const uint8_t*>(p)[i];}
+BROTRACKER_BULK_FLASH uint8_t HeaderByte(const Header& h,unsigned i) {
     if(i==0)return h.version;
     if(i==1)return uint8_t(h.kind);
     if(i<4)return uint8_t(h.flags>>(8*(i-2)));
@@ -20,7 +23,7 @@ uint8_t HeaderByte(const Header& h,unsigned i) {
     if(i<46)return uint8_t(h.length>>(8*(i-44)));
     return uint8_t(h.reserved>>(8*(i-46)));
 }
-uint8_t DescriptorByte(const void* p,unsigned i) {
+BROTRACKER_BULK_FLASH uint8_t DescriptorByte(const void* p,unsigned i) {
     const auto& d=*static_cast<const Descriptor*>(p);
     uint64_t v=0;unsigned start=0;
     if(i<2)v=d.object;
@@ -37,7 +40,7 @@ uint8_t DescriptorByte(const void* p,unsigned i) {
     else return d.path.data[i-40];
     return uint8_t(v>>(8*(i-start)));
 }
-bool DescriptorValid(const Descriptor& d,bool download_request) {
+BROTRACKER_BULK_FLASH bool DescriptorValid(const Descriptor& d,bool download_request) {
     if(d.object!=1 && d.object!=2)return false;
     if(d.path.size>245 || (d.path.size && !d.path.data) || d.base_present>1)return false;
     if(d.object==2 && d.path.size)return false;
@@ -63,15 +66,15 @@ bool DescriptorValid(const Descriptor& d,bool download_request) {
 constexpr uint8_t kEnd=1,kDiscard=2,kBoundary=4,kCancel=8,kCancelSent=16,kHeldFrame=32,kAdapterStepped=64;
 constexpr uint8_t kCancelOutstanding=1,kCommitBarrier=2;
 }
-uint32_t Crc(uint32_t seed,const uint8_t* p,unsigned n) noexcept {return BttExportCrc(seed,p,n);}
-Payload Payload::Span(Bytes b) {return {b.data,Raw,b.size};}
-Payload DescribePayload(const Descriptor& d) noexcept {return {&d,DescriptorByte,uint16_t(40+d.path.size)};}
-Header ReadHeader(const uint8_t* p) noexcept {
+BROTRACKER_BULK_FLASH uint32_t Crc(uint32_t seed,const uint8_t* p,unsigned n) noexcept {return BttExportCrc(seed,p,n);}
+BROTRACKER_BULK_FLASH Payload Payload::Span(Bytes b) {return {b.data,Raw,b.size};}
+BROTRACKER_BULK_FLASH Payload DescribePayload(const Descriptor& d) noexcept {return {&d,DescriptorByte,uint16_t(40+d.path.size)};}
+BROTRACKER_BULK_FLASH Header ReadHeader(const uint8_t* p) noexcept {
     Header h;h.version=p[0];h.kind=Kind(p[1]);h.flags=uint16_t(Le(p+2,2));
     std::copy_n(p+4,16,h.link.begin());std::copy_n(p+20,16,h.operation.begin());
     h.offset=Le(p+36,4);h.value=Le(p+40,4);h.length=uint16_t(Le(p+44,2));h.reserved=uint16_t(Le(p+46,2));return h;
 }
-unsigned Encode(const Header& original,Payload p,uint8_t* out,unsigned capacity) noexcept {
+BROTRACKER_BULK_FLASH unsigned Encode(const Header& original,Payload p,uint8_t* out,unsigned capacity) noexcept {
     if(p.size>512 || (p.size && (!p.context || !p.byte)) || !out || capacity<2)return 0;
     Header h=original;h.length=p.size;
     if(h.version!=1 || uint8_t(h.kind)<1 || uint8_t(h.kind)>18 || h.reserved || h.flags>1)return 0;
@@ -94,8 +97,8 @@ unsigned Encode(const Header& original,Payload p,uint8_t* out,unsigned capacity)
     if(at>=capacity)return 0;
     out[code_at]=code;out[at++]=0;return at;
 }
-void Decoder::Reset() noexcept {*this=Decoder{};}
-Decoder::Event Decoder::Feed(uint8_t b,uint8_t* raw) noexcept {
+BROTRACKER_BULK_FLASH void Decoder::Reset() noexcept {*this=Decoder{};}
+BROTRACKER_BULK_FLASH Decoder::Event Decoder::Feed(uint8_t b,uint8_t* raw) noexcept {
     if(!b) {
         if(!started && !dropping){Reset();return Event::Empty;}
         bool valid=!dropping && !remaining && used>=52;
@@ -120,7 +123,7 @@ Decoder::Event Decoder::Feed(uint8_t b,uint8_t* raw) noexcept {
     } else {append(b);--remaining;}
     return Event::More;
 }
-bool ParseDescriptor(Bytes bytes,Descriptor& d) noexcept {
+BROTRACKER_BULK_FLASH bool ParseDescriptor(Bytes bytes,Descriptor& d) noexcept {
     if(bytes.size<40 || !bytes.data)return false;
     const auto* p=bytes.data;const auto n=Le(p+36,2);
     if(n>245 || bytes.size!=40+n || Le(p+2,2) || Le(p+38,2))return false;
@@ -130,10 +133,10 @@ bool ParseDescriptor(Bytes bytes,Descriptor& d) noexcept {
     candidate.base_present=Le(p+24,4);candidate.base_length=Le(p+28,4);candidate.base_crc=Le(p+32,4);
     candidate.path={p+40,uint16_t(n)};d=candidate;return true;
 }
-Pump::Pump(Role role,Buffers& buffers,TextStorage& text) noexcept:buffers_(&buffers),text_(&text),role_(role){}
-bool Pump::Sender()const noexcept {return (role_==Role::Host)==(direction_==1);}
-void Pump::Progress(uint32_t now) noexcept {at_=progress_=now;}
-bool Pump::Queue(Kind kind,const Id& id,uint16_t direction,uint32_t offset,uint32_t value,Bytes body) {
+BROTRACKER_BULK_FLASH Pump::Pump(Role role,Buffers& buffers,TextStorage& text) noexcept:buffers_(&buffers),text_(&text),role_(role){}
+BROTRACKER_BULK_FLASH bool Pump::Sender()const noexcept {return (role_==Role::Host)==(direction_==1);}
+BROTRACKER_BULK_FLASH void Pump::Progress(uint32_t now) noexcept {at_=progress_=now;}
+BROTRACKER_BULK_FLASH bool Pump::Queue(Kind kind,const Id& id,uint16_t direction,uint32_t offset,uint32_t value,Bytes body) {
     if(control_count_==2 || body.size>80)return false;
     const auto index=(control_head_+control_count_)%2;auto& c=controls_[index];c=Control{};
     c.header.kind=kind;c.header.link=link_;c.header.operation=id;c.header.flags=direction;
@@ -143,7 +146,7 @@ bool Pump::Queue(Kind kind,const Id& id,uint16_t direction,uint32_t offset,uint3
     if(control_count_ && (kind==Kind::Stop || kind==Kind::Cancel))std::swap(controls_[control_head_],c);
     ++control_count_;return true;
 }
-bool Pump::Status(Kind kind,const Id& id,uint16_t direction,uint32_t value) {
+BROTRACKER_BULK_FLASH bool Pump::Status(Kind kind,const Id& id,uint16_t direction,uint32_t value) {
     if(!Queue(kind,id,direction,0,value))return false;
     auto& c=controls_[(control_head_+control_count_-1)%2];c.header.length=32;
     Put(c.body.data(),accepted_,4);Put(c.body.data()+4,staged_,4);Put(c.body.data()+8,total_,4);
@@ -153,33 +156,34 @@ bool Pump::Status(Kind kind,const Id& id,uint16_t direction,uint32_t value) {
     // No RX path is retained; simulated status reports an empty optional path.
     return true;
 }
-void Pump::Fail(Fault f,uint32_t now) {
+BROTRACKER_BULK_FLASH void Pump::Fail(Fault f,uint32_t now) {
     if(Active())phase_=Phase::Retained;
     Status(Kind::Error,id_,direction_,uint32_t(f));at_=now;
 }
-bool Pump::BeginEntry(const Id& nonce,uint32_t now) noexcept {
+BROTRACKER_BULK_FLASH bool Pump::BeginEntry(const Id& nonce,uint32_t now) noexcept {
     if(role_!=Role::Host || mode_!=Mode::Legacy || Zero(nonce) || nonce==link_)return false;
     link_=nonce;mode_=Mode::AwaitReady;at_=now;return true;
 }
-bool Pump::Ready(const Id& nonce,const Id& boot,uint32_t now,bool drained) {
+BROTRACKER_BULK_FLASH bool Pump::Ready(const Id& nonce,const Id& boot,uint32_t now,bool drained) {
     if(mode_!=Mode::AwaitReady || nonce!=link_ || Zero(boot) || !drained || uint32_t(now-at_)>=2000)return false;
     boot_=boot;mode_=Mode::AwaitOk;at_=now;return Queue(Kind::LinkAck,{},0);
 }
-bool Pump::Enter(const Id& nonce,const Id& boot,uint32_t now,bool settled,bool drained) noexcept {
+BROTRACKER_BULK_FLASH bool Pump::Enter(const Id& nonce,const Id& boot,uint32_t now,bool settled,bool drained) noexcept {
     if(role_!=Role::Device || mode_!=Mode::Legacy || Zero(nonce) || nonce==link_ || Zero(boot) || !settled || !drained)return false;
     link_=nonce;boot_=boot;mode_=Mode::AwaitAck;at_=now;return true;
 }
-void Pump::Disconnect(Endpoint& endpoint) {
+BROTRACKER_BULK_FLASH void Pump::Disconnect(Endpoint& endpoint) {
     if(Active())endpoint.Abandoned();
     mode_=Mode::Lost;phase_=Phase::Idle;
     decoder_.Reset();tx_size_=tx_at_=control_count_=count_=partial_=text_used_=0;flags_=recovery_=0;
+    text_resume_=0;text_pause_=0;
     id_={};sent_=accepted_=staged_=grant_=peer_accepted_=peer_staged_=peer_grant_=0;
 }
-bool Pump::Reset(bool observed,Endpoint& endpoint) {
+BROTRACKER_BULK_FLASH bool Pump::Reset(bool observed,Endpoint& endpoint) {
     if(!observed)return false;
     Disconnect(endpoint);mode_=Mode::Legacy;id_={};return true;
 }
-bool Pump::Open(const Id& id,Direction direction,const Descriptor& requested,Endpoint& endpoint,uint32_t now) {
+BROTRACKER_BULK_FLASH bool Pump::Open(const Id& id,Direction direction,const Descriptor& requested,Endpoint& endpoint,uint32_t now) {
     if(role_!=Role::Host || mode_!=Mode::Framed || Active() || control_count_ || tx_size_ || Zero(id) ||
        uint16_t(direction)>1 ||
        !DescriptorValid(requested,direction==Direction::Download))return false;
@@ -191,30 +195,31 @@ bool Pump::Open(const Id& id,Direction direction,const Descriptor& requested,End
     recovery_=0;phase_=Phase::Opening;Progress(now);window_at_=keepalive_=now;window_staged_=0;
     return Queue(Kind::Open,id_,direction_);
 }
-bool Pump::Stop() {
+BROTRACKER_BULK_FLASH bool Pump::Stop() {
     if(mode_!=Mode::Framed)return false;
     if(!Queue(Kind::Stop,{},0))return false;
     flags_|=kBoundary;return true;
 }
-bool Pump::Cancel() {
+BROTRACKER_BULK_FLASH bool Pump::Cancel() {
     if(mode_!=Mode::Framed || !Active() || (recovery_&kCommitBarrier) || phase_==Phase::Committing || phase_==Phase::AwaitResult)return false;
     if(!Queue(Kind::Cancel,id_,direction_))return false;
     flags_|=kBoundary|kCancelSent;return true;
 }
-bool Pump::Commit() {
+BROTRACKER_BULK_FLASH bool Pump::Commit() {
     if(role_!=Role::Host || mode_!=Mode::Framed || phase_!=Phase::Verified || !Sender() ||
        (flags_&(kCancel|kCancelSent)) || (recovery_&kCancelOutstanding))return false;
     if(!Queue(Kind::Commit,id_,direction_))return false;
     recovery_|=kCommitBarrier;phase_=Phase::AwaitResult;return true;
 }
-bool Pump::TextFragment(Bytes bytes) {
+BROTRACKER_BULK_FLASH bool Pump::TextFragment(Bytes bytes) {
     if(mode_!=Mode::Framed || tx_size_ || control_count_ || (flags_&kBoundary) || bytes.size>512)return false;
     Header h;h.kind=Kind::Text;h.link=link_;
     tx_size_=uint16_t(Encode(h,Payload::Span(bytes),buffers_->tx.data(),576));tx_at_=0;tx_kind_=Kind::Text;
     return tx_size_!=0;
 }
-void Pump::DropText() noexcept {text_used_=0;flags_|=kDiscard;}
-void Pump::Text(Bytes bytes,Endpoint& endpoint) {
+BROTRACKER_BULK_FLASH void Pump::DropText() noexcept {text_used_=0;flags_|=kDiscard;}
+BROTRACKER_BULK_FLASH void Pump::Text(Bytes bytes,Endpoint& endpoint,unsigned base) {
+    text_resume_=0;
     for(unsigned i=0;i<bytes.size;++i) {
         const auto b=bytes.data[i];
         if(flags_&kDiscard){if(b=='\n')flags_&=uint8_t(~kDiscard);continue;}
@@ -223,11 +228,12 @@ void Pump::Text(Bytes bytes,Endpoint& endpoint) {
             text_->bytes[text_used_]=0;
             if(std::strcmp(reinterpret_cast<const char*>(text_->bytes.data()),"BTTEST1 STOP"))endpoint.Text({text_->bytes.data(),text_used_});
             text_used_=0;
+            if(endpoint.DeferredText()){text_pause_=1;if(i+1<bytes.size)text_resume_=uint16_t(base+i+2);return;}
         } else if(!b || text_used_==639)DropText();
         else text_->bytes[text_used_++]=b;
     }
 }
-void Pump::Dispatch(const Header& h,Bytes body,Endpoint& endpoint,uint32_t now) {
+BROTRACKER_BULK_FLASH void Pump::Dispatch(const Header& h,Bytes body,Endpoint& endpoint,uint32_t now) {
     if(h.link!=link_)return; // Stale link cannot disturb a current operation.
     if(mode_==Mode::AwaitAck) {
         if(h.kind==Kind::LinkAck && Zero(h.operation) && !h.flags && !h.offset && !h.value && !body.size)
@@ -265,7 +271,7 @@ void Pump::Dispatch(const Header& h,Bytes body,Endpoint& endpoint,uint32_t now) 
         if(control_count_ || tx_size_)return;
         if(flags_&kAdapterStepped){flags_|=kHeldFrame;return;}
         flags_|=kAdapterStepped;
-        if(!endpoint.Open(requested,h.flags==0)) {Status(Kind::Error,h.operation,h.flags,uint32_t(Fault::Conflict));return;}
+        if(!endpoint.Open(requested,h.flags==0)) {Status(Kind::Error,h.operation,h.flags,uint32_t(endpoint.OpenFailure()));return;}
         const auto actual=endpoint.Describe();
         if(!DescriptorValid(actual,false) || actual.object!=requested.object ||
            (h.flags && (actual.total!=requested.total || actual.raw_crc!=requested.raw_crc || actual.revision!=requested.revision))) {
@@ -372,7 +378,7 @@ void Pump::Dispatch(const Header& h,Bytes body,Endpoint& endpoint,uint32_t now) 
     }
     Fail(Fault::Protocol,now);
 }
-void Pump::CancelStep(Endpoint& endpoint,uint32_t now) {
+BROTRACKER_BULK_FLASH void Pump::CancelStep(Endpoint& endpoint,uint32_t now) {
     if(control_count_==2 || (flags_&kAdapterStepped))return;
     flags_|=kAdapterStepped;
     const auto result=endpoint.Cancel();
@@ -381,7 +387,7 @@ void Pump::CancelStep(Endpoint& endpoint,uint32_t now) {
     if(result==Outcome::Failed){Fail(Fault::Io,now);return;}
     Queue(Kind::Cancelled,id_,direction_);phase_=Phase::Idle;count_=partial_=0;
 }
-void Pump::Backend(Endpoint& endpoint,uint32_t now) {
+BROTRACKER_BULK_FLASH void Pump::Backend(Endpoint& endpoint,uint32_t now) {
     if(flags_&kCancel){CancelStep(endpoint,now);return;}
     if((flags_&kCancelSent) || (flags_&kAdapterStepped))return;
     // Control/frame-boundary work wins before starting another source/sink step.
@@ -418,7 +424,7 @@ void Pump::Backend(Endpoint& endpoint,uint32_t now) {
         Status(Kind::Result,id_,direction_,5);phase_=Phase::AwaitResult;Progress(now);
     }
 }
-void Pump::Build(Endpoint& endpoint,uint32_t now) {
+BROTRACKER_BULK_FLASH void Pump::Build(Endpoint& endpoint,uint32_t now) {
     if(tx_size_)return;
     Header h;h.link=link_;h.operation=id_;h.flags=direction_;
     if(control_count_) {
@@ -454,7 +460,7 @@ void Pump::Build(Endpoint& endpoint,uint32_t now) {
     }
     tx_at_=0;
 }
-void Pump::Transmitted(Endpoint& endpoint,uint32_t now) {
+BROTRACKER_BULK_FLASH void Pump::Transmitted(Endpoint& endpoint,uint32_t now) {
     if(tx_kind_==Kind::LinkOk){mode_=Mode::Framed;at_=now;}
     if(tx_kind_==Kind::Data){sent_+=tx_data_;partial_=tx_data_=0;Progress(now);}
     if(tx_kind_==Kind::End && phase_==Phase::Sending){phase_=Phase::AwaitVerified;Progress(now);}
@@ -464,7 +470,7 @@ void Pump::Transmitted(Endpoint& endpoint,uint32_t now) {
     if(tx_kind_==Kind::Result && phase_==Phase::AwaitResult){phase_=Phase::Idle;endpoint.Finished(Outcome::Ok);}
     tx_size_=tx_at_=0;
 }
-void Pump::Tick(Transport& transport,Endpoint& endpoint,Clock& clock,uint32_t now,Budget budget) {
+BROTRACKER_BULK_FLASH void Pump::Tick(Transport& transport,Endpoint& endpoint,Clock& clock,uint32_t now,Budget budget) {
     if(mode_==Mode::Legacy || mode_==Mode::Lost)return;
     budget.wire=std::min<unsigned>(budget.wire,1024u);budget.micros=std::min<uint32_t>(budget.micros,100u);
     flags_&=uint8_t(~kAdapterStepped);
@@ -477,14 +483,16 @@ void Pump::Tick(Transport& transport,Endpoint& endpoint,Clock& clock,uint32_t no
         flags_&=uint8_t(~kHeldFrame);const auto h=ReadHeader(buffers_->rx.data());
         Dispatch(h,{buffers_->rx.data()+48,h.length},endpoint,now);
     }
-    while(!(flags_&kHeldFrame) && room()) {
+    text_pause_=0;
+    if(text_resume_){const auto h=ReadHeader(buffers_->rx.data());unsigned at=text_resume_-1;Text({buffers_->rx.data()+48+at,uint16_t(h.length-at)},endpoint,at);}
+    while(!text_pause_ && !(flags_&kHeldFrame) && room()) {
         uint8_t byte;const auto n=transport.Read(&byte,1);
         if(n<0 || n>1){Disconnect(endpoint);return;}
         if(!n){drained=true;break;}++used;
         const auto event=decoder_.Feed(byte,buffers_->rx.data());
         if(event==Decoder::Event::Frame) {
             const auto h=ReadHeader(buffers_->rx.data());Dispatch(h,{buffers_->rx.data()+48,h.length},endpoint,now);
-        } else if(event==Decoder::Event::Invalid && mode_==Mode::Framed)Fail(Fault::Protocol,now);
+        } else if(event==Decoder::Event::Invalid && mode_==Mode::Framed){DropText();Fail(Fault::Protocol,now);}
     }
     if(!room())return;
     if(drained)Backend(endpoint,now); // One shared adapter work-step budget, including dispatch-time admission/cancel.

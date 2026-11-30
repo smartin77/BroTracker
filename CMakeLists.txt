@@ -527,3 +527,9 @@ if(BROTRACKER_BUILD_BULK_USB_DIAGNOSTIC)
     endif()
 
 endif()
+
+# Actual production link owner with bounded fake CDC; no SD/device globals.
+add_executable(BroTrackerProductionBulkLinkTests tests/test_main.cpp tests/test_production_bulk_link.cpp)
+target_include_directories(BroTrackerProductionBulkLinkTests PRIVATE tests)
+target_link_libraries(BroTrackerProductionBulkLinkTests PRIVATE BroTrackerBulk)
+add_test(NAME BroTrackerProductionBulkLinkTests COMMAND BroTrackerProductionBulkLinkTests)

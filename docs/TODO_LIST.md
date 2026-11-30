@@ -37,7 +37,7 @@
   STOP/CANCEL with partial TEXT, Busy isolation, delimiter recovery and rollover.
   Fixed buffer/state guards, no-pump-heap checks, focused Debug/optimized Release
   tests and Windows/ArkOS compilation: `build/btt-bulk-codec/REPORT.md`.
-  Production dispatch/capability, real SD verification/commit, durable receipts,
+  Production storage capability, real SD verification/commit, durable receipts,
   session migration, editor routing and physical timing/throughput remain pending;
   the proposal's remaining qualification gates are unchanged.
 * [x] Add isolated generated-data CDC diagnostic firmware and Windows/ArkOS client
@@ -58,6 +58,14 @@
   diagnostic source/policy without caches/buffers; verify stable reconnect and new
   identity on controlled restart, leaving normal firmware IDLE and serial closed.
   `build/production-boot-identity/REPORT.md`. No production bulk integration.
+* [x] Integrate link-only binary CDC ownership in normal firmware: guarded explicit
+  negotiation with cached valid boot identity, framed existing-parser TEXT and real
+  STOP, nonblocking single-writer output, unsupported OPEN without storage work,
+  fresh reconnect without replay. Reuse 640-byte command workspace; measured target
+  RAM1 +480 and RAM2 +3,200 bytes, unchanged ITCM bank allocation. Focused native
+  and stopped Windows physical evidence: `build/production-bulk-link/REPORT.md`.
+  Production bulk storage/session/editor integration, physical ArkOS and loaded
+  audio/MIDI/refill qualification remain separate gates.
 * [ ] Resolve prefetch depth/deadlines and safe prepared-data exhaustion/BTX
   disconnect behavior; do not select a policy implicitly. Complete prepared
   patterns include all three FX lanes; no host-timed individual-note delivery.

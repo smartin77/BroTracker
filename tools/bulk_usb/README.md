@@ -89,3 +89,14 @@ firmware installed as an undocumented replacement.
 BroTrackerBulkUsbPtyTests runs the actual Linux transport/client against the same
 legacy owner and generated endpoint over a PTY, forcing 37-byte device writes.
 It is simulation, NOT a USB benchmark; its CSV must remain separately labelled.
+
+## Production link-only verifier
+
+`production_link.py NEW_OUTPUT_DIRECTORY BOARD_SERIAL "BTINS1 TUNINGBUILD 1 ..."`
+uses pyserial and requires matching production board/build/valid boot facts. It
+explicitly negotiates the link and checks real read-only parser replies, partial
+TEXT plus dedicated STOP, unsupported OPEN and fresh reconnect. It does not
+START, save, upload data or use the generated-data diagnostic endpoint. Raw bytes,
+decoded frames and results are saved in the new output directory. Initial
+read-only discovery can repeat while foreground boot identity becomes ready.
+The generated-data client's production-firmware rejection remains unchanged.

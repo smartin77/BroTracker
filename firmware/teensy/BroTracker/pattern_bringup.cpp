@@ -32,6 +32,9 @@ extern volatile uint8_t usb_configuration;
 #endif
 #include "production_audio_output.h"
 #include "device_identity.h"
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+#include "bringup/production_bulk_link.h"
+#endif
 #include <musical_tick_cursor.h> // PlatformIO discovers the existing scheduler library.
 #include "bringup/pattern_player_selection.h"
 #include "bringup/pattern_fixture.h"
@@ -330,6 +333,38 @@ namespace
     std::uint32_t g_waveform_last_ms=0,g_waveform_max_us=0;
 #endif
     std::uint32_t g_last_position_ms = 0;
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+    FLASHMEM void DispatchProtocolLine(char*,std::size_t,bool,std::uint32_t,const PatternBringUpStatus&);
+    void SubmitTransport(PatternRequest);
+    bool BulkSettled();bool BulkDrained();
+    DMAMEM Bulk::Buffers g_link_buffers;
+    Bulk::TextStorage g_command_workspace;
+    struct LinkRouting final:ProductionBulkLink::Routing {
+        bool CommandRoom()const override{return TxRoom(kDiscoveryReserve+1,kTxBatchBytes);}
+        void Command(Bulk::Bytes)override;
+        void Stop()override{SubmitTransport(PatternRequest::Stop);}
+        void Reply(const char* p)override{g_tx.Push(p);}
+    } g_link_route;
+    ProductionBulkLink g_link(g_link_buffers,g_command_workspace,g_link_route);
+    struct LinkClock final:Bulk::Clock {uint32_t Micros()override{return micros();}} g_link_clock;
+    extern "C" int brotracker_serial_try_write(const void*,uint32_t);
+    struct Cdc final:Bulk::Transport {
+        int Read(uint8_t* p,unsigned n)override{
+            if(!usb_configuration||!Serial.dtr())return -1;
+            unsigned used=0;while(used<n&&Serial.available()){int c=Serial.read();if(c<0)break;p[used++]=uint8_t(c);}return int(used);
+        }
+        int Write(const uint8_t* p,unsigned n)override{
+            if(!usb_configuration||!Serial.dtr())return -1;
+            bool enabled=NVIC_IS_ENABLED(IRQ_USB1);NVIC_DISABLE_IRQ(IRQ_USB1);
+            int r=brotracker_serial_try_write(p,n);if(enabled)NVIC_ENABLE_IRQ(IRQ_USB1);return r;
+        }
+    } g_cdc;
+    unsigned WriteProtocol(const uint8_t* p,unsigned n){return g_link.Output(g_cdc,p,n);}
+    int ProtocolCapacity(){return (g_link.Legacy()||g_link.Framed())?512:0;}
+#else
+    unsigned WriteProtocol(const uint8_t* p,unsigned n){const auto accepted=Serial.write(p,n);return accepted<=n?unsigned(accepted):0;}
+    int ProtocolCapacity(){return Serial.availableForWrite();}
+#endif
     bool QueueLine(const char* text)
     {
         return g_tx.Push(text);
@@ -409,7 +444,14 @@ namespace
 #endif
         g_protocol_connected = true;
         if(advertise_snapshot) (void)QueueLine("BTAUDIO1 CAP 1\n");
-        if(advertise_snapshot) (void)QueueLine("BTDEVICE1 CAP 1\n");
+        if(advertise_snapshot) {
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+            (void)QueueLine(ProductionBulkLink::Capable(g_identity.Facts().boot)?
+                "BTDEVICE1 CAP 1\nBTBULK1 CAP 1 512 4\n":"BTDEVICE1 CAP 1\n");
+#else
+            (void)QueueLine("BTDEVICE1 CAP 1\n");
+#endif
+        }
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
         if(advertise_snapshot) (void)QueueLine("BTBTT1 SAVECAP 1\nBTBTT1 EXPORTCAP 1 64\n");
 #endif
@@ -481,7 +523,7 @@ namespace
     }
     void FlushSerial()
     {
-        const int available = Serial.availableForWrite();
+        const int available = ProtocolCapacity();
         if (available <= 0) return;
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
         if(g_wav_inspection_report.Partial() || (g_wav_inspection_report.HasData() && !g_tx.Count() &&
@@ -492,7 +534,7 @@ namespace
             )) {
             std::size_t remaining=0; const char* data=g_wav_inspection_report.Data(remaining);
             const auto count=std::min<std::size_t>(remaining,std::min(available,64));
-            g_wav_inspection_report.Consume(Serial.write(reinterpret_cast<const std::uint8_t*>(data),count));
+            g_wav_inspection_report.Consume(WriteProtocol(reinterpret_cast<const std::uint8_t*>(data),count));
             return;
         }
         // Finish a partial diagnostic, otherwise ACKs and existing partial lines win.
@@ -503,7 +545,7 @@ namespace
             !g_telemetry.Partial() && !g_pattern_transfer.Partial())) {
             std::size_t remaining=0; const char* data=g_preparation_report.Data(remaining);
             const auto count=std::min<std::size_t>(remaining,std::min(available,64));
-            g_preparation_report.Consume(Serial.write(reinterpret_cast<const std::uint8_t*>(data),count));
+            g_preparation_report.Consume(WriteProtocol(reinterpret_cast<const std::uint8_t*>(data),count));
             return;
         }
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
@@ -511,7 +553,7 @@ namespace
             !g_telemetry.HasData() && !g_pattern_transfer.HasData())) {
             std::size_t remaining=0; const char* data=g_preparation_report3.Data(remaining);
             const auto count=std::min<std::size_t>(remaining,std::min(available,64));
-            g_preparation_report3.Consume(Serial.write(reinterpret_cast<const std::uint8_t*>(data),count));
+            g_preparation_report3.Consume(WriteProtocol(reinterpret_cast<const std::uint8_t*>(data),count));
             return;
         }
 #endif
@@ -528,14 +570,14 @@ namespace
                 g_telemetry.Data(count) : g_pattern_transfer.Data(count);
             if (count > 64) count = 64;
             if (count > static_cast<std::size_t>(available)) count = available;
-            if (count) g_output_mux.Consume(lane, Serial.write(
+            if (count) g_output_mux.Consume(lane, WriteProtocol(
                 reinterpret_cast<const std::uint8_t*>(data), count));
             return;
         }
         std::size_t count;const auto* data=g_tx.Data(count);
         if(count>64)count=64;
         if(count>static_cast<std::size_t>(available))count=available;
-        g_tx.Consume(Serial.write(reinterpret_cast<const std::uint8_t*>(data),count));
+        g_tx.Consume(WriteProtocol(reinterpret_cast<const std::uint8_t*>(data),count));
     }
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
     const char* StorageControlBlock(bool allow_paused=false) {
@@ -881,7 +923,11 @@ namespace
         if(!source.token || source.token!=g_waveform.token)g_waveform.pending=Reply::Error;
         const auto capacity=g_waveform.pending==Reply::Data
             ? 40+(playing?kWaveformPlayingBytes:kWaveformIdleBytes)*2 : g_waveform.fingerprint?230:96;
-        if(Serial.availableForWrite()<static_cast<int>(capacity))return;
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+        if((!g_link.Legacy()&&!g_link.Framed())||!g_tx.Room(1,capacity))return;
+#else
+        if(ProtocolCapacity()<static_cast<int>(capacity))return;
+#endif
         unsigned bytes=0;
         char reply[kWaveformLineCapacity];
         std::size_t size=0;
@@ -917,8 +963,12 @@ namespace
             size=std::snprintf(reply,sizeof(reply),"BTWAVE1 ERROR 1 %lu\n",(unsigned long)g_waveform.id);
         // Only enter an idle TX lane with room for the entire bounded line.
         // A host cannot grant the next credit before it receives this line.
-        if(Serial.write(reinterpret_cast<const std::uint8_t*>(reply),size)==size)g_waveform.Sent(bytes);
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+        if(g_tx.PushSpan(reply,unsigned(size)))g_waveform.Sent(bytes);
+#else
+        if(WriteProtocol(reinterpret_cast<const std::uint8_t*>(reply),size)==size)g_waveform.Sent(bytes);
         else g_waveform={};
+#endif
     }
     void ReportAuditionResult() {
         if(!TxRoom(1))return;
@@ -1114,235 +1164,31 @@ namespace
         StorageReply(operation,PatternFileResultName(result));
     }
 #endif
-    void ServiceSerial()
+    void SubmitTransport(PatternRequest request) {
+#ifdef BROTRACKER_PATTERN_VARIABLE_RATE
+                if(request==PatternRequest::Start) {
+                    InterruptGuard guard;
+                    // Never recover during a running/paused song, on reconnect,
+                    // or while old cleanup/DMA cancellation is unresolved.
+                    (void)g_midi.Recover(g_control.Snapshot().transport==PatternTransportState::Stopped);
+                }
+#endif
+                if(!g_output.Ready()) {
+                    if(const char* error=SelectAudio(AudioOutputChoice::Default)) {
+                        char reply[96];std::snprintf(reply,sizeof(reply),"BTTEST1 ERROR audio-not-ready %s\n",error);
+                        (void)QueueLine(reply);return;
+                    }
+                }
+                PatternRequestStatus accepted;
+                { InterruptGuard guard; accepted = g_control.Submit(request); }
+                if (accepted != PatternRequestStatus::Accepted) (void)QueueLine("BTTEST1 ERROR request-overflow\n");
+    }
+    FLASHMEM void DispatchProtocolLine(char* line,std::size_t used,bool overflow,std::uint32_t now,const PatternBringUpStatus& status)
     {
-        static char line[kPathProtocolCapacity]; static std::size_t used = 0;
-        static bool overflow = false;
-        static std::uint32_t reported_failures = 0;
-        if (!Serial)
-        {
-            used = 0; overflow = false;
-            g_tx.Clear();
+        do {
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-            g_btt_load.ExportDisconnect();
+            if(!overflow && !std::strncmp(line,"BTBULK1",7) && g_link.Entry(line,g_identity.Facts().boot,BulkSettled(),BulkDrained(),now))break;
 #endif
-#ifdef BROTRACKER_PATTERN_SD_PREPARE
-            g_preparation_report.Reset();
-#ifdef BROTRACKER_PATTERN_VARIABLE_RATE
-            g_preparation_report3.Reset();
-#endif
-            g_wav_inspection_report.Reset();
-#ifdef BROTRACKER_PATTERN_VARIABLE_RATE
-            g_waveform={};
-#endif
-#endif
-            g_telemetry.Clear();
-            g_pattern_transfer.Clear();
-#ifdef BROTRACKER_PATTERN_SD_PREPARE
-            g_storage_ready_wait.Cancel();
-#endif
-            g_publication.NewSession();
-            g_preview.NewSession();
-            g_protocol_connected = false;
-#ifdef BROTRACKER_PATTERN_SD_PREPARE
-            g_wall_clock.ResetConnection();
-#endif
-#ifdef BROTRACKER_PATTERN_VARIABLE_RATE
-            g_audition.Cancel();
-#endif
-            // Never queues START on reconnect. Already accepted requests retain
-            // their order; HELLO reports applied state, not a reconnect restart.
-        }
-        for (std::size_t budget = 0; budget < kPatternRequestCapacity && TxRoom(1); ++budget)
-        {
-#ifdef BROTRACKER_PATTERN_SD_PREPARE
-            if(g_storage_restore_id && !TxRoom(4,4*640)) break;
-#endif
-            if(!TxRoom(2,2*640))break;
-            PatternAppliedRequest applied;
-            bool ready;
-            { InterruptGuard guard; ready = g_control.TakeApplied(applied); }
-            if (!ready) break;
-            if (applied.request == PatternRequest::Preview || applied.request == PatternRequest::PreviewApplied ||
-                applied.request == PatternRequest::PreviewSuperseded) {
-                char reply[96];
-                const char* phase="REJECTED";
-                if (applied.request == PatternRequest::Preview) {
-                    const bool ok=applied.result==PatternPlayerStatus::Success;
-#ifdef BROTRACKER_BTT_STOPPED_LOAD
-                    if(ok && g_btt_load.RetainsTune() && g_preview.Submitted() && g_preview.Identity()==applied.publication_id)
-                        if(g_btt_load.AcceptEdits(*g_preview.Frozen())){g_session.lineage_persisted=false;g_session_saved_valid=false;}
-#endif
-                    (void)g_working.Accepted(g_preview,applied.publication_id,ok);
-                    phase=ok ? "ACCEPTED" : "REJECTED";
-                } else if (applied.request == PatternRequest::PreviewApplied) {
-                    phase=g_working.Applied(applied.publication_id) ? "APPLIED" : "HANDOFFERROR";
-                } else { g_working.Superseded(applied.publication_id); phase="SUPERSEDED"; }
-                if (applied.result == PatternPlayerStatus::Success)
-                    std::snprintf(reply,sizeof(reply),"BTPREVIEW1 %s 1 %" PRIu32 "\n",phase,applied.publication_id);
-                else std::snprintf(reply,sizeof(reply),"BTPREVIEW1 REJECTED 1 %" PRIu32 " %s\n",
-                    applied.publication_id,ReplacementRejection(applied.result));
-                (void)QueueLine(reply);
-
-            }
-            else if(applied.request==PatternRequest::MasterVolume) {
-                char reply[64];std::snprintf(reply,sizeof(reply),"BTVOL1 APPLIED 1 %lu\n",(unsigned long)applied.publication_id);
-                (void)QueueLine(reply);QueueVolume();
-            }
-            else if (applied.request == PatternRequest::Gains) {
-                char reply[64];
-                std::snprintf(reply,sizeof(reply),"BTGAIN1 %s 1 %" PRIu32 "\n",
-                    applied.result==PatternPlayerStatus::Success ? "APPLIED" : "REJECTED",applied.publication_id);
-                (void)QueueLine(reply);
-            }
-            else if (applied.request == PatternRequest::Replace)
-            {
-#ifdef BROTRACKER_BTT_STOPPED_LOAD
-                const bool btt_completed=g_btt_load.Complete(applied,g_instrument_definitions,g_selected_bindings,g_sample_availability);
-#endif
-                // Audio has finished reading frozen staging. Synchronize the
-                // main-owned readback source OUTSIDE interrupt exclusion, BEFORE
-                // APPLIED and before accepting GET/another publication.
-                const bool synchronized = g_publication.Complete(applied.publication_id,
-                    applied.result == PatternPlayerStatus::Success,g_active_pattern);
-                char reply[96];
-                if (synchronized && applied.result == PatternPlayerStatus::Success) {
-#ifdef BROTRACKER_BTT_STOPPED_LOAD
-                    if(!btt_completed && g_btt_load.RetainsTune()) {
-                        (void)g_btt_load.AcceptEdits(g_active_pattern);g_btt_load.AcceptTempo(applied.tempo);
-                        g_session.lineage_persisted=false;g_session_saved_valid=false;
-                    }
-#endif
-                    g_published_tempo=applied.tempo;
-                    g_working.Published(g_active_pattern,applied.publication_id);
-                    std::snprintf(reply,sizeof(reply),"BTPUBLISH1 APPLIED 1 %" PRIu32 "\n",applied.publication_id);
-                } else std::snprintf(reply,sizeof(reply),"BTPUBLISH1 REJECTED 1 %" PRIu32 " %s\n",
-                    applied.publication_id,synchronized ? ReplacementRejection(applied.result) : "handoff-error");
-                (void)QueueLine(reply);
-#ifdef BROTRACKER_BTT_STOPPED_LOAD
-                if(btt_completed){
-                    if(applied.result==PatternPlayerStatus::Success) {
-                        // Ephemeral full tune has no legacy saved-session lineage.
-                        // Leave the existing on-card session and recovery files alone.
-                        g_session.RestoreLineage();g_session_saved_valid=false;
-                        (void)QueueLine("BTSESSION1 LINEAGE 1 0 -\n");
-                    }
-                    BttReply();QueueTempo();
-                }
-#endif
-#ifdef BROTRACKER_PATTERN_SD_PREPARE
-                if(g_storage_restore_id && applied.publication_id==g_storage_restore_id) {
-                    StorageReply(g_storage_restore_operation,synchronized && applied.result==PatternPlayerStatus::Success?"ok":"application-rejected",
-                        g_storage_restore_id);
-                    g_storage_restore_id=0;g_storage_restore_operation[0]=0;
-                    // Existing status/readback synchronization observes the new baseline;
-                    // tooling closes CDC before BTX reconnects and retrieves full v2 data.
-                    QueueTempo();
-                }
-#endif
-            }
-            else {
-                (void)QueueLine(applied.result != PatternPlayerStatus::Success ? "BTTEST1 ERROR transport\n" :
-                    applied.request == PatternRequest::Start ? "BTTEST1 STARTED\n" :
-                    applied.request == PatternRequest::Pause ? "BTTEST1 PAUSED\n" :
-                    applied.request == PatternRequest::Continue ? "BTTEST1 CONTINUED\n" : "BTTEST1 STOPPED\n");
-            }
-#ifdef BROTRACKER_PATTERN_SD_PREPARE
-            if(applied.result==PatternPlayerStatus::Success) g_session_save.Changed();
-#endif
-            // Replace unsent pre-command telemetry; partial older lines finish
-            // BEFORE the ACK, so the host's pending-command barrier rejects them.
-            if (g_protocol_connected) OfferPosition(Snapshot());
-        }
-#ifdef BROTRACKER_PATTERN_VARIABLE_RATE
-        const auto mute=Snapshot();
-        if(mute.applied_mute_id!=g_reported_mute && TxRoom(2,2*640)) {
-            char reply[64]; std::snprintf(reply,sizeof(reply),"BTMUTE1 APPLIED 1 %lu\n",(unsigned long)mute.applied_mute_id);
-            if(QueueLine(reply)) {g_reported_mute=mute.applied_mute_id;QueueMuteState();}
-        }
-        if(TxRoom(1))QueueMidiOutput(); // Change-only, bounded; counters remain explicit GET.
-#endif
-        const auto status = Snapshot();
-        if(status.settled_tempo_id!=g_reported_tempo && TxRoom(1)) {
-            char reply[80]; std::snprintf(reply,sizeof(reply),"BTTEMPO1 %s 1 %" PRIu32 "\n",
-                status.settled_tempo_id==status.applied_tempo_id?"APPLIED":"CANCELLED",status.settled_tempo_id);
-            if(QueueLine(reply)) g_reported_tempo=status.settled_tempo_id;
-        }
-        const auto now = static_cast<std::uint32_t>(millis());
-        g_pattern_transfer.Tick(now);
-#ifdef BROTRACKER_PATTERN_SD_PREPARE
-        if(g_storage_ready_wait.Active() && TxRoom(1)) {
-            const char* block=StorageBlock();
-            const auto result=g_storage_ready_wait.Poll(now,!block);
-            if(result!=StorageReadyWait::Result::Waiting) {
-                char reply[96];
-                if(result==StorageReadyWait::Result::Ready) std::snprintf(reply,sizeof(reply),"BTSTORE1 READY 1\n");
-                else std::snprintf(reply,sizeof(reply),"BTSTORE1 NOTREADY 1 timeout:%s\n",block?block:"deadline");
-                if(QueueLine(reply)) g_storage_ready_wait.Cancel();
-            }
-        }
-#endif
-        // Preserve timeout notifications under TX backpressure (do not Tick/drop).
-        if (TxRoom(1) && g_publication.Tick(now))
-            PublicationError(g_publication.Identity(),PublicationStatus::Timeout);
-        if (TxRoom(1) && g_preview.Tick(now))
-            PublicationError(g_preview.Identity(),PublicationStatus::Timeout,true);
-        if (g_protocol_connected && now - g_last_position_ms >= 50)
-        {
-            OfferPosition(status);
-            g_last_position_ms = now;
-        }
-        if (status.failures != reported_failures && TxRoom(1))
-        {
-            char error[96];
-            // A historical fault recovered by explicit START is diagnostic text,
-            // not a false ERROR state overriding the authoritative running status.
-            std::snprintf(error,sizeof(error),"%s fault=%u code=%u alloc=%lu\n",
-                status.fault == PatternFault::None ? "BTPATTERN1 RECOVERED" : "BTTEST1 ERROR pattern",
-                static_cast<unsigned>(status.last_fault),static_cast<unsigned>(status.player_error),
-                static_cast<unsigned long>(status.allocation_failures));
-            if (QueueLine(error)) reported_failures = status.failures;
-        }
-#ifdef BROTRACKER_PATTERN_SD_PREPARE
-#ifdef BROTRACKER_BTT_STOPPED_LOAD
-        const auto music_before=g_btt_load.MusicalGeneration();g_btt_load.AcceptTempo(status.tempo);
-        if(music_before!=g_btt_load.MusicalGeneration()){g_session.lineage_persisted=false;g_session_saved_valid=false;}
-#endif
-        if(status.mute_mask!=g_session_mute) {g_session_mute=status.mute_mask;g_session_save.Changed();}
-        if(status.tempo && status.tempo!=g_session_tempo) {g_session_tempo=status.tempo;g_session_save.Changed();}
-        if(
-#ifdef BROTRACKER_BTT_STOPPED_LOAD
-            !g_btt_load.Busy() && !g_btt_load.RetainsTune() &&
-#endif
-            (!g_protocol_connected || TxRoom(1)) && g_session_save.Ready(!g_session_recovery_blocked && g_storage_backend.ready && !StorageBlock(true))) {
-            g_session.published=g_active_pattern;g_session.published_tempo=g_published_tempo;
-            g_session.working=g_working.pending_id?g_working.pending:g_working.working;
-            g_session.working_tempo=status.tempo;g_session.mute_mask=status.mute_mask;
-#ifdef BROTRACKER_PATTERN_VARIABLE_RATE
-            CaptureSessionDefinitions();
-#endif
-            g_session_result=g_session_files.Save(g_storage_backend,g_session);
-            g_session_save.Completed(g_session_result);if(g_session_result==PatternFileResult::Ok)g_session_saved_valid=true; // Failures are explicit; no unbounded retry loop.
-            if(g_protocol_connected) StorageReply("session-auto",PatternFileResultName(g_session_result));
-        }
-#endif
-        if(!Serial) return;
-        // Bounded RX and at most one complete protocol line per service. Queue
-        // saturation backpressures RX; request overflow receives explicit ERROR.
-        for (unsigned int budget = 0; budget < 128 && TxRoom(kDiscoveryReserve+1,kTxBatchBytes); ++budget)
-        {
-            const int raw = Serial.read();
-            if (raw < 0) break;
-            const char c = static_cast<char>(raw);
-            if (c != '\n')
-            {
-                if (c == '\0') overflow = true;
-                else if (used + 1 < sizeof(line)) line[used++] = c;
-                else overflow = true;
-                continue;
-            }
-            if (used && line[used - 1] == '\r') --used;
-            line[used] = '\0';
             if (overflow) {
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
                 if (!std::strncmp(line,"BTSTORE1",8)) StorageReply("invalid","malformed");
@@ -1639,7 +1485,7 @@ namespace
                         (void)g_preview.Freeze(); PatternRequestStatus accepted;
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
                         if(g_btt_load.RetainsTune() && !g_btt_load.CanEdit(*g_preview.Frozen())) {
-                            g_preview.Finish();PublicationError(message.fields[0],PublicationStatus::Dimensions,true);continue;
+                            g_preview.Finish();PublicationError(message.fields[0],PublicationStatus::Dimensions,true);break;
                         }
 #endif
                         { InterruptGuard guard; accepted=g_control.SubmitPreview(*g_preview.Frozen(),g_preview.Identity()); }
@@ -1684,7 +1530,7 @@ namespace
                         (void)transfer.Freeze();
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
                         if(g_btt_load.RetainsTune() && !g_btt_load.CanEdit(*transfer.Frozen())) {
-                            transfer.Finish();PublicationError(message.fields[0],PublicationStatus::Dimensions,preview);continue;
+                            transfer.Finish();PublicationError(message.fields[0],PublicationStatus::Dimensions,preview);break;
                         }
 #endif
                         PatternRequestStatus accepted;
@@ -1726,31 +1572,287 @@ namespace
                 const auto request = !std::strcmp(line,"BTTEST1 START") ? PatternRequest::Start :
                     !std::strcmp(line,"BTTEST1 PAUSE") ? PatternRequest::Pause :
                     !std::strcmp(line,"BTTEST1 CONTINUE") ? PatternRequest::Continue : PatternRequest::Stop;
-#ifdef BROTRACKER_PATTERN_VARIABLE_RATE
-                if(request==PatternRequest::Start) {
-                    InterruptGuard guard;
-                    // Never recover during a running/paused song, on reconnect,
-                    // or while old cleanup/DMA cancellation is unresolved.
-                    (void)g_midi.Recover(g_control.Snapshot().transport==PatternTransportState::Stopped);
-                }
-#endif
-                if(!g_output.Ready()) {
-                    if(const char* error=SelectAudio(AudioOutputChoice::Default)) {
-                        char reply[96];std::snprintf(reply,sizeof(reply),"BTTEST1 ERROR audio-not-ready %s\n",error);
-                        (void)QueueLine(reply);used=0;overflow=false;break;
-                    }
-                }
-                PatternRequestStatus accepted;
-                { InterruptGuard guard; accepted = g_control.Submit(request); }
-                if (accepted != PatternRequestStatus::Accepted) (void)QueueLine("BTTEST1 ERROR request-overflow\n");
+                SubmitTransport(request);
             }
             else (void)QueueLine("BTTEST1 ERROR command\n");
+        } while(false);
+    }
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+    void LinkRouting::Command(Bulk::Bytes b){DispatchProtocolLine(reinterpret_cast<char*>(const_cast<uint8_t*>(b.data)),b.size,false,millis(),Snapshot());}
+    bool BulkDrained(){
+        return !g_tx.Count()&&!g_telemetry.HasData()&&!g_pattern_transfer.HasData() &&
+            !g_wav_inspection_report.HasData()&&!g_preparation_report.HasData()&&!g_preparation_report3.HasData();
+    }
+    bool BulkSettled(){
+        const auto status=Snapshot();
+        if(status.transport!=PatternTransportState::Stopped||g_publication.Busy()||g_preview.Busy())return false;
+        {InterruptGuard guard;
+            if(g_control.ForegroundControlPending() || (g_audio_ready && !g_control.StorageReady(false)))return false;
+            if(!g_midi.StorageReady(brotracker_midi_tx_idle()))return false;
+        }
+        // Dirty unsaved musical/UI state is not an in-flight storage operation.
+        return !g_working.pending_id&&!g_btt_load.Busy()&&!g_btt_load.ExportActive()&&!g_btt_load.SaveRecoveryPending() &&
+            !g_storage_restore_id&&!g_storage_ready_wait.Active()&&!g_live_pending&&!g_live_preparing &&
+            !g_live_visit.Active()&&!g_live_browser.Busy()&&!g_audition.Busy()&&!g_audition.Snapshot().sample;
+    }
+#endif
+    void ServiceSerial()
+    {
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+        char* line=reinterpret_cast<char*>(g_command_workspace.bytes.data());
+#else
+        static char line[kPathProtocolCapacity];
+#endif
+        static std::size_t used = 0;
+        static bool overflow = false;
+        static std::uint32_t reported_failures = 0;
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+        const bool link_reset=g_link.Observe(usb_configuration&&Serial.dtr(),brotracker_midi_generation);
+#else
+        const bool link_reset=false;
+#endif
+        if (!Serial || link_reset)
+        {
+            used = 0; overflow = false;
+            g_tx.Clear();
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+            g_btt_load.ExportDisconnect();
+#endif
+#ifdef BROTRACKER_PATTERN_SD_PREPARE
+            g_preparation_report.Reset();
+#ifdef BROTRACKER_PATTERN_VARIABLE_RATE
+            g_preparation_report3.Reset();
+#endif
+            g_wav_inspection_report.Reset();
+#ifdef BROTRACKER_PATTERN_VARIABLE_RATE
+            g_waveform={};
+#endif
+#endif
+            g_telemetry.Clear();
+            g_pattern_transfer.Clear();
+#ifdef BROTRACKER_PATTERN_SD_PREPARE
+            g_storage_ready_wait.Cancel();
+#endif
+            g_publication.NewSession();
+            g_preview.NewSession();
+            g_protocol_connected = false;
+#ifdef BROTRACKER_PATTERN_SD_PREPARE
+            g_wall_clock.ResetConnection();
+#endif
+#ifdef BROTRACKER_PATTERN_VARIABLE_RATE
+            g_audition.Cancel();
+#endif
+            // Never queues START on reconnect. Already accepted requests retain
+            // their order; HELLO reports applied state, not a reconnect restart.
+        }
+        for (std::size_t budget = 0; budget < kPatternRequestCapacity && TxRoom(1); ++budget)
+        {
+#ifdef BROTRACKER_PATTERN_SD_PREPARE
+            if(g_storage_restore_id && !TxRoom(4,4*640)) break;
+#endif
+            if(!TxRoom(2,2*640))break;
+            PatternAppliedRequest applied;
+            bool ready;
+            { InterruptGuard guard; ready = g_control.TakeApplied(applied); }
+            if (!ready) break;
+            if (applied.request == PatternRequest::Preview || applied.request == PatternRequest::PreviewApplied ||
+                applied.request == PatternRequest::PreviewSuperseded) {
+                char reply[96];
+                const char* phase="REJECTED";
+                if (applied.request == PatternRequest::Preview) {
+                    const bool ok=applied.result==PatternPlayerStatus::Success;
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+                    if(ok && g_btt_load.RetainsTune() && g_preview.Submitted() && g_preview.Identity()==applied.publication_id)
+                        if(g_btt_load.AcceptEdits(*g_preview.Frozen())){g_session.lineage_persisted=false;g_session_saved_valid=false;}
+#endif
+                    (void)g_working.Accepted(g_preview,applied.publication_id,ok);
+                    phase=ok ? "ACCEPTED" : "REJECTED";
+                } else if (applied.request == PatternRequest::PreviewApplied) {
+                    phase=g_working.Applied(applied.publication_id) ? "APPLIED" : "HANDOFFERROR";
+                } else { g_working.Superseded(applied.publication_id); phase="SUPERSEDED"; }
+                if (applied.result == PatternPlayerStatus::Success)
+                    std::snprintf(reply,sizeof(reply),"BTPREVIEW1 %s 1 %" PRIu32 "\n",phase,applied.publication_id);
+                else std::snprintf(reply,sizeof(reply),"BTPREVIEW1 REJECTED 1 %" PRIu32 " %s\n",
+                    applied.publication_id,ReplacementRejection(applied.result));
+                (void)QueueLine(reply);
+
+            }
+            else if(applied.request==PatternRequest::MasterVolume) {
+                char reply[64];std::snprintf(reply,sizeof(reply),"BTVOL1 APPLIED 1 %lu\n",(unsigned long)applied.publication_id);
+                (void)QueueLine(reply);QueueVolume();
+            }
+            else if (applied.request == PatternRequest::Gains) {
+                char reply[64];
+                std::snprintf(reply,sizeof(reply),"BTGAIN1 %s 1 %" PRIu32 "\n",
+                    applied.result==PatternPlayerStatus::Success ? "APPLIED" : "REJECTED",applied.publication_id);
+                (void)QueueLine(reply);
+            }
+            else if (applied.request == PatternRequest::Replace)
+            {
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+                const bool btt_completed=g_btt_load.Complete(applied,g_instrument_definitions,g_selected_bindings,g_sample_availability);
+#endif
+                // Audio has finished reading frozen staging. Synchronize the
+                // main-owned readback source OUTSIDE interrupt exclusion, BEFORE
+                // APPLIED and before accepting GET/another publication.
+                const bool synchronized = g_publication.Complete(applied.publication_id,
+                    applied.result == PatternPlayerStatus::Success,g_active_pattern);
+                char reply[96];
+                if (synchronized && applied.result == PatternPlayerStatus::Success) {
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+                    if(!btt_completed && g_btt_load.RetainsTune()) {
+                        (void)g_btt_load.AcceptEdits(g_active_pattern);g_btt_load.AcceptTempo(applied.tempo);
+                        g_session.lineage_persisted=false;g_session_saved_valid=false;
+                    }
+#endif
+                    g_published_tempo=applied.tempo;
+                    g_working.Published(g_active_pattern,applied.publication_id);
+                    std::snprintf(reply,sizeof(reply),"BTPUBLISH1 APPLIED 1 %" PRIu32 "\n",applied.publication_id);
+                } else std::snprintf(reply,sizeof(reply),"BTPUBLISH1 REJECTED 1 %" PRIu32 " %s\n",
+                    applied.publication_id,synchronized ? ReplacementRejection(applied.result) : "handoff-error");
+                (void)QueueLine(reply);
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+                if(btt_completed){
+                    if(applied.result==PatternPlayerStatus::Success) {
+                        // Ephemeral full tune has no legacy saved-session lineage.
+                        // Leave the existing on-card session and recovery files alone.
+                        g_session.RestoreLineage();g_session_saved_valid=false;
+                        (void)QueueLine("BTSESSION1 LINEAGE 1 0 -\n");
+                    }
+                    BttReply();QueueTempo();
+                }
+#endif
+#ifdef BROTRACKER_PATTERN_SD_PREPARE
+                if(g_storage_restore_id && applied.publication_id==g_storage_restore_id) {
+                    StorageReply(g_storage_restore_operation,synchronized && applied.result==PatternPlayerStatus::Success?"ok":"application-rejected",
+                        g_storage_restore_id);
+                    g_storage_restore_id=0;g_storage_restore_operation[0]=0;
+                    // Existing status/readback synchronization observes the new baseline;
+                    // tooling closes CDC before BTX reconnects and retrieves full v2 data.
+                    QueueTempo();
+                }
+#endif
+            }
+            else {
+                (void)QueueLine(applied.result != PatternPlayerStatus::Success ? "BTTEST1 ERROR transport\n" :
+                    applied.request == PatternRequest::Start ? "BTTEST1 STARTED\n" :
+                    applied.request == PatternRequest::Pause ? "BTTEST1 PAUSED\n" :
+                    applied.request == PatternRequest::Continue ? "BTTEST1 CONTINUED\n" : "BTTEST1 STOPPED\n");
+            }
+#ifdef BROTRACKER_PATTERN_SD_PREPARE
+            if(applied.result==PatternPlayerStatus::Success) g_session_save.Changed();
+#endif
+            // Replace unsent pre-command telemetry; partial older lines finish
+            // BEFORE the ACK, so the host's pending-command barrier rejects them.
+            if (g_protocol_connected) OfferPosition(Snapshot());
+        }
+#ifdef BROTRACKER_PATTERN_VARIABLE_RATE
+        const auto mute=Snapshot();
+        if(mute.applied_mute_id!=g_reported_mute && TxRoom(2,2*640)) {
+            char reply[64]; std::snprintf(reply,sizeof(reply),"BTMUTE1 APPLIED 1 %lu\n",(unsigned long)mute.applied_mute_id);
+            if(QueueLine(reply)) {g_reported_mute=mute.applied_mute_id;QueueMuteState();}
+        }
+        if(TxRoom(1))QueueMidiOutput(); // Change-only, bounded; counters remain explicit GET.
+#endif
+        const auto status = Snapshot();
+        if(status.settled_tempo_id!=g_reported_tempo && TxRoom(1)) {
+            char reply[80]; std::snprintf(reply,sizeof(reply),"BTTEMPO1 %s 1 %" PRIu32 "\n",
+                status.settled_tempo_id==status.applied_tempo_id?"APPLIED":"CANCELLED",status.settled_tempo_id);
+            if(QueueLine(reply)) g_reported_tempo=status.settled_tempo_id;
+        }
+        const auto now = static_cast<std::uint32_t>(millis());
+        g_pattern_transfer.Tick(now);
+#ifdef BROTRACKER_PATTERN_SD_PREPARE
+        if(g_storage_ready_wait.Active() && TxRoom(1)) {
+            const char* block=StorageBlock();
+            const auto result=g_storage_ready_wait.Poll(now,!block);
+            if(result!=StorageReadyWait::Result::Waiting) {
+                char reply[96];
+                if(result==StorageReadyWait::Result::Ready) std::snprintf(reply,sizeof(reply),"BTSTORE1 READY 1\n");
+                else std::snprintf(reply,sizeof(reply),"BTSTORE1 NOTREADY 1 timeout:%s\n",block?block:"deadline");
+                if(QueueLine(reply)) g_storage_ready_wait.Cancel();
+            }
+        }
+#endif
+        // Preserve timeout notifications under TX backpressure (do not Tick/drop).
+        if (TxRoom(1) && g_publication.Tick(now))
+            PublicationError(g_publication.Identity(),PublicationStatus::Timeout);
+        if (TxRoom(1) && g_preview.Tick(now))
+            PublicationError(g_preview.Identity(),PublicationStatus::Timeout,true);
+        if (g_protocol_connected &&
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+            !g_link.Transition() &&
+#endif
+            now - g_last_position_ms >= 50)
+        {
+            OfferPosition(status);
+            g_last_position_ms = now;
+        }
+        if (status.failures != reported_failures && TxRoom(1))
+        {
+            char error[96];
+            // A historical fault recovered by explicit START is diagnostic text,
+            // not a false ERROR state overriding the authoritative running status.
+            std::snprintf(error,sizeof(error),"%s fault=%u code=%u alloc=%lu\n",
+                status.fault == PatternFault::None ? "BTPATTERN1 RECOVERED" : "BTTEST1 ERROR pattern",
+                static_cast<unsigned>(status.last_fault),static_cast<unsigned>(status.player_error),
+                static_cast<unsigned long>(status.allocation_failures));
+            if (QueueLine(error)) reported_failures = status.failures;
+        }
+#ifdef BROTRACKER_PATTERN_SD_PREPARE
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+        const auto music_before=g_btt_load.MusicalGeneration();g_btt_load.AcceptTempo(status.tempo);
+        if(music_before!=g_btt_load.MusicalGeneration()){g_session.lineage_persisted=false;g_session_saved_valid=false;}
+#endif
+        if(status.mute_mask!=g_session_mute) {g_session_mute=status.mute_mask;g_session_save.Changed();}
+        if(status.tempo && status.tempo!=g_session_tempo) {g_session_tempo=status.tempo;g_session_save.Changed();}
+        if(
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+            !g_btt_load.Busy() && !g_btt_load.RetainsTune() &&
+#endif
+            (!g_protocol_connected || TxRoom(1)) && g_session_save.Ready(!g_session_recovery_blocked && g_storage_backend.ready && !StorageBlock(true))) {
+            g_session.published=g_active_pattern;g_session.published_tempo=g_published_tempo;
+            g_session.working=g_working.pending_id?g_working.pending:g_working.working;
+            g_session.working_tempo=status.tempo;g_session.mute_mask=status.mute_mask;
+#ifdef BROTRACKER_PATTERN_VARIABLE_RATE
+            CaptureSessionDefinitions();
+#endif
+            g_session_result=g_session_files.Save(g_storage_backend,g_session);
+            g_session_save.Completed(g_session_result);if(g_session_result==PatternFileResult::Ok)g_session_saved_valid=true; // Failures are explicit; no unbounded retry loop.
+            if(g_protocol_connected) StorageReply("session-auto",PatternFileResultName(g_session_result));
+        }
+#endif
+        if(!Serial) return;
+        // Bounded RX and at most one complete protocol line per service. Queue
+        // saturation backpressures RX; request overflow receives explicit ERROR.
+        for (unsigned int budget = 0; budget < 128 &&
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+            g_link.Legacy() &&
+#endif
+            TxRoom(kDiscoveryReserve+1,kTxBatchBytes); ++budget)
+        {
+            const int raw = Serial.read();
+            if (raw < 0) break;
+            const char c = static_cast<char>(raw);
+            if (c != '\n')
+            {
+                if (c == '\0') overflow = true;
+                else if (used + 1 < kPathProtocolCapacity) line[used++] = c;
+                else overflow = true;
+                continue;
+            }
+            if (used && line[used - 1] == '\r') --used;
+            line[used] = '\0';
+            DispatchProtocolLine(line,used,overflow,now,status);
             used = 0; overflow = false;
             break;
         }
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
         // Commands sample millis() themselves; poll after them with a fresh sample.
         ServiceBttExport(millis());
+#endif
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+        g_link.Service(g_cdc,g_link_clock,millis());
 #endif
         FlushSerial();
 #ifdef BROTRACKER_PATTERN_PERF
@@ -1766,9 +1868,13 @@ namespace
 #endif
                 ) {
                 char line[kPatternPerformanceLineCapacity]; std::size_t length=0;
-                if(FormatPatternPerformance(status.performance,line,sizeof(line),length) &&
-                    Serial.availableForWrite()>=static_cast<int>(length))
-                    Serial.write(reinterpret_cast<const std::uint8_t*>(line),length);
+                if(FormatPatternPerformance(status.performance,line,sizeof(line),length)) {
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+                    (void)QueueLine(line); // Same FIFO owns partial/framed suffixes.
+#else
+                    if(ProtocolCapacity()>=static_cast<int>(length))WriteProtocol(reinterpret_cast<const std::uint8_t*>(line),length);
+#endif
+                }
             }
         }
 #endif

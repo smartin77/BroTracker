@@ -77,6 +77,8 @@ struct Endpoint {
     // Own descriptor/path/resources;
     // never retain pointers into the RX workspace. No implicit playback action.
     virtual bool Open(const Descriptor&,bool local_sender)=0;
+    virtual Fault OpenFailure() const {return Fault::Conflict;}
+    virtual bool DeferredText() const {return false;} // Caller consumes borrowed line after Tick.
     virtual Descriptor Describe() const=0;
     virtual bool Accepted(const Descriptor&)=0;
     virtual int Source(uint32_t offset,uint8_t*,unsigned)=0;
@@ -108,12 +110,14 @@ class Pump {
     Kind tx_kind_=Kind::Text;uint16_t direction_=0,object_=0;
     // Flags: end received, TEXT discard, pending LF, source fill, cancellation.
     uint8_t flags_=0;
+    uint16_t text_resume_=0; // 1+offset in validated RX TEXT; no extra frame copy.
+    uint8_t text_pause_=0;
     uint8_t recovery_=0; // Cancellation reply correlation and irreversible commit barrier.
     bool Queue(Kind,const Id&,uint16_t,uint32_t=0,uint32_t=0,Bytes={});
     bool Status(Kind,const Id&,uint16_t,uint32_t);
     void Fail(Fault,uint32_t);
     void Dispatch(const Header&,Bytes,Endpoint&,uint32_t);
-    void Text(Bytes,Endpoint&);
+    void Text(Bytes,Endpoint&,unsigned base=0);
     void DropText() noexcept;
     void CancelStep(Endpoint&,uint32_t);
     void Backend(Endpoint&,uint32_t);

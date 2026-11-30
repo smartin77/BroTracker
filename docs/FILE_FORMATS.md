@@ -351,15 +351,15 @@ download operation and independent STOP/CANCEL dispatch. Focused fake-transport
 Debug/optimized Release tests exercise partial IO, stalls, identity/phase rejection,
 TEXT abandonment, Busy isolation, reset and rollover. The caller supplies validated
 legacy ENTER/READY facts and borrows the existing 640-byte TEXT workspace; no
-production serial owner or capability is wired. Verification/commit callbacks are
+production storage endpoint is wired. The normal firmware now has the link-only
+owner described below. Isolated verification/commit callbacks are
 simulated adapter outcomes, not SD durability. Host ABI sizes, fixed storage/stack
 inventory and platform compile evidence: `build/btt-bulk-codec/REPORT.md`. The
 remaining SD/session/qualification work below is still a proposal.
 
 An opt-in `teensy41_bulk_usb_diagnostic` and shared Windows/ArkOS diagnostic client
 now connect this pump to CDC using generated/checkable streams, real legacy
-CAP/ENTER/READY/LINK negotiation and a boot identity. The normal firmware does not
-advertise bulk capability. The diagnostic preserves the USB audio/MIDI/serial
+CAP/ENTER/READY/LINK negotiation and a boot identity. The diagnostic is separate from the normal firmware link-only capability. The diagnostic preserves the USB audio/MIDI/serial
 profile and existing patches; its build-local serial admission helper never enters
 core waiting writes. Windows binary batching is opt-in; legacy write prefixes stay
 unchanged. All diagnostic Open/Verify/Commit outcomes are simulations: no SD,
@@ -380,6 +380,29 @@ trial gave no consistent large-stream improvement and was reverted; no transfer
 buffer or pump cap increased. STOP timings are host observation intervals, not
 direct execution latency. Physical ArkOS remains pending reachability/USB access;
 production audio/MIDI/sample-refill qualification remains separate.
+
+Production link-only implementation (2026-11-30): normal `teensy41_dev` advertises
+`BTBULK1 CAP 1 512 4` only with a valid cached boot identity. Explicit ENTER requires
+stopped/settled control and drained legacy output; dirty unsaved state alone is
+not an in-flight operation and is neither saved nor discarded by entry. READY
+must drain before LINK_ACK. One owner routes existing production commands and all
+active CDC writers through framed TEXT after entry. Dedicated STOP submits the
+existing transport request; only its applied notification reports STOPPED.
+Upload/download OPEN returns correlated Unsupported (7), with no storage resources
+or SD work; this CAP promises link support, not object/storage capability. The
+existing parser and its stopped-storage guards remain authoritative. Binary
+commands without existing FIFO admission receive command-busy without execution.
+Legacy fatal or oversized write completions move the owner to Lost and expose
+zero accepted bytes to all output cursors; only an observed lifecycle/connection
+reset permits recovery. Zero/partial writes retain unsent output.
+Observed disconnect/lifecycle changes reset the link; fresh nonce negotiation is
+required, with no automatic START/CONTINUE or mutation replay. Malformed/truncated
+binary never selects legacy mode by content. The existing 640-byte command
+workspace is shared; fixed pump buffers add 3,200 bytes RAM2 and normal target
+RAM1 increases 480 bytes. Cold parser/codec functions execute from flash, keeping
+the existing ITCM bank allocation. Focused native tests and physical stopped
+Windows protocol evidence: `build/production-bulk-link/REPORT.md`. SD/session bulk,
+BTX routing, physical ArkOS and loaded realtime qualification remain pending.
 
 Use negotiated binary framing on the existing CDC interface, with 512-byte DATA
 payloads and four-frame cumulative credit windows. Keep the current ASCII/hex
@@ -455,7 +478,12 @@ inspection does not repeat the architecture/memory audit or qualify timing.
 
 Old firmware/BTX continues ASCII negotiation and 64-byte export. New firmware
 advertises proposed `BTBULK1 CAP 1 512 4` only when the complete framed link works;
-object kinds have separate capabilities. Without it, use legacy download export
+object kinds have separate capabilities. `BTBULK1 CAP 1 512 4` therefore
+advertises the framed link only, not BTT/session upload, download, verification or
+commit support. The production link-only slice advertises no bulk object/storage
+capability and rejects both OPEN directions with correlated ERROR Unsupported
+(value 7), without acquiring storage resources. Existing ASCII/hex EXPORTCAP is
+independent and does not enable binary OPEN. Without it, use legacy download export
 and report upload unsupported. New capability discovery never adopts data or
 mutates storage/playback. Old terminals ignore the capability and stay in text
 mode. Eventual binaries need normal delivery validation; this design changes no

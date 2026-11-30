@@ -413,3 +413,17 @@ Only boot applies disk mutes via the authoritative audio-owner coordination.
 HELLO/reconnect does not overwrite the live device or alter uncertain working/mute
 recovery, and never automatically starts playback. See [format and coordination](FILE_FORMATS.md#instrument-foundation-session-snapshot-2026-11-09).
 Physical validation remains pending for this extension.
+
+### Production CDC link-only integration (2026-11-30)
+
+Normal firmware now uses explicit CAP/ENTER/READY/LINK negotiation with its cached
+valid boot identity. Stopped/settled entry never automatically stops playback or
+saves dirty state. Realtime/refill servicing precedes bounded foreground link
+work. One CDC owner preserves partial frame suffixes and frames existing command
+replies/diagnostics; dedicated STOP uses the actual transport submission and
+applied acknowledgement. Disconnect/lifecycle reset requires a fresh nonce and
+never replays commands or automatically STARTs/CONTINUEs. OPEN is Unsupported;
+no binary storage endpoint, editor routing or playback admission is enabled.
+See [implementation status](FILE_FORMATS.md#proposed-bidirectional-bulk-snapshot-transfer-2026-11-29)
+and `build/production-bulk-link/REPORT.md` for measured memory and verification
+limits. Stopped protocol checks do not qualify loaded realtime behavior.
