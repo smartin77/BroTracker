@@ -89,4 +89,19 @@ TEST_CASE(FsBackendFreshCollisionLeavesExistingImmutablePinsAndCleanupIntact) {
     DeviceSd::fail_close_path.clear();CHECK_EQ(pool.Discard(active),Code::Ok);
     CHECK(DeviceSd::files[occupied].bytes==std::vector<uint8_t>({7,8,9}));
 }
+TEST_CASE(FsBackendSweepBorrowedSlotNeverIssuesGenerationZeroOwnership) {
+    Reset();DeviceSd::files[BTT_BACKING_DIRECTORY].directory=true;
+    FsBackend backend(true);FsBackings pool(backend);FsBackings::Output output;FsBackings::Token token;
+    CHECK_EQ(pool.CreateFresh(output,token),Code::Ok);const uint8_t bytes[]={1,2,3};
+    CHECK_EQ(output.write(0,bytes,3),3u);ReaderOwner pin;CHECK_EQ(output.Finish(pin),Code::Ok);
+    FsFile directory;CHECK(directory.open(BTT_BACKING_DIRECTORY,O_RDONLY));char name[512];
+    pool.StartSweep();CHECK_EQ(pool.SweepStep(directory,name,sizeof(name)),Code::Busy);
+    CHECK(pool.SweepHandlePending());FsBackings::Token invalid{token.domain,0,1};
+    CHECK(!pool.Identity(invalid));ReaderOwner rejected;CHECK_EQ(pool.Acquire(invalid,rejected),Code::Stale);
+    CHECK_EQ(pool.Discard(invalid),Code::Stale);CHECK_EQ(pool.Retire(invalid),Code::Stale);
+    CHECK_EQ(pool.SweepStep(directory,name,sizeof(name)),Code::Busy);
+    CHECK_EQ(pool.SweepStep(directory,name,sizeof(name)),Code::Ok);CHECK_EQ(pool.SweepKept(),1u);
+    CHECK(directory.close());CHECK(DeviceSd::files[Path(token)].bytes==std::vector<uint8_t>({1,2,3}));
+    pin.reset();CHECK_EQ(pool.Discard(token),Code::Ok);
+}
 }

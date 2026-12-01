@@ -66,6 +66,30 @@ class FsBackend {
     }
     bool Remove(const char* path) noexcept {Lease lease(true,ready_);return lease && SD.sdfs.remove(path);}
     bool Exists(const char* path) noexcept {Lease lease(false,ready_);return lease && SD.sdfs.exists(path);}
+    bool Regular(Handle& h) const noexcept {return h.isOpen() && !h.isDirectory();}
+    // Do not use openNext: it can scan arbitrarily many deleted/LFN records.
+    // Inspect exactly one raw FAT/exFAT directory record, then indexed open only
+    // for a file primary/SFN record. The bounded name is obtained from SdFat.
+    BTT_FLASHMEM("fs_private_next") Code Next(Handle& dir,Handle& entry,char* path,unsigned capacity,char* name,unsigned name_capacity) noexcept {
+        Lease lease(false,ready_);if(!lease || !dir.isOpen() || !dir.isDirectory() || entry.isOpen())return Code::Io;
+        const auto at=dir.curPosition();uint8_t record[32];
+        const auto n=dir.read(record,sizeof(record));
+        if(n==0 && !dir.getError())return Code::Stale;
+        if(n!=sizeof(record) || dir.getError())return Code::Io;
+        if(!record[0])return Code::Stale;
+        const bool exfat=SD.sdfs.fatType()==64;
+        if(exfat?record[0]!=0x85:record[0]==0xe5 || record[0]=='.' || (record[11]&0x18))return Code::Busy;
+        if(!entry.open(&dir,at/32,O_RDONLY))return Code::Io;
+        if(!dir.seekSet(at+32))return Code::Io;
+        constexpr unsigned prefix=sizeof(BTT_BACKING_DIRECTORY);
+        std::memcpy(path,BTT_BACKING_DIRECTORY,prefix-1);path[prefix-1]='/';path[prefix]=0;
+        const auto length=entry.getName(name,name_capacity);
+        if(!length)return Code::Io;
+        // Full legal FAT/exFAT names fit the borrowed existing work block. Long
+        // unrelated names are preserved without treating truncation as an IO fault.
+        if(capacity>prefix && length<capacity-prefix)std::memcpy(path+prefix,name,length+1);
+        return Code::Ok;
+    }
 public:
     explicit FsBackend(bool ready=false) noexcept:ready_(ready){}
 };

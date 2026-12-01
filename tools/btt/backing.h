@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <limits>
+#include <cstring>
 
 #ifndef BTT_BACKING_DIRECTORY
 #define BTT_BACKING_DIRECTORY "/BroTracker/.btt-prototype"
@@ -28,6 +29,7 @@ public:
         Code recorded=Code::Ok;
         uint32_t refs=0;
         bool writer=false,open=false,quarantined=false,poisoned=false;
+        bool retiring=false;
     };
 private:
     enum class State {Free, Writing, Sealed, Retired, Quarantine};
@@ -38,6 +40,7 @@ private:
         State state=State::Free;
         uint32_t refs=0,length=0;
         bool writer=false,created=false,poisoned=false,sealed=false;
+        bool retiring=false;
         Code last=Code::Ok;
         char path[96]{};
         Slot() noexcept = default;
@@ -54,9 +57,11 @@ private:
     Backend& backend_;
     std::array<Slot,kSlots> slots_{};
     uint32_t domain_=0,next_=1;
+    unsigned sweep_slot_=kSlots;
+    uint8_t sweep_kept_=0;
     inline static uint32_t next_domain_=1;
     Slot* Lookup(Token t) noexcept {
-        if(t.domain!=domain_ || t.slot>=kSlots)return nullptr;
+        if(t.domain!=domain_ || !t.generation || t.slot>=kSlots)return nullptr;
         auto& s=slots_[t.slot];
         return s.state!=State::Free && s.token.generation==t.generation?&s:nullptr;
     }
@@ -127,7 +132,7 @@ public:
         if(index==kSlots)return Code::Capacity;
         auto& s=slots_[index];s.token={domain_,next_++,index};s.last=Code::Ok;
         token=s.token; // Failed-open quarantine must remain addressable for checked cleanup.
-        s.length=0;s.poisoned=false;s.created=false;s.sealed=false;
+        s.length=0;s.poisoned=false;s.created=false;s.sealed=false;s.retiring=false;
         std::snprintf(s.path,sizeof(s.path),BTT_BACKING_DIRECTORY "/%08lx-%u-%08lx.btt",
             static_cast<unsigned long>(domain_),index,static_cast<unsigned long>(s.token.generation));
         if(!backend_.Create(s.file,s.path)) {
@@ -185,7 +190,7 @@ public:
     Code Inspect(Token token) noexcept {auto* s=Lookup(token);return s?s->last:Code::Stale;}
     bool InspectResources(Token token,Resources& output) noexcept {
         auto* s=Lookup(token);if(!s)return false;
-        output={s->last,s->refs,s->writer,backend_.Open(s->file),s->state==State::Quarantine,s->poisoned};
+        output={s->last,s->refs,s->writer,backend_.Open(s->file),s->state==State::Quarantine,s->poisoned,s->retiring};
         return true;
     }
     BTT_FLASHMEM("backing_discard") Code Discard(Token token) noexcept {
@@ -193,8 +198,69 @@ public:
         if(s->refs || s->writer)return Code::Busy;
         if(!Close(*s))return Code::Io;
         if(s->created && !backend_.Remove(s->path)) {s->last=Code::Io;return Code::Io;}
-        s->state=State::Free;s->created=false;return Code::Ok;
+        s->state=State::Free;s->created=false;s->retiring=false;return Code::Ok;
     }
+    // Relinquish an obsolete identity, not its readers. Foreground service will
+    // finish checked retirement as soon as the last independent pin is released.
+    Code Retire(Token token) noexcept {
+        auto* s=Lookup(token);if(!s)return Code::Stale;
+        s->retiring=true;return Code::Ok;
+    }
+    bool RetirementPending() const noexcept {
+        for(const auto& s:slots_)if(s.retiring)return true;
+        return false;
+    }
+    BTT_FLASHMEM("backing_retire_step") Code RetirementStep() noexcept {
+        bool waiting=false;
+        for(auto& s:slots_)if(s.retiring) {
+            if(s.refs || s.writer){waiting=true;continue;}
+            return Discard(s.token);
+        }
+        return waiting?Code::Busy:Code::Ok;
+    }
+    // Only the exact generated grammar in this exclusive private namespace is
+    // disposable. No subdirectories, aliases, suffixes or arbitrary tune paths.
+    static bool PrivateName(const char* name) noexcept {
+        if(std::strlen(name)!=23 || name[8]!='-' || name[9]<'0' || name[9]>='0'+kSlots || name[10]!='-')return false;
+        const auto lower=[](char c){return c>='A'&&c<='Z'?char(c+32):c;};
+        uint32_t domain=0,generation=0;
+        for(unsigned i=0;i<8;++i) {
+            const auto hex=[&](char c)->int {c=lower(c);return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1;};
+            const int a=hex(name[i]),b=hex(name[11+i]);if(a<0||b<0)return false;
+            domain=(domain<<4)|unsigned(a);generation=(generation<<4)|unsigned(b);
+        }
+        return domain && generation && name[19]=='.' && lower(name[20])=='b' && lower(name[21])=='t' && lower(name[22])=='t';
+    }
+    // Borrow one FREE slot's wrapper/path, never a new file handle or index.
+    // Backend examines one raw directory record per call; deletion is a later
+    // checked action. Live registry paths, including quarantine, always win.
+    BTT_FLASHMEM("backing_sweep_step") Code SweepStep(typename Backend::Handle& directory,char* name,unsigned capacity) noexcept {
+        if(sweep_slot_<kSlots) {
+            auto& s=slots_[sweep_slot_];
+            if(!Close(s))return Code::Io;
+            if(s.created && !backend_.Remove(s.path)){s.last=Code::Io;return Code::Io;}
+            s.state=State::Free;s.created=false;sweep_slot_=kSlots;return Code::Busy;
+        }
+        unsigned index=0;while(index<kSlots && slots_[index].state!=State::Free)++index;
+        if(index==kSlots)return Code::Busy;
+        auto& s=slots_[index];
+        const auto code=backend_.Next(directory,s.file,s.path,sizeof(s.path),name,capacity);
+        if(!backend_.Open(s.file))return code==Code::Stale?Code::Ok:code;
+        s.token={};s.created=false;s.state=State::Retired;sweep_slot_=index;
+        if(code!=Code::Ok)return code; // Retain ambiguous open/name wrapper for checked close.
+        bool owned=false;
+        const auto same=[](const char* a,const char* b) {
+            const auto lower=[](char c){return c>='A'&&c<='Z'?char(c+32):c;};
+            while(*a && lower(*a)==lower(*b)){++a;++b;}return !*a && !*b;
+        };
+        for(unsigned i=0;i<kSlots;++i)if(i!=index && slots_[i].state!=State::Free && same(slots_[i].path,s.path))owned=true;
+        s.created=!owned && backend_.Regular(s.file) && PrivateName(s.path+sizeof(BTT_BACKING_DIRECTORY));
+        if(owned && backend_.Regular(s.file) && PrivateName(s.path+sizeof(BTT_BACKING_DIRECTORY)))++sweep_kept_;
+        return Code::Busy;
+    }
+    bool SweepHandlePending() const noexcept {return sweep_slot_<kSlots;}
+    void StartSweep() noexcept {sweep_kept_=0;}
+    unsigned SweepKept()const noexcept{return sweep_kept_;}
     unsigned Read(Token token,uint32_t at,void* p,unsigned n) noexcept {
         auto* s=Lookup(token);
         if(!s || s->state!=State::Sealed || !p || n>512 || at>s->length || n>s->length-at)return 0;

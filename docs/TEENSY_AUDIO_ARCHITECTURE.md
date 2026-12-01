@@ -1427,6 +1427,15 @@ namespace with boot/edit recovery. LOAD now yields after each positive occupied
 name, at most 256 attempts; copying remains <=512 bytes per turn. Successful
 exclusive creation alone grants ownership. Failed creates stay I/O, independently
 of namespace-window exhaustion, slot capacity or a live writer. No directory
-index/scan or historical garbage collection is added. Immutable pins, generation
+index is added. Under the accepted retention policy, a stopped foreground sweep
+now removes positively identified obsolete generated files after session recovery:
+one raw directory record per turn, with the input wrapper, one free registry slot
+and the existing workspace. Keep current private BTT plus at most one selected
+backup; release obsolete owners after handoff/pins rather than accumulating files
+across LOADs, edits or boots. Named files/current session remain independent.
+Status exposes pending/error/retained count; ambiguous I/O preserves evidence.
+This SD cleanup does not remove superseded Teensy RAM pattern copies for BTX
+ownership migration. Immutable pins, generation
 checks, checked cleanup/quarantine and previous tune/Save destination survive
 failed acquisition. Evidence and limits: `build/btt-load-snapshot-collision/REPORT.md`.
+Retirement verification: `build/btt-private-file-retirement/REPORT.md`.

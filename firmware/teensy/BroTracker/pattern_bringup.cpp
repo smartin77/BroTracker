@@ -621,6 +621,8 @@ namespace
             unsigned(g_btt_load.phase()),g_btt_load.reason(),(unsigned long)g_btt_load.pattern_id(),
             (unsigned long)g_btt_load.tempo(),g_btt_load.omitted(),unsigned(g_btt_load.RetainsTune()));
         (void)QueueLine(reply);
+        std::snprintf(reply,sizeof(reply),"BTBTT1 PRIVATE 1 %u %u %u\n",unsigned(g_btt_load.PrivateCleanupCode()),unsigned(g_btt_load.PrivateCleanupPending()),g_btt_load.PrivateRetainedCount());
+        (void)QueueLine(reply);
     }
     void BttSaveReply(const btt::production::SaveReport& report) {
         using S=btt::production::SaveStatus;
@@ -661,6 +663,10 @@ namespace
     }
     void BttCommand(const char* line) {
         if(BttExportCommand(line))return;
+        if(!std::strcmp(line,"BTBTT1 CLEANUP 1")) {
+            if(!g_btt_load.RetryPrivateCleanup(BttIdle()))(void)QueueLine("BTBTT1 ERROR cleanup-not-settled\n");
+            else BttReply();return;
+        }
         BttSaveRequest request;
         if(ParseBttSaveRequest(line,request)) {
             if(!TxRoom(2))return; // No execution unless both reply slots are available; query by ID if uncertain.
@@ -710,7 +716,7 @@ namespace
         if(before!=g_btt_load.phase())BttReply();
     }
     BttSerialDisposition BttCommandPolicy(std::string_view line) {
-        return BttSerialPolicy(line,g_btt_load.Busy(),g_btt_load.RetainsTune(),g_btt_load.SaveRecoveryPending(),BttIdle(),g_btt_load.ExportActive(),g_btt_load.PlaybackBlocked(),g_btt_load.BinaryExportActive());
+        return BttSerialPolicy(line,g_btt_load.Busy() || g_btt_load.PrivateCleanupActive(),g_btt_load.RetainsTune(),g_btt_load.SaveRecoveryPending(),BttIdle(),g_btt_load.ExportActive(),g_btt_load.PlaybackBlocked(),g_btt_load.BinaryExportActive());
     }
 #endif
     void ClockCommand(const char* line,std::size_t count,std::uint32_t now) {

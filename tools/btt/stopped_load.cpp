@@ -3,7 +3,7 @@
 
 namespace btt::production {
 bool StoppedLoad::CanEdit(const RealtimePattern& p) const noexcept {
-    if(!RetainsTune() || Busy() || ExportActive() || SaveRecoveryPending() || PlaybackBlocked() ||
+    if(!RetainsTune() || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || SaveRecoveryPending() || PlaybackBlocked() ||
        accepted_generation_==UINT32_MAX || p.active_rows!=edit_pattern_.active_rows ||
        p.active_channels!=edit_pattern_.active_channels)return false;
     for(unsigned r=0;r<p.active_rows;++r)for(unsigned c=0;c<p.active_channels;++c) {
@@ -17,11 +17,12 @@ bool StoppedLoad::AcceptEdits(const RealtimePattern& p) noexcept {
     edit_pattern_=p;edit_dirty_=true;++accepted_generation_;return true;
 }
 void StoppedLoad::AcceptTempo(uint32_t bpm) noexcept {
-    if(!RetainsTune() || Busy() || ExportActive() || PlaybackBlocked() || !ValidInteractiveTempo(bpm) || bpm==edit_tempo_)return;
+    if(!RetainsTune() || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || PlaybackBlocked() || !ValidInteractiveTempo(bpm) || bpm==edit_tempo_)return;
     edit_tempo_=bpm;edit_dirty_=true;
     if(accepted_generation_!=UINT32_MAX)++accepted_generation_;
 }
 bool StoppedLoad::SnapshotEdits() noexcept {
+    if(private_scanning_ || private_code_==Code::Io || backings_.RetirementPending())return false;
     if(edit_candidate_live_)return false; // Retain uncertain ownership; never replay IO.
     if(!edit_dirty_)return true;
     ReleaseDocument();UsePattern();
@@ -63,8 +64,9 @@ bool StoppedLoad::SnapshotEdits() noexcept {
                 ReleaseDocument();const auto previous=edited_token_;const bool had_previous=bool(edited_);
                 edited_=std::move(candidate);edited_token_=edit_candidate_;edited_crc_=checked.whole_crc;
                 edit_candidate_live_=false;edit_dirty_=false;
+                private_pending_=true;
                 if(had_previous && backings_.Discard(previous)!=Code::Ok) {
-                    edit_candidate_=previous;edit_candidate_live_=true;return false;
+                    (void)backings_.Retire(previous);private_pending_=true;private_code_=Code::Busy;return false;
                 }
                 return true;
             }
@@ -155,6 +157,9 @@ RecoveryReport StoppedLoad::Recover(uint32_t id,uint32_t target,bool ready) noex
 }
 PatternFileResult StoppedLoad::Checkpoint(WorkingSession& metadata,bool ready) noexcept {
     if(!ready || Busy() || ExportActive() || SaveRecoveryPending() || !RetainsTune())return PatternFileResult::Busy;
+    // Do not snapshot edits, invalidate lineage or replace the selected recovery
+    // authority while sibling cleanup is still in progress.
+    if(session_.RecoveryPending())return session_.RecoveryBlocked()?PatternFileResult::RecoveryRequired:PatternFileResult::Busy;
     if(session_generation_!=accepted_generation_)metadata.lineage_persisted=false;
     if(!SnapshotEdits())return edit_candidate_live_?PatternFileResult::RecoveryRequired:PatternFileResult::Io;
     ReleaseDocument();UseComparison();
@@ -169,6 +174,8 @@ PatternFileResult StoppedLoad::Checkpoint(WorkingSession& metadata,bool ready) n
     std::memcpy(info.lineage,metadata.lineage,sizeof(info.lineage));std::strcpy(info.destination,active_path_);info.pattern=accepted_pattern_;
     const auto saved=session_.Checkpoint(document_,info,buffers_.comparison,work_);
     ReleaseDocument();
+    if(saved==PatternFileResult::BackupRetained){session_.RecoverSelected(false);private_pending_=true;}
+    if(saved==PatternFileResult::RecoveryRequired){session_.RecoverSelected(true);private_pending_=true;}
     if(saved==PatternFileResult::Ok){metadata.lineage_persisted=true;session_generation_=accepted_generation_;}
     return saved;
 }
@@ -177,8 +184,16 @@ PatternFileResult StoppedLoad::RestoreSession(const char* path,WorkingSession& m
     if(Busy() || RetainsTune() || token_live_[0] || token_live_[1])return PatternFileResult::Busy;
     UsePattern();ReleaseDocument();BttSessionInfo info;
     auto result=session_.Open(path,info,document_,work_);session_recognized_=session_.recognized();
+    if(!std::strcmp(path,kSessionPath)) {
+        canonical_invalid_=result==PatternFileResult::Invalid;
+        canonical_missing_=result==PatternFileResult::Missing;
+    }
     const auto close=[&](){ReleaseDocument();return session_.FinishRead();};
-    if(result!=PatternFileResult::Ok){if(!close())return PatternFileResult::RecoveryRequired;return result;}
+    if(result!=PatternFileResult::Ok){
+        if(session_recognized_)session_.RecoverSelected(true); // No selected authority: preserve recovery evidence.
+        if(!close())return PatternFileResult::RecoveryRequired;
+        return result;
+    }
     // Snapshot the committed body into ordinary owned immutable backing. Never
     // retain a pathname into a mutable canonical/candidate/previous transaction.
     bool directory=false;
@@ -225,7 +240,41 @@ PatternFileResult StoppedLoad::RestoreSession(const char* path,WorkingSession& m
     // Project failure uses the ordinary load-failure path; boot retains music.
     phase_=LoadPhase::Complete;ReleaseDocument();
     edit_pattern_=projection_;edit_tempo_=tempo_;edit_dirty_=false;
+    session_.RecoverSelected(!std::strcmp(path,kSessionPreviousPath),canonical_invalid_,canonical_missing_);private_pending_=true;
     return PatternFileResult::Ok;
+}
+void StoppedLoad::ServicePrivate(bool ready) noexcept {
+    if(!ready || Busy() || ExportActive() || !RetainsTune() || SaveRecoveryPending() || private_code_==Code::Io)return;
+    if(backings_.RetirementPending()) {
+        private_code_=backings_.RetirementStep();return;
+    }
+    if(session_.RecoveryPending()) {
+        // Selection/validation precedes retirement of any recovery siblings.
+        private_code_=session_.RecoveryStep();return;
+    }
+    if(!private_pending_)return;
+    private_code_=Code::Busy;
+    if(private_restart_) {
+        if(backings_.SweepHandlePending()) {
+            if(backings_.SweepStep(input_,reinterpret_cast<char*>(work_.block.data()),work_.block.size())==Code::Io)private_code_=Code::Io;
+            return;
+        }
+        if(!CloseInput()){private_code_=Code::Io;return;}
+        private_scanning_=private_restart_=false;return;
+    }
+    if(!private_scanning_) {
+        LoadWriteScope lease;if(!lease)return;
+        if(input_.isOpen() || !input_.open(BTT_BACKING_DIRECTORY,O_RDONLY) || !input_.isDirectory()) {
+            private_code_=Code::Io;return;
+        }
+        backings_.StartSweep();private_scanning_=true;return;
+    }
+    const auto code=backings_.SweepStep(input_,reinterpret_cast<char*>(work_.block.data()),work_.block.size());
+    if(code==Code::Io){private_code_=Code::Io;return;}
+    if(code==Code::Ok) {
+        if(!CloseInput()){private_code_=Code::Io;return;}
+        private_scanning_=private_pending_=false;private_code_=Code::Ok;
+    }
 }
 bool StoppedLoad::CloseInput() noexcept {
     if(!input_.isOpen())return true;
@@ -233,7 +282,7 @@ bool StoppedLoad::CloseInput() noexcept {
     return lease && input_.close();
 }
 bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready) noexcept {
-    if(!ready || Busy() || ExportActive() || accepted_generation_==UINT32_MAX || SaveRecoveryPending() || !initial_pattern || !path || !ValidSamplePath(path))return false;
+    if(!ready || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || accepted_generation_==UINT32_MAX || SaveRecoveryPending() || !initial_pattern || !path || !ValidSamplePath(path))return false;
     // The reserved registry namespace is never an arbitrary input domain.
     // FAT names are case-insensitive; rejecting only literal spelling could
     // allow retirement of an old snapshot to remove a requested "original".
@@ -269,7 +318,8 @@ void StoppedLoad::Cleanup() noexcept {
 void StoppedLoad::Step(bool ready) noexcept {
     // Service advances at most one producer action and itself yields to refills.
     (void)sources_.Service();
-    if(phase_==LoadPhase::Cleanup){Cleanup();return;}
+    if(phase_==LoadPhase::Cleanup){if(ready)Cleanup();return;}
+    if(!Busy()){ServicePrivate(ready);return;}
     if(!Busy() || phase_==LoadPhase::Submitted || phase_==LoadPhase::Ready)return;
     if(!ready){Fail("device-no-longer-idle");return;}
     switch(phase_) {
@@ -437,7 +487,7 @@ bool StoppedLoad::Complete(const PatternAppliedRequest& applied,InstrumentDefini
     const int previous=active_;active_=staging_;
     if(edited_) {
         edited_.reset();
-        if(backings_.Discard(edited_token_)!=Code::Ok){edit_candidate_=edited_token_;edit_candidate_live_=true;}
+        if(backings_.Discard(edited_token_)!=Code::Ok)(void)backings_.Retire(edited_token_);
     }
     recovered_.reset();playback_blocked_=false;
     edit_pattern_=projection_;edit_tempo_=tempo_;edit_dirty_=false;
@@ -447,6 +497,7 @@ bool StoppedLoad::Complete(const PatternAppliedRequest& applied,InstrumentDefini
     std::strcpy(active_path_,path_); // Only a successfully acknowledged tune owns this destination.
     definitions_.Reset(false);bindings_={};
     reason_="ok";phase_=LoadPhase::Complete;
+    private_pending_=true;
     if(previous>=0) {
         // Audio Configure has detached the old voices/bindings. Its producer
         // publication completed before this foreground ACK was consumed.

@@ -22,6 +22,7 @@ inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept
     using C=BttSerialCommand;
     if(line=="BTBTT1 STATUS")return C::LoadStatus;
     if(line=="BTBTT1 CANCEL")return C::Cancel;
+    if(line=="BTBTT1 CLEANUP 1")return C::Recover;
     if(line=="BTBTT1 MEDIA 1")return C::Media;
     uint32_t view[4]{};
     if(line=="BTSTORE1 SAVE 1" || ParseSessionSnapshotSave(line.data(),line.size(),view))return C::SessionSave;

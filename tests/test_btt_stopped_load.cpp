@@ -79,7 +79,7 @@ struct Fixture {
     Fixture() {
         DeviceSd::files.clear();DeviceSd::fail_write=false;DeviceSd::fail_close_path.clear();DeviceSd::fail_write_path.clear();
         DeviceSd::fail_read_path.clear();DeviceSd::fail_sync_path.clear();DeviceSd::fail_remove_path.clear();
-        DeviceSd::close_failure_closes_inner=false;
+        DeviceSd::close_failure_closes_inner=false;DeviceSd::fat_type=32;
         DeviceSd::fail_open_path.clear();DeviceSd::short_read=DeviceSd::short_write=DeviceSd::short_read=0;DeviceSd::max_file_bytes=SIZE_MAX;
         DeviceSd::rename_calls=DeviceSd::fail_rename=DeviceSd::fail_rename_second=0;DeviceSd::read_open_hook={};
         DevelopmentWavInspection inspection;producer.Prepare(true,pcm,inspection);
@@ -1107,6 +1107,7 @@ TEST_CASE(BttSession_checkpoint_fresh_boot_exact_export_metadata_and_original_Sa
     CHECK(std::memcmp(DeviceSd::files["/Tunes/test.btt"].bytes.data(),"BTT",3)==0);
     CHECK(CandidateBytes(f.load->AcceptedBacking())==expected);
 }
+namespace {void DrainPrivate(Fixture&);}
 TEST_CASE(BttSession_boot_retains_complete_document_with_missing_resources_or_selected_FX) {
     for(bool fx:{false,true}) {
         Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);
@@ -1118,6 +1119,7 @@ TEST_CASE(BttSession_boot_retains_complete_document_with_missing_resources_or_se
         CHECK_EQ(f.control.Snapshot().transport,PatternTransportState::Stopped);
         CHECK_EQ(BttSerialPolicy("BTTEST1 START",false,true,false,true,false,f.load->PlaybackBlocked()),BttSerialDisposition::Reject);
         CHECK_EQ(BttSerialPolicy("BTTEST1 CONTINUE",false,true,false,true,false,f.load->PlaybackBlocked()),BttSerialDisposition::Reject);
+        CHECK_EQ(f.load->Checkpoint(restored,true),PatternFileResult::Busy);DrainPrivate(f);
         CHECK_EQ(f.load->Checkpoint(restored,true),PatternFileResult::Ok); // No lossy projection on a second checkpoint.
     }
 }
@@ -1342,6 +1344,7 @@ TEST_CASE(BttEdits_blocked_boot_runtime_fallback_tempo_never_overwrites_saved_in
     SdBttSession writer;CHECK_EQ(writer.Checkpoint(document,info,comparison,work),PatternFileResult::Ok);
     WorkingSession restored;CHECK_EQ(f.load->RestoreSession(kSessionPath,restored),PatternFileResult::Ok);CHECK(f.load->PlaybackBlocked());
     const auto generation=f.load->MusicalGeneration();f.load->AcceptTempo(12500);CHECK_EQ(f.load->MusicalGeneration(),generation);
+    CHECK_EQ(f.load->Checkpoint(restored,true),PatternFileResult::Busy);DrainPrivate(f);
     CHECK_EQ(f.load->Checkpoint(restored,true),PatternFileResult::Ok);CHECK(CandidateBytes(f.load->AcceptedBacking())==bytes);
 }
 
@@ -1468,4 +1471,196 @@ TEST_CASE(BttBinary_endpoint_pin_lifetime_short_reads_and_last_release_quarantin
  for(const auto& f:DeviceSd::files)if(f.second.opens)DeviceSd::fail_close_path=f.first;
  endpoint.Abandoned();btt::prototype::FsBackings::Resources state;CHECK(pool.InspectResources(token,state));CHECK(state.quarantined);CHECK_EQ(state.refs,0u);
  endpoint.Abandoned();CHECK(pool.InspectResources(token,state));CHECK(state.quarantined);DeviceSd::fail_close_path.clear();CHECK_EQ(pool.Discard(token),btt::prototype::Code::Ok);
+}
+
+namespace {
+unsigned PrivateFiles() {
+    unsigned n=0;for(const auto& file:DeviceSd::files) {
+        const auto slash=file.first.rfind('/');
+        if(file.first.substr(0,slash)==BTT_BACKING_DIRECTORY && !file.second.directory &&
+           btt::prototype::FsBackings::PrivateName(file.first.c_str()+slash+1))++n;
+    }return n;
+}
+void DrainPrivate(Fixture& f) {
+    for(unsigned n=0;n<4096 && (f.load->PrivateCleanupPending() || f.load->Busy());++n) {
+        if(f.load->PrivateCleanupCode()==btt::prototype::Code::Io)break;
+        const auto removed=DeviceSd::removed;f.Turn();CHECK(DeviceSd::removed<=removed+1);
+    }
+    CHECK(!f.load->PrivateCleanupPending());CHECK_EQ(f.load->PrivateCleanupCode(),btt::prototype::Code::Ok);
+    CHECK_EQ(f.load->PrivateRetainedCount(),PrivateFiles());
+}
+std::string Historical(unsigned generation=1) {
+    char name[96];std::snprintf(name,sizeof(name),BTT_BACKING_DIRECTORY "/abcdef12-0-%08x.btt",generation);return name;
+}
+}
+TEST_CASE(BttPrivate_retirement_removes_previous_boots_preserves_namespace_and_current_session) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();
+    CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);
+    const auto session=DeviceSd::files[kSessionPath].bytes,original=DeviceSd::files["/Tunes/test.btt"].bytes;
+    for(unsigned n=1;n<40;++n)DeviceSd::files[Historical(n)].bytes=original;
+    const std::string unrelated=std::string(BTT_BACKING_DIRECTORY)+"/user.btt";
+    DeviceSd::files[unrelated].bytes=original;
+    const auto long_name=std::string(BTT_BACKING_DIRECTORY)+"/"+std::string(200,'x')+".btt";
+    DeviceSd::files[long_name].bytes=original;
+    DeviceSd::files[Historical(99)].directory=true;
+    DeviceSd::files[Historical(100)+".candidate"].bytes=original;
+    const auto removes=DeviceSd::removed,opens=DeviceSd::open_calls;
+    for(unsigned n=0;n<20;++n)f.load->Step(false);
+    CHECK_EQ(DeviceSd::removed,removes);CHECK_EQ(DeviceSd::open_calls,opens);
+    DrainPrivate(f);CHECK_EQ(PrivateFiles(),1u);
+    for(unsigned n=1;n<40;++n)CHECK(!DeviceSd::files.count(Historical(n)));
+    CHECK(DeviceSd::files[unrelated].bytes==original);CHECK(DeviceSd::files[Historical(99)].directory);
+    CHECK(DeviceSd::files[long_name].bytes==original);
+    CHECK(DeviceSd::files[Historical(100)+".candidate"].bytes==original);
+    CHECK(DeviceSd::files[kSessionPath].bytes==session);CHECK(DeviceSd::files["/Tunes/test.btt"].bytes==original);
+    CHECK(CandidateBytes(f.load->AcceptedBacking())==original);
+}
+TEST_CASE(BttPrivate_repeated_LOAD_edits_exports_and_cancellation_converge_without_stale_owners) {
+    Fixture f;
+    for(unsigned cycle=0;cycle<6;++cycle) {
+        CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);CHECK_EQ(PrivateFiles(),1u);
+        for(unsigned edit=0;edit<4;++edit) {
+            f.load->AcceptTempo(15000+edit*100);CHECK(f.load->AcquireBinaryExport(true));
+            const auto bytes=CandidateBytes(f.load->AcceptedBacking());CHECK_EQ(f::Get(bytes.data()+20,4),f.load->AcceptedCrc());
+            f.load->ExportLease().ReleaseBinary();DrainPrivate(f);CHECK_EQ(PrivateFiles(),2u);
+        }
+        CHECK(f.Begin());f.Turn();f.Turn();CHECK(f.load->Cancel());
+        for(unsigned n=0;n<50 && f.load->Busy();++n)f.Turn();DrainPrivate(f);CHECK_EQ(PrivateFiles(),2u);
+    }
+}
+TEST_CASE(BttPrivate_superseded_pin_retires_as_soon_as_reader_releases) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);
+    f.load->AcceptTempo(15000);CHECK(f.load->AcquireBinaryExport(true));
+    auto old=f.load->AcceptedBacking();const auto bytes=CandidateBytes(old);
+    CHECK(!f.Begin());f.load->ExportLease().ReleaseBinary();
+    f.load->AcceptTempo(15100);CHECK(!f.load->AcquireBinaryExport(true));
+    CHECK(f.load->PrivateCleanupPending());CHECK_EQ(PrivateFiles(),3u);
+    for(unsigned n=0;n<20;++n)f.Turn();CHECK(CandidateBytes(old)==bytes);CHECK_EQ(PrivateFiles(),3u);
+    old.reset();DrainPrivate(f);CHECK_EQ(PrivateFiles(),2u);
+    CHECK(f.load->AcquireBinaryExport(true));f.load->ExportLease().ReleaseBinary();
+}
+TEST_CASE(BttPrivate_checked_scan_close_remove_and_read_failures_require_explicit_retry) {
+    for(unsigned fault=0;fault<4;++fault) {
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();const auto original=DeviceSd::files["/Tunes/test.btt"].bytes;
+        const auto path=Historical();DeviceSd::files[path].bytes=original;
+        if(fault==0)DeviceSd::fail_close_path=path;
+        if(fault==1)DeviceSd::fail_remove_path=path;
+        if(fault==2)DeviceSd::fail_read_path=BTT_BACKING_DIRECTORY;
+        if(fault==3)DeviceSd::fail_open_path=path;
+        for(unsigned n=0;n<100 && f.load->PrivateCleanupCode()!=btt::prototype::Code::Io;++n)f.Turn();
+        CHECK_EQ(f.load->PrivateCleanupCode(),btt::prototype::Code::Io);CHECK(f.load->PrivateCleanupPending());
+        CHECK(DeviceSd::files[path].bytes==original);CHECK(CandidateBytes(f.load->AcceptedBacking())==original);
+        const auto removes=DeviceSd::removed,opens=DeviceSd::open_calls;
+        for(unsigned n=0;n<10;++n)f.Turn();CHECK_EQ(DeviceSd::removed,removes);CHECK_EQ(DeviceSd::open_calls,opens);
+        CHECK(!f.load->RetryPrivateCleanup(false));
+        DeviceSd::fail_close_path.clear();DeviceSd::fail_remove_path.clear();DeviceSd::fail_read_path.clear();DeviceSd::fail_open_path.clear();
+        CHECK(f.load->RetryPrivateCleanup(true));DrainPrivate(f);CHECK(!DeviceSd::files.count(path));CHECK_EQ(PrivateFiles(),1u);
+    }
+}
+TEST_CASE(BttPrivate_restart_selects_valid_session_before_deleting_siblings_or_private_history) {
+    for(unsigned previous=0;previous<3;++previous) {
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();
+        CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);const auto session=DeviceSd::files[kSessionPath].bytes;
+        DeviceSd::files[kSessionPreviousPath].bytes=session;DeviceSd::files[kSessionCandidatePath].bytes={1,2,3};
+        if(previous==1)DeviceSd::files[kSessionPath].bytes.back()^=1;
+        if(previous==2)DeviceSd::files.erase(kSessionPath);
+        DeviceSd::files[Historical()].bytes=Tune();RestartSessionDevice(f);WorkingSession restored;
+        CHECK_EQ(RestoreEither(f,restored),PatternFileResult::BackupRetained);DrainPrivate(f);
+        CHECK(DeviceSd::files[kSessionPath].bytes==session);CHECK(!DeviceSd::files.count(kSessionPreviousPath));
+        CHECK(!DeviceSd::files.count(kSessionCandidatePath));CHECK(!DeviceSd::files.count(Historical()));CHECK_EQ(PrivateFiles(),1u);
+    }
+}
+TEST_CASE(BttPrivate_session_recovery_failures_preserve_authority_and_block_sweeping) {
+    for(unsigned fault=0;fault<4;++fault) {
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();
+        CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);const auto session=DeviceSd::files[kSessionPath].bytes;
+        DeviceSd::files[kSessionCandidatePath].bytes=session;DeviceSd::files[Historical()].bytes=Tune();
+        RestartSessionDevice(f);WorkingSession restored;CHECK_EQ(RestoreEither(f,restored),PatternFileResult::BackupRetained);
+        if(fault==0)DeviceSd::fail_remove_path=kSessionCandidatePath;
+        if(fault==1)DeviceSd::fail_close_path=kSessionCandidatePath;
+        if(fault==2)DeviceSd::fail_exists_path=kSessionCandidatePath;
+        if(fault==3)DeviceSd::fail_open_path=kSessionCandidatePath;
+        for(unsigned n=0;n<10 && f.load->PrivateCleanupCode()!=btt::prototype::Code::Io;++n)f.Turn();
+        CHECK_EQ(f.load->PrivateCleanupCode(),btt::prototype::Code::Io);
+        CHECK(DeviceSd::files[kSessionPath].bytes==session);CHECK(DeviceSd::files.count(Historical()));
+        CHECK(DeviceSd::files[kSessionCandidatePath].bytes==session);
+        DeviceSd::fail_remove_path.clear();DeviceSd::fail_close_path.clear();DeviceSd::fail_exists_path.clear();DeviceSd::fail_open_path.clear();
+        if(fault!=1){CHECK(f.load->RetryPrivateCleanup(true));DrainPrivate(f);CHECK_EQ(PrivateFiles(),1u);}
+        else { // Existing session close uncertainty remains latched until restart.
+            CHECK(f.load->RetryPrivateCleanup(true));f.Turn();CHECK_EQ(f.load->PrivateCleanupCode(),btt::prototype::Code::Io);
+            RestartSessionDevice(f);CHECK_EQ(RestoreEither(f,restored),PatternFileResult::BackupRetained);DrainPrivate(f);
+        }
+    }
+}
+TEST_CASE(BttPrivate_recovery_rename_failure_and_exfat_primary_records) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();
+    CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);const auto session=DeviceSd::files[kSessionPath].bytes;
+    DeviceSd::files[kSessionPreviousPath].bytes=session;DeviceSd::files.erase(kSessionPath);
+    DeviceSd::files[Historical()].bytes=Tune();RestartSessionDevice(f);WorkingSession restored;
+    CHECK_EQ(RestoreEither(f,restored),PatternFileResult::BackupRetained);
+    DeviceSd::fail_rename=DeviceSd::rename_calls+1;f.Turn();
+    CHECK_EQ(f.load->PrivateCleanupCode(),btt::prototype::Code::Io);
+    CHECK(!DeviceSd::files.count(kSessionPath));CHECK(DeviceSd::files[kSessionPreviousPath].bytes==session);
+    CHECK(DeviceSd::files.count(Historical()));DeviceSd::fail_rename=0;
+    CHECK(f.load->RetryPrivateCleanup(true));DeviceSd::fat_type=64;DrainPrivate(f);
+    CHECK(DeviceSd::files[kSessionPath].bytes==session);CHECK_EQ(PrivateFiles(),1u);
+    DeviceSd::fat_type=32;
+}
+TEST_CASE(BttPrivate_ambiguous_canonical_read_never_authorizes_recovery_deletion) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();
+    CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);const auto session=DeviceSd::files[kSessionPath].bytes;
+    DeviceSd::files[kSessionPreviousPath].bytes=session;DeviceSd::files[Historical()].bytes=Tune();
+    RestartSessionDevice(f);DeviceSd::fail_read_path=kSessionPath;WorkingSession restored;
+    CHECK_EQ(RestoreEither(f,restored),PatternFileResult::BackupRetained);f.Turn();
+    CHECK_EQ(f.load->PrivateCleanupCode(),btt::prototype::Code::Io);
+    CHECK(DeviceSd::files[kSessionPath].bytes==session);CHECK(DeviceSd::files[kSessionPreviousPath].bytes==session);
+    CHECK(DeviceSd::files.count(Historical()));DeviceSd::fail_read_path.clear();
+    CHECK(f.load->RetryPrivateCleanup(true));f.Turn();CHECK_EQ(f.load->PrivateCleanupCode(),btt::prototype::Code::Io);
+    RestartSessionDevice(f);CHECK_EQ(RestoreEither(f,restored),PatternFileResult::BackupRetained);DrainPrivate(f);
+}
+TEST_CASE(BttPrivate_checkpoint_before_recovery_drain_preserves_selected_authority) {
+    for(bool previous:{false,true}) {
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();
+        CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);
+        const auto session=DeviceSd::files[kSessionPath].bytes;
+        DeviceSd::files[kSessionPreviousPath].bytes=session;DeviceSd::files[kSessionCandidatePath].bytes={1,2,3};
+        if(previous)DeviceSd::files[kSessionPath].bytes.back()^=1;
+        RestartSessionDevice(f);WorkingSession restored;CHECK_EQ(RestoreEither(f,restored),PatternFileResult::BackupRetained);
+        f.load->AcceptTempo(14900); // Would invalidate lineage and snapshot before the old sibling check.
+        restored.lineage[0]=0;restored.lineage_persisted=true;const auto before=restored;
+        const auto files=DeviceSd::files;const auto creates=DeviceSd::created,opens=DeviceSd::open_calls,removes=DeviceSd::removed,renames=DeviceSd::rename_calls;
+        const auto generation=f.load->SessionGeneration();const auto accepted=f.load->AcceptedBacking()->identity();
+        CHECK_EQ(f.load->Checkpoint(restored,true),PatternFileResult::Busy);
+        CHECK_EQ(DeviceSd::created,creates);CHECK_EQ(DeviceSd::open_calls,opens);CHECK_EQ(DeviceSd::removed,removes);CHECK_EQ(DeviceSd::rename_calls,renames);
+        CHECK_EQ(DeviceSd::files.size(),files.size());for(const auto& item:files)CHECK(DeviceSd::files[item.first].bytes==item.second.bytes);
+        CHECK_EQ(restored.lineage_persisted,before.lineage_persisted);CHECK_EQ(std::string(restored.lineage),std::string(before.lineage));
+        CHECK_EQ(restored.view.row,before.view.row);CHECK_EQ(restored.view.channel,before.view.channel);CHECK_EQ(restored.view.field,before.view.field);CHECK_EQ(restored.view.header,before.view.header);CHECK_EQ(restored.mute_mask,before.mute_mask);
+        CHECK_EQ(f.load->SessionGeneration(),generation);CHECK_EQ(f.load->AcceptedBacking()->identity(),accepted);
+        DrainPrivate(f);CHECK(DeviceSd::files[kSessionPath].bytes==session);
+        CHECK_EQ(f.load->Checkpoint(restored,true),PatternFileResult::Ok);CHECK(restored.lineage_persisted);
+        CHECK_EQ(f.load->SessionGeneration(),f.load->MusicalGeneration());DrainPrivate(f);
+    }
+}
+TEST_CASE(BttPrivate_direct_session_checkpoint_defers_selected_recovery_without_masking_uncertainty) {
+    for(bool previous:{false,true}) {
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();
+        CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);const auto bytes=DeviceSd::files[kSessionPath].bytes;
+        DeviceSd::files[kSessionPreviousPath].bytes=bytes;DeviceSd::files[kSessionCandidatePath].bytes={1,2,3};
+        if(previous)DeviceSd::files[kSessionPath].bytes.back()^=1;
+        SdBttSession session;BttSessionInfo info;btt::Document source,comparison;btt::Workspace work;
+        CHECK_EQ(session.Open(previous?kSessionPreviousPath:kSessionPath,info,source,work),PatternFileResult::Ok);
+        source.backing.reset();CHECK(session.FinishRead());session.RecoverSelected(previous,previous);
+        CHECK_EQ(btt::Validate(f.load->AcceptedBacking(),source,work),btt::Result::Ok);
+        const auto files=DeviceSd::files;const auto creates=DeviceSd::created,opens=DeviceSd::open_calls,removes=DeviceSd::removed,renames=DeviceSd::rename_calls;
+        CHECK_EQ(session.Checkpoint(source,info,comparison,work),PatternFileResult::Busy);CHECK(session.RecoveryPending());
+        CHECK_EQ(DeviceSd::created,creates);CHECK_EQ(DeviceSd::open_calls,opens);CHECK_EQ(DeviceSd::removed,removes);CHECK_EQ(DeviceSd::rename_calls,renames);
+        for(const auto& item:files)CHECK(DeviceSd::files[item.first].bytes==item.second.bytes);
+        for(unsigned n=0;n<8 && session.RecoveryPending();++n)CHECK(session.RecoveryStep()!=btt::prototype::Code::Io);
+        CHECK(!session.RecoveryPending());CHECK(DeviceSd::files[kSessionPath].bytes==bytes);
+        CHECK_EQ(session.Checkpoint(source,info,comparison,work),PatternFileResult::Ok);
+        DeviceSd::fail_close_path=kSessionCandidatePath;
+        CHECK_EQ(session.Checkpoint(source,info,comparison,work),PatternFileResult::RecoveryRequired);CHECK(session.uncertain());
+        DeviceSd::fail_close_path.clear();const auto uncertain_opens=DeviceSd::open_calls;
+        CHECK_EQ(session.Checkpoint(source,info,comparison,work),PatternFileResult::RecoveryRequired);CHECK(session.uncertain());CHECK_EQ(DeviceSd::open_calls,uncertain_opens);
+    }
 }

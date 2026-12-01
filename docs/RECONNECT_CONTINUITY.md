@@ -450,7 +450,12 @@ host/physical evidence; loaded realtime/listening and physical ArkOS remain open
 Private snapshot acquisition now shares bounded collision skipping with boot/edit
 snapshots: at most 256 positive occupied names, one probe/create action per LOAD
 foreground turn. A failed exclusive create remains I/O; no unknown failure is
-replayed, and no retained/recovery file is garbage-collected. Existing immutable
+replayed. The accepted retention policy now retires obsolete generated private
+files after validated recovery, under stopped/settled guards. Current working BTT
+and at most one selected backup survive; named user files and the independent
+current session remain. Existing immutable
 export pins, accepted tune and original Save destination survive failed acquisition.
 See `build/btt-load-snapshot-collision/REPORT.md` for the separated native fault
 injection and physical protocol/file preservation evidence.
+See also `build/btt-private-file-retirement/REPORT.md` for bounded retirement,
+explicit pending/error status, before/after inventories and current-file count.

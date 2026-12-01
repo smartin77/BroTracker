@@ -15,6 +15,7 @@ class SdBttSession final:private Reader,private ReaderControl {
     FsFile file_;
     uint32_t bytes_=0,refs_=0;
     bool readable_=false,uncertain_=false,recognized_=false;
+    uint8_t recovery_=0;
     void retain() noexcept override {++refs_;}
     void release() noexcept override {--refs_;}
     const Reader* reader() const noexcept override {return readable_?this:nullptr;}
@@ -31,6 +32,10 @@ public:
     BTT_FLASHMEM("session_close") bool FinishRead() noexcept {return Close();}
     bool recognized() const noexcept {return recognized_;}
     bool uncertain() const noexcept {return uncertain_;}
+    void RecoverSelected(bool previous,bool invalid=false,bool missing=false) noexcept {recovery_=previous?(invalid?5:missing?6:255):1;}
+    bool RecoveryPending()const noexcept{return recovery_!=0 || uncertain_;}
+    bool RecoveryBlocked()const noexcept{return recovery_==255 || uncertain_;}
+    BTT_FLASHMEM("session_recovery_step") prototype::Code RecoveryStep() noexcept;
     BTT_FLASHMEM("session_checkpoint") BroTracker::PatternFileResult Checkpoint(const Document&,const BttSessionInfo&,Document&,Workspace&) noexcept;
 };
 }

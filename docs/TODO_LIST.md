@@ -290,13 +290,22 @@ project directories, sample collection and cache packaging remain deferred.
   collisions (2026-12-01). LOAD uses one positive occupancy probe/exclusive-create
   attempt per foreground turn, at most 256 names; boot/edit snapshots share the
   allocator. Unknown I/O remains fail-closed, distinct from name-window exhaustion,
-  slot capacity and live writer ownership. No historical/recovery garbage
-  collection; immutable pins, generations, checked cleanup/quarantine and previous
+  slot capacity and live writer ownership. Immutable pins, generations, checked cleanup/quarantine and previous
   tune/Save destination remain owned. See `build/btt-load-snapshot-collision/`
   for native reproduction, Debug/Release injection tests, normal target memory
   and separately qualified physical protocol/file evidence. Finite namespace
   windows, synchronous boot/edit work, media exclusivity and power-loss/loaded
   realtime/listening qualification remain limits.
+* [x] Apply the owner's private SD retention policy: current working BTT plus at
+  most one selected backup of the same document, with temporary transaction
+  candidates counted. Retire superseded edit/LOAD owners after handoff and pins;
+  after validated session selection/recovery, remove obsolete generated private
+  files from prior boots with a bounded resumable sweep. Preserve named tunes,
+  Samples, instruments, unrelated paths and the independent current session.
+  Checked I/O failures remain explicitly pending; status/retry never hide
+  quarantine. Evidence: `build/btt-private-file-retirement/`. This does not reclaim
+  or close the separate TODO for superseded Teensy RAM pattern copies during
+  BTX ownership migration. Power-loss and loaded realtime/listening remain open.
 * [ ] Complete a production scheduler and lossless Tune Load/Save lifecycle,
   including dirty ownership/recovery and stronger source-change enforcement.
   Physical SD timing and production namespace/media policy remain separate. Validate

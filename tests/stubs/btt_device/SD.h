@@ -32,6 +32,8 @@ inline std::string fail_read_path,fail_sync_path,fail_remove_path;
 inline std::string fail_open_path;
 inline std::string fail_exists_path;
 inline unsigned exists_calls=0;
+inline unsigned card_error=0;
+inline unsigned fat_type=32;
 inline size_t short_write=0,short_read=0,max_file_bytes=SIZE_MAX;
 inline unsigned rename_calls=0,fail_rename=0,fail_rename_second=0;
 inline std::function<void(const std::string&)> read_open_hook;
@@ -42,11 +44,13 @@ inline std::string Path(const char* p){return p[0]=='/'?std::string(p):"/"+std::
 }
 class FsFile {
     DeviceSd::Entry* entry_=nullptr;size_t at_=0;bool writable_=false,inner_closed_=false;std::string path_;
+    std::vector<std::string> children_;
+    bool error_=false;
 public:
     FsFile()=default;
     FsFile(const FsFile&)=delete;
     FsFile(FsFile&& other)noexcept{*this=std::move(other);}
-    FsFile& operator=(FsFile&& other)noexcept{entry_=other.entry_;at_=other.at_;writable_=other.writable_;inner_closed_=other.inner_closed_;path_=std::move(other.path_);other.entry_=nullptr;return *this;}
+    FsFile& operator=(FsFile&& other)noexcept{entry_=other.entry_;at_=other.at_;writable_=other.writable_;inner_closed_=other.inner_closed_;path_=std::move(other.path_);children_=std::move(other.children_);error_=other.error_;other.entry_=nullptr;return *this;}
     ~FsFile(){if(entry_)(void)close();}
     bool isOpen()const{return entry_!=nullptr;}
     explicit operator bool()const{return isOpen();}
@@ -61,10 +65,22 @@ public:
             if(!(flags&O_CREAT))return false;
             found=DeviceSd::files.emplace(path_,DeviceSd::Entry{}).first;++DeviceSd::created;
         }
-        entry_=&found->second;++entry_->opens;at_=0;inner_closed_=false;writable_=(flags&(O_WRONLY|O_RDWR))!=0;return true;
+        entry_=&found->second;++entry_->opens;at_=0;inner_closed_=false;error_=false;writable_=(flags&(O_WRONLY|O_RDWR))!=0;
+        children_.clear();if(entry_->directory)for(const auto& item:DeviceSd::files) {
+            const auto prefix=path_+"/";
+            if(item.first.compare(0,prefix.size(),prefix)==0 && item.first.find('/',prefix.size())==std::string::npos)children_.push_back(item.first);
+        }
+        return true;
+    }
+    bool open(FsFile* dir,uint32_t index,int flags) {
+        return dir && index<dir->children_.size() && open(dir->children_[index].c_str(),flags);
+    }
+    size_t getName(char* name,size_t capacity) {
+        const auto base=path_.substr(path_.find_last_of('/')+1);if(base.size()+1>capacity)return 0;
+        std::memcpy(name,base.c_str(),base.size()+1);return base.size();
     }
     bool isDirectory()const{return entry_ && entry_->directory;}
-    size_t size()const{return entry_?entry_->bytes.size():0;}
+    size_t size()const{return entry_?(entry_->directory?children_.size()*32:entry_->bytes.size()):0;}
     // Installed SdFat FAT and exFAT reject seeks past logical EOF even O_RDWR.
     bool seekSet(uint64_t n){if(!entry_ || inner_closed_ || n>size()){
         ++DeviceSd::rejected_seeks;DeviceSd::rejected_offset=n;DeviceSd::rejected_size=size();return false;
@@ -72,8 +88,15 @@ public:
     bool seek(uint32_t n){return seekSet(n);}
     uint32_t curPosition()const{return at_;}uint32_t position()const{return at_;}
     int available()const{return int(size()-std::min(size(),at_));}
-    unsigned getError()const{return 0;}
-    int read(void* p,size_t n){if(!entry_ || path_==DeviceSd::fail_read_path)return -1;n=std::min(n,size()-std::min(size(),at_));if(DeviceSd::short_read && n>=DeviceSd::short_read)n=DeviceSd::short_read-1;if(n)std::memcpy(p,entry_->bytes.data()+at_,n);at_+=n;return int(n);}
+    unsigned getError()const{return error_;}
+    int read(void* p,size_t n){if(!entry_ || path_==DeviceSd::fail_read_path){if(entry_ && entry_->directory)error_=true;return -1;}
+        if(entry_->directory) {
+            if(at_>=size())return 0;if(n!=32 || at_%32){error_=true;return -1;}
+            std::memset(p,0,32);auto* b=static_cast<uint8_t*>(p);b[0]=DeviceSd::files.count(children_[at_/32])?'F':0xe5;
+            if(DeviceSd::fat_type==64)b[0]=DeviceSd::files.count(children_[at_/32])?0x85:0x05;
+            b[11]=0x20;at_+=32;return 32;
+        }
+        n=std::min(n,size()-std::min(size(),at_));if(DeviceSd::short_read && n>=DeviceSd::short_read)n=DeviceSd::short_read-1;if(n)std::memcpy(p,entry_->bytes.data()+at_,n);at_+=n;return int(n);}
     size_t write(const void* p,size_t n){++DeviceSd::write_calls;if(!entry_ || !writable_ || DeviceSd::fail_write || path_==DeviceSd::fail_write_path)return 0;
         DeviceSd::AllocationScope allocation;
         if(at_+n>DeviceSd::max_file_bytes)return 0;
@@ -95,6 +118,9 @@ public:
 };
 using File=FsFile;
 struct DeviceFs {
+    unsigned fatType()const{return DeviceSd::fat_type;}
+    struct Card {unsigned errorCode()const{return DeviceSd::card_error;}} card_;
+    Card* card(){return &card_;}
     bool rename(const char* from,const char* to){
         DeviceSd::AllocationScope allocation;
         const auto call=++DeviceSd::rename_calls;
@@ -103,7 +129,7 @@ struct DeviceFs {
         if(found==DeviceSd::files.end() || found->second.opens || exists(to))return false;
         auto node=DeviceSd::files.extract(found);node.key()=DeviceSd::Path(to);DeviceSd::files.insert(std::move(node));return true;
     }
-    bool exists(const char* p){DeviceSd::AllocationScope allocation;++DeviceSd::exists_calls;return DeviceSd::Path(p)!=DeviceSd::fail_exists_path && DeviceSd::files.count(DeviceSd::Path(p));}
+    bool exists(const char* p){DeviceSd::AllocationScope allocation;++DeviceSd::exists_calls;DeviceSd::card_error=DeviceSd::Path(p)==DeviceSd::fail_exists_path;return !DeviceSd::card_error && DeviceSd::files.count(DeviceSd::Path(p));}
     // SdFat mkdir creates the final component exclusively, even with parents=true.
     bool mkdir(const char* p,bool=true){const auto name=DeviceSd::Path(p);if(exists(p))return false;DeviceSd::files[name].directory=true;return true;}
     bool remove(const char* p){DeviceSd::AllocationScope allocation;++DeviceSd::removed;if(DeviceSd::Path(p)==DeviceSd::fail_remove_path)return false;auto found=DeviceSd::files.find(DeviceSd::Path(p));if(found==DeviceSd::files.end() || found->second.opens)return false;DeviceSd::files.erase(found);return true;}

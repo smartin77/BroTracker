@@ -216,3 +216,12 @@ TEST_CASE(BttSerial_binary_export_blocks_mutations_and_legacy_export_controls) {
  for(const auto line:{"BTTEST1 STOP","BTTEST1 STATUS","BTDEVICE1 GET 1","BTSTREAM1 GET"})
   CHECK_EQ(BttSerialPolicy(line,false,true,false,true,true,false,true),D::Dispatch);
 }
+TEST_CASE(BttSerial_private_cleanup_exact_grammar_and_export_exclusion) {
+    using D=BttSerialDisposition;
+    CHECK_EQ(ClassifyBttSerialCommand("BTBTT1 CLEANUP 1"),BttSerialCommand::Recover);
+    CHECK_EQ(BttSerialPolicy("BTBTT1 CLEANUP 1",false,true),D::Dispatch);
+    CHECK_EQ(BttSerialPolicy("BTBTT1 CLEANUP 1",false,true,true),D::Dispatch);
+    CHECK_EQ(BttSerialPolicy("BTBTT1 CLEANUP 1",false,true,false,true,true,false,true),D::Reject);
+    for(const auto line:{"BTBTT1 CLEANUP","BTBTT1 CLEANUP 2","BTBTT1 CLEANUP 1 extra"})
+        CHECK_EQ(BttSerialPolicy(line,false,true),D::Reject);
+}

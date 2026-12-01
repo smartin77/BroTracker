@@ -57,22 +57,48 @@ PatternFileResult SdBttSession::Open(const char* path,BttSessionInfo& info,Docum
     recognized_=false;
     {
         Scope lease(false);if(!lease)return PatternFileResult::Busy;
-        if(!SD.sdfs.exists(path))return PatternFileResult::Missing;
+        if(!SD.sdfs.exists(path))return SD.sdfs.card()->errorCode()?PatternFileResult::Io:PatternFileResult::Missing;
         if(!file_.open(path,O_RDONLY))return PatternFileResult::Io;
-        if(file_.isDirectory() || file_.size()<4 || file_.read(work.block.data(),4)!=4)return PatternFileResult::Invalid;
+        if(file_.isDirectory() || file_.size()<4)return PatternFileResult::Invalid;
+        if(file_.read(work.block.data(),4)!=4 || file_.getError())return PatternFileResult::Io;
         recognized_=!std::memcmp(work.block.data(),"BTSC",4);
         if(!recognized_)return PatternFileResult::Unsupported;
-        if(file_.size()<kHeader || !file_.seekSet(0) || file_.read(work.block.data(),kHeader)!=kHeader ||
-            !Decode(work.block.data(),info) || file_.size()!=kHeader+info.bytes)return PatternFileResult::Invalid;
+        if(file_.size()<kHeader)return PatternFileResult::Invalid;
+        if(!file_.seekSet(0) || file_.read(work.block.data(),kHeader)!=kHeader || file_.getError())return PatternFileResult::Io;
+        if(!Decode(work.block.data(),info) || file_.size()!=kHeader+info.bytes)return PatternFileResult::Invalid;
     }
     bytes_=info.bytes;readable_=true;
     const auto result=Validate(ReaderOwner::Pin(*this),document,work);
-    if(result!=Result::Ok)return result==Result::Capacity?PatternFileResult::ResourceCapacity:
+    if(result!=Result::Ok)return result==Result::Io || result==Result::Backing?PatternFileResult::Io:result==Result::Capacity?PatternFileResult::ResourceCapacity:
         result==Result::Unsupported?PatternFileResult::Unsupported:PatternFileResult::Invalid;
     return document.whole_crc==info.crc && document.saved_bytes==info.bytes?PatternFileResult::Ok:PatternFileResult::Invalid;
 }
+prototype::Code SdBttSession::RecoveryStep() noexcept {
+    using prototype::Code;
+    if(uncertain_ || refs_ || recovery_==255)return Code::Io;
+    if(!recovery_)return Code::Ok;
+    if(recovery_==6) {
+        Scope lease(true);
+        if(!lease || SD.sdfs.exists(kSessionPath) || SD.sdfs.card()->errorCode() ||
+           !SD.sdfs.rename(kSessionPreviousPath,kSessionPath))return Code::Io;
+        recovery_=1;return Code::Busy;
+    }
+    const char* path=recovery_==5?kSessionPath:recovery_==1?kSessionCandidatePath:kSessionPreviousPath;
+    Scope lease(true);if(!lease)return Code::Io;
+    if(!SD.sdfs.exists(path)) {
+        if(SD.sdfs.card()->errorCode())return Code::Io;
+    }else {
+        if(!file_.isOpen() && !file_.open(path,O_RDONLY))return Code::Io;
+        const bool regular=!file_.isDirectory();
+        if(!file_.close()){uncertain_=true;return Code::Io;}
+        if(!regular || !SD.sdfs.remove(path))return Code::Io;
+    }
+    recovery_=recovery_==5?6:recovery_==1?2:0;
+    return recovery_?Code::Busy:Code::Ok;
+}
 PatternFileResult SdBttSession::Checkpoint(const Document& source,const BttSessionInfo& info,Document& comparison,Workspace& work) noexcept {
     if(uncertain_ || file_.isOpen() || refs_)return PatternFileResult::RecoveryRequired;
+    if(RecoveryPending())return RecoveryBlocked()?PatternFileResult::RecoveryRequired:PatternFileResult::Busy;
     if(!source.accepted || !source.backing || source.saved_bytes>prototype::FsBackings::kMaxBytes ||
         source.saved_bytes!=source.backing->size() || !info.pattern || !ValidSessionLineage(info.lineage) ||
         !Destination(info.destination) || &source==&comparison)return PatternFileResult::Invalid;

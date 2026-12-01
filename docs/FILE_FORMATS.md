@@ -1184,8 +1184,8 @@ source close, snapshot sync/close/reopen and full BTT validation before admissio
 The existing registry seals that write-once backing; all mutations in its namespace
 must pass through it. No original file is removed, renamed or overwritten.
 The namespace uses process-domain/slot/generation names. Leftovers after reset
-are never permitted as arbitrary LOAD inputs, including FAT case aliases, and
-are not imported, scanned or deleted. Private disposable acquisition now skips
+are never permitted as arbitrary LOAD inputs, including FAT case aliases.
+Private disposable acquisition skips
 only positively observed occupied names, up to 256 attempts per acquisition.
 LOAD performs at most one name probe/exclusive-create action per foreground turn;
 copying still advances by <=512 bytes. Edit snapshots and boot recovery reuse
@@ -1198,13 +1198,78 @@ All 256 occupied attempts (or counter exhaustion) report
 `snapshot-namespace-exhausted`, independently of `snapshot-resource-capacity`
 (no free registry slot) and `snapshot-owner-busy` (an existing output writer).
 The finite attempt window is not a declaration that the whole directory is full.
-No directory index, scan, garbage collection or historical cleanup is added.
+Collision skipping is only an acquisition safeguard; normal retirement follows
+the accepted retention policy below.
+
+#### Accepted private-file retention policy (2026-12-01)
+
+Keep the current private working BTT and **at most one private backup of that
+same document**. Count complete payloads, regardless of wrapper/role names.
+Before edits, the accepted immutable backing is the sole current private file.
+After a validated edit snapshot replaces it, that original backing is the selected
+backup and the latest edited backing is current. Each later snapshot retires the
+superseded edited backing. A new successful LOAD retires both prior roles after
+the real ownership/publication handoff. No historical per-LOAD/per-edit archive
+is retained. A candidate may temporarily add one payload; independent reader pins
+or failed checked cleanup may delay retirement, but that is explicitly pending,
+not successful cleanup or another selected backup. Pins release through the
+ordinary export completion/cancel/disconnect and Candidate lifecycle; obsolete
+registry identities are then serviced instead of held indefinitely by stale owners.
+
+The single durable `current.btsession` is independent and remains. Named user BTTs,
+Samples, instruments and unrelated files are never cleanup targets. On restart,
+the existing validated session selection establishes current authority before any
+private history is removed. Canonical wins over an uncommitted candidate; a valid
+selected previous may replace canonical only when it was proven invalid or absent,
+never when canonical I/O was ambiguous. Recover candidate/previous siblings with
+checked close/remove/rename before sweeping private history. A latched session
+close uncertainty requires restart/reselection; an explicit retry does not erase it.
+If no complete current authority can be established, preserve recovery evidence.
+Both coordinator and direct session checkpoints defer as Busy while selected
+session recovery is pending, before snapshotting edits, changing lineage metadata
+or touching files. They preserve the selected recovery state so sibling cleanup
+can finish before a later checkpoint. Genuinely blocked/uncertain write recovery
+continues to return RecoveryRequired; this guard does not clear or downgrade it.
+
+Positive disposable identification requires a regular file directly in the
+reserved production backing directory with the exact registry grammar
+`hhhhhhhh-s-hhhhhhhh.btt` (case-insensitive hex, nonzero domain/generation,
+slot 0..2). This namespace/grammar is exclusively BroTracker-owned, not a user
+Save destination. Unknown names, suffixes, directories and other paths remain.
+Live registry paths, including active/backup pins and quarantine, are excluded
+from sweeping. No file is deleted merely because an exclusive open failed.
+
+Cleanup runs only in stopped/settled foreground service after refill priority,
+never in audio/MIDI interrupts or playback refill. It examines one raw 32-byte
+FAT/exFAT directory record per turn, opens an identified file by index, and closes/
+removes it on a later checked turn. This avoids an unbounded `openNext` scan of
+deleted/LFN records. It borrows the existing input wrapper, one FREE registry
+slot wrapper/path and the existing Workspace block for bounded names. There is
+no directory index, additional file buffer, pattern copy or device heap bookkeeping.
+Synchronous SdFat calls still have no hard time bound; session selection/validation
+and existing boot/edit serialization keep their existing timing limits.
+
+`BTBTT1 STATUS` additionally emits `BTBTT1 PRIVATE 1 <code> <pending> <kept>`:
+code 0=Ok, 3=Busy/pinned/in progress, 5=I/O requiring explicit attention. Pending
+must be zero **and** code zero before claiming cleanup complete. Kept is the
+number of generated regular files protected by live registry ownership in the
+last completed sweep, not a filesystem-wide count; it is authoritative for the
+private retention limit only after completion. Successful LOAD application/ACK
+can precede that cleanup completion. `BTBTT1 CLEANUP 1` explicitly requests/retries
+bounded service under the same settled guard; it is rejected during export/load.
+I/O stops the sweep and preserves its wrapper/path; retry restarts a checked pass.
+Unresolved recovery/quarantine is not cleared or relabelled as success.
+
+Focused host faults, physical inventories, actual allocation deltas and limits:
+`build/btt-private-file-retirement/REPORT.md`. This SD lifecycle cleanup does not
+remove the superseded Teensy RAM pattern copies required by future BTX ownership
+migration and does not qualify power loss, loaded realtime operation or listening.
 
 Cancelled/failed snapshots and superseded owned snapshots use checked close and
 Discard only after all reader/voice/source owners release them. Failed closes or
 removals retain ownership and block reuse until checked cleanup succeeds. An
-active snapshot remains on SD after reset; it is not a saved session or recovery
-record. An original file can be changed later only under the exclusive media
+active snapshot may remain on SD through reset until validated recovery and
+bounded retirement; it is not a saved session or recovery record. An original file can be changed later only under the exclusive media
 policy; its sealed snapshot remains the accepted saved input.
 
 ### Publication, sessions and verification boundaries
@@ -2348,8 +2413,9 @@ tool no longer generates a replacement source copy.
 
 Concrete policy: exclusive-create **write-once generation files** under
 `/BroTracker/.btt-prototype/`, then check sync/close and reopen read-only before
-sealing. This is not a complete snapshot/recovery subsystem: no arbitrary path
-imports, renames, recovery scanning or automatic deletion of old files. The
+sealing. The generic registry allows no arbitrary path imports or renames.
+The production coordinator now performs the narrowly identified, guarded private
+retirement described above, after session recovery establishes authority. The
 caller must initialize SD and provision the private directory; FsBackend defaults
 to unavailable. Strict single-attempt `Create` remains fallible on collision.
 `CreateFreshStep` skips one positively occupied name without touching its bytes;
