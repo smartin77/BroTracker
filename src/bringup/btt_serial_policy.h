@@ -70,12 +70,12 @@ inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept
     return C::Unknown;
 }
 inline BttSerialDisposition BttSerialPolicy(std::string_view line,bool busy,bool retained,
-    bool recovery=false,bool settled=true,bool exporting=false,bool playback_blocked=false) noexcept {
+    bool recovery=false,bool settled=true,bool exporting=false,bool playback_blocked=false,bool binary_export=false) noexcept {
     using D=BttSerialDisposition;using C=BttSerialCommand;
     if(playback_blocked && (line=="BTTEST1 START" || line=="BTTEST1 CONTINUE"))return D::Reject;
     if(exporting) {
         const auto c=ClassifyBttSerialCommand(line);
-        return c==C::Export || c==C::Query || c==C::LoadStatus || c==C::SaveStatus ||
+        return (!binary_export && c==C::Export) || c==C::Query || c==C::LoadStatus || c==C::SaveStatus ||
             line=="BTTEST1 STOP" || line=="BTTEST1 STATUS"?D::Dispatch:D::Reject;
     }
     if(!busy && !retained && !recovery)return D::Dispatch; // Ordinary dispatcher retains its full grammar.

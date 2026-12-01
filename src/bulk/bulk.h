@@ -72,7 +72,8 @@ struct Clock {virtual ~Clock()=default;virtual uint32_t Micros()=0;};
 struct Endpoint {
     virtual ~Endpoint()=default;
     // Single foreground owner; callbacks must not re-enter the pump. All callbacks
-    // must be bounded/nonblocking. Tick permits one Open/Accepted/Source/Sink/
+    // must have bounded work. Synchronous SD adapters can exceed polling time;
+    // callers must measure this separately. Tick permits one Open/Accepted/Source/Sink/
     // Verify/Commit/Cancel work step; Describe and notifications are not work steps.
     // Own descriptor/path/resources;
     // never retain pointers into the RX workspace. No implicit playback action.

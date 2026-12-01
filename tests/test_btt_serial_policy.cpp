@@ -207,3 +207,12 @@ TEST_CASE(BttSession_policy_stopped_checkpoint_only_and_blocked_boot_never_plays
     for(const auto line:{"BTTEST1 START","BTTEST1 CONTINUE"})CHECK_EQ(BttSerialPolicy(line,false,true,false,true,false,true),D::Reject);
     CHECK_EQ(BttSerialPolicy("BTTEST1 STOP",false,true,false,true,false,true),D::Dispatch);
 }
+
+TEST_CASE(BttSerial_binary_export_blocks_mutations_and_legacy_export_controls) {
+ using D=BttSerialDisposition;
+ for(const auto line:{"BTTEST1 START","BTTEST1 CONTINUE","BTTEST1 HELLO","BTSTORE1 SAVE 1","BTSTORE1 READY 1",
+  "BTBTT1 EXPORT 1 1 0123456789abcdef0123456789abcdef","BTTEMPO1 SET 1 1 15000","BTBTT1 CANCEL"})
+  CHECK_EQ(BttSerialPolicy(line,false,true,false,true,true,false,true),D::Reject);
+ for(const auto line:{"BTTEST1 STOP","BTTEST1 STATUS","BTDEVICE1 GET 1","BTSTREAM1 GET"})
+  CHECK_EQ(BttSerialPolicy(line,false,true,false,true,true,false,true),D::Dispatch);
+}

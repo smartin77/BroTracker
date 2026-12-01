@@ -11,6 +11,7 @@ const char* Export::Error(char* out,uint32_t id,const char* reason,const char* n
 const char* Export::Command(const BttExportRequest& r,ReaderOwner source,uint32_t generation,
     uint32_t crc,const char* boot,bool ready,uint32_t now,char* out) noexcept {
     const auto error=[&](const char* reason){return Error(out,r.id,reason,r.nonce);};
+    if(BinaryActive())return error("busy");
     if(r.verb==BttExportVerb::Begin) {
         if(Active())return error("busy");
         if(r.id<=high_)return error("stale-request");
@@ -44,7 +45,7 @@ const char* Export::Command(const BttExportRequest& r,ReaderOwner source,uint32_
     std::snprintf(out+header+2*n,kBttExportLine-header-2*n," %s\n",nonce_);offset_+=n;at_=now;return out;
 }
 bool Export::Poll(uint32_t now,bool ready,char* out) noexcept {
-    if(!Active() || (ready && now-at_<kBttExportTimeout))return false;
+    if(BinaryActive() || !Active() || (ready && now-at_<kBttExportTimeout))return false;
     Disconnect();Error(out,id_,ready?"timeout":"not-settled",nonce_);return true;
 }
 }

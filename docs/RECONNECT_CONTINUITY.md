@@ -422,8 +422,27 @@ saves dirty state. Realtime/refill servicing precedes bounded foreground link
 work. One CDC owner preserves partial frame suffixes and frames existing command
 replies/diagnostics; dedicated STOP uses the actual transport submission and
 applied acknowledgement. Disconnect/lifecycle reset requires a fresh nonce and
-never replays commands or automatically STARTs/CONTINUEs. OPEN is Unsupported;
-no binary storage endpoint, editor routing or playback admission is enabled.
+never replays commands or automatically STARTs/CONTINUEs. Upload remains Unsupported; the separately advertised current-BTT download
+now uses the existing stopped immutable export lease. No editor routing or
+playback admission is enabled.
 See [implementation status](FILE_FORMATS.md#proposed-bidirectional-bulk-snapshot-transfer-2026-11-29)
 and `build/production-bulk-link/REPORT.md` for measured memory and verification
 limits. Stopped protocol checks do not qualify loaded realtime behavior.
+
+### Stopped retained-BTT binary download (2026-12-01)
+
+The production CDC owner now delegates only object-1 download selector `current`
+to the existing export/backing coordinator. Stopped/settled admission pins a frozen
+identity/generation/length/CRC; the lease blocks playback changes, musical edits,
+storage and lineage mutations, including legacy export controls. Independent STOP
+and safe queries remain responsive between bounded source steps. Each source step
+is <=512 bytes directly into an existing pump slot, with no extra file/window bank.
+Synchronous SD calls can exceed the polling budget (138 us observed); retain a
+filled slot across that yield. Acquisition reuses existing synchronous snapshot
+preparation, whose dirty-source timing is not qualified by the clean-source run.
+Success, cancellation and observed disconnect release only that operation's pin;
+retained tune/session/destination are not replaced. I/O uncertainty retains the
+existing recovery/quarantine owner. No reconnect replay, automatic START/CONTINUE,
+upload/Save or BTX editor integration is added. See [exact request contract](FILE_FORMATS.md#implemented-stopped-current-btt-download-2026-12-01)
+and `build/production-bulk-download/REPORT.md` for target memory and separated
+host/physical evidence; loaded realtime/listening and physical ArkOS remain open.

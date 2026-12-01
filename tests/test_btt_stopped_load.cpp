@@ -1,5 +1,7 @@
 #include "test_framework.h"
 #include "stopped_load.h"
+#include "bulk_download.h"
+#include "bringup/production_bulk_link.h"
 #include "btt_pattern_layout.h"
 #include "ui/btt_working_tune.h"
 #include "firmware/teensy/BroTracker/sd_wav_audition.h"
@@ -1265,4 +1267,129 @@ TEST_CASE(BttEdits_blocked_boot_runtime_fallback_tempo_never_overwrites_saved_in
     WorkingSession restored;CHECK_EQ(f.load->RestoreSession(kSessionPath,restored),PatternFileResult::Ok);CHECK(f.load->PlaybackBlocked());
     const auto generation=f.load->MusicalGeneration();f.load->AcceptTempo(12500);CHECK_EQ(f.load->MusicalGeneration(),generation);
     CHECK_EQ(f.load->Checkpoint(restored,true),PatternFileResult::Ok);CHECK(CandidateBytes(f.load->AcceptedBacking())==bytes);
+}
+
+namespace {
+namespace bulk=BroTracker::Bulk;
+struct DownloadClock:bulk::Clock{uint32_t us=0;uint32_t Micros()override{return us;}};
+struct DownloadWire:bulk::Transport {
+ std::vector<uint8_t> in,out;unsigned limit=37;bool zero=false;
+ int Read(uint8_t* p,unsigned)override{if(in.empty())return 0;*p=in.front();in.erase(in.begin());return 1;}
+ int Write(const uint8_t* p,unsigned n)override{if(zero)return 0;n=std::min(n,limit);out.insert(out.end(),p,p+n);return int(n);}
+};
+struct DownloadProvider:btt::CurrentBttDownload::Provider {
+ StoppedLoad& load;bool ready=true;uint32_t ticks=0,acquisitions=0;DownloadClock* clock=nullptr;uint32_t delay=0;
+ explicit DownloadProvider(StoppedLoad& p):load(p){}
+ bool Acquire()override{++acquisitions;return load.AcquireBinaryExport(ready);}
+ btt::Export& Lease()override{return load.ExportLease();}
+ uint32_t Micros()override{return clock?(clock->us+=delay):ticks++;}
+};
+struct DownloadRoute:ProductionBulkLink::Routing {
+ unsigned stops=0;std::vector<std::string> replies;
+ bool CommandRoom()const override{return true;}
+ void Command(bulk::Bytes)override{}
+ void Stop()override{++stops;}
+ void Reply(const char* s)override{replies.emplace_back(s);}
+};
+struct DownloadPeer {
+ Fixture fixture;DownloadProvider provider{*fixture.load};btt::CurrentBttDownload endpoint{provider};
+ bulk::Buffers buffers;bulk::TextStorage text;DownloadRoute route;
+ ProductionBulkLink owner{buffers,text,route,&endpoint};DownloadWire wire;DownloadClock clock;
+ bulk::Id link{},id{};uint32_t now=1;bulk::Decoder decoder;uint8_t decoded[576]{};
+ struct Record{bulk::Header h;std::vector<uint8_t> body;};std::vector<Record> records;
+ DownloadPeer(){CHECK(fixture.Begin());fixture.Ready();fixture.Commit();link.fill(0x11);id.fill(0x22);owner.Observe(true,1);
+  CHECK(owner.Entry("BTBULK1 ENTER 1 11111111111111111111111111111111","0123456789abcdef0123456789abcdef",true,true,now));
+  for(unsigned i=0;i<20;++i)owner.Service(wire,clock,now++);wire.out.clear();Feed(bulk::Kind::LinkAck,{},{});Step(20);CHECK(owner.Framed());records.clear();}
+ void Feed(bulk::Kind kind,bulk::Bytes body={},bulk::Id op={},uint32_t offset=0,uint32_t value=0,uint16_t flags=0,bulk::Id* nonce=nullptr){
+  bulk::Header h;h.kind=kind;h.link=nonce?*nonce:link;h.operation=op;h.offset=offset;h.value=value;h.flags=flags;
+  uint8_t encoded[568];auto n=bulk::Encode(h,bulk::Payload::Span(body),encoded,sizeof(encoded));wire.in.insert(wire.in.end(),encoded,encoded+n);
+ }
+ void Step(unsigned n=1){while(n--){const auto before=endpoint.ReadSteps();owner.Service(wire,clock,now++);CHECK(endpoint.ReadSteps()<=before+1);
+  for(auto b:wire.out)if(decoder.Feed(b,decoded)==bulk::Decoder::Event::Frame){auto h=bulk::ReadHeader(decoded);records.push_back({h,{decoded+48,decoded+48+h.length}});}wire.out.clear();}}
+ void Open(bulk::Id operation={},unsigned direction=0,const char* selector="current"){
+  if(operation==bulk::Id{})operation=id;bulk::Descriptor d;d.total=direction?4096:0;d.path={reinterpret_cast<const uint8_t*>(selector),uint16_t(std::strlen(selector))};
+  auto payload=bulk::DescribePayload(d);uint8_t bytes[512];for(unsigned i=0;i<payload.size;++i)bytes[i]=payload.byte(payload.context,i);
+  Feed(bulk::Kind::Open,{bytes,payload.size},operation,0,0,uint16_t(direction));Step(40);
+ }
+ void Window(uint32_t offset,uint32_t grant){uint8_t stage[4];for(unsigned i=0;i<4;++i)stage[i]=uint8_t(offset>>(8*i));Feed(bulk::Kind::Window,{stage,4},id,offset,grant);}
+};
+}
+TEST_CASE(BttBinary_actual_endpoint_download_lease_credit_integrity_and_conflicts) {
+ DownloadPeer p;const auto expected=DeviceSd::files["/Tunes/test.btt"].bytes;const auto generation=p.fixture.load->MusicalGeneration();
+ const auto session=p.fixture.load->SessionGeneration();const auto saved=p.fixture.load->BttGeneration();const auto path=std::string(p.fixture.load->active_path());
+ const auto created=DeviceSd::created;const auto pins=p.fixture.load->AcceptedBacking().use_count();p.Open();CHECK(p.endpoint.Active());
+ CHECK_EQ(DeviceSd::created,created);CHECK_EQ(p.fixture.load->AcceptedBacking().use_count(),pins+1);
+ CHECK_EQ(p.endpoint.Describe().revision,generation);CHECK_EQ(p.endpoint.Describe().total,expected.size());
+ auto edit=p.fixture.readback;CHECK(!p.fixture.load->AcceptEdits(edit));p.fixture.load->AcceptTempo(17000);CHECK_EQ(p.fixture.load->MusicalGeneration(),generation);
+ CHECK(!p.fixture.load->Begin("Tunes/test.btt",303,true));CHECK_EQ(p.fixture.Save(1).status,SaveStatus::Rejected);
+ const auto acquisitions=p.provider.acquisitions;p.Step(60);CHECK_EQ(p.endpoint.ReadSteps(),0u); // No initial WINDOW, no SD reads.
+ auto other=p.id;other[0]++;p.Open(other,1);p.Open(other,0);CHECK_EQ(p.provider.acquisitions,acquisitions);CHECK(p.endpoint.Active());
+ unsigned busy=0;for(auto& r:p.records)if(r.h.kind==bulk::Kind::Status && r.h.operation==other && r.h.value==9)++busy;CHECK_EQ(busy,2u);
+ p.Feed(bulk::Kind::Stop);p.Step(20);CHECK_EQ(p.route.stops,1u);CHECK(p.endpoint.Active());
+ // Real source may overrun 100us: preserve the filled slot for the next turn.
+ p.provider.clock=&p.clock;p.provider.delay=150;
+ std::vector<uint8_t> received;unsigned cursor=0;uint32_t endcrc=0;bool ended=false;
+ for(unsigned turns=0;turns<10000 && !ended;++turns){
+  if(turns%40==0)p.Window(received.size(),std::min<uint32_t>(expected.size(),received.size()+2048));p.Step();
+  while(cursor<p.records.size()){auto& r=p.records[cursor++];if(r.h.kind==bulk::Kind::Data){CHECK_EQ(r.h.offset,received.size());received.insert(received.end(),r.body.begin(),r.body.end());}
+   if(r.h.kind==bulk::Kind::End){CHECK_EQ(r.body.size(),8u);for(unsigned i=0;i<4;++i)endcrc|=uint32_t(r.body[4+i])<<(8*i);ended=true;}}
+ }
+ CHECK(ended);CHECK_EQ(received,expected);CHECK_EQ(endcrc,bulk::Crc(0xffffffffu,expected.data(),expected.size())^0xffffffffu);
+ CHECK(p.endpoint.Active());uint8_t done[8];for(unsigned i=0;i<4;++i){done[i]=uint8_t(received.size()>>(8*i));done[4+i]=uint8_t(endcrc>>(8*i));}
+ auto stale=p.id;stale[1]++;p.Feed(bulk::Kind::Verified,{done,8},stale);p.Step(20);CHECK(p.endpoint.Active());
+ p.Feed(bulk::Kind::Verified,{done,8},p.id);p.Step(20);CHECK(!p.endpoint.Active());CHECK(!p.owner.State().Active());
+ CHECK_EQ(p.fixture.load->AcceptedBacking().use_count(),pins);CHECK_EQ(p.fixture.load->MusicalGeneration(),generation);
+ CHECK_EQ(p.fixture.load->SessionGeneration(),session);CHECK_EQ(p.fixture.load->BttGeneration(),saved);CHECK_EQ(std::string(p.fixture.load->active_path()),path);
+ CHECK_EQ(DeviceSd::files["/Tunes/test.btt"].bytes,expected);
+}
+TEST_CASE(BttBinary_actual_endpoint_failure_cancel_disconnect_and_stale_identity) {
+ for(unsigned scenario=0;scenario<4;++scenario){DownloadPeer p;p.Open();CHECK(p.endpoint.Active());const auto acquisitions=p.provider.acquisitions;
+  auto stale=p.link;stale[0]++;p.Feed(bulk::Kind::Cancel,{},p.id,0,0,0,&stale);p.Step(20);CHECK(p.endpoint.Active());
+  if(scenario==0){DeviceSd::short_read=1;p.Window(0,2048);p.Step(60);CHECK(p.owner.State().OperationPhase()==bulk::Phase::Retained);CHECK(p.endpoint.Active());DeviceSd::short_read=0;}
+  if(scenario==1){for(const auto& f:DeviceSd::files)if(f.first.find(".btt-load/")!=std::string::npos && f.second.opens)DeviceSd::fail_read_path=f.first;p.Window(0,2048);p.Step(60);CHECK(p.owner.State().OperationPhase()==bulk::Phase::Retained);CHECK(p.endpoint.Active());DeviceSd::fail_read_path.clear();}
+  if(scenario<2){p.Feed(bulk::Kind::Cancel,{},p.id);p.Step(40);CHECK(!p.endpoint.Active());bool cancelled=false;for(auto& r:p.records)cancelled|=r.h.kind==bulk::Kind::Cancelled && r.h.operation==p.id;CHECK(cancelled);}
+  else {if(scenario==3){p.Window(0,2048);p.wire.zero=true;p.Step(50);CHECK(p.endpoint.ReadSteps()<=1u);}p.owner.Observe(false,1);CHECK(!p.endpoint.Active());CHECK(!p.owner.State().Active());}
+  CHECK_EQ(p.provider.acquisitions,acquisitions);CHECK(p.fixture.load->RetainsTune());
+ }
+}
+TEST_CASE(BttBinary_reuses_snapshot_edits_and_rejects_noncurrent_or_unsettled_admission) {
+ DownloadPeer p;p.provider.ready=false;p.Open();CHECK(!p.endpoint.Active());p.provider.ready=true;
+ p.Open({},0,"Tunes/test.btt");CHECK(!p.endpoint.Active());p.Open({},1);CHECK(!p.endpoint.Active());
+ CHECK(p.fixture.load->AcceptEdits(p.fixture.readback));const auto generation=p.fixture.load->MusicalGeneration();
+ count_save_allocations=true;CHECK(p.fixture.load->AcquireBinaryExport(true));count_save_allocations=false;CHECK_EQ(save_allocations,0u);
+ CHECK(p.endpoint.Active());CHECK_EQ(p.endpoint.Describe().revision,generation);CHECK(p.fixture.load->SaveRecoveryPending()==false);
+ char line[kBttExportLine];CHECK(!p.fixture.load->ExportPoll(UINT32_MAX,false,line));CHECK(p.endpoint.Active());
+ BttExportRequest request;request.id=100;std::strcpy(request.nonce,"0123456789abcdef0123456789abcdef");
+ CHECK(std::string(p.fixture.load->ExportCommand(request,"",true,0,line)).find("busy")!=std::string::npos);CHECK(p.endpoint.Active());
+ p.endpoint.Abandoned();CHECK(!p.endpoint.Active());CHECK(p.fixture.load->RetainsTune());
+}
+
+TEST_CASE(BttBinary_endpoint_pin_lifetime_short_reads_and_last_release_quarantine) {
+ struct ShortReader final:btt::Reader {
+  std::vector<uint8_t> bytes=Tune();mutable bool fail=false;
+  uint32_t size()const override{return bytes.size();}
+  const void* identity()const override{return this;}
+  unsigned read(uint32_t at,void* out,unsigned n)const override{if(fail)return 0;n=std::min(n,13u);if(at>bytes.size() || n>bytes.size()-at)return 0;std::memcpy(out,bytes.data()+at,n);return n;}
+ };
+ struct Provider final:btt::CurrentBttDownload::Provider {
+  btt::Export lease;btt::ReaderOwner source;
+  bool Acquire()override{return lease.AcquireBinary(source,17,123);}
+  btt::Export& Lease()override{return lease;}
+  uint32_t Micros()override{return 0;}
+ } provider;
+ auto source=std::make_shared<ShortReader>();auto weak=std::weak_ptr<ShortReader>(source);const auto expected=source->bytes;
+ provider.source=source;btt::CurrentBttDownload endpoint(provider);bulk::Descriptor d;d.path={reinterpret_cast<const uint8_t*>("current"),7};
+ CHECK(endpoint.Open(d,true));source.reset();provider.source.reset();CHECK(!weak.expired());
+ std::vector<uint8_t> bytes;uint8_t block[512];
+ while(bytes.size()<expected.size()){const auto n=endpoint.Source(bytes.size(),block,std::min<unsigned>(512,expected.size()-bytes.size()));CHECK(n>0 && n<=13);bytes.insert(bytes.end(),block,block+n);}
+ CHECK_EQ(bytes,expected);CHECK_EQ(endpoint.Source(0,block,512),-1);CHECK(endpoint.Active());
+ endpoint.Finished(bulk::Outcome::Ok);CHECK(weak.expired());CHECK(!endpoint.Active());
+ // Actual fixed registry quarantine remains observable and is not silently retried.
+ DeviceSd::files.clear();DeviceSd::fail_close_path.clear();btt::prototype::FsBackend backend(true);btt::prototype::FsBackings pool(backend);
+ btt::prototype::FsBackings::Output output;btt::prototype::FsBackings::Token token;btt::ReaderOwner pin;
+ CHECK_EQ(pool.Create(output,token),btt::prototype::Code::Ok);CHECK_EQ(output.write(0,expected.data(),32),32u);CHECK_EQ(output.Finish(pin),btt::prototype::Code::Ok);
+ CHECK(provider.lease.AcquireBinary(pin,18,0));pin.reset();
+ for(const auto& f:DeviceSd::files)if(f.second.opens)DeviceSd::fail_close_path=f.first;
+ endpoint.Abandoned();btt::prototype::FsBackings::Resources state;CHECK(pool.InspectResources(token,state));CHECK(state.quarantined);CHECK_EQ(state.refs,0u);
+ endpoint.Abandoned();CHECK(pool.InspectResources(token,state));CHECK(state.quarantined);DeviceSd::fail_close_path.clear();CHECK_EQ(pool.Discard(token),btt::prototype::Code::Ok);
 }

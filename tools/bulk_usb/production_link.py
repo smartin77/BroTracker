@@ -7,8 +7,8 @@ from pathlib import Path
 import serial
 from serial.tools import list_ports
 HEADER=struct.Struct('<BBH16s16sIIHH')
-def encode(kind,link,body=b'',operation=bytes(16),flags=0):
- raw=HEADER.pack(1,kind,flags,link,operation,0,0,len(body),0)+body
+def encode(kind,link,body=b'',operation=bytes(16),flags=0,offset=0,value=0):
+ raw=HEADER.pack(1,kind,flags,link,operation,offset,value,len(body),0)+body
  raw+=struct.pack('<I',zlib.crc32(raw));out=bytearray([0]);index=0;code=1
  for b in raw:
   if b==0:out[index]=code;index=len(out);out.append(0);code=1

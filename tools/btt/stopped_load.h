@@ -102,6 +102,12 @@ public:
     BTT_FLASHMEM("load_cancel") bool Cancel() noexcept;
     bool Busy() const noexcept {return phase_>=LoadPhase::Open && phase_<=LoadPhase::Cleanup;}
     bool ExportActive() const noexcept {return export_.Active();}
+    bool BinaryExportActive()const noexcept{return export_.BinaryActive();}
+    Export& ExportLease()noexcept{return export_;}
+    BTT_FLASHMEM("load_binary_export") bool AcquireBinaryExport(bool ready) noexcept {
+        if(!ready || Busy() || ExportActive() || SaveRecoveryPending() || !RetainsTune() || !SnapshotEdits())return false;
+        return export_.AcquireBinary(AcceptedBacking(),accepted_generation_,AcceptedCrc());
+    }
     void ExportDisconnect() noexcept {export_.NewConnection();}
     BTT_FLASHMEM("load_export") const char* ExportCommand(const BroTracker::BttExportRequest& r,const char* boot,bool ready,uint32_t now,char* reply) noexcept {
         if(r.verb==BttExportVerb::Begin && ready && !Busy() && !ExportActive() && !SaveRecoveryPending() && !SnapshotEdits())ready=false;

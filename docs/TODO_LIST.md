@@ -66,6 +66,16 @@
   and stopped Windows physical evidence: `build/production-bulk-link/REPORT.md`.
   Production bulk storage/session/editor integration, physical ArkOS and loaded
   audio/MIDI/refill qualification remain separate gates.
+* [x] Add stopped-only binary current-retained-BTT download over the production CDC
+  owner: separate object/selector discovery, existing immutable export lease,
+  frozen generation/length/CRCs, bounded <=512-byte source steps and checked host
+  validation. Preserve single-operation Busy, priority STOP/cancel and no replay;
+  upload/session/editor integration remain unimplemented. Target RAM1 +32 bytes,
+  RAM2 unchanged, fixed pump buffers/window unchanged. Windows physical bytes
+  match legacy export and verified private fixture; SD read measured up to 138 us,
+  so filled slots survive polling-budget yields. `build/production-bulk-download/REPORT.md`.
+  Dirty acquisition timing, physical ArkOS and loaded realtime qualification remain
+  separate gates. Retain the 14-pattern-structure migration follow-up above.
 * [ ] Resolve prefetch depth/deadlines and safe prepared-data exhaustion/BTX
   disconnect behavior; do not select a policy implicitly. Complete prepared
   patterns include all three FX lanes; no host-timed individual-note delivery.

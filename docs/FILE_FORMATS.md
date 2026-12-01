@@ -388,8 +388,9 @@ not an in-flight operation and is neither saved nor discarded by entry. READY
 must drain before LINK_ACK. One owner routes existing production commands and all
 active CDC writers through framed TEXT after entry. Dedicated STOP submits the
 existing transport request; only its applied notification reports STOPPED.
-Upload/download OPEN returns correlated Unsupported (7), with no storage resources
-or SD work; this CAP promises link support, not object/storage capability. The
+Link CAP promises link support, not object/storage capability. The separate
+current-tune download capability below now enables one read-only object selection;
+upload and other object selections remain Unsupported (7). The
 existing parser and its stopped-storage guards remain authoritative. Binary
 commands without existing FIFO admission receive command-busy without execution.
 Legacy fatal or oversized write completions move the owner to Lost and expose
@@ -401,7 +402,7 @@ binary never selects legacy mode by content. The existing 640-byte command
 workspace is shared; fixed pump buffers add 3,200 bytes RAM2 and normal target
 RAM1 increases 480 bytes. Cold parser/codec functions execute from flash, keeping
 the existing ITCM bank allocation. Focused native tests and physical stopped
-Windows protocol evidence: `build/production-bulk-link/REPORT.md`. SD/session bulk,
+Windows protocol evidence: `build/production-bulk-link/REPORT.md`. Bulk upload/session storage,
 BTX routing, physical ArkOS and loaded realtime qualification remain pending.
 
 Use negotiated binary framing on the existing CDC interface, with 512-byte DATA
@@ -480,16 +481,80 @@ Old firmware/BTX continues ASCII negotiation and 64-byte export. New firmware
 advertises proposed `BTBULK1 CAP 1 512 4` only when the complete framed link works;
 object kinds have separate capabilities. `BTBULK1 CAP 1 512 4` therefore
 advertises the framed link only, not BTT/session upload, download, verification or
-commit support. The production link-only slice advertises no bulk object/storage
-capability and rejects both OPEN directions with correlated ERROR Unsupported
-(value 7), without acquiring storage resources. Existing ASCII/hex EXPORTCAP is
-independent and does not enable binary OPEN. Without it, use legacy download export
+commit support. Production now separately advertises the narrow current-tune
+download capability below. Upload and unimplemented objects/selectors return
+correlated ERROR Unsupported (value 7). Existing ASCII/hex EXPORTCAP remains
+independent and alone does not enable binary OPEN. Without it, use legacy download export
 and report upload unsupported. New capability discovery never adopts data or
 mutates storage/playback. Old terminals ignore the capability and stay in text
 mode. Eventual binaries need normal delivery validation; this design changes no
 drivers, descriptors, identities, packages or deliveries. EP1 offers a possible
 spare pair in this profile; deferral is about software/binding/qualification cost,
 not a claim that the controller has no endpoint capacity.
+
+### Implemented stopped current-BTT download (2026-12-01)
+
+Normal firmware additionally advertises `BTBULK1 DOWNLOADCAP 1 1 current` with a
+valid cached boot identity: capability version 1, object kind 1 (BTT), exact
+logical selector `current`. This describes implemented support, not guaranteed
+availability of a retained tune. There is no binary upload or session capability.
+Discovery is read-only and existing BTX editor routing stays unchanged.
+
+After LINK_OK, OPEN has download direction (flags 0), a fresh nonzero operation
+ID, object 1, options/reserved 0, revision/total/raw CRC/embedded CRC/base fields
+all zero, path length 7 and exact ASCII bytes `current`. This field is a selection
+of the same retained accepted tune as legacy `BTBTT1 EXPORT`, **never an SD path**;
+there is no filesystem browsing or arbitrary path read. Unsupported selectors,
+object kinds and upload direction return ERROR Unsupported (7), without acquiring
+a lease. A well-formed competing/repeated OPEN receives correlated STATUS Busy
+(9) first, preserving the active operation and its deadlines. Pending framed
+output can also yield Busy. A host may explicitly submit a fresh-ID request after
+that known rejection and draining output; after ACCEPT, uncertainty must not replay
+OPEN. Admission failure (no retained source, unsettled state, recovery or failed
+snapshot acquisition) returns ERROR Conflict (6); an uncertain snapshot artifact
+remains with the coordinator's existing recovery owner.
+
+Admission uses the existing stopped/settled core, MIDI, publication, preview,
+audition and storage guards. It never automatically stops playback. The existing
+export coordinator snapshots accepted edits if necessary, pins the same sealed
+immutable backing and freezes backing identity, musical generation, length and
+embedded BTT CRC. ACCEPT reuses the OPEN descriptor with actual generation as
+revision, total length and embedded CRC, raw CRC zero and selector `current`;
+value is zero. No raw-CRC prepass is performed. WINDOW/DATA/END/VERIFIED retain the
+reviewed cumulative-credit contract. END carries the computed raw-file CRC and
+length; VERIFIED must echo both and match link/operation/direction/phase. No COMMIT,
+RESULT, SD Save or playback-application acknowledgement is involved.
+
+While the binary lease is active (including an I/O-failure retained phase),
+START/CONTINUE, edits, load/save/session/lineage changes and legacy export controls
+are rejected. Safe status queries and independent STOP remain available. Once admitted, no
+streaming source read occurs at zero credit; at most one source step of <=512 bytes per
+foreground turn fills the existing pump slot. Positive short reads progress;
+failed/zero/impossible immutable reads retain operation recovery ownership until
+correlated CANCEL or observed disconnect. Success/cancel/disconnect drop only the
+binary pin; the accepted tune and registry quarantine/recorded I/O state remain.
+The lease cannot be invalidated by ordinary edits, a different OPEN or host lifetime.
+Fresh link identities are required after disconnect, with no replay.
+
+No new file/pattern/serialization/window bank is allocated. The fixed 3,200-byte
+pump buffers and 424-byte target Pump remain unchanged. Measured normal-firmware
+RAM1 delta is +32 bytes, RAM2 delta zero; existing ITCM allocation remains 262,144
+bytes. The export source read can exceed the 100 us codec polling budget: the
+physical fixture run measured 138 us maximum. A filled slot survives that yield
+and is transmitted on a later turn without a zero-length reread. Snapshot
+acquisition reuses existing synchronous edit serialization and can perform multiple
+SD operations; clean-source acquisition measured 20 us here, **not** a bound for
+dirty snapshots. No hard SD/service deadline is claimed.
+
+`BTSTREAM1 GET` additionally returns `BTSTREAM1 BULKDOWNLOAD <read-steps>
+<max-source-call-us> <max-acquisition-us>` (one physical line). Counters are
+foreground diagnostics, not audio-load qualification. Developer receiver
+`tools/bulk_usb/production_download.py` uses host RAM/files, exact metadata and
+reference checks and the shared native BTT validator before promoting its result;
+failure preserves the previous result. A local host result is not SD/session
+storage success or BTX adoption. Evidence: `build/production-bulk-download/REPORT.md`.
+Physical ArkOS, dirty-acquisition timing and loaded audio/MIDI/refill qualification
+remain separate. No previous full-pattern-copy migration is implemented here.
 
 ### Link negotiation, framing and coexistence
 

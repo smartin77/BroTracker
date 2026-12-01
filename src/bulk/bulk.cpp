@@ -402,6 +402,7 @@ BROTRACKER_BULK_FLASH void Pump::Backend(Endpoint& endpoint,uint32_t now) {
     } else if(phase_==Phase::Sending && !tx_size_ && sent_<total_ && sent_<peer_grant_) {
         const auto target=std::min<uint32_t>(512u,total_-sent_);
         if(target>peer_grant_-sent_)return;
+        if(partial_==target)return; // Filled on an earlier over-budget source turn; Build owns it now.
         flags_|=kAdapterStepped;
         const auto n=endpoint.Source(sent_+partial_,buffers_->slots[0].data()+partial_,target-partial_);
         if(n<0 || unsigned(n)>target-partial_){Fail(Fault::Io,now);return;}

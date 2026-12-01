@@ -474,7 +474,7 @@ target_include_directories(BroTrackerBttStoppedLoadTests PRIVATE tests/stubs/btt
 target_compile_definitions(BroTrackerBttStoppedLoadTests PRIVATE BROTRACKER_PATTERN_VARIABLE_RATE
     BTT_BACKING_DIRECTORY="/BroTracker/.btt-load")
 target_sources(BroTrackerBttStoppedLoadTests PRIVATE src/ui/serial_unavailable.cpp)
-target_link_libraries(BroTrackerBttStoppedLoadTests PRIVATE BroTrackerBringUp BroTrackerCore)
+target_link_libraries(BroTrackerBttStoppedLoadTests PRIVATE BroTrackerBringUp BroTrackerCore BroTrackerBulk)
 add_test(NAME BroTrackerBttStoppedLoadTests COMMAND BroTrackerBttStoppedLoadTests)
 
 add_executable(BroTrackerBttSerialPolicyTests tests/test_main.cpp tests/test_btt_serial_policy.cpp
@@ -533,3 +533,7 @@ add_executable(BroTrackerProductionBulkLinkTests tests/test_main.cpp tests/test_
 target_include_directories(BroTrackerProductionBulkLinkTests PRIVATE tests)
 target_link_libraries(BroTrackerProductionBulkLinkTests PRIVATE BroTrackerBulk)
 add_test(NAME BroTrackerProductionBulkLinkTests COMMAND BroTrackerProductionBulkLinkTests)
+
+# Developer-only complete BTT receiver validation, no delivery/editor routing.
+add_executable(BroTrackerBulkBttValidate tools/bulk_usb/validate_btt.cpp tools/btt/foundation.cpp)
+target_include_directories(BroTrackerBulkBttValidate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

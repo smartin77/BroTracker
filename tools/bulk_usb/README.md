@@ -100,3 +100,19 @@ START, save, upload data or use the generated-data diagnostic endpoint. Raw byte
 decoded frames and results are saved in the new output directory. Initial
 read-only discovery can repeat while foreground boot identity becomes ready.
 The generated-data client's production-firmware rejection remains unchanged.
+
+## Production stopped current-BTT download
+
+Build developer target `BroTrackerBulkBttValidate`, then run with pyserial:
+`production_download.py NEW_LOG_DIR BOARD_SERIAL "BTINS1 TUNINGBUILD 1 ..." VALIDATOR_EXE`.
+Optional final argument is the existing verified private fixture
+`BTT-export-19ab5c0b68/ordinary.btt`; this explicitly loads it for disposable-state
+verification and never stages new files or performs a Save. The verifier requires
+production identity, IDLE and separate DOWNLOADCAP, obtains a legacy export
+reference, and checks binary identity/length/CRCs and native complete BTT validation
+before promoting a host result. It exercises zero-credit stalls, conflicting OPEN,
+rejected START, real STOP, cancellation and fresh reconnect. Busy is a correlated
+known rejection handled by bounded fresh-ID admission retries, never replay after
+ACCEPT. Normal BTX editor routing and the generated-data client's firmware
+identity protection are unchanged. See FILE_FORMATS for selector `current` and
+REPORT under build/production-bulk-download for measured/remaining limits.

@@ -279,7 +279,7 @@ TEST_CASE(PausedHostPublicationRequiresCapabilityAndRebasesWithoutContinuing) {
 }
 
 TEST_CASE(LegacyBtxIgnoresLinkOnlyCapabilityAndKeepsExistingEditorRouting) {
-    Session s;s.Ready();s.Receive("BTBULK1 CAP 1 512 4\n");
+    Session s;s.Ready();s.Receive("BTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\n");
     CHECK(s.editor.Ready());s.Dirty();CHECK(s.serial.Publish(s.editor,s.now));s.Commit();
     CHECK(s.port->output.find("BTBULK1 ENTER")==std::string::npos);
     CHECK(s.port->output.find("BTPUBLISH1 COMMIT")!=std::string::npos);

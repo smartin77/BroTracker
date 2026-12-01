@@ -34,6 +34,7 @@ extern volatile uint8_t usb_configuration;
 #include "device_identity.h"
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
 #include "bringup/production_bulk_link.h"
+#include "../../../tools/btt/bulk_download.h"
 #endif
 #include <musical_tick_cursor.h> // PlatformIO discovers the existing scheduler library.
 #include "bringup/pattern_player_selection.h"
@@ -337,6 +338,7 @@ namespace
     FLASHMEM void DispatchProtocolLine(char*,std::size_t,bool,std::uint32_t,const PatternBringUpStatus&);
     void SubmitTransport(PatternRequest);
     bool BulkSettled();bool BulkDrained();
+    bool BttIdle();
     DMAMEM Bulk::Buffers g_link_buffers;
     Bulk::TextStorage g_command_workspace;
     struct LinkRouting final:ProductionBulkLink::Routing {
@@ -345,7 +347,13 @@ namespace
         void Stop()override{SubmitTransport(PatternRequest::Stop);}
         void Reply(const char* p)override{g_tx.Push(p);}
     } g_link_route;
-    ProductionBulkLink g_link(g_link_buffers,g_command_workspace,g_link_route);
+    struct DownloadProvider final:btt::CurrentBttDownload::Provider {
+        bool Acquire()override{return g_btt_load.AcquireBinaryExport(g_protocol_connected && BulkSettled() && BttIdle());}
+        btt::Export& Lease()override{return g_btt_load.ExportLease();}
+        uint32_t Micros()override{return micros();}
+    } g_download_provider;
+    btt::CurrentBttDownload g_download(g_download_provider);
+    ProductionBulkLink g_link(g_link_buffers,g_command_workspace,g_link_route,&g_download);
     struct LinkClock final:Bulk::Clock {uint32_t Micros()override{return micros();}} g_link_clock;
     extern "C" int brotracker_serial_try_write(const void*,uint32_t);
     struct Cdc final:Bulk::Transport {
@@ -447,7 +455,7 @@ namespace
         if(advertise_snapshot) {
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
             (void)QueueLine(ProductionBulkLink::Capable(g_identity.Facts().boot)?
-                "BTDEVICE1 CAP 1\nBTBULK1 CAP 1 512 4\n":"BTDEVICE1 CAP 1\n");
+                "BTDEVICE1 CAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\n":"BTDEVICE1 CAP 1\n");
 #else
             (void)QueueLine("BTDEVICE1 CAP 1\n");
 #endif
@@ -702,7 +710,7 @@ namespace
         if(before!=g_btt_load.phase())BttReply();
     }
     BttSerialDisposition BttCommandPolicy(std::string_view line) {
-        return BttSerialPolicy(line,g_btt_load.Busy(),g_btt_load.RetainsTune(),g_btt_load.SaveRecoveryPending(),BttIdle(),g_btt_load.ExportActive(),g_btt_load.PlaybackBlocked());
+        return BttSerialPolicy(line,g_btt_load.Busy(),g_btt_load.RetainsTune(),g_btt_load.SaveRecoveryPending(),BttIdle(),g_btt_load.ExportActive(),g_btt_load.PlaybackBlocked(),g_btt_load.BinaryExportActive());
     }
 #endif
     void ClockCommand(const char* line,std::size_t count,std::uint32_t now) {
@@ -1221,6 +1229,9 @@ namespace
                     (unsigned long)g_streaming.reads,(unsigned long)g_streaming.io_errors,g_streaming.P99(),
                     (unsigned long)g_streaming.max_read_us,(unsigned long)g_streaming.stale_reads);
                 (void)QueueLine(reply);
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+                std::snprintf(reply,sizeof(reply),"BTSTREAM1 BULKDOWNLOAD %lu %lu %lu\n",(unsigned long)g_download.ReadSteps(),(unsigned long)g_download.MaxReadUs(),(unsigned long)g_download.MaxAcquireUs());(void)QueueLine(reply);
+#endif
                 std::snprintf(reply,sizeof(reply),"BTSTREAM1 PATHS %u %u %u %u\n",ResourcePaths().UsedBytes(),ResourcePaths().UniqueCount(),kResourcePathBytes,kResourcePathEntries);(void)QueueLine(reply);
                 std::snprintf(reply,sizeof(reply),"BTSTREAM1 JOBIO %lu %lu\n",(unsigned long)g_live_steps,(unsigned long)g_live_max_us);(void)QueueLine(reply);
                 std::snprintf(reply,sizeof(reply),"BTSTREAM1 AUDIO %lu %u %u\n",

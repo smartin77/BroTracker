@@ -4,7 +4,7 @@
 #include <cstdio>
 namespace BroTracker {
 // Actual production serial owner, also compiled by focused native tests.
-// Storage endpoints are deliberately absent. No additional command/frame queue.
+// Optional bounded download endpoint; no upload or additional command/frame queue.
 class ProductionBulkLink final:public Bulk::Endpoint {
 public:
     struct Routing {
@@ -17,6 +17,7 @@ public:
 private:
     Bulk::Buffers& buffers_;Routing& route_;
     Bulk::Pump pump_;
+    Bulk::Endpoint* download_;
     uint32_t generation_=0,entry_at_=0;
     uint16_t ready_size_=0,ready_at_=0,command_size_=0;
     bool connected_=false,command_=false,stop_=false,reject_=false;
@@ -27,7 +28,7 @@ private:
         return false;
     }
 public:
-    ProductionBulkLink(Bulk::Buffers& b,Bulk::TextStorage& t,Routing& r):buffers_(b),route_(r),pump_(Bulk::Role::Device,b,t){}
+    ProductionBulkLink(Bulk::Buffers& b,Bulk::TextStorage& t,Routing& r,Bulk::Endpoint* download=nullptr):buffers_(b),route_(r),pump_(Bulk::Role::Device,b,t),download_(download){}
     static bool Capable(const char* boot){Bulk::Id id;return Id(boot,id);}
     bool Legacy()const{return pump_.LinkMode()==Bulk::Mode::Legacy&&!ready_size_;}
     bool Framed()const{return pump_.LinkMode()==Bulk::Mode::Framed;}
@@ -85,19 +86,19 @@ public:
     }
     // Only borrowed command pointer, stable until Service dispatches it after Tick.
     const uint8_t* text_=nullptr;
-    bool Open(const Bulk::Descriptor&,bool)override{return false;}
-    Bulk::Fault OpenFailure()const override{return Bulk::Fault::Unsupported;}
+    bool Open(const Bulk::Descriptor& d,bool sender)override{return download_ && download_->Open(d,sender);}
+    Bulk::Fault OpenFailure()const override{return download_?download_->OpenFailure():Bulk::Fault::Unsupported;}
     bool DeferredText()const override{return true;}
-    Bulk::Descriptor Describe()const override{return {};}
+    Bulk::Descriptor Describe()const override{return download_?download_->Describe():Bulk::Descriptor{};}
     bool Accepted(const Bulk::Descriptor&)override{return false;}
-    int Source(uint32_t,uint8_t*,unsigned)override{return -1;}
+    int Source(uint32_t at,uint8_t* p,unsigned n)override{return download_?download_->Source(at,p,n):-1;}
     int Sink(uint32_t,const uint8_t*,unsigned)override{return -1;}
     Bulk::Outcome Verify(uint32_t,uint32_t)override{return Bulk::Outcome::Failed;}
     Bulk::Outcome Commit()override{return Bulk::Outcome::Failed;}
-    Bulk::Outcome Cancel()override{return Bulk::Outcome::Failed;}
+    Bulk::Outcome Cancel()override{return download_?download_->Cancel():Bulk::Outcome::Failed;}
     void Stop()override{stop_=true;}
     void Text(Bulk::Bytes b)override{text_=b.data;command_size_=b.size;command_=true;}
-    void Finished(Bulk::Outcome)override{}
-    void Abandoned()override{command_=false;stop_=false;}
+    void Finished(Bulk::Outcome result)override{if(download_)download_->Finished(result);}
+    void Abandoned()override{command_=false;stop_=false;if(download_)download_->Abandoned();}
 };
 }
