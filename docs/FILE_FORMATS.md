@@ -1185,8 +1185,20 @@ The existing registry seals that write-once backing; all mutations in its namesp
 must pass through it. No original file is removed, renamed or overwritten.
 The namespace uses process-domain/slot/generation names. Leftovers after reset
 are never permitted as arbitrary LOAD inputs, including FAT case aliases, and
-are not imported, scanned or deleted; collisions fail explicitly. A later explicit
-LOAD advances the in-process generation without overwriting the colliding file.
+are not imported, scanned or deleted. Private disposable acquisition now skips
+only positively observed occupied names, up to 256 attempts per acquisition.
+LOAD performs at most one name probe/exclusive-create action per foreground turn;
+copying still advances by <=512 bytes. Edit snapshots and boot recovery reuse
+the same bounded allocator synchronously, with their existing timing limits.
+The probe's false result is not proof of absence: SdFat also returns false on I/O.
+Only successful `O_EXCL` creation grants ownership. Failed creates are never
+retried as collisions. A race or ambiguous stat/open/create failure therefore
+fails closed as `snapshot-create-io`; it cannot authorize deleting that pathname.
+All 256 occupied attempts (or counter exhaustion) report
+`snapshot-namespace-exhausted`, independently of `snapshot-resource-capacity`
+(no free registry slot) and `snapshot-owner-busy` (an existing output writer).
+The finite attempt window is not a declaration that the whole directory is full.
+No directory index, scan, garbage collection or historical cleanup is added.
 
 Cancelled/failed snapshots and superseded owned snapshots use checked close and
 Discard only after all reader/voice/source owners release them. Failed closes or
@@ -1300,6 +1312,8 @@ affected CTest entries pass; current ordinary `teensy41_dev` builds pass.
 
 On the corrected production image, the retained earlier snapshot caused the
 expected `snapshot-create-collision-or-io` refusal before validation (BPM 0).
+That historical combined reason was insufficient to diagnose I/O versus collision;
+the 2026-12-01 bounded acquisition correction below supersedes its retry policy.
 The next explicit LOAD used a fresh generation and reached matching publication
 ACK 1 plus Complete/`ok`. Pattern 503 (not order-first 17) read back as 8 rows,
 8 channels, notes 60..67 and BPM 137.50. Saved sine IDs `[701,29]` correspond to
@@ -2337,7 +2351,21 @@ Concrete policy: exclusive-create **write-once generation files** under
 sealing. This is not a complete snapshot/recovery subsystem: no arbitrary path
 imports, renames, recovery scanning or automatic deletion of old files. The
 caller must initialize SD and provision the private directory; FsBackend defaults
-to unavailable. Existing-file collisions fail without touching those bytes.
+to unavailable. Strict single-attempt `Create` remains fallible on collision.
+`CreateFreshStep` skips one positively occupied name without touching its bytes;
+`CreateFresh` applies the same rules for at most 256 attempts. Both use the same
+domain/slot/generation sequence and fixed slot path storage. Negative existence
+probes confer no ownership: successful exclusive creation is mandatory, and a
+failed create remains I/O rather than a collision retry. Namespace exhaustion,
+slot capacity and live writer ownership have distinct outcomes. Existing pins,
+generation validation, checked cleanup and quarantine remain authoritative.
+
+The stopped LOAD collision regression and corrected physical protocol/file checks
+are recorded in `build/btt-load-snapshot-collision/REPORT.md` (2026-12-01).
+The earlier retained physical failure identifies the create stage, not its exact
+SdFat errno/path. Native occupied-name reproduction establishes the naming defect;
+host injected failures remain separate from physical protocol/file preservation.
+This does not qualify power loss, loaded realtime operation or listening.
 
 Three fixed in-place slots cover active backing, candidate input/output and a
 spare for verification or failed-close cleanup. Creation is explicitly fallible;

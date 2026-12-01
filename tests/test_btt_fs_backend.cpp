@@ -8,6 +8,7 @@ using namespace btt;
 using namespace btt::prototype;
 void Reset() {
     DeviceSd::files.clear();DeviceSd::fail_write=false;DeviceSd::fail_write_path.clear();DeviceSd::fail_close_path.clear();
+    DeviceSd::fail_open_path.clear();DeviceSd::fail_exists_path.clear();
     DeviceSd::rejected_seeks=0;DeviceSd::rejected_offset=DeviceSd::rejected_size=0;
 }
 std::string Path(FsBackings::Token t) {
@@ -40,5 +41,52 @@ TEST_CASE(FsBackendGrowthFailureRemainsRecordedAfterCheckedCloseWithoutLiveOwner
     CHECK(pool.InspectResources(token,state));CHECK_EQ(state.recorded,Code::Io);CHECK_EQ(state.refs,0u);
     CHECK(!state.writer);CHECK(!state.open);CHECK(!state.quarantined);CHECK(state.poisoned);CHECK(pool.CanDestroy());
     CHECK_EQ(pool.Inspect(token),Code::Io); // Snapshot/cleanup must not erase history.
+}
+TEST_CASE(FsBackendFreshNamesSkipOnlyPositiveOccupancyAndBoundExhaustion) {
+    Reset();FsBackend backend(true);FsBackings pool(backend);FsBackings::Output output;FsBackings::Token token;
+    CHECK_EQ(pool.Create(output,token),Code::Ok);const auto domain=token.domain;
+    CHECK_EQ(output.Cancel(),Code::Ok);CHECK_EQ(pool.Discard(token),Code::Ok);
+    for(unsigned n=2;n<2+FsBackings::kFreshAttempts;++n)
+        DeviceSd::files[Path({domain,n,0})].bytes={9,8,7};
+    const auto opens=DeviceSd::open_calls,removes=DeviceSd::removed;
+    CHECK_EQ(pool.CreateFresh(output,token),Code::NamespaceExhausted);
+    CHECK_EQ(DeviceSd::open_calls,opens);CHECK_EQ(DeviceSd::removed,removes);CHECK(!output.identity());
+    for(const auto& file:DeviceSd::files)CHECK(file.second.bytes==std::vector<uint8_t>({9,8,7}));
+    CHECK_EQ(pool.CreateFresh(output,token),Code::Ok);
+    CHECK_EQ(token.generation,2+FsBackings::kFreshAttempts);
+    CHECK_EQ(pool.CreateFresh(output,token),Code::Busy); // Existing writer stays owned.
+    token=output.token();CHECK_EQ(output.Cancel(),Code::Ok);CHECK_EQ(pool.Discard(token),Code::Ok);
+}
+TEST_CASE(FsBackendFreshUnknownProbeAndFailedExclusiveCreateAreIoNotExhaustion) {
+    for(unsigned fault=0;fault<3;++fault) {
+        Reset();FsBackend backend(true);FsBackings pool(backend);FsBackings::Output output;FsBackings::Token token;
+        CHECK_EQ(pool.Create(output,token),Code::Ok);const auto domain=token.domain;
+        CHECK_EQ(output.Cancel(),Code::Ok);CHECK_EQ(pool.Discard(token),Code::Ok);
+        const auto path=Path({domain,2,0});
+        if(fault!=0) {DeviceSd::files[path].bytes={1,2,3};DeviceSd::fail_exists_path=path;}
+        if(fault!=1)DeviceSd::fail_open_path=path;
+        const auto creates=DeviceSd::created,removes=DeviceSd::removed,opens=DeviceSd::open_calls;
+        CHECK_EQ(pool.CreateFresh(output,token),Code::Io);
+        CHECK_EQ(DeviceSd::created,creates);CHECK_EQ(DeviceSd::removed,removes);
+        CHECK_EQ(DeviceSd::open_calls,opens+1);CHECK(!output.identity());CHECK(pool.CanDestroy());
+        if(fault)CHECK(DeviceSd::files[path].bytes==std::vector<uint8_t>({1,2,3}));
+    }
+    Reset();FsBackend unavailable(false);FsBackings pool(unavailable);FsBackings::Output output;FsBackings::Token token;
+    CHECK_EQ(pool.CreateFresh(output,token),Code::Io);CHECK(DeviceSd::files.empty());
+}
+TEST_CASE(FsBackendFreshCollisionLeavesExistingImmutablePinsAndCleanupIntact) {
+    Reset();FsBackend backend(true);FsBackings pool(backend);FsBackings::Output output;FsBackings::Token active,next;
+    CHECK_EQ(pool.CreateFresh(output,active),Code::Ok);const uint8_t bytes[]={4,5,6};
+    CHECK_EQ(output.write(0,bytes,3),3u);ReaderOwner pin;CHECK_EQ(output.Finish(pin),Code::Ok);
+    const auto occupied=Path({active.domain,2,1});DeviceSd::files[occupied].bytes={7,8,9};
+    CHECK_EQ(pool.CreateFreshStep(output,next),Code::Occupied);CHECK(!pool.Identity(next));
+    uint8_t got[3];CHECK_EQ(pin->read(0,got,3),3u);CHECK(!std::memcmp(bytes,got,3));
+    CHECK_EQ(pool.Discard(active),Code::Busy);CHECK_EQ(pool.CreateFresh(output,next),Code::Ok);
+    CHECK_EQ(output.Cancel(),Code::Ok);CHECK_EQ(pool.Discard(next),Code::Ok);
+    DeviceSd::fail_close_path=Path(active);pin.reset();FsBackings::Resources state;
+    CHECK(pool.InspectResources(active,state));CHECK(state.quarantined);CHECK(!pool.CanDestroy());
+    CHECK_EQ(pool.Discard(active),Code::Io);CHECK(DeviceSd::files.count(occupied));
+    DeviceSd::fail_close_path.clear();CHECK_EQ(pool.Discard(active),Code::Ok);
+    CHECK(DeviceSd::files[occupied].bytes==std::vector<uint8_t>({7,8,9}));
 }
 }

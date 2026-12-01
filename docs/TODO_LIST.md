@@ -286,6 +286,17 @@ project directories, sample collection and cache packaging remain deferred.
   Corrected hardware LOAD/reconnect/invalid-FX cleanup passed. Successful snapshots
   remain test evidence; checked in-process retirement of the final active owner
   and post-run off-card inventory remain outside this verification.
+* [x] Bound private disposable snapshot acquisition across retained filename
+  collisions (2026-12-01). LOAD uses one positive occupancy probe/exclusive-create
+  attempt per foreground turn, at most 256 names; boot/edit snapshots share the
+  allocator. Unknown I/O remains fail-closed, distinct from name-window exhaustion,
+  slot capacity and live writer ownership. No historical/recovery garbage
+  collection; immutable pins, generations, checked cleanup/quarantine and previous
+  tune/Save destination remain owned. See `build/btt-load-snapshot-collision/`
+  for native reproduction, Debug/Release injection tests, normal target memory
+  and separately qualified physical protocol/file evidence. Finite namespace
+  windows, synchronous boot/edit work, media exclusivity and power-loss/loaded
+  realtime/listening qualification remain limits.
 * [ ] Complete a production scheduler and lossless Tune Load/Save lifecycle,
   including dirty ownership/recovery and stronger source-change enforcement.
   Physical SD timing and production namespace/media policy remain separate. Validate

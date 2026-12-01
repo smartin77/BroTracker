@@ -218,6 +218,82 @@ TEST_CASE(BttStopped_existing_namespace_load_and_rejection_preserve_other_files)
     CHECK_EQ(f.control.Snapshot().active_rows,3u);
     CHECK(DeviceSd::files[historical].bytes==std::vector<uint8_t>({1,2,3,4}));
 }
+TEST_CASE(BttStopped_retained_next_snapshot_name_is_skipped) {
+    for(unsigned count:{1u,5u,256u}) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();
+    auto pin=f.load->AcceptedBacking();const auto identity=pin->identity();
+    std::string first;
+    for(const auto& file:DeviceSd::files)
+        if(file.first.find(".btt-load/")!=std::string::npos && !file.second.directory)first=file.first;
+    CHECK(!first.empty());if(first.empty())return;
+    const auto slash=first.rfind('/');
+    const auto prefix=first.substr(0,slash+1)+first.substr(slash+1,8)+"-1-";
+    for(unsigned n=2;n<count+2;++n) {
+        char suffix[16];std::snprintf(suffix,sizeof(suffix),"%08x.btt",n);
+        DeviceSd::files[prefix+suffix].bytes={9,8,7};
+    }
+    CHECK(f.Begin());
+    if(count==256) {
+        for(unsigned n=0;n<300 && f.load->Busy();++n)f.Turn();
+        CHECK_EQ(f.load->phase(),LoadPhase::Failed);CHECK_EQ(std::string(f.load->reason()),"snapshot-namespace-exhausted");
+        CHECK_EQ(std::string(f.load->active_path()),"Tunes/test.btt");
+    }else f.Ready();
+    for(unsigned n=2;n<count+2;++n) {
+        char suffix[16];std::snprintf(suffix,sizeof(suffix),"%08x.btt",n);
+        CHECK(DeviceSd::files[prefix+suffix].bytes==std::vector<uint8_t>({9,8,7}));
+    }
+    CHECK_EQ(pin->identity(),identity);uint8_t header[4];CHECK_EQ(pin->read(0,header,4),4u);CHECK(!std::memcmp(header,"BTT1",4));
+    CHECK_EQ(f.control.Snapshot().tempo,14500u);CHECK(f.load->active());
+    }
+}
+TEST_CASE(BttStopped_initial_collisions_yield_cancel_and_exhaust_without_touching_files) {
+    for(unsigned count:{1u,5u,256u}) {
+        // Discover the next process domain without production hooks or a scan.
+        btt::prototype::FsBackend backend(true);btt::prototype::FsBackings probe(backend);
+        btt::prototype::FsBackings::Output writer;btt::prototype::FsBackings::Token token;
+        CHECK_EQ(probe.Create(writer,token),btt::prototype::Code::Ok);
+        CHECK_EQ(writer.Cancel(),btt::prototype::Code::Ok);CHECK_EQ(probe.Discard(token),btt::prototype::Code::Ok);
+        Fixture f;
+        for(unsigned n=1;n<=count;++n) {
+            char path[96];std::snprintf(path,sizeof(path),BTT_BACKING_DIRECTORY "/%08x-0-%08x.btt",token.domain+1,n);
+            DeviceSd::files[path].bytes={9,8,7};
+        }
+        CHECK(f.Begin());f.Turn();const auto creates=DeviceSd::created,removes=DeviceSd::removed;
+        for(unsigned n=0;n<count;++n) {
+            const auto probes=DeviceSd::exists_calls;f.Turn();
+            CHECK_EQ(f.load->phase(),LoadPhase::Copy);CHECK_EQ(DeviceSd::exists_calls,probes+1);
+            CHECK_EQ(DeviceSd::created,creates);CHECK_EQ(DeviceSd::removed,removes);
+        }
+        if(count==256) {
+            for(unsigned n=0;n<3 && f.load->Busy();++n)f.Turn();
+            CHECK_EQ(f.load->phase(),LoadPhase::Failed);CHECK_EQ(std::string(f.load->reason()),"snapshot-namespace-exhausted");
+        } else if(count==1) {
+            CHECK(f.load->Cancel());f.Turn();CHECK_EQ(f.load->phase(),LoadPhase::Failed);
+        } else {f.Ready();f.Commit();}
+        for(const auto& file:DeviceSd::files)
+            if(file.second.bytes.size()==3)CHECK(file.second.bytes==std::vector<uint8_t>({9,8,7}));
+    }
+}
+TEST_CASE(BttStopped_acquisition_io_preserves_accepted_bytes_destination_and_pin) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();
+    auto pin=f.load->AcceptedBacking();const auto identity=pin->identity();const auto length=pin->size();
+    const auto expected=DeviceSd::files["/Tunes/test.btt"].bytes;
+    std::string first;for(const auto& file:DeviceSd::files)
+        if(file.first.find(".btt-load/")!=std::string::npos && !file.second.directory)first=file.first;
+    const auto slash=first.rfind('/');const auto failed=first.substr(0,slash+1)+first.substr(slash+1,8)+"-1-00000002.btt";
+    DeviceSd::fail_open_path=failed;
+    DeviceSd::files["/Tunes/other.btt"].bytes=Tune(false,false,16000);
+    CHECK(f.load->Begin("Tunes/other.btt",303,true));for(unsigned n=0;n<10 && f.load->Busy();++n)f.Turn();
+    CHECK_EQ(f.load->phase(),LoadPhase::Failed);CHECK_EQ(std::string(f.load->reason()),"snapshot-create-io");
+    CHECK_EQ(std::string(f.load->active_path()),"Tunes/test.btt");CHECK_EQ(f.control.Snapshot().tempo,14500u);
+    CHECK_EQ(pin->identity(),identity);CHECK_EQ(pin->size(),length);
+    uint8_t bytes[512];for(unsigned at=0;at<expected.size();at+=512) {
+        const auto n=std::min<unsigned>(512,expected.size()-at);CHECK_EQ(pin->read(at,bytes,n),n);
+        CHECK(!std::memcmp(bytes,expected.data()+at,n));
+    }
+    DeviceSd::fail_open_path.clear();CHECK(f.load->AcquireBinaryExport(true));
+    CHECK(!f.Begin());f.load->ExportLease().ReleaseBinary();
+}
 TEST_CASE(BttStopped_namespace_file_and_close_quarantine_never_stage_input) {
     {
         Fixture f;DeviceSd::files[BTT_BACKING_DIRECTORY].bytes={9,8,7};

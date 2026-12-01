@@ -446,3 +446,11 @@ existing recovery/quarantine owner. No reconnect replay, automatic START/CONTINU
 upload/Save or BTX editor integration is added. See [exact request contract](FILE_FORMATS.md#implemented-stopped-current-btt-download-2026-12-01)
 and `build/production-bulk-download/REPORT.md` for target memory and separated
 host/physical evidence; loaded realtime/listening and physical ArkOS remain open.
+
+Private snapshot acquisition now shares bounded collision skipping with boot/edit
+snapshots: at most 256 positive occupied names, one probe/create action per LOAD
+foreground turn. A failed exclusive create remains I/O; no unknown failure is
+replayed, and no retained/recovery file is garbage-collected. Existing immutable
+export pins, accepted tune and original Save destination survive failed acquisition.
+See `build/btt-load-snapshot-collision/REPORT.md` for the separated native fault
+injection and physical protocol/file preservation evidence.

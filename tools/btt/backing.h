@@ -19,6 +19,7 @@ namespace btt::prototype {
 template<class Backend> class Backings {
 public:
     static constexpr unsigned kSlots=3;
+    static constexpr unsigned kFreshAttempts=256;
     static constexpr uint32_t kMaxBytes=1048576;
     struct Token {uint32_t domain=0,generation=0;unsigned slot=kSlots;};
     // Inspect() is a recorded operation result, not a live-resource predicate.
@@ -138,18 +139,29 @@ public:
         s.created=true;s.state=State::Writing;s.writer=true;
         candidate.pool_=this;candidate.token_=s.token;token=s.token;return Code::Ok;
     }
-    // Boot recovery never removes an earlier boot's private files. Skip only
-    // positively observed collisions, with a fixed bound; never retry an IO error.
-    BTT_FLASHMEM("backing_fresh") Code CreateFresh(Output& candidate,Token& token) noexcept {
+    // One foreground action. A negative Exists is NOT proof of absence (SdFat
+    // also returns false on IO); only successful O_EXCL grants ownership.
+    // Never retry a failed create, even if a later probe might find a name.
+    BTT_FLASHMEM("backing_fresh_step") Code CreateFreshStep(Output& candidate,Token& token) noexcept {
+        if(candidate.pool_)return Code::Busy;
+        token={};
+        if(!domain_ || !next_)return Code::NamespaceExhausted;
         unsigned index=0;while(index<kSlots && slots_[index].state!=State::Free)++index;
-        if(index==kSlots || candidate.pool_)return Code::Capacity;
-        for(unsigned attempt=0;attempt<256 && next_;++attempt) {
-            char path[96];std::snprintf(path,sizeof(path),BTT_BACKING_DIRECTORY "/%08lx-%u-%08lx.btt",
-                static_cast<unsigned long>(domain_),index,static_cast<unsigned long>(next_));
-            if(!backend_.Exists(path))return Create(candidate,token);
-            ++next_;
+        if(index==kSlots)return Code::Capacity;
+        auto& s=slots_[index];
+        std::snprintf(s.path,sizeof(s.path),BTT_BACKING_DIRECTORY "/%08lx-%u-%08lx.btt",
+            static_cast<unsigned long>(domain_),index,static_cast<unsigned long>(next_));
+        if(backend_.Exists(s.path)) {++next_;return Code::Occupied;}
+        return Create(candidate,token);
+    }
+    // Synchronous callers (edit snapshot/boot recovery) share the same bounded
+    // naming/ownership rules; no directory walk or historical artifact cleanup.
+    BTT_FLASHMEM("backing_fresh") Code CreateFresh(Output& candidate,Token& token) noexcept {
+        for(unsigned attempt=0;attempt<kFreshAttempts;++attempt) {
+            const auto code=CreateFreshStep(candidate,token);
+            if(code!=Code::Occupied)return code;
         }
-        return Code::Capacity;
+        return Code::NamespaceExhausted;
     }
     Code Acquire(Token token,ReaderOwner& candidate) noexcept {
         auto* s=Lookup(token);if(!s)return Code::Stale;

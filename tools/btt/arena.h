@@ -8,7 +8,7 @@
 #include <utility>
 
 namespace btt::prototype {
-enum class Code { Ok, Invalid, Capacity, Busy, Stale, Io };
+enum class Code { Ok, Invalid, Capacity, Busy, Stale, Io, Occupied, NamespaceExhausted };
 class Arena;
 template<class T> class Object {
     friend class Arena;

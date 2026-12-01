@@ -197,7 +197,7 @@ PatternFileResult StoppedLoad::RestoreSession(const char* path,WorkingSession& m
     if(!sealed) {
         (void)output_.Cancel();recovered_.reset();
         if(token_live_[0] && backings_.Discard(tokens_[0])==Code::Ok)token_live_[0]=false;
-        return created==Code::Capacity?PatternFileResult::ResourceCapacity:PatternFileResult::RecoveryRequired;
+        return created==Code::Capacity || created==Code::NamespaceExhausted?PatternFileResult::ResourceCapacity:PatternFileResult::RecoveryRequired;
     }
     if(Validate(recovered_,document_,work_)!=Result::Ok || document_.whole_crc!=info.crc || document_.saved_bytes!=info.bytes) {
         close();recovered_.reset();if(backings_.Discard(tokens_[0])==Code::Ok)token_live_[0]=false;return PatternFileResult::Invalid;
@@ -246,6 +246,7 @@ bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready) no
     if(token_live_[staging_] || !owners_[staging_].CanDestroy() || input_.isOpen())return false;
     definitions_.Reset(false);bindings_={};ReleaseDocument();sealed_.reset();UsePattern();
     bytes_=offset_=publication_=omitted_=0;pattern_id_=initial_pattern;tempo_=0;
+    fresh_attempts_=0;
     std::strcpy(path_,path);committed_cleanup_=false;reason_="pending";phase_=LoadPhase::Open;return true;
 }
 bool StoppedLoad::Cancel() noexcept {
@@ -289,11 +290,16 @@ void StoppedLoad::Step(bool ready) noexcept {
     }
     case LoadPhase::Copy: {
         if(!token_live_[staging_]) {
-            const auto result=backings_.Create(output_,tokens_[staging_]);
+            if(fresh_attempts_==FsBackings::kFreshAttempts){Fail("snapshot-namespace-exhausted");return;}
+            ++fresh_attempts_;
+            const auto result=backings_.CreateFreshStep(output_,tokens_[staging_]);
+            if(result==Code::Occupied)return; // Yield after each positively occupied name.
             if(result!=Code::Ok){
                 FsBackings::Resources resources;
                 token_live_[staging_]=backings_.InspectResources(tokens_[staging_],resources);
-                Fail("snapshot-create-collision-or-io");return;
+                Fail(result==Code::NamespaceExhausted?"snapshot-namespace-exhausted":
+                     result==Code::Capacity?"snapshot-resource-capacity":
+                     result==Code::Busy?"snapshot-owner-busy":"snapshot-create-io");return;
             }
             token_live_[staging_]=true;return;
         }

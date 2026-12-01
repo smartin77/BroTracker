@@ -30,6 +30,8 @@ inline bool fail_write=false;
 inline std::string fail_write_path,fail_close_path;
 inline std::string fail_read_path,fail_sync_path,fail_remove_path;
 inline std::string fail_open_path;
+inline std::string fail_exists_path;
+inline unsigned exists_calls=0;
 inline size_t short_write=0,short_read=0,max_file_bytes=SIZE_MAX;
 inline unsigned rename_calls=0,fail_rename=0,fail_rename_second=0;
 inline std::function<void(const std::string&)> read_open_hook;
@@ -101,7 +103,7 @@ struct DeviceFs {
         if(found==DeviceSd::files.end() || found->second.opens || exists(to))return false;
         auto node=DeviceSd::files.extract(found);node.key()=DeviceSd::Path(to);DeviceSd::files.insert(std::move(node));return true;
     }
-    bool exists(const char* p){DeviceSd::AllocationScope allocation;return DeviceSd::files.count(DeviceSd::Path(p));}
+    bool exists(const char* p){DeviceSd::AllocationScope allocation;++DeviceSd::exists_calls;return DeviceSd::Path(p)!=DeviceSd::fail_exists_path && DeviceSd::files.count(DeviceSd::Path(p));}
     // SdFat mkdir creates the final component exclusively, even with parents=true.
     bool mkdir(const char* p,bool=true){const auto name=DeviceSd::Path(p);if(exists(p))return false;DeviceSd::files[name].directory=true;return true;}
     bool remove(const char* p){DeviceSd::AllocationScope allocation;++DeviceSd::removed;if(DeviceSd::Path(p)==DeviceSd::fail_remove_path)return false;auto found=DeviceSd::files.find(DeviceSd::Path(p));if(found==DeviceSd::files.end() || found->second.opens)return false;DeviceSd::files.erase(found);return true;}

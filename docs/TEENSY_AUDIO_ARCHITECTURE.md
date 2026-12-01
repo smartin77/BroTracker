@@ -1421,3 +1421,12 @@ existing recovery/quarantine owner. No reconnect replay, automatic START/CONTINU
 upload/Save or BTX editor integration is added. See [exact request contract](FILE_FORMATS.md#implemented-stopped-current-btt-download-2026-12-01)
 and `build/production-bulk-download/REPORT.md` for target memory and separated
 host/physical evidence; loaded realtime/listening and physical ArkOS remain open.
+
+Private snapshot acquisition shares the existing process-domain/slot/generation
+namespace with boot/edit recovery. LOAD now yields after each positive occupied
+name, at most 256 attempts; copying remains <=512 bytes per turn. Successful
+exclusive creation alone grants ownership. Failed creates stay I/O, independently
+of namespace-window exhaustion, slot capacity or a live writer. No directory
+index/scan or historical garbage collection is added. Immutable pins, generation
+checks, checked cleanup/quarantine and previous tune/Save destination survive
+failed acquisition. Evidence and limits: `build/btt-load-snapshot-collision/REPORT.md`.

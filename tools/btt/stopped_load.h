@@ -75,6 +75,7 @@ class StoppedLoad {
     struct RuntimeMap {uint32_t ids[99]{};unsigned count=0;uint32_t whole_crc=0;} maps_[2];
     uint32_t bytes_=0,offset_=0,pattern_id_=0,tempo_=0,publication_=0;
     unsigned omitted_=0;
+    uint16_t fresh_attempts_=0;
     char path_[kSamplePathMaximum+1]{};
     char active_path_[kSamplePathMaximum+1]{};
     LoadPhase phase_=LoadPhase::Empty;
