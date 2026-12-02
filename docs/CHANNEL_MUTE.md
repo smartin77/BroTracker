@@ -146,3 +146,13 @@ unmuted. Boot restores via SubmitMute and audio block acknowledgment, without
 START. Reconnect only reads live state; it never reapplies the saved disk mask.
 See [snapshot format and coordination](FILE_FORMATS.md#instrument-foundation-session-snapshot-2026-11-09).
 Physical persistence/reconnect validation for this extension remains pending.
+
+## Retained-BTT admission and rejected requests
+
+A complete, valid BTMUTE1 SET remains available with a retained BTT when its
+load/cleanup/recovery/export guards permit it. Instrument visit BEGIN/END are
+separate ownership/navigation commands; definition mutations remain restricted.
+Policy rejection returns the existing identity-correlated REJECTED or VISIT BUSY
+reply instead of an uncorrelated BTT error. A rejected mute stays visible as
+rejected, obtains authoritative STATE, and then permits checkpointing the actual
+unchanged mask. It is not reported as applied and is not automatically replayed.

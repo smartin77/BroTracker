@@ -1225,7 +1225,9 @@ namespace
                     "BTPATTERN1 SNAPERR 1 0\n" : "BTTEST1 ERROR line-too-long\n");
             }
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-            else if(BttCommandPolicy({line,used})==BttSerialDisposition::Reject)(void)QueueLine("BTBTT1 ERROR retained-tune-or-load-busy\n");
+            else if(BttCommandPolicy({line,used})==BttSerialDisposition::Reject) {
+                char reply[96];FormatBttSerialRejection({line,used},reply,sizeof(reply));(void)QueueLine(reply);
+            }
             else if(BttCommandPolicy({line,used})==BttSerialDisposition::EphemeralLineage)
                 (void)QueueLine("BTSESSION1 LINEAGE 1 0 -\n");
             else if(!std::strncmp(line,"BTBTT1",6))BttCommand(line);

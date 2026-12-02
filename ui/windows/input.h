@@ -212,7 +212,7 @@ public:
         if(e.type!=SDL_KEYDOWN && e.type!=SDL_KEYUP)return BringUpAction::None;
         const auto key=e.key.keysym.sym;
         const int i=key==SDLK_UP?0:key==SDLK_DOWN?1:key==SDLK_LEFT?2:key==SDLK_RIGHT?3:-1;
-        if(focused_ && e.type==SDL_KEYDOWN && !e.key.repeat && key==SDLK_ESCAPE &&
+        if(focused_ && e.type==SDL_KEYDOWN && !e.key.repeat && (key==SDLK_ESCAPE || key==SDLK_BACKSPACE) &&
            !(e.key.keysym.mod&(KMOD_CTRL|KMOD_SHIFT|KMOD_ALT|KMOD_GUI)))return BringUpAction::InstrumentCancel;
         if(i<0)return MapWindowsAction(e);
         if(e.type==SDL_KEYUP) {held_[i]=false;return BringUpAction::None;}

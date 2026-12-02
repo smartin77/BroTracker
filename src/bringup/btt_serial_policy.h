@@ -16,7 +16,7 @@ namespace BroTracker {
 // readiness, identity, parameter-range and resource checks.
 enum class BttSerialCommand { Unknown, Query, PatternRead, WaveformRead, Hello,
     Transport, AudioSetup, MidiDelaySetup, ClockSetup, LineageClaim, Load, LoadStatus, Cancel,
-    Save, SaveStatus, Recover, Media, Export, SessionSave, StorageReady, MusicalEdit, LoadList };
+    Save, SaveStatus, Recover, Media, Export, SessionSave, StorageReady, MusicalEdit, LoadList, Mute, Visit };
 enum class BttSerialDisposition { Dispatch, Reject, EphemeralLineage };
 inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept {
     using C=BttSerialCommand;
@@ -29,6 +29,10 @@ inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept
     if(SnapshotFields(line.data(),line.size(),"BTSTORE1 LIST ",view,3) && view[0]==2 && view[1] && view[2]%32==0)return C::LoadList;
     if(line=="BTSTORE1 SAVE 1" || ParseSessionSnapshotSave(line.data(),line.size(),view))return C::SessionSave;
     if(line=="BTSTORE1 READY 1")return C::StorageReady;
+    uint32_t request[2]{};
+    if(SnapshotFields(line.data(),line.size(),"BTMUTE1 SET 1 ",request,2) && request[0] && request[1]<=255)return C::Mute;
+    for(const auto verb:{"BTINS1 VISIT BEGIN ","BTINS1 VISIT END "})
+        if(SnapshotFields(line.data(),line.size(),verb,request,2) && request[0]==1 && request[1])return C::Visit;
     PublicationMessage publication;SparsePreviewMessage sparse;uint32_t tempo[2]{};
     if(ParsePublication(line.data(),line.size(),publication,false) ||
        ParsePublication(line.data(),line.size(),publication,true) ||
@@ -93,6 +97,10 @@ inline BttSerialDisposition BttSerialPolicy(std::string_view line,bool busy,bool
         }
     }
     switch(command) {
+    // Mute and visit ownership do not mutate retained instrument definitions.
+    // Existing handlers still validate IDs and readiness. Mutation verbs remain
+    // unclassified, so EDIT/RESTORE/REPLACE/DEFINE cannot bypass the document.
+    case C::Mute:case C::Visit:return busy?D::Reject:D::Dispatch;
     case C::MusicalEdit:return busy || playback_blocked?D::Reject:D::Dispatch;
     case C::SessionSave:case C::StorageReady:return !busy && settled?D::Dispatch:D::Reject;
     case C::Export:case C::Query:case C::LoadStatus:case C::Cancel:case C::Save:case C::SaveStatus:case C::Recover:case C::Media:return D::Dispatch;
@@ -105,5 +113,18 @@ inline BttSerialDisposition BttSerialPolicy(std::string_view line,bool busy,bool
     case C::LineageClaim:return busy?D::Reject:D::Dispatch;
     default:return D::Reject;
     }
+}
+// Correlated rejection lets clients settle the rejected request without an ACK.
+// Keep unknown/mutation rejections generic; never manufacture a success reply.
+inline unsigned FormatBttSerialRejection(std::string_view line,char* out,unsigned capacity) noexcept {
+    uint32_t f[2]{};const auto command=ClassifyBttSerialCommand(line);
+    if(command==BttSerialCommand::Mute && SnapshotFields(line.data(),line.size(),"BTMUTE1 SET 1 ",f,2))
+        return std::snprintf(out,capacity,"BTMUTE1 REJECTED 1 %lu\n",(unsigned long)f[0]);
+    if(command==BttSerialCommand::Visit) {
+        const auto prefix=line.substr(0,19)=="BTINS1 VISIT BEGIN "?"BTINS1 VISIT BEGIN ":"BTINS1 VISIT END ";
+        if(SnapshotFields(line.data(),line.size(),prefix,f,2))
+            return std::snprintf(out,capacity,"BTINS1 VISIT BUSY 1 %lu\n",(unsigned long)f[1]);
+    }
+    return std::snprintf(out,capacity,"BTBTT1 ERROR retained-tune-or-load-busy\n");
 }
 }

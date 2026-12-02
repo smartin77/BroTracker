@@ -1679,6 +1679,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     ProductionBulkLink owner{buffers,text,*this,&endpoint};
     std::vector<uint8_t> in,out;std::string partial;uint32_t now=1,generation=1;
     bool loading=false,advertise=true,corrupt=false,corrupted=false,drop=false,stall=false,fail_allocation=false,stall_after_data=false,reject_tempo=false;
+    bool reject_mute=false,reject_visit=false,hold_visit=false;unsigned live_visit=0;
     explicit BtxLoadPeer(Fixture& fixture):f(fixture),ascii(fixture){ascii.EnableEditing();}
     bool Open(FILE*,const char*)override{if(!ascii.healthy)return false;owner.Observe(true,generation);return true;}
     void Close()override{owner.Observe(false,generation);++generation;in.clear();out.clear();partial.clear();ascii.Close();}
@@ -1701,7 +1702,30 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     }
     void Status(){char line[192];std::snprintf(line,sizeof(line),"BTBTT1 STATE 1 %u %s %u %u %u 1\nBTBTT1 PRIVATE 1 %u %u %u\n",
         unsigned(f.load->phase()),f.load->reason(),f.load->pattern_id(),f.load->tempo(),f.load->omitted(),unsigned(f.load->PrivateCleanupCode()),unsigned(f.load->PrivateCleanupPending()),f.load->PrivateRetainedCount());ascii.rx+=line;}
+    void MuteState(){const auto state=f.control.Snapshot();ascii.rx+="BTMUTE1 STATE 1 "+std::to_string(state.applied_mute_id)+" "+std::to_string(state.next_mute_id)+" "+std::to_string(state.mute_mask)+"\n";}
     void Dispatch(const std::string& line){
+        if(line=="BTMUTE1 GET 1"){MuteState();return;}
+        const auto control_command=ClassifyBttSerialCommand(line);
+        if(control_command==BttSerialCommand::Mute || control_command==BttSerialCommand::Visit) {
+            ascii.commands.push_back(line);char rejection[96];
+            if(BttSerialPolicy(line,f.load->Busy() || (control_command==BttSerialCommand::Mute?reject_mute:reject_visit),true)==BttSerialDisposition::Reject) {
+                FormatBttSerialRejection(line,rejection,sizeof(rejection));ascii.rx+=rejection;return;
+            }
+            uint32_t fields[2]{};
+            if(control_command==BttSerialCommand::Mute) {
+                CHECK(SnapshotFields(line.data(),line.size(),"BTMUTE1 SET 1 ",fields,2));
+                CHECK_EQ(f.control.SubmitMute(fields[1],fields[0]),PatternRequestStatus::Accepted);
+                ascii.rx+="BTMUTE1 SUBMITTED 1 "+std::to_string(fields[0])+"\n";
+                ascii.Advance();ascii.rx+="BTMUTE1 APPLIED 1 "+std::to_string(fields[0])+"\n";MuteState();
+            } else if(line.rfind("BTINS1 VISIT BEGIN ",0)==0) {
+                CHECK(SnapshotFields(line.data(),line.size(),"BTINS1 VISIT BEGIN ",fields,2));live_visit=fields[1];
+                if(!hold_visit)ascii.rx+="BTINS1 VISIT READY 1 "+std::to_string(fields[1])+"\n";
+            } else {
+                CHECK(SnapshotFields(line.data(),line.size(),"BTINS1 VISIT END ",fields,2));live_visit=0;
+                ascii.rx+="BTINS1 VISIT ENDED 1 "+std::to_string(fields[1])+"\n";
+            }
+            return;
+        }
         if(owner.Entry(line.c_str(),export_boot,true,true,now))return;
         uint32_t tempo_fields[2];if(reject_tempo && SnapshotFields(line.data(),line.size(),"BTTEMPO1 SET 1 ",tempo_fields,2)){ascii.rx+="BTTEMPO1 REJECTED 1 "+std::to_string(tempo_fields[0])+"\n";return;}
         if(line=="BTBTT1 STATUS"){Status();return;}
@@ -1712,6 +1736,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         if(line=="BTSTORE1 READY 1"){Reply("BTSTORE1 READY 1\n");return;}
         if(line.rfind("BTSTORE1 SAVE ",0)==0){auto metadata=SessionMetadata();const auto result=f.load->Checkpoint(metadata,true);ascii.rx+=std::string("BTSTORE1 RESULT 1 save ")+PatternFileResultName(result)+" 1\n";return;}
         ascii.Dispatch(line);
+        if(line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"){ascii.rx+="BTMUTE1 CAP 1\nBTINS1 LIVEEDITCAP 1\n";MuteState();}
         if(advertise && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTBTT1 LOADCAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTSTORE1 CAP 1\nBTSTORE1 SESSIONCAP 2\nBTSESSION1 CAP 1\nBTSTORE1 READYCAP 1\nBTSTORE1 LISTCAP 1\n";
     }
     int Write(const char* p,unsigned n)override{
@@ -1813,4 +1838,55 @@ TEST_CASE(BtxBtt_RAM_transfer_is_independent_of_caller_working_directory_and_lea
     std::filesystem::current_path(folder);const auto before=std::distance(std::filesystem::directory_iterator(folder),std::filesystem::directory_iterator{});
     {BtxApplication app;CHECK(app.Load());}
     CHECK_EQ(std::distance(std::filesystem::directory_iterator(folder),std::filesystem::directory_iterator{}),before);
+}
+
+TEST_CASE(BtxBtt_adopted_document_mute_and_rejected_mute_settle_before_checkpoint) {
+    for(bool rejected:{false,true}) {
+        BtxApplication app;CHECK(app.Load());app.Pump(150);app.peer->reject_mute=rejected;
+        CHECK(app.serial->ToggleChannelMute(0));app.Pump(600);
+        CHECK_EQ(app.device.control.Snapshot().mute_mask,rejected?0u:1u);
+        CHECK_EQ(app.serial->PlaybackView(app.now)->mute_mask,rejected?0u:1u);
+        if(rejected)CHECK(std::strstr(app.serial->PlaybackView(app.now)->mute_status.c_str(),"rejected"));
+        else {CHECK(app.serial->ToggleChannelMute(0));app.Pump(600);CHECK_EQ(app.device.control.Snapshot().mute_mask,0u);}
+        app.controls->Request(BringUpAction::Exit,"checkpoint after mute",app.now);app.Pump(1800);
+        CHECK(app.serial->SessionSaveSucceeded());CHECK(app.controls->Quit());
+    }
+}
+TEST_CASE(BtxBtt_rejected_or_pending_visit_returns_without_begin_retry_and_checkpoint_survives) {
+    for(bool pending:{false,true})for(auto cancel:{BringUpAction::InstrumentCancel,BringUpAction::BrowserBack}) {
+        BtxApplication app;CHECK(app.Load());app.Pump(150);app.peer->reject_visit=!pending;app.peer->hold_visit=pending;
+        app.controls->Request(BringUpAction::ScreenUp,"visit",app.now);app.Pump(150);
+        CHECK(app.controls->InstrumentScreen());CHECK(!app.serial->InstrumentVisitReady());
+        if(!pending)CHECK(!app.serial->InstrumentVisitActive());
+        app.controls->Request(cancel,"safe return",app.now);app.Pump(1700);
+        CHECK(!app.controls->InstrumentScreen());CHECK(!app.serial->InstrumentVisitActive());
+        CHECK_EQ(app.peer->live_visit,0u);
+        CHECK_EQ(std::count_if(app.peer->ascii.commands.begin(),app.peer->ascii.commands.end(),[](const auto& s){return s.rfind("BTINS1 VISIT BEGIN ",0)==0;}),1);
+        app.controls->Request(BringUpAction::Exit,"checkpoint after visit",app.now);app.Pump(1800);
+        CHECK(app.serial->SessionSaveSucceeded());CHECK(app.controls->Quit());
+    }
+}
+
+TEST_CASE(BtxBtt_supported_visit_keep_cancel_and_busy_end_retain_ownership_until_ack) {
+    for(auto action:{BringUpAction::ScreenDown,BringUpAction::InstrumentCancel}) {
+        BtxApplication app;CHECK(app.Load());app.Pump(150);
+        app.controls->Request(BringUpAction::ScreenUp,"supported visit",app.now);app.Pump(150);
+        CHECK(app.serial->InstrumentVisitReady());CHECK(app.controls->InstrumentScreen());
+        app.peer->reject_visit=true;
+        app.controls->Request(action,"return",app.now);app.Pump(150);
+        CHECK(app.serial->InstrumentVisitActive());CHECK(app.controls->InstrumentScreen());
+        app.peer->reject_visit=false;app.Pump(1200);
+        CHECK(!app.serial->InstrumentVisitActive());CHECK(!app.controls->InstrumentScreen());
+        CHECK_EQ(app.peer->live_visit,0u);
+    }
+}
+
+TEST_CASE(BtxBtt_lost_visit_READY_ends_once_without_replaying_entry) {
+    BtxApplication app;CHECK(app.Load());app.Pump(150);app.peer->hold_visit=true;
+    app.controls->Request(BringUpAction::ScreenUp,"lost READY",app.now);app.Pump(2000);
+    CHECK(!app.serial->InstrumentVisitActive());CHECK_EQ(app.peer->live_visit,0u);
+    CHECK(!app.serial->InstrumentVisitError().empty());
+    CHECK_EQ(std::count_if(app.peer->ascii.commands.begin(),app.peer->ascii.commands.end(),[](const auto& s){return s.rfind("BTINS1 VISIT BEGIN ",0)==0;}),1);
+    app.controls->Request(BringUpAction::InstrumentCancel,"return after reconciled END",app.now);app.Pump(150);
+    CHECK(!app.controls->InstrumentScreen());
 }

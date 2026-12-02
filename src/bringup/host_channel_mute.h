@@ -24,7 +24,9 @@ public:
     void Disconnect() noexcept { *this=HostChannelMute{}; }
     bool Available() const noexcept { return supported_ && known_ && !uncertain_; }
     bool Supported() const noexcept {return supported_;}
-    bool Synchronized() const noexcept {return Available() && !current_ && goal_==mask_ && !read_ && !rejected_;}
+    // A rejected SET is settled only after authoritative readback. Keep the
+    // rejection visible, but do not block checkpoints of the unchanged mask.
+    bool Synchronized() const noexcept {return Available() && !current_ && goal_==mask_ && !read_;}
     bool Known() const noexcept { return supported_ && known_; }
     unsigned Mask() const noexcept { return mask_; }
     const char* Status() const noexcept {

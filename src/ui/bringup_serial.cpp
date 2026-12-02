@@ -257,7 +257,7 @@ void BringUpSerial::Disconnect(const char* reason)
     replace_supported_=relink_supported_=false;
     path_supported_=false;
     audition_live_supported_=audition_supported_=audition_queued_=audition_cancel_=false;audition_path_.clear();audition_error_.clear();
-    define_supported_=define_pending_=define_queued_=define_success_=false;live_type_supported_=live_edit_supported_=false;visit_ready_=false;define_error_="Disconnected; definition outcome unconfirmed";
+    define_supported_=define_pending_=define_queued_=define_success_=false;live_type_supported_=live_edit_supported_=false;if(visit_id_ && visit_established_)visit_begin_queued_=true;visit_ready_=false;visit_error_.clear();define_error_="Disconnected; definition outcome unconfirmed";
     collection_supported_=collection_request_=collection_ready_=false;collection_count_=0;
     identity_supported_=identity_ready_=identity_extended_=identity_facts_ready_=snapshot_metadata_supported_=false;identity_resource_[0]=0;
     midi_instrument_channel_supported_=false;identity_midi_channel_=0;
@@ -903,8 +903,15 @@ void BringUpSerial::OnLine(std::uint32_t now)
         }
     }
     {std::uint32_t v[2]{};
-        if(BroTracker::SnapshotFields(line_,used_,"BTINS1 VISIT READY ",v,2) && v[0]==1 && v[1]==visit_id_){visit_ready_=true;visit_begin_queued_=false;return;}
-        if(BroTracker::SnapshotFields(line_,used_,"BTINS1 VISIT ENDED ",v,2) && v[0]==1 && v[1]==visit_id_){visit_id_=0;visit_ready_=visit_ending_=visit_end_queued_=false;return;}
+        if(BroTracker::SnapshotFields(line_,used_,"BTINS1 VISIT BUSY ",v,2) && v[0]==1 && v[1]==visit_id_){
+            visit_error_=visit_established_ || visit_ending_?"Instrument visit unresolved; retaining rollback ownership until device acknowledgement":"Instrument visit rejected by device; return to Pattern or retry entry";
+            // No definition can be sent before READY. A rejected BEGIN acquired
+            // no rollback ownership; an END rejection must retain that ownership.
+            if(!visit_established_ && !visit_ready_ && !visit_ending_){visit_id_=0;visit_begin_queued_=false;}
+            return;
+        }
+        if(BroTracker::SnapshotFields(line_,used_,"BTINS1 VISIT READY ",v,2) && v[0]==1 && v[1]==visit_id_){visit_established_=visit_ready_=true;visit_begin_queued_=false;return;}
+        if(BroTracker::SnapshotFields(line_,used_,"BTINS1 VISIT ENDED ",v,2) && v[0]==1 && v[1]==visit_id_){visit_id_=0;visit_established_=visit_ready_=visit_ending_=visit_end_queued_=false;return;}
     }
     {
         std::uint32_t fields[4]{};
@@ -1283,7 +1290,11 @@ void BringUpSerial::Tick(std::uint32_t now)
     // keep a commit pending or confirm an automatic assignment. Keep the cached
     // count ready so only Disconnect + fresh collection readback clears the guard.
     if(visit_id_ && connected_ && live_edit_supported_ && now-visit_sent_at_>=1000) {
-        if(!visit_ready_)visit_begin_queued_=true;else if(visit_ending_)visit_end_queued_=true;
+        if(visit_ending_)visit_end_queued_=true;
+        else if(!visit_ready_ && !visit_established_ && now-visit_sent_at_>=3000) {
+            visit_error_="Instrument entry unconfirmed; ending visit before return";
+            EndInstrumentVisit(); // Idempotent END reconciles even a lost READY.
+        }
     }
     if(define_pending_ && now-define_started_>=(define_edit_?30000u:6000u)) {
         if(define_edit_){cancel_live_id_=define_id_;cancel_live_queued_=true;}define_result_=8;
@@ -1587,13 +1598,13 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
                 tx_offset_ = 0; // Independent request: never replaces a BTTEST1 ACK wait.
             }
         }
-        else if(connected_ && visit_begin_queued_ && !pattern_assembler_.Active()) {
+        else if(connected_ && visit_begin_queued_ && !visit_ending_ && !pattern_assembler_.Active()) {
             tx_size_=std::snprintf(tx_,sizeof(tx_),"BTINS1 VISIT BEGIN 1 %lu\n",(unsigned long)visit_id_);tx_offset_=0;visit_begin_queued_=false;visit_sent_at_=now;
         }
         else if(connected_ && cancel_live_queued_ && !pattern_assembler_.Active()) {
             tx_size_=std::snprintf(tx_,sizeof(tx_),"BTINS1 CANCEL 1 %lu\n",(unsigned long)cancel_live_id_);tx_offset_=0;cancel_live_queued_=false;
         }
-        else if(connected_ && visit_end_queued_ && visit_ready_ && !pattern_assembler_.Active()) {
+        else if(connected_ && visit_end_queued_ && !pattern_assembler_.Active()) {
             tx_size_=std::snprintf(tx_,sizeof(tx_),"BTINS1 VISIT END 1 %lu\n",(unsigned long)visit_id_);tx_offset_=0;visit_end_queued_=false;visit_sent_at_=now;
         }
         else if(connected_ && define_queued_ && !pattern_assembler_.Active()) {

@@ -711,6 +711,7 @@ void BringUpControls::Tick(std::uint32_t now) {
         }
     }
     if(visit_closing_ && !serial_.InstrumentVisitActive())FinishInstrumentVisit();
+    if(instrument_screen_ && !serial_.InstrumentVisitError().empty())screen_status_=serial_.InstrumentVisitError();
     if(HasLiveTypes() && !visit_closing_)TickLiveTypes(now);
     if((assignment_confirm_ || assignment_rollback_) && !visit_closing_ && editor_) {
         if(live_assignment_ && assignment_rollback_ && !editor_->RestoreInstrumentAt(instrument_entry_.source,instrument_entry_.original))

@@ -151,12 +151,13 @@ public:
     bool LiveEditSupported()const{return connected_ && live_edit_supported_;}
     bool InstrumentVisitReady()const{return LiveEditSupported() && visit_id_ && visit_ready_;}
     bool InstrumentVisitActive()const{return visit_id_!=0;}
+    const std::string& InstrumentVisitError()const{return visit_error_;}
     bool BeginInstrumentVisit(std::uint32_t now) {
         if(!LiveEditSupported() || UserActionsBlocked())return false;
         if(visit_id_)return true;
         if(visit_sequence_==UINT32_MAX)return false;
-        visit_source_changed_.fill(false);
-        visit_id_=++visit_sequence_;visit_ready_=false;visit_begin_queued_=true;visit_end_queued_=visit_ending_=false;visit_sent_at_=now;return true;
+        visit_source_changed_.fill(false);visit_error_.clear();
+        visit_id_=++visit_sequence_;visit_established_=visit_ready_=false;visit_begin_queued_=true;visit_end_queued_=visit_ending_=false;visit_sent_at_=now;return true;
     }
     void EndInstrumentVisit(){if(visit_id_){visit_ending_=true;visit_end_queued_=true;}}
     void CancelLiveDefinition(){if(define_pending_ && define_edit_){cancel_live_id_=define_id_;cancel_live_queued_=true;}}
@@ -573,7 +574,8 @@ private:
     bool live_type_supported_=false;
     bool live_edit_supported_=false,define_edit_=false,define_restore_=false,define_cancelled_=false,cancel_live_queued_=false;
     unsigned define_result_=8;
-    bool visit_ready_=false,visit_begin_queued_=false,visit_end_queued_=false,visit_ending_=false;
+    bool visit_established_=false,visit_ready_=false,visit_begin_queued_=false,visit_end_queued_=false,visit_ending_=false;
+    std::string visit_error_;
     std::uint32_t visit_id_=0,visit_sequence_=0,visit_sent_at_=0,cancel_live_id_=0;
     bool define_reconcile_required_=false; // Cleared only by a fresh count after disconnect.
     bool define_preserves_source_=false,define_source_unconfirmed_=false;

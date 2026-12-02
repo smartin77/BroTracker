@@ -90,6 +90,9 @@ original source assignment and every touched existing definition/binding. Return
 waits for definition, working-Pattern and visit-end acknowledgements as applicable;
 disconnection/recovery can keep it pending. Both restore the captured cursor.
 Browser cancellation only leaves the picker, preserving previous Instrument work.
+A rejected Instrument visit is shown explicitly and does not retry entry. Escape
+or Backspace can leave that visit. A pending entry is ended before return;
+acknowledged edits still require the existing exact rollback acknowledgements.
 Acknowledged Sample tuning edits affect subsequent triggers during playback.
 Keep retains both values for normal session saving and Cancel restores both
 entry values. The pitch of an already sounding voice stays at its trigger setting.

@@ -138,7 +138,7 @@ TEST_CASE(BttSaveProtocol_version_identity_and_recovery_policy) {
 }
 TEST_CASE(BttSerial_mutations_unknown_verbs_and_prefix_lookalikes_remain_blocked) {
     for(const auto line:mutations)for(bool busy:{false,true})CHECK_EQ(BttSerialPolicy(line,busy,true),
-        !busy && ClassifyBttSerialCommand(line)==BttSerialCommand::MusicalEdit?D::Dispatch:D::Reject);
+        !busy && (ClassifyBttSerialCommand(line)==BttSerialCommand::MusicalEdit || ClassifyBttSerialCommand(line)==BttSerialCommand::Mute || ClassifyBttSerialCommand(line)==BttSerialCommand::Visit)?D::Dispatch:D::Reject);
     for(const auto line:{"BTTEST1 RESET","BTTEST1 HELLO extra","BTBTT1 ERASE","BTBTT1 LOAD -1 Tunes/a.btt",
         "BTDEVICE1 GET 1 extra","BTINS1 GET 4 0","BTINS1 GET 3 99","BTINS1 GET 3 1 extra",
         "BTAUDIO1 SET 2 bridge 1 extra","BTMIDIDELAY1 RESET 1 1","BTCLOCK1 ERASE 1",
@@ -190,7 +190,7 @@ TEST_CASE(BttSerial_actual_BTX_connect_and_reconnect_setup_preserves_narrow_edit
     CHECK(wire->Sent("BTPREVIEW1 GET 1 "));
     // Only parsed pattern/BPM commands pass; other mutations stay blocked.
     for(const auto line:mutations)wire->Dispatch(line);
-    unsigned blocked=0;for(const auto line:mutations)blocked+=ClassifyBttSerialCommand(line)!=BttSerialCommand::MusicalEdit;
+    unsigned blocked=0;for(const auto line:mutations)blocked+=BttSerialPolicy(line,false,true)==D::Reject;
     CHECK_EQ(wire->rejected.size(),blocked);CHECK_EQ(wire->pattern.active_rows,3);
 }
 
@@ -224,4 +224,32 @@ TEST_CASE(BttSerial_private_cleanup_exact_grammar_and_export_exclusion) {
     CHECK_EQ(BttSerialPolicy("BTBTT1 CLEANUP 1",false,true,false,true,true,false,true),D::Reject);
     for(const auto line:{"BTBTT1 CLEANUP","BTBTT1 CLEANUP 2","BTBTT1 CLEANUP 1 extra"})
         CHECK_EQ(BttSerialPolicy(line,false,true),D::Reject);
+}
+
+TEST_CASE(BttSerial_mute_and_visit_lifecycle_are_narrow_not_definition_mutations) {
+    for(const auto line:{"BTMUTE1 SET 1 7 255","BTINS1 VISIT BEGIN 1 7","BTINS1 VISIT END 1 7"}) {
+        CHECK_EQ(BttSerialPolicy(line,false,true),D::Dispatch);
+        CHECK_EQ(BttSerialPolicy(line,true,true),D::Reject);
+        CHECK_EQ(BttSerialPolicy(line,false,true,true),D::Reject);
+        CHECK_EQ(BttSerialPolicy(line,false,true,false,true,true),D::Reject);
+    }
+    for(const auto line:{"BTMUTE1 SET 1 0 1","BTMUTE1 SET 1 7 256","BTMUTE1 SET 1 7 1 extra",
+        "BTINS1 VISIT BEGIN 1 0","BTINS1 VISIT END 2 7","BTINS1 VISIT BEGIN 1 7 extra",
+        "BTINS1 EDIT 4 7 0 1 60 2","BTINS1 RESTORE 1 7 0","BTINS1 CANCEL 1 7"})
+        CHECK_EQ(BttSerialPolicy(line,false,true),D::Reject);
+    char reply[96];
+    FormatBttSerialRejection("BTMUTE1 SET 1 7 1",reply,sizeof(reply));CHECK_EQ(std::string(reply),"BTMUTE1 REJECTED 1 7\n");
+    FormatBttSerialRejection("BTINS1 VISIT BEGIN 1 7",reply,sizeof(reply));CHECK_EQ(std::string(reply),"BTINS1 VISIT BUSY 1 7\n");
+    FormatBttSerialRejection("BTINS1 VISIT END 1 7",reply,sizeof(reply));CHECK_EQ(std::string(reply),"BTINS1 VISIT BUSY 1 7\n");
+}
+
+TEST_CASE(MuteRejectedRequestIsVisibleButSettlesForCheckpointOnlyAfterState) {
+    HostChannelMute h;auto rx=[&](const char* s){return h.Response(s,std::strlen(s));};
+    CHECK(rx("BTMUTE1 CAP 1"));CHECK(rx("BTMUTE1 STATE 1 0 1 0"));CHECK(h.Toggle(0));CHECK(h.Begin());h.BeforeWrite(1);h.LineComplete();
+    CHECK(!rx("BTMUTE1 REJECTED 1 9"));CHECK(!h.Synchronized());
+    CHECK(rx("BTMUTE1 REJECTED 1 1"));CHECK(!h.Synchronized());CHECK(h.NeedsRead(2));
+    CHECK(rx("BTMUTE1 STATE 1 0 1 0"));CHECK(h.Synchronized());CHECK_EQ(h.Mask(),0u);
+    CHECK(std::strstr(h.Status(),"rejected"));CHECK(!h.Begin());
+    CHECK(h.Toggle(0));CHECK(h.Begin());char line[96];size_t n=0;CHECK(h.FormatLine(line,sizeof(line),n));
+    CHECK_EQ(std::string(line),"BTMUTE1 SET 1 2 1\n");
 }
