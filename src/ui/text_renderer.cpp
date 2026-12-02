@@ -96,8 +96,15 @@ void DrawText(
     const std::string& text,
     Color color)
 {
+    DrawClippedText(framebuffer,x,y,int(framebuffer.Width())-x,text,color);
+}
+
+void DrawClippedText(Framebuffer& framebuffer,int x,int y,int width,
+    const std::string& text,Color color)
+{
+    const int right=x+std::max(0,width);
     for (std::size_t index = 0;
-        index < text.size();)
+        index < text.size() && x<right;)
     {
         const std::uint16_t codepoint =
             DecodeUtf8(text, index);
@@ -120,8 +127,7 @@ void DrawText(
                 column < 5;
                 ++column)
             {
-                if (bitmap &
-                    (1u << (column + 2)))
+                if (x + column < right && (bitmap & (1u << (column + 2))))
                 {
                     framebuffer.SetPixel(
                         x + column,

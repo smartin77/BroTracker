@@ -155,7 +155,7 @@ int main(int argc, char* argv[]) try {
                     if(field!=BringUpAction::None){controls.Request(field,"Instrument field",SDL_GetTicks());continue;}
                     if((event.type==SDL_KEYDOWN || event.type==SDL_KEYUP) && (event.key.keysym.mod&KMOD_CTRL))continue;
                 }
-                if((!serial.UserActionsBlocked() || controls.RecoveryScreen() || controls.WavPicker()) && controls.BrowserInputAvailable()) {
+                if((!serial.UserActionsBlocked() || controls.RecoveryScreen() || controls.WavPicker() || serial.BttLoadInProgress() || serial.BttMismatch()) && controls.BrowserInputAvailable()) {
                     const auto browser=MapWindowsBrowserAction(event);
                     if(browser!=BringUpAction::None){controls.Request(browser,"Pattern browser",SDL_GetTicks());continue;}
                 }
@@ -201,6 +201,8 @@ int main(int argc, char* argv[]) try {
             serial.SupportsPatternTransport() ? "Space: START/PAUSE/CONTINUE | Enter: STOP | Ctrl+X: EXIT | KP +/-: BPM | Ctrl+Left: Load/Save" :
             "Space: START/RESTART | Enter: STOP | Ctrl+X: EXIT | KP +/-: BPM | Ctrl+Left: Load/Save", serial.PublicationStatus(), diagnostic_gains.Status(), serial.MidiStatus()};
         if(controls.Exiting())panel.publication_status=controls.ExitStatus();
+        if(serial.WorkingTune().Ready())panel.btt_pattern_id=serial.BttPatternId();
+        panel.btt_destination=serial.BttDestination();
         panel.midi_status+=std::string(" | ")+serial.MidiDelayStatus();
         panel.text=warning_text;
         panel.instrument_original_number=controls.OriginalInstrumentNumber();

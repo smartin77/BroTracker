@@ -257,3 +257,26 @@ Details: [Instrument editing](INSTRUMENT_FOUNDATION.md),
 [tempo](LIVE_TEMPO_CONTROL.md), [mute](CHANNEL_MUTE.md),
 [handheld mapping](../tools/arkos/README.md) and
 [technical verification records](TEENSY_PATTERN_BRINGUP.md).
+
+### BTT in the existing LOAD screen (2026-12-01)
+
+TUNE uses one shared Windows/ArkOS title resolver: active project name when a
+project context is supplied, otherwise the accepted BTT filename including its
+extension and without directories, otherwise exact `new tune`. The present native
+application has no active project context; the dummy JSON title is not a project.
+BTT title changes only on validated adoption and remains across navigation,
+failed/cancelled LOAD and reconnect with the retained model. Private/candidate
+names and highlighted browser entries never supply the title. Full identity is
+retained; only proportional glyph rendering is clipped before BPM/PAT/POS.
+No BTP persistence or Load/Save layout change is implied.
+
+Open Pattern Load/Save with Ctrl+Left / Select+D-pad Left, choose Load, select a
+`.btt` entry and confirm replacement using the existing Enter / A controls.
+STOP/session checkpoint entry remains required; recovery Busy is deferred. BTT
+LOAD finishes only after complete validated binary download, RAM adoption and
+selected-pattern readback. The editor header shows the stable pattern ID. Existing
+note/instrument/OFF and BPM controls update the complete host model; edits show
+unsaved and rejected playback remains explicit. BTT Save/upload is unavailable.
+Cancel uses the existing browser cancel control; an admitted LOAD can leave a
+visible device/host mismatch with the prior draft locked. Explicit confirmed Load
+can replace it after validation. Reconnect does not replace dirty RAM automatically.

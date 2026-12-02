@@ -13,6 +13,60 @@
 #include "ui/handheld_control_hints.h"
 #include <cstring>
 #include <fstream>
+namespace {std::optional<LivePlaybackView> ConnectedDraft();}
+
+TEST_CASE(TuneHeaderResolvesProjectThenAcceptedFilenameThenNewTune) {
+    using BroTracker::ResolveTuneTitle;
+    CHECK_EQ(ResolveTuneTitle("Live project","Tunes/ordinary.btt"),"Live project");
+    CHECK_EQ(ResolveTuneTitle({},"Tunes/ordinary.btt"),"ordinary.btt");
+    CHECK_EQ(ResolveTuneTitle({},"C:\\Tunes\\Restored.BTT"),"Restored.BTT");
+    CHECK_EQ(ResolveTuneTitle({},"restored.btt"),"restored.btt");
+    CHECK_EQ(ResolveTuneTitle({},{}),"new tune");
+}
+
+TEST_CASE(TuneHeaderUsesDocumentIdentityInDeviceAndBrowserModesWithoutChangingLayout) {
+    CHECK(LoadUiFont("assets/fonts/brotracker.btf"));
+    Tune tune;tune.title="DUMMY JSON TITLE";Pattern pattern;
+    auto live=ConnectedDraft();
+    HostPanelInformation host;host.btt_destination="Tunes/ordinary.btt";
+    Framebuffer first(640,480),browser(640,480),disconnected(640,480);
+    RenderMainScreen(first,tune,pattern,live,nullptr,host);
+    host.load_save_screen=true;RenderMainScreen(browser,tune,pattern,live,nullptr,host);
+    host.load_save_screen=false;RenderMainScreen(disconnected,tune,pattern,std::nullopt,nullptr,host);
+    for(unsigned y=9;y<17;++y)for(unsigned x=43;x<238;++x){
+        const auto i=y*640+x;
+        CHECK(!std::memcmp(&first.PixelData()[i],&browser.PixelData()[i],sizeof(Color)));
+        CHECK(!std::memcmp(&first.PixelData()[i],&disconnected.PixelData()[i],sizeof(Color)));
+    }
+    host.project_name="Active project";Framebuffer project(640,480),same(640,480);
+    RenderMainScreen(project,tune,pattern,live,nullptr,host);
+    host.btt_destination="Other/file.btt";RenderMainScreen(same,tune,pattern,live,nullptr,host);
+    for(unsigned y=0;y<26;++y)for(unsigned x=0;x<454;++x){const auto i=y*640+x;
+        CHECK(!std::memcmp(&project.PixelData()[i],&same.PixelData()[i],sizeof(Color)));}
+}
+
+TEST_CASE(TuneHeaderClipsLongIdentityOnlyAtRenderingAndKeepsBpmPatPosPixels) {
+    CHECK(LoadUiFont("assets/fonts/brotracker.btf"));
+    Tune tune;Pattern pattern;HostPanelInformation host;
+    const std::string full="A very long project name "+std::string(500,'W');host.project_name=full;
+    Framebuffer normal(640,480),long_name(640,480);auto live=ConnectedDraft();
+    RenderMainScreen(long_name,tune,pattern,live,nullptr,host);
+    host.project_name={};RenderMainScreen(normal,tune,pattern,live,nullptr,host);
+    for(unsigned y=0;y<26;++y)for(unsigned x=238;x<640;++x){const auto i=y*640+x;
+        CHECK(!std::memcmp(&normal.PixelData()[i],&long_name.PixelData()[i],sizeof(Color)));}
+    CHECK_EQ(BroTracker::ResolveTuneTitle(full,"Tunes/a.btt"),full);
+    const std::string destination="Tunes/"+std::string(500,'W')+".btt";
+    host.btt_destination=destination;RenderMainScreen(long_name,tune,pattern,live,nullptr,host);
+    for(unsigned y=0;y<26;++y)for(unsigned x=238;x<640;++x){const auto i=y*640+x;
+        CHECK(!std::memcmp(&normal.PixelData()[i],&long_name.PixelData()[i],sizeof(Color)));}
+    CHECK_EQ(BroTracker::ResolveTuneTitle({},destination),destination.substr(6));
+    Framebuffer expected=normal;DrawText(expected,43,9,"new tune",Color{255,255,255});
+    // Exact fallback glyph coverage, rather than either former device placeholder.
+    unsigned glyph_pixels=0;
+    for(unsigned y=10;y<17;++y)for(unsigned x=43;x<85;++x)
+        if(expected.PixelData()[y*640+x].r==255){++glyph_pixels;CHECK_EQ(normal.PixelData()[y*640+x].r,255);}
+    CHECK(glyph_pixels>0);
+}
 
 namespace {
 std::optional<LivePlaybackView> ConnectedDraft() {

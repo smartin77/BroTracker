@@ -111,6 +111,7 @@ btt::Result BttWorkingTune::AdoptCandidate(const btt::ReaderOwner& source) {
     } catch(const std::bad_alloc&) {return btt::Result::Capacity;}
       catch(const std::length_error&) {return btt::Result::Capacity;}
 }
+uint32_t BttWorkingTune::Bpm() const noexcept {return state_?state_->settings.bpm:0;}
 btt::Result BttWorkingTune::Settings(BttTuneSettings& out) const {
     if(!state_)return btt::Result::Backing;
     out=state_->settings;return btt::Result::Ok;

@@ -1,0 +1,64 @@
+#pragma once
+#include "serial_transport.h"
+#include "bulk/bulk.h"
+#include "../../tools/btt/foundation.h"
+#include "../../tools/bulk_usb/host_transport.h"
+#include <string>
+#include <vector>
+
+// Host-only decorator: exactly one native serial owner, legacy until explicit
+// capability-gated entry; all subsequent command/reply traffic is framed TEXT.
+class BttBulkTransport final:public SerialTransport,private BroTracker::Bulk::Endpoint,
+    private BroTracker::Bulk::Transport,private BroTracker::Bulk::Clock {
+public:
+    enum class Result {Idle,Pending,Ready,Failed};
+    explicit BttBulkTransport(std::unique_ptr<SerialTransport>);
+    bool Open(FILE*,const char*)override;
+    void Close()override;
+    bool Healthy()override;
+    int Read(char*,unsigned)override;
+    int Write(const char*,unsigned)override;
+    bool AccessDenied()const override{return native_->AccessDenied();}
+    const char* Error()const override{return error_.c_str();}
+    void Poll(uint32_t now);
+    bool Download(const char* boot,uint64_t generation,uint32_t now);
+    bool Negotiate(const char* boot,uint32_t now);
+    void CancelDownload();
+    Result DownloadResult()const{return result_;}
+    btt::ReaderOwner TakeCandidate();
+    bool Framed()const{return pump_.LinkMode()==BroTracker::Bulk::Mode::Framed;}
+    uint32_t VerifiedRawCrc()const{return raw_crc_;}
+private:
+    std::unique_ptr<SerialTransport> native_;
+    BroTracker::BulkDiagnostic::HostDriver driver_;
+    BroTracker::Bulk::Buffers buffers_;
+    BroTracker::Bulk::TextStorage text_;
+    BroTracker::Bulk::Pump pump_{BroTracker::Bulk::Role::Host,buffers_,text_};
+    BroTracker::Bulk::Id nonce_{},boot_{};
+    std::string received_,legacy_,entry_,expected_ready_,error_;
+    unsigned read_at_=0,entry_at_=0,text_pending_=0;
+    const char* text_frozen_=nullptr;
+    uint32_t now_=0,started_=0,offset_=0,total_=0,btt_crc_=0,raw_crc_=0;
+    uint64_t generation_=0;
+    bool lost_=false,opening_=false;
+    Result result_=Result::Idle;
+    std::vector<uint8_t> bytes_;
+    btt::ReaderOwner candidate_;
+    void Fail(const char*);
+    void Append(const char*,unsigned);
+    int Read(uint8_t* p,unsigned n)override{return driver_.Read(p,n);}
+    int Write(const uint8_t* p,unsigned n)override{return driver_.Write(p,n);}
+    uint32_t Micros()override;
+    bool Open(const BroTracker::Bulk::Descriptor&,bool)override;
+    BroTracker::Bulk::Descriptor Describe()const override;
+    bool Accepted(const BroTracker::Bulk::Descriptor&)override;
+    int Source(uint32_t,uint8_t*,unsigned)override{return -1;}
+    int Sink(uint32_t,const uint8_t*,unsigned)override;
+    BroTracker::Bulk::Outcome Verify(uint32_t,uint32_t)override;
+    BroTracker::Bulk::Outcome Commit()override{return BroTracker::Bulk::Outcome::Failed;}
+    BroTracker::Bulk::Outcome Cancel()override;
+    void Stop()override{}
+    void Text(BroTracker::Bulk::Bytes)override;
+    void Finished(BroTracker::Bulk::Outcome)override;
+    void Abandoned()override;
+};

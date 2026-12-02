@@ -438,6 +438,8 @@ int main(int argc, char* argv[])
         midi_exchange.Tick(serial.MidiHealth(SDL_GetTicks()),serial.Playing()?"playing":serial.Paused()?"paused":serial.MidiRecoveryStopped()?"stopped":"unknown",BroTracker::MidiStatusExchange::Now());
         panel.midi_route_status=midi_exchange.route;panel.midi_usb_status=midi_exchange.usb;
         panel.midi_status+=std::string(" | ")+serial.MidiDelayStatus();
+        if(serial.WorkingTune().Ready())panel.btt_pattern_id=serial.BttPatternId();
+        panel.btt_destination=serial.BttDestination();
         panel.text=warning_text;
         panel.instrument_original_number=controls.OriginalInstrumentNumber();
         panel.instrument_modified=controls.InstrumentVisitModified();

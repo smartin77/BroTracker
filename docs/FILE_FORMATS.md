@@ -175,8 +175,8 @@ Evidence: `build/btt-pattern-edit-persistence/REPORT.md`.
 ### BTX complete RAM working tune API (2026-11-29)
 
 Implemented in shared host code `src/ui/btt_working_tune.{h,cpp}` as
-`BroTracker::BttWorkingTune`. This is an API-only step: the existing live editor,
-reconnect handling and Teensy implementation are unchanged. The model is compiled
+`BroTracker::BttWorkingTune`. The original API-only step is now connected to the
+Windows/ArkOS LOAD flow described below. The model is compiled
 in the shared Windows/ArkOS host library, not linked into Teensy firmware.
 
 Explicitly call `AdoptCandidate(client.BttCandidate())` (or pass the existing
@@ -321,8 +321,8 @@ policy or reconnect reconciliation winner is chosen here. Realtime service must
 not block waiting for the host; indefinite arrangement progress after prepared
 data is exhausted is not an established guarantee.
 
-The host-only working-model API above establishes complete RAM ownership; the next
-integration task must use it and preserve the bounded Teensy playback/storage
+The host working-model API above now owns complete RAM bytes after native BTT LOAD.
+Remaining arrangement/upload migration must preserve the bounded Teensy playback/storage
 boundary, rather than extend Teensy editor models/overlays. The duplicate-overlay refactor proposed in
 `build/btt-streaming-memory-review/REPORT.md` is superseded as the next task and is
 not authorized by this documentation change.
@@ -1107,9 +1107,10 @@ The corrected session lifecycle and complete reverse transfer remain deferred.
 
 ## Stopped-only developer BTT load (2026-11-27)
 
-`teensy41_dev` enables `BROTRACKER_BTT_STOPPED_LOAD`. This is a developer command
-against the provisional schema, with no BTX UI, song sequencing, prefetch, FX
-execution. Ordinary stopped developer BTT Save is described separately below.
+`teensy41_dev` enables `BROTRACKER_BTT_STOPPED_LOAD`. The existing Windows/ArkOS
+LOAD screen now uses this command against the provisional schema. Song sequencing,
+prefetch and FX execution remain outside this slice. Ordinary stopped developer
+BTT Save is described separately below.
 Earlier isolated-foundation descriptions below describe
 their original measurement scope; this section defines the added production use.
 
@@ -3589,3 +3590,48 @@ records have zero in both bytes. The existing path table, trailer, MIDI channel
 and CRC rules apply. Versions 1–4 and legacy BTWS/BTSS restore Sample tuning to
 C-3 and 00 because those formats lack tuning fields. A zero Root Note byte
 in a tuning record resolves to C-3 and retains the stored Fine Tune.
+
+### Native BTX BTT LOAD integration (2026-12-01)
+
+The existing Pattern Load/Save screen keeps STOP acknowledgement and the durable
+session checkpoint on entry. `BTBTT1 LOADCAP 1` plus binary current-download
+capability enables `.btt`/`.BTT` names in the existing development directory through
+`BTSTORE1 LIST 2 <request> <offset>`; version 1 behavior remains unchanged. Names
+retain the existing 24-character stem limit; pages scan at most 64 directory
+records. Listing does not imply BTT validity or resource admission.
+
+`BTBTT1 LOAD 0 <path>` selects the first supported PATT in directory-table order
+(geometry supported, no selected-pattern FX), probing one candidate per foreground
+turn with existing storage. Resource admission may still reject that pattern;
+there is no automatic resource search. Positive stable IDs keep their existing
+explicit-selection behavior. The host waits for actual Complete/ok, then negotiates
+the reviewed binary link. `BTBTT1 MAP 1 <offset>` returns generation, selected
+stable pattern ID, offset and up to eight stable instrument IDs (zero terminates),
+using framed TEXT. All later existing commands/replies use that sole framed owner.
+There is no ASCII fallback after failed negotiation and no mutation replay.
+
+The current endpoint downloads sequential bounded chunks into at most 1 MiB host
+RAM. Boot/operation identity, generation, length, raw CRC, embedded CRC and full BTT
+validation must pass. Selected-pattern readback must also match geometry, BPM and
+stable instrument mapping before transactional `BttWorkingTune` adoption. All
+patterns/order, three FX lanes, instrument settings/paths and opaque sections stay
+in that complete model. Existing selected-pattern note/assignment/OFF edits and BPM
+update it before acknowledged device publication. Rejected playback edits remain
+unsaved in RAM; BPM differences are explicit. Original SD destination is retained
+separately. Native BTT upload/Save is unavailable, including original Save; the
+session checkpoint is separate and is not a complete host-draft Save.
+
+The transient received candidate is released after adoption/failure/cancellation.
+There are no new disk candidates, cache paths or temporary files on Windows or
+ArkOS, so transfer storage is independent of working directory or installed-folder
+writability. Existing unrelated log/waveform caches are unchanged. Corruption,
+allocation failure, cancellation and disconnect preserve the previous model/draft.
+After a submitted LOAD, uncertain host failure exposes device/host mismatch and
+blocks old-draft publication. Explicit confirmed LOAD can reconcile it; reconnect
+never automatically replaces a retained dirty model. Legacy capability behavior
+continues without automatic binary entry.
+
+No device pattern bank or buffer was added. Existing accepted edit/session and
+realtime copies still have active users; this integration reclaims zero Teensy
+RAM. Their removal during the remaining BTX ownership migration is still required.
+Evidence and physical qualification limits: `build/btx-btt-load/REPORT.md`.

@@ -440,3 +440,24 @@ actionable as their backend support is established.
   display units, resource budgets, audio metering sources, export render scope and
   settings write/apply behavior as their backends mature. These questions do not
   reserve new input bindings or alter existing runtime behavior.
+
+## Implemented native BTT LOAD addition (2026-12-01)
+
+The shared TUNE header (corrected 2026-12-02) resolves active project name, then
+accepted BTT basename with extension, then exact `new tune`. Native project
+context/persistence is not implemented; no project is fabricated from dummy tune
+data. Accepted/restored document destination, where already available to BTX,
+remains authoritative across navigation/reconnect and unsuccessful replacement.
+The full name is preserved in context; glyphs are clipped to the existing title
+space without moving BPM/PAT/POS. Connection/mismatch stays in status areas.
+The Load/Save screen redesign remains deferred.
+
+The established Pattern Load/Save screen now lists BTT files through its existing
+paged listing and confirmation controls on Windows/ArkOS. STOP/session checkpoint
+entry precedes actual device LOAD, binary current download and complete RAM model
+adoption. The selected editor projection uses stable pattern/instrument identities;
+all other patterns/order/FX/settings/opaque data remain in the model. Supported
+cell/BPM edits are unsaved; native BTT upload/Save and arrangement UI remain pending.
+Failure retains the previous draft, exposes device/host mismatch where needed and
+blocks stale publication. This is implemented behavior, unlike proposed screens
+elsewhere in this map. See BTX_CONTROLS and `build/btx-btt-load/REPORT.md`.

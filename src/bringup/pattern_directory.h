@@ -10,9 +10,14 @@ inline bool CompatiblePatternName(std::string_view name) noexcept {
     if(!DevelopmentHasExtension(name))return false;
     name.remove_suffix(6);return ValidDevelopmentStem(name);
 }
+inline bool BttFilename(std::string_view name) noexcept {
+    if(name.size()<5 || name.size()>kDevelopmentStemMaximum+4)return false;
+    const auto ext=name.substr(name.size()-4);
+    return (ext==".btt" || ext==".BTT") && ValidDevelopmentStem(name.substr(0,name.size()-4));
+}
 // A bounded stopped-only page, under the existing SD read lease. Never creates files.
 // Directory offsets are opaque FAT directory byte positions, not pattern IDs.
-template<class Backend> PatternFileResult ReadPatternDirectoryPage(Backend& backend,std::uint32_t offset,PatternDirectoryPage& output) noexcept {
+template<class Backend> PatternFileResult ReadPatternDirectoryPage(Backend& backend,std::uint32_t offset,PatternDirectoryPage& output,bool btt=false) noexcept {
     if(offset%32 || !backend.Acquire(false))return PatternFileResult::Busy;
     struct Release {Backend& b;~Release(){b.Release(false);}} release{backend};
     PatternDirectoryPage page;page.next=offset;std::uint8_t bytes[kPatternFileCapacity];
@@ -20,6 +25,7 @@ template<class Backend> PatternFileResult ReadPatternDirectoryPage(Backend& back
         char name[kDevelopmentNameMaximum+2]{};bool end=false;
         if(!backend.NextPatternName(page.next,name,sizeof(name),end))return PatternFileResult::Io;
         if(end){page.done=true;break;}
+        if(btt && BttFilename(name)){std::strcpy(page.names[page.count++],name);continue;} // Full BTT validation belongs to LOAD/host adoption.
         if(!CompatiblePatternName(name))continue;
         char path[kDevelopmentPathCapacity];if(!BuildDevelopmentPath(name,path,sizeof(path)))continue;
         std::size_t size=0;

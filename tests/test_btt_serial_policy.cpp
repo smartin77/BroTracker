@@ -139,7 +139,7 @@ TEST_CASE(BttSaveProtocol_version_identity_and_recovery_policy) {
 TEST_CASE(BttSerial_mutations_unknown_verbs_and_prefix_lookalikes_remain_blocked) {
     for(const auto line:mutations)for(bool busy:{false,true})CHECK_EQ(BttSerialPolicy(line,busy,true),
         !busy && ClassifyBttSerialCommand(line)==BttSerialCommand::MusicalEdit?D::Dispatch:D::Reject);
-    for(const auto line:{"BTTEST1 RESET","BTTEST1 HELLO extra","BTBTT1 ERASE","BTBTT1 LOAD 0 Tunes/a.btt",
+    for(const auto line:{"BTTEST1 RESET","BTTEST1 HELLO extra","BTBTT1 ERASE","BTBTT1 LOAD -1 Tunes/a.btt",
         "BTDEVICE1 GET 1 extra","BTINS1 GET 4 0","BTINS1 GET 3 99","BTINS1 GET 3 1 extra",
         "BTAUDIO1 SET 2 bridge 1 extra","BTMIDIDELAY1 RESET 1 1","BTCLOCK1 ERASE 1",
         "BTWAVE1 DELETE 1 1","BTPATTERN1 GET 3 1","BTPREVIEW1 GET 1 1 2","BTSESSION1 CLAIM 1 bad"})

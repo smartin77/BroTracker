@@ -16,7 +16,7 @@ namespace BroTracker {
 // readiness, identity, parameter-range and resource checks.
 enum class BttSerialCommand { Unknown, Query, PatternRead, WaveformRead, Hello,
     Transport, AudioSetup, MidiDelaySetup, ClockSetup, LineageClaim, Load, LoadStatus, Cancel,
-    Save, SaveStatus, Recover, Media, Export, SessionSave, StorageReady, MusicalEdit };
+    Save, SaveStatus, Recover, Media, Export, SessionSave, StorageReady, MusicalEdit, LoadList };
 enum class BttSerialDisposition { Dispatch, Reject, EphemeralLineage };
 inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept {
     using C=BttSerialCommand;
@@ -25,6 +25,8 @@ inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept
     if(line=="BTBTT1 CLEANUP 1")return C::Recover;
     if(line=="BTBTT1 MEDIA 1")return C::Media;
     uint32_t view[4]{};
+    if(SnapshotFields(line.data(),line.size(),"BTBTT1 MAP ",view,2) && view[0]==1 && view[1]<99)return C::Query;
+    if(SnapshotFields(line.data(),line.size(),"BTSTORE1 LIST ",view,3) && view[0]==2 && view[1] && view[2]%32==0)return C::LoadList;
     if(line=="BTSTORE1 SAVE 1" || ParseSessionSnapshotSave(line.data(),line.size(),view))return C::SessionSave;
     if(line=="BTSTORE1 READY 1")return C::StorageReady;
     PublicationMessage publication;SparsePreviewMessage sparse;uint32_t tempo[2]{};
@@ -65,7 +67,7 @@ inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept
     constexpr std::string_view load="BTBTT1 LOAD ";
     if(line.substr(0,load.size())==load) {
         const auto split=line.find(' ',load.size());
-        if(split!=line.npos && SnapshotFields(line.data(),split,load.data(),&id,1) && id &&
+        if(split!=line.npos && line[load.size()]>='0' && line[load.size()]<='9' && ((SnapshotFields(line.data(),split,load.data(),&id,1) && id) || line.substr(load.size(),split-load.size())=="0") &&
            ValidSamplePath(line.substr(split+1)))return C::Load;
     }
     return C::Unknown;
@@ -97,7 +99,7 @@ inline BttSerialDisposition BttSerialPolicy(std::string_view line,bool busy,bool
     // LOAD still goes through the real stopped/admission guard. It cannot
     // overwrite a submitted owner's storage or silently stop transport.
     case C::Load:return busy?D::Reject:D::Dispatch;
-    case C::PatternRead:case C::WaveformRead:case C::Hello:case C::Transport:
+    case C::LoadList:case C::PatternRead:case C::WaveformRead:case C::Hello:case C::Transport:
     case C::AudioSetup:case C::MidiDelaySetup:case C::ClockSetup:return busy?D::Reject:D::Dispatch;
     // A retained tune can now checkpoint on SD. Claims still do not write SD.
     case C::LineageClaim:return busy?D::Reject:D::Dispatch;

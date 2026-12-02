@@ -282,7 +282,7 @@ bool StoppedLoad::CloseInput() noexcept {
     return lease && input_.close();
 }
 bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready) noexcept {
-    if(!ready || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || accepted_generation_==UINT32_MAX || SaveRecoveryPending() || !initial_pattern || !path || !ValidSamplePath(path))return false;
+    if(!ready || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || accepted_generation_==UINT32_MAX || SaveRecoveryPending() || !path || !ValidSamplePath(path))return false;
     // The reserved registry namespace is never an arbitrary input domain.
     // FAT names are case-insensitive; rejecting only literal spelling could
     // allow retirement of an old snapshot to remove a requested "original".
@@ -371,9 +371,24 @@ void StoppedLoad::Step(bool ready) noexcept {
         const auto result=btt::Validate(sealed_,document_,work_);
         if(result!=Result::Ok){Fail(result==Result::Capacity?"btt-capacity":result==Result::Unsupported?"btt-required-unsupported":"btt-validation-or-io");return;}
         if(!ValidInteractiveTempo(document_.bpm)){Fail("unsupported-bpm");return;}
-        tempo_=document_.bpm;phase_=LoadPhase::Scan;return;
+        tempo_=document_.bpm;fresh_attempts_=0;phase_=LoadPhase::Scan;return;
     }
     case LoadPhase::Scan:
+        if(!pattern_id_) {
+            // Explicit LOAD 0: first representable stored pattern, one candidate
+            // per foreground turn, borrowing the existing decode scratch only.
+            while(fresh_attempts_<document_.count) {
+                const auto& e=document_.entries[fresh_attempts_++];if(std::memcmp(e.type,"PATT",4))continue;
+                const auto result=Materialize(document_,e.id,buffers_.pattern,work_);
+                if(result!=Result::Ok){Fail("initial-pattern-read");return;}
+                bool supported=buffers_.pattern.rows<=kRealtimePatternRowCapacity && buffers_.pattern.channels<=kRealtimePatternChannelCapacity;
+                for(unsigned i=0;i<buffers_.pattern.rows*buffers_.pattern.channels;++i)
+                    for(unsigned fx=0;fx<3;++fx)supported&=!buffers_.pattern.fx[i][fx];
+                if(supported)pattern_id_=e.id;
+                return;
+            }
+            Fail("no-supported-initial-pattern");return;
+        }
         if(owners_[staging_].Begin(document_,{pattern_id_,{}},work_,buffers_.pattern,scratch_)!=Result::Ok){Fail("initial-pattern-or-definition-scan");return;}
         maps_[staging_].whole_crc=document_.whole_crc;
         if(buffers_.pattern.rows>kRealtimePatternRowCapacity || buffers_.pattern.channels>kRealtimePatternChannelCapacity){Fail("runtime-pattern-capacity");return;}

@@ -99,7 +99,7 @@ namespace
         Framebuffer& framebuffer,
         const Tune& tune,
         const Pattern& pattern,
-        const PatternDisplayState& display, const std::optional<LivePlaybackView>& live)
+        const PatternDisplayState& display, const std::optional<LivePlaybackView>& live, const HostPanelInformation& host)
     {
         std::ostringstream tempo_stream;
 
@@ -122,11 +122,12 @@ namespace
             "TUNE:",
             header_name);
 
-        DrawText(
+        DrawClippedText(
             framebuffer,
             43,
             9,
-            display.device_mode ? (display.device_pattern ? "TEENSY PATTERN" : "TEENSY (DATA UNKNOWN)") : tune.title,
+            layout.channel_start_x + 4 * layout.channel_width - 43 - 4,
+            std::string(BroTracker::ResolveTuneTitle(host.project_name,host.btt_destination)),
             header_value);
 
         const std::string header_labels[] =
@@ -141,7 +142,7 @@ namespace
         {
             display.device_mode && !display.device_pattern ? "--" : tempo_stream.str(),
             
-            display.device_mode ? "--" : pattern.number < 10
+            host.btt_pattern_id ? std::to_string(host.btt_pattern_id) : display.device_mode ? "--" : pattern.number < 10
                 ? "0" + std::to_string(pattern.number)
                 : std::to_string(pattern.number),
 
@@ -1067,7 +1068,7 @@ static void RenderPatternScreen(
     DrawMainHeader(
         framebuffer,
         tune,
-        pattern, display, live);
+        pattern, display, live, host);
 
     if(host.load_save_screen) {
         static const auto heading=HostBitmap::Bdf("assets/fonts/terminus/ter-u14n.bdf");

@@ -20,7 +20,12 @@
   realtime/prefetch state and report measured RAM reclaimed. Do not assume all
   copies can be removed; no migration is implemented by the boot-identity task.
   Reuse `build/btt-streaming-memory-review/REPORT.md`.
-* [ ] Remaining integration: use the BTX working-model API to establish the live editor
+* [x] Connect native Windows/ArkOS BTT LOAD controls to actual device LOAD, reviewed
+  binary current download, full validation and transactional host RAM adoption.
+  Stable selected-pattern/BPM edits update the complete model; failures preserve
+  drafts and block stale publication on mismatch. No new disk transfer candidates
+  or Teensy buffers. Evidence: `build/btx-btt-load/REPORT.md`.
+* [ ] Remaining integration: extend the BTX working-model ownership beyond selected-pattern edits
   and bounded Teensy playback/storage boundary, reusing the existing memory audit,
   validated codecs/export, SD transaction/recovery and audio engine.
   Do not further extend the Teensy editor model or implement the audit's proposed

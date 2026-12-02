@@ -44,6 +44,7 @@ public:
     uint64_t Revision() const noexcept {return revision_;}
     uint64_t SnapshotRevision() const noexcept {return snapshot_revision_;}
     btt::Result Settings(BttTuneSettings&) const;
+    uint32_t Bpm() const noexcept;
     std::vector<uint32_t> PatternIds() const;
     std::vector<uint32_t> InstrumentIds() const;
     std::vector<uint32_t> Order() const;

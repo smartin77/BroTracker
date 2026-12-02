@@ -461,7 +461,7 @@ namespace
 #endif
         }
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-        if(advertise_snapshot) (void)QueueLine("BTBTT1 SAVECAP 1\nBTBTT1 EXPORTCAP 1 64\n");
+        if(advertise_snapshot) (void)QueueLine("BTBTT1 SAVECAP 1\nBTBTT1 EXPORTCAP 1 64\nBTBTT1 LOADCAP 1\n");
 #endif
         QueueDeviceFacts();
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
@@ -663,6 +663,14 @@ namespace
     }
     void BttCommand(const char* line) {
         if(BttExportCommand(line))return;
+        uint32_t map[2]{};
+        if(SnapshotFields(line,std::strlen(line),"BTBTT1 MAP ",map,2) && map[0]==1 && map[1]<99) {
+            if(!g_btt_load.RetainsTune() || g_btt_load.Busy()){(void)QueueLine("BTBTT1 ERROR map-not-settled\n");return;}
+            char reply[192];unsigned n=std::snprintf(reply,sizeof(reply),"BTBTT1 MAP 1 %lu %lu %lu",
+                (unsigned long)g_btt_load.MusicalGeneration(),(unsigned long)g_btt_load.AcceptedPattern(),(unsigned long)map[1]);
+            for(unsigned i=map[1];i<std::min<uint32_t>(99,map[1]+8);++i)n+=std::snprintf(reply+n,sizeof(reply)-n," %lu",(unsigned long)g_btt_load.StableId(i));
+            std::snprintf(reply+n,sizeof(reply)-n,"\n");(void)QueueLine(reply);return;
+        }
         if(!std::strcmp(line,"BTBTT1 CLEANUP 1")) {
             if(!g_btt_load.RetryPrivateCleanup(BttIdle()))(void)QueueLine("BTBTT1 ERROR cleanup-not-settled\n");
             else BttReply();return;
@@ -1073,19 +1081,19 @@ namespace
         }
         std::uint32_t list[3]{};
         const bool wav=SnapshotFields(line,std::strlen(line),"BTSTORE1 WAVLIST ",list,3) && list[0]==1 && list[1];
-        if(wav || (SnapshotFields(line,std::strlen(line),"BTSTORE1 LIST ",list,3) && list[0]==1 && list[1])) {
+        if(wav || (SnapshotFields(line,std::strlen(line),"BTSTORE1 LIST ",list,3) && (list[0]==1 || list[0]==2) && list[1])) {
             char reply[96];PatternDirectoryPage page;
             auto result=PatternFileResult::Busy;
             if(g_protocol_connected && !StorageBlock() && Snapshot().transport==PatternTransportState::Stopped && TxRoom(kPatternListPageSize+1,kTxBatchBytes))
-                result=wav?ReadWavDirectoryPage(g_storage_backend,list[2],page):ReadPatternDirectoryPage(g_storage_backend,list[2],page);
+                result=wav?ReadWavDirectoryPage(g_storage_backend,list[2],page):ReadPatternDirectoryPage(g_storage_backend,list[2],page,list[0]==2);
             if(result!=PatternFileResult::Ok) {
-                std::snprintf(reply,sizeof(reply),"BTSTORE1 %s 1 %" PRIu32 " %s\n",wav?"WAVERROR":"LISTERROR",list[1],PatternFileResultName(result));
+                std::snprintf(reply,sizeof(reply),"BTSTORE1 %s %u %" PRIu32 " %s\n",wav?"WAVERROR":"LISTERROR",unsigned(list[0]),list[1],PatternFileResultName(result));
                 (void)QueueLine(reply);return;
             }
             for(unsigned i=0;i<page.count;++i) {
-                std::snprintf(reply,sizeof(reply),"BTSTORE1 %s 1 %" PRIu32 " %s\n",wav?"WAVFILE":"FILE",list[1],page.names[i]);(void)QueueLine(reply);
+                std::snprintf(reply,sizeof(reply),"BTSTORE1 %s %u %" PRIu32 " %s\n",wav?"WAVFILE":"FILE",unsigned(list[0]),list[1],page.names[i]);(void)QueueLine(reply);
             }
-            std::snprintf(reply,sizeof(reply),"BTSTORE1 %s 1 %" PRIu32 " %" PRIu32 " %u\n",wav?"WAVEND":"LISTEND",list[1],page.next,unsigned(page.done));
+            std::snprintf(reply,sizeof(reply),"BTSTORE1 %s %u %" PRIu32 " %" PRIu32 " %u\n",wav?"WAVEND":"LISTEND",unsigned(list[0]),list[1],page.next,unsigned(page.done));
             (void)QueueLine(reply);return;
         }
         if(!std::strcmp(line,"BTSTORE1 READY 1")) {

@@ -12,7 +12,7 @@ enum class ArkOSInputStream { Controller, VerifiedRaw };
 inline bool AllowArkOSBlockedTransport(BringUpAction transport,const BringUpSerial& serial,const BringUpControls& controls) {
     return (transport==BringUpAction::PatternToggle && controls.InstrumentTransportAvailable()) ||
         (controls.InstrumentScreen() && transport>=BringUpAction::InstrumentPreviousField && transport<=BringUpAction::InstrumentActivate) || (controls.WavPicker() && (transport==BringUpAction::BrowserBack || transport==BringUpAction::BrowserCancel)) || (controls.InstrumentScreen() && transport==BringUpAction::InstrumentTypeNext) || (transport==BringUpAction::InstrumentCancel && controls.InstrumentCancellationAvailable()) || transport==BringUpAction::Exit || (transport==BringUpAction::ResetStop && serial.StopAvailable()) ||
-        ((!serial.UserActionsBlocked() || serial.RecoveryMenuAvailable() || controls.RecoveryScreen()) &&
+        ((!serial.UserActionsBlocked() || serial.RecoveryMenuAvailable() || controls.RecoveryScreen() || serial.BttMismatch() || serial.BttLoadInProgress()) &&
          (transport==BringUpAction::ScreenLeft || transport==BringUpAction::ScreenRight || transport==BringUpAction::ScreenUp || transport==BringUpAction::ScreenDown ||
           (controls.BrowserInputAvailable() && transport>=BringUpAction::BrowserUp)));
 }
@@ -293,6 +293,6 @@ inline void ConfigureArkOSInputBarrier(ArkOSEditorInput& input,const BringUpSeri
     input.SetActionBarrier(serial.UserActionsBlocked() || controls.PatternInputBlocked(),serial.StopAvailable(),
         !controls.PatternInputBlocked() && serial.ReconnectRecoveryActionsAvailable(),
         !controls.PatternInputBlocked() && serial.PublicationReadbackRetryAvailable(),
-        (!serial.UserActionsBlocked() && controls.PatternInputBlocked()) || serial.RecoveryMenuAvailable() || controls.RecoveryScreen(),
-        (!serial.UserActionsBlocked() || controls.RecoveryScreen() || controls.WavPicker()) && controls.BrowserInputAvailable(),controls.InstrumentCancellationAvailable());
+        (!serial.UserActionsBlocked() && controls.PatternInputBlocked()) || serial.RecoveryMenuAvailable() || controls.RecoveryScreen() || serial.BttMismatch(),
+        (!serial.UserActionsBlocked() || controls.RecoveryScreen() || controls.WavPicker() || serial.BttMismatch() || serial.BttLoadInProgress()) && controls.BrowserInputAvailable(),controls.InstrumentCancellationAvailable());
 }

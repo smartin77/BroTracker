@@ -11,7 +11,7 @@ inline bool AllowWindowsBlockedAction(BringUpAction action,const BringUpSerial& 
         (action==BringUpAction::PatternToggle && controls.InstrumentTransportAvailable()) ||
         (action==BringUpAction::InstrumentCancel && controls.InstrumentCancellationAvailable()) ||
         (controls.InstrumentScreen() && action>=BringUpAction::InstrumentSample && action<=BringUpAction::InstrumentActivate) ||
-        ((!serial.UserActionsBlocked() || serial.RecoveryMenuAvailable() || controls.RecoveryScreen()) &&
+          ((!serial.UserActionsBlocked() || serial.RecoveryMenuAvailable() || controls.RecoveryScreen() || serial.BttMismatch()) &&
          (action==BringUpAction::ScreenLeft || action==BringUpAction::ScreenRight || action==BringUpAction::ScreenUp || action==BringUpAction::ScreenDown));
 }
 inline BringUpAction MapWindowsBrowserAction(const SDL_Event& event) {
