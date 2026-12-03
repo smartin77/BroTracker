@@ -253,3 +253,10 @@ TEST_CASE(MuteRejectedRequestIsVisibleButSettlesForCheckpointOnlyAfterState) {
     CHECK(h.Toggle(0));CHECK(h.Begin());char line[96];size_t n=0;CHECK(h.FormatLine(line,sizeof(line),n));
     CHECK_EQ(std::string(line),"BTMUTE1 SET 1 2 1\n");
 }
+
+TEST_CASE(BttSerial_context_query_is_exact_read_only_during_retention_and_export) {
+    CHECK_EQ(ClassifyBttSerialCommand("BTBTT1 CONTEXT 1"),BttSerialCommand::Query);
+    CHECK_EQ(BttSerialPolicy("BTBTT1 CONTEXT 1",false,true,false,true,true,false,true),BttSerialDisposition::Dispatch);
+    for(const auto* line:{"BTBTT1 CONTEXT 0","BTBTT1 CONTEXT 1 extra","BTBTT1 CONTEXT 1 ","BTBTT1 CONTEXT 2"})
+        CHECK_EQ(BttSerialPolicy(line,false,true),BttSerialDisposition::Reject);
+}

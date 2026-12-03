@@ -461,6 +461,7 @@ namespace
 #endif
         }
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
+        if(advertise_snapshot) {static const char capability[] PROGMEM="BTBTT1 CONTEXTCAP 1\n";(void)QueueLine(capability);}
         if(advertise_snapshot) (void)QueueLine("BTBTT1 SAVECAP 1\nBTBTT1 EXPORTCAP 1 64\nBTBTT1 LOADCAP 1\n");
 #endif
         QueueDeviceFacts();
@@ -661,7 +662,20 @@ namespace
         if(TxRoom(1,kBttExportLine)) {char reply[kBttExportLine];
             if(g_btt_load.ExportPoll(now,g_protocol_connected && BttIdle(),reply))(void)QueueLine(reply);}
     }
+    BTT_FLASHMEM("context_reply") void BttContextReply() {
+        static const char unsettled[] PROGMEM="BTBTT1 ERROR context-not-settled\n";
+        static const char format[] PROGMEM="BTBTT1 CONTEXT 1 %lu %lu ";
+        if(!g_btt_load.RetainsTune() || g_btt_load.Busy()) {(void)QueueLine(unsettled);return;}
+        char reply[kPathProtocolCapacity];
+        const auto n=std::snprintf(reply,sizeof(reply),format,
+            (unsigned long)g_btt_load.MusicalGeneration(),(unsigned long)g_btt_load.AcceptedPattern());
+        const auto* path=g_btt_load.active_path();
+        if(path[0]) {if(!EncodePathToken(path,reply+n,sizeof(reply)-n-1))return;}
+        else std::strcpy(reply+n,"-");
+        std::strcat(reply,"\n");(void)QueueLine(reply);
+    }
     void BttCommand(const char* line) {
+        if(!std::strcmp(line,"BTBTT1 CONTEXT 1")){BttContextReply();return;}
         if(BttExportCommand(line))return;
         uint32_t map[2]{};
         if(SnapshotFields(line,std::strlen(line),"BTBTT1 MAP ",map,2) && map[0]==1 && map[1]<99) {

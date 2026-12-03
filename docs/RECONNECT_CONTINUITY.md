@@ -459,3 +459,55 @@ See `build/btt-load-snapshot-collision/REPORT.md` for the separated native fault
 injection and physical protocol/file preservation evidence.
 See also `build/btt-private-file-retirement/REPORT.md` for bounded retirement,
 explicit pending/error status, before/after inventories and current-file count.
+
+## Complete retained-BTT context recovery (2026-12-02)
+
+A fresh capable BTX reads the current accepted document through the existing
+stopped binary `current` download, rather than LOAD of its original filename.
+`BTBTT1 CONTEXTCAP 1` advertises the read-only `BTBTT1 CONTEXT 1` query. Its reply
+is `BTBTT1 CONTEXT 1 <musical-generation> <selected-stable-pattern> <destination>`.
+Destination uses the existing @hex path token, or `-` when unknown; it is never
+inferred from a fixture, title or prior terminal cache.
+
+BTX checks context before map/download and again after validated working-pattern
+readback. Map and download generations must agree. Changed final context permits
+two fresh attempts within the existing 60-second transaction deadline; persistent
+change, corruption, interruption or cancellation preserves prior host work and
+blocks publication/checkpoint. Full-document validation/adoption stays on BTX.
+The existing device lease/snapshot coordinator is reused; no firmware pattern bank,
+tune buffer or second persistent session is introduced.
+
+All patterns/order/instrument definitions/settings and stable IDs rehydrate into
+the shared host model. The selected working pattern is checked independently of
+the playback baseline. Session-owned cursor/view and acknowledged mute remain
+separate. The original destination supplies the shared tune title where known.
+While playing/paused, restoration visibly waits for user STOP; it never sends
+LOAD, START, STOP or SAVE merely to recover context. STOP retains control priority.
+
+A surviving dirty host model/editor is held for explicit reconciliation, with an
+admission guard inside the serial service burst as well as the editor frame.
+There is no automatic dirty-draft replacement/replay. Clean reconnect may recover
+current context. Legacy/no-session startup remains capability-gated and unchanged.
+Normal acknowledged session checkpoint remains separate from BTT original Save;
+Save/As, definition mutation and arrangement playback remain outside this change.
+Verification and physical limits: `build/btx-btt-context-restore/REPORT.md`.
+
+### Startup readiness discovery correction (2026-12-03)
+
+Production HELLO advertises retained STATE, but neither HELLO nor ordinary
+BTTEST1 STATUS supplies PRIVATE. BTX explicitly polls the existing BTBTT1 STATUS
+route at most once per second while stopped, with one serial owner and no overlap
+with an initial pattern read. Only a valid authoritative PRIVATE response can
+release cleanup/recovery admission guards. A rejected initial pattern read releases
+its assembler; the admitted restoration obtains a fresh baseline and working
+readback, without requiring manual STOP on an already stopped device.
+
+The complete restoration budget now includes pre-admission discovery: at most
+60 seconds of stopped/handshake/transfer time. Deliberate pre-transfer Playing/
+Paused deferral does not consume that budget; explicit STOP retains priority.
+Missing/nonready discovery times out; rejection/I/O failures fail closed. Exit
+waits at most15 seconds for restoration after STOP before using the existing
+NOT-saved failure/close path. It must not write an incomplete session or claim SAVE.
+The failed physical run under build/btx-btt-context-restore/physical remains valid
+failure evidence. This correction is host-only and requires new GUI approval for
+physical qualification; no later GUI pass is implied by native fixture results.

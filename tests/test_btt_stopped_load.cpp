@@ -1677,33 +1677,96 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     Fixture& f;ExportPeer ascii;
     bulk::Buffers buffers;bulk::TextStorage text;btt::CurrentBttDownload endpoint{*this};
     ProductionBulkLink owner{buffers,text,*this,&endpoint};
-    std::vector<uint8_t> in,out;std::string partial;uint32_t now=1,generation=1;
-    bool loading=false,advertise=true,corrupt=false,corrupted=false,drop=false,stall=false,fail_allocation=false,stall_after_data=false,reject_tempo=false;
+    std::vector<uint8_t> in,out,fault_frame;bulk::Decoder fault_decoder;std::string partial;uint32_t now=1,generation=1;
+    bool loading=false,advertise=true,corrupt=false,corrupted=false,corrupt_document=false,drop=false,stall=false,fail_allocation=false,stall_after_data=false,reject_tempo=false;
+    bool context_cap=false,change_once=false,change_always=false,force_playing=false,force_paused=false;
+    bool missing_private=false,state_only_private=false,reject_private=false,late_state=false,missing_context=false;unsigned private_queries=0,busy_private=0,rejected_reads=0;
+    unsigned context_queries=0,acquires=0;std::vector<std::string> discovery_replies;
     bool reject_mute=false,reject_visit=false,hold_visit=false;unsigned live_visit=0;
     explicit BtxLoadPeer(Fixture& fixture):f(fixture),ascii(fixture){ascii.EnableEditing();}
     bool Open(FILE*,const char*)override{if(!ascii.healthy)return false;owner.Observe(true,generation);return true;}
-    void Close()override{owner.Observe(false,generation);++generation;in.clear();out.clear();partial.clear();ascii.Close();}
+    void Close()override{owner.Observe(false,generation);++generation;in.clear();out.clear();fault_frame.clear();fault_decoder.Reset();partial.clear();ascii.Close();}
     bool Healthy()override{return ascii.healthy;}
     const char* Error()const override{return "application test disconnect";}
     uint32_t Micros()override{return 0;}
-    bool Acquire()override{if(drop){ascii.healthy=false;return false;}const auto result=f.load->AcquireBinaryExport(true);if(result && fail_allocation)fail_btx_allocation_size=f.load->AcceptedBacking()->size();return result;}
+    bool Acquire()override{++acquires;if(drop){ascii.healthy=false;return false;}const auto result=f.load->AcquireBinaryExport(true);if(result && fail_allocation)fail_btx_allocation_size=f.load->AcceptedBacking()->size();return result;}
     btt::Export& Lease()override{return f.load->ExportLease();}
     bool CommandRoom()const override{return true;}
     void Reply(const char* s)override{ascii.rx+=s;}
-    void Stop()override{ascii.Dispatch("BTTEST1 STOP");}
+    void Stop()override{force_playing=force_paused=false;ascii.Dispatch("BTTEST1 STOP");}
     void Command(bulk::Bytes b)override{Dispatch(std::string(reinterpret_cast<const char*>(b.data),b.size));}
     int Read(uint8_t* p,unsigned n)override {n=std::min(n,unsigned(in.size()));if(n)std::memcpy(p,in.data(),n);in.erase(in.begin(),in.begin()+n);return int(n);}
     int Write(const uint8_t* p,unsigned n)override {
-        std::vector<uint8_t> bytes(p,p+n);
-        if(((corrupt && !corrupted) || stall_after_data) && n>52){bulk::Decoder decoder;uint8_t decoded[576];
-            for(unsigned i=0;i<n;++i)if(decoder.Feed(p[i],decoded)==bulk::Decoder::Event::Frame && bulk::ReadHeader(decoded).kind==bulk::Kind::Data){
-                if(stall_after_data){stall=true;stall_after_data=false;}else {bytes[n-2]=bytes[n-2]==1?2:1;corrupted=true;}}}
-        out.insert(out.end(),bytes.begin(),bytes.end());return int(n);
+        if(!owner.Framed() || (!(corrupt && !corrupted) && !stall_after_data && fault_frame.empty())){
+            out.insert(out.end(),p,p+n);return int(n);
+        }
+        // Native writes may split a frame anywhere. Hold only this test wire's
+        // frame until its delimiter so corruption always targets DATA CRC,
+        // never a subsequent TEXT frame or a discarded partial decoder.
+        uint8_t decoded[576];
+        for(unsigned i=0;i<n;++i){
+            fault_frame.push_back(p[i]);const auto event=fault_decoder.Feed(p[i],decoded);
+            if(event==bulk::Decoder::Event::Frame){
+                if(bulk::ReadHeader(decoded).kind==bulk::Kind::Data){
+                    if(stall_after_data){stall=true;stall_after_data=false;}
+                    else if(corrupt && !corrupted){
+                        if(corrupt_document){
+                            const auto header=bulk::ReadHeader(decoded);CHECK(header.length>0);decoded[48]^=1;
+                            uint8_t encoded[576];const auto size=bulk::Encode(header,bulk::Payload::Span({decoded+48,header.length}),encoded,sizeof(encoded));
+                            CHECK(size);fault_frame.assign(encoded,encoded+size);
+                        }else {CHECK(fault_frame.size()>1);auto& byte=fault_frame[fault_frame.size()-2];byte=byte==1?2:1;}
+                        corrupted=true;
+                    }
+                }
+                out.insert(out.end(),fault_frame.begin(),fault_frame.end());fault_frame.clear();
+            }
+        }
+        return int(n);
     }
-    void Status(){char line[192];std::snprintf(line,sizeof(line),"BTBTT1 STATE 1 %u %s %u %u %u 1\nBTBTT1 PRIVATE 1 %u %u %u\n",
-        unsigned(f.load->phase()),f.load->reason(),f.load->pattern_id(),f.load->tempo(),f.load->omitted(),unsigned(f.load->PrivateCleanupCode()),unsigned(f.load->PrivateCleanupPending()),f.load->PrivateRetainedCount());ascii.rx+=line;}
+    void Status(bool include_private=true){char line[192];std::snprintf(line,sizeof(line),"BTBTT1 STATE 1 %u %s %u %u %u 1\nBTBTT1 PRIVATE 1 %u %u %u\n",
+        unsigned(f.load->phase()),f.load->reason(),f.load->pattern_id(),f.load->tempo(),f.load->omitted(),unsigned(f.load->PrivateCleanupCode()),unsigned(f.load->PrivateCleanupPending()),f.load->PrivateRetainedCount());
+        if(!include_private){auto* end=std::strchr(line,'\n');CHECK(end);if(end)end[1]=0;}
+        ascii.rx+=line;}
+    void Discovery(bool hello){
+        // Supported subset of production QueueStatus: CAP before associated data;
+        // BTT STATE and saved VIEW only on HELLO; PRIVATE never on this route.
+        const auto start=ascii.rx.size();
+        if(hello)ascii.rx+="BTAUDIO1 CAP 1\n";
+        ascii.rx+=std::string("BTTEST1 STATE ")+(force_playing?"PLAYING":force_paused?"PAUSED":"IDLE")+"\n";
+        if(hello)ascii.rx+="BTDEVICE1 CAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTBTT1 CONTEXTCAP 1\nBTBTT1 LOADCAP 1\n";
+        ascii.rx+=std::string("BTDEVICE1 FACTS 1 17681760 ")+export_boot+" initialized bridge\n";
+        if(hello)ascii.rx+="BTMUTE1 CAP 1\nBTINS1 LIVEEDITCAP 1\n";
+        MuteState();
+        ascii.rx+="BTPATTERN1 POS 2 "+std::to_string(force_playing?1:force_paused?2:0)+" 0 0 0 0 "+std::to_string(f.load->projection().active_rows)+" "+std::to_string(f.load->projection().active_channels)+"\n";
+        if(hello){
+            ascii.rx+="BTPATTERN1 SNAPCAP 2\nBTPATTERN1 TRANSPORTCAP 1\nBTPUBLISH1 CAP 1\nBTPREVIEW1 CAP 1\nBTPREVIEW1 DELTACAP 1\nBTSTORE1 CAP 1\nBTSTORE1 SESSIONCAP 2\nBTSESSION1 CAP 1\nBTSESSION1 VIEW 1 1 1 0 0\nBTSTORE1 READYCAP 1\nBTSTORE1 LISTCAP 1\n";
+            if(!late_state)Status(false);
+            ascii.rx+="BTTEMPO1 CAP 1\nBTPUBLISH1 TEMPOCAP 2\n";
+        }
+        ascii.EditCommand("BTTEMPO1 GET 1");
+        ascii.rx+="BTPREVIEW1 NEXT 1 "+std::to_string(ascii.preview.NextIdentity())+"\nBTPREVIEW1 STATE 1 "+std::to_string(ascii.metadata.published_id)+" "+std::to_string(ascii.metadata.working_id)+" "+std::to_string(ascii.metadata.pending_id)+"\nBTPUBLISH1 NEXT 1 "+std::to_string(f.publication.NextIdentity())+"\n";
+        discovery_replies.push_back(ascii.rx.substr(start));
+    }
     void MuteState(){const auto state=f.control.Snapshot();ascii.rx+="BTMUTE1 STATE 1 "+std::to_string(state.applied_mute_id)+" "+std::to_string(state.next_mute_id)+" "+std::to_string(state.mute_mask)+"\n";}
     void Dispatch(const std::string& line){
+        if(context_cap && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS")){
+            ascii.commands.push_back(line);Discovery(line=="BTTEST1 HELLO");return;
+        }
+        unsigned snapshot_id=0,version=0;
+        if(context_cap && late_state && ParseSnapshotRequest(line.data(),line.size(),snapshot_id,version)){
+            ascii.commands.push_back(line);late_state=false;++rejected_reads;Status(false);
+            Reply("BTBTT1 ERROR retained-tune-or-load-busy\n");return;
+        }
+        if(line=="BTBTT1 CONTEXT 1"){
+            ascii.commands.push_back(line);++context_queries;if(missing_context)return;
+            if(context_queries>=2 && (change_always || (change_once && context_queries==2))) {
+                auto edited=f.readback;edited.cells[0][0].note=60+context_queries;
+                CHECK(f.load->AcceptEdits(edited));f.readback=edited;ascii.metadata.working=edited;
+            }
+            char token[kPathProtocolCapacity];CHECK(EncodePathToken(f.load->active_path(),token,sizeof(token)));
+            ascii.rx+="BTBTT1 CONTEXT 1 "+std::to_string(f.load->MusicalGeneration())+" "+std::to_string(f.load->AcceptedPattern())+" "+token+"\n";
+            return;
+        }
         if(line=="BTMUTE1 GET 1"){MuteState();return;}
         const auto control_command=ClassifyBttSerialCommand(line);
         if(control_command==BttSerialCommand::Mute || control_command==BttSerialCommand::Visit) {
@@ -1728,7 +1791,14 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         }
         if(owner.Entry(line.c_str(),export_boot,true,true,now))return;
         uint32_t tempo_fields[2];if(reject_tempo && SnapshotFields(line.data(),line.size(),"BTTEMPO1 SET 1 ",tempo_fields,2)){ascii.rx+="BTTEMPO1 REJECTED 1 "+std::to_string(tempo_fields[0])+"\n";return;}
-        if(line=="BTBTT1 STATUS"){Status();return;}
+        if(line=="BTBTT1 STATUS"){
+            ++private_queries;ascii.commands.push_back(line);
+            if(missing_private)return;
+            if(state_only_private){Status(false);return;}
+            if(reject_private){Reply("BTBTT1 ERROR retained-tune-or-load-busy\n");return;}
+            if(busy_private){--busy_private;Status(false);Reply("BTBTT1 PRIVATE 1 0 1 1\n");}
+            else Status();return;
+        }
         if(line.rfind("BTBTT1 LOAD 0 ",0)==0){ascii.commands.push_back(line);loading=f.load->Begin(line.c_str()+14,0,true);if(!loading)Reply("BTBTT1 ERROR idle-required-or-busy-or-invalid\n");return;}
         if(line.rfind("BTBTT1 MAP 1 ",0)==0){const unsigned offset=std::strtoul(line.c_str()+12,nullptr,10);ascii.rx+="BTBTT1 MAP 1 "+std::to_string(f.load->MusicalGeneration())+" "+std::to_string(f.load->AcceptedPattern())+" "+std::to_string(offset);
             for(unsigned i=offset;i<std::min(99u,offset+8);++i)ascii.rx+=" "+std::to_string(f.load->StableId(i));ascii.rx+='\n';return;}
@@ -1736,8 +1806,11 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         if(line=="BTSTORE1 READY 1"){Reply("BTSTORE1 READY 1\n");return;}
         if(line.rfind("BTSTORE1 SAVE ",0)==0){auto metadata=SessionMetadata();const auto result=f.load->Checkpoint(metadata,true);ascii.rx+=std::string("BTSTORE1 RESULT 1 save ")+PatternFileResultName(result)+" 1\n";return;}
         ascii.Dispatch(line);
+        if(line=="BTTEST1 STOP")force_playing=false;
+        if(force_playing && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTTEST1 STATE PLAYING\n";
         if(line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"){ascii.rx+="BTMUTE1 CAP 1\nBTINS1 LIVEEDITCAP 1\n";MuteState();}
         if(advertise && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTBTT1 LOADCAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTSTORE1 CAP 1\nBTSTORE1 SESSIONCAP 2\nBTSESSION1 CAP 1\nBTSTORE1 READYCAP 1\nBTSTORE1 LISTCAP 1\n";
+
     }
     int Write(const char* p,unsigned n)override{
         n=std::min(n,31u);
@@ -1889,4 +1962,189 @@ TEST_CASE(BtxBtt_lost_visit_READY_ends_once_without_replaying_entry) {
     CHECK_EQ(std::count_if(app.peer->ascii.commands.begin(),app.peer->ascii.commands.end(),[](const auto& s){return s.rfind("BTINS1 VISIT BEGIN ",0)==0;}),1);
     app.controls->Request(BringUpAction::InstrumentCancel,"return after reconciled END",app.now);app.Pump(150);
     CHECK(!app.controls->InstrumentScreen());
+}
+
+namespace {
+struct FreshContext {
+    BtxLoadPeer* peer;std::unique_ptr<BringUpSerial> serial;LocalPatternEditor editor;
+    std::unique_ptr<BringUpControls> controls;unsigned now=1;
+    FreshContext(Fixture& f,bool corrupt=false){auto p=std::make_unique<BtxLoadPeer>(f);peer=p.get();peer->context_cap=true;peer->corrupt=corrupt;peer->corrupt_document=corrupt;
+        serial=std::make_unique<BringUpSerial>(nullptr,std::move(p));controls=std::make_unique<BringUpControls>(*serial,nullptr);controls->ObserveEditor(editor);}
+    void Pump(unsigned n){while(n--){peer->now=now;serial->Tick(now);serial->SyncEditor(editor,now);controls->Tick(now);now+=2;}}
+};
+}
+TEST_CASE(BtxBtt_fresh_context_restores_entire_current_checkpoint_not_named_file) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);
+    auto edited=f.readback;edited.cells[0][0].note=71;CHECK(f.load->AcceptEdits(edited));
+    // The device working metadata and actual playback baseline are separate.
+    f.readback=edited;
+    auto session=SessionMetadata();CHECK_EQ(f.load->Checkpoint(session,true),PatternFileResult::Ok);DrainPrivate(f);
+    BttWorkingTune expected;CHECK_EQ(expected.AdoptCandidate(f.load->AcceptedBacking()),btt::Result::Ok);
+    BttWorkingSnapshot expected_snapshot;CHECK_EQ(expected.Snapshot(expected_snapshot),btt::Result::Ok);
+    DeviceSd::files["/Tunes/test.btt"].bytes=Tune(false,false,19900);
+    CHECK_EQ(f.control.SubmitMute(2,1),PatternRequestStatus::Accepted);std::int16_t audio[1];f.control.AudioBlock(audio,1,true);
+    FreshContext host(f);host.Pump(5000);
+    if(!host.serial->WorkingTune().Ready())std::cerr<<"restore: "<<host.serial->PublicationStatus()<<" context queries="<<host.peer->context_queries<<"\n";
+    CHECK(host.serial->WorkingTune().Ready());if(!host.serial->WorkingTune().Ready())return;
+    BttWorkingSnapshot actual;CHECK_EQ(const_cast<BttWorkingTune&>(host.serial->WorkingTune()).Snapshot(actual),btt::Result::Ok);
+    CHECK_EQ(CandidateBytes(actual.Document().backing),CandidateBytes(expected_snapshot.Document().backing));
+    CHECK_EQ(host.serial->BttPatternId(),f.load->AcceptedPattern());CHECK_EQ(host.serial->BttDestination(),f.load->active_path());
+    CHECK_EQ(ResolveTuneTitle({},host.serial->BttDestination()),"test.btt");
+    CHECK_EQ(host.editor.Draft()->cells[0][0].note,71);CHECK_EQ(host.editor.Cursor().row,1u);CHECK_EQ(host.editor.Cursor().channel,1u);
+    CHECK_EQ(host.serial->PlaybackView(host.now)->mute_mask,2u);
+    CHECK_EQ(host.peer->context_queries,2u);
+    for(const auto& command:host.peer->ascii.commands){CHECK(command.rfind("BTBTT1 LOAD ",0)!=0);CHECK(command!="BTTEST1 START");CHECK(command!="BTTEST1 STOP");CHECK(command.rfind("BTSTORE1 SAVE ",0)!=0);}
+    CHECK(host.serial->ToggleChannelMute(0));host.Pump(300);CHECK_EQ(f.control.Snapshot().mute_mask,3u);
+    host.controls->Request(BringUpAction::ScreenUp,"visit after restore",host.now);host.Pump(200);CHECK(host.serial->InstrumentVisitReady());
+    host.controls->Request(BringUpAction::BrowserBack,"return",host.now);host.Pump(300);CHECK(!host.controls->InstrumentScreen());
+    host.controls->Request(BringUpAction::Exit,"checkpoint restored context",host.now);host.Pump(1800);CHECK(host.serial->SessionSaveSucceeded());
+}
+TEST_CASE(BtxBtt_corrupt_context_transfer_never_adopts_or_checkpoints) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f,true);host.Pump(5000);CHECK(host.peer->corrupted);
+    CHECK(!host.serial->WorkingTune().Ready());CHECK(host.serial->UserActionsBlocked());CHECK(!host.serial->SessionSaveSucceeded());
+}
+
+TEST_CASE(BtxBtt_context_revision_race_retries_boundedly_without_mixing) {
+    for(bool repeated:{false,true}) {
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);
+        host.peer->change_once=!repeated;host.peer->change_always=repeated;host.Pump(8000);
+        std::cerr<<"race repeated="<<repeated<<" queries="<<host.peer->context_queries<<" status="<<host.serial->PublicationStatus()<<" gen="<<f.load->MusicalGeneration()<<"\n";
+        CHECK_EQ(host.peer->context_queries,repeated?4u:3u);
+        CHECK_EQ(host.serial->WorkingTune().Ready(),!repeated);
+        if(!repeated){CHECK_EQ(host.editor.Draft()->cells[0][0].note,62);btt::Pattern p;CHECK_EQ(host.serial->WorkingTune().ReadPattern(303,p),btt::Result::Ok);CHECK_EQ(p.At(0).note,62u);}
+        else CHECK(host.serial->UserActionsBlocked());
+    }
+}
+TEST_CASE(BtxBtt_context_interruption_and_cancellation_never_checkpoint_or_publish) {
+    for(bool cancel:{false,true}) {
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);
+        if(!cancel)host.peer->drop=true;
+        else host.peer->stall_after_data=true;
+        host.Pump(1500);if(cancel){CHECK(host.serial->BttLoadInProgress());host.serial->CancelBttLoad();host.peer->stall=false;host.Pump(1000);}
+        CHECK(!host.serial->WorkingTune().Ready());CHECK(!host.serial->SessionSaveSucceeded());
+        for(const auto& command:host.peer->ascii.commands){CHECK(command.rfind("BTPUBLISH1 BEGIN ",0)!=0);CHECK(command.rfind("BTSTORE1 SAVE ",0)!=0);}
+    }
+}
+TEST_CASE(BtxBtt_context_playing_defers_without_automatic_STOP_and_keeps_user_STOP) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);host.peer->force_playing=true;
+    host.Pump(2000);CHECK_EQ(host.peer->acquires,0u);CHECK(!host.serial->WorkingTune().Ready());
+    CHECK(std::strstr(host.serial->PublicationStatus(),"deferred until STOP"));
+    CHECK(std::find(host.peer->ascii.commands.begin(),host.peer->ascii.commands.end(),"BTTEST1 STOP")==host.peer->ascii.commands.end());
+    CHECK(host.serial->Stop());host.Pump(5000);std::cerr<<"defer status="<<host.serial->PublicationStatus()<<" queries="<<host.peer->context_queries<<" state="<<host.serial->Playing()<<"\n";CHECK(host.serial->WorkingTune().Ready());
+}
+TEST_CASE(BtxBtt_context_dirty_reconnect_preserves_surviving_host_draft) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);host.Pump(4000);
+    CHECK(host.serial->WorkingTune().Ready());CHECK(host.editor.Apply(EditorAction::SetValue,73));host.Pump(1);
+    const auto prior=*host.editor.Draft();const auto revision=host.serial->WorkingTune().Revision();const auto queries=host.peer->context_queries;
+    host.peer->ascii.healthy=false;host.Pump(1);host.peer->ascii.healthy=true;host.Pump(5000);
+    CHECK(SamePattern(*host.editor.Draft(),prior));CHECK_EQ(host.serial->WorkingTune().Revision(),revision);
+    CHECK_EQ(host.peer->context_queries,queries);CHECK(host.serial->UserActionsBlocked());
+}
+
+TEST_CASE(BtxBtt_context_adopts_working_edits_separately_from_playback_baseline) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);
+    const auto baseline=f.readback;auto working=baseline;working.cells[0][0].note=74;
+    CHECK(f.load->AcceptEdits(working));FreshContext host(f);host.peer->ascii.metadata.working=working;host.Pump(5000);
+    CHECK(host.serial->WorkingTune().Ready());CHECK(SamePattern(host.editor.Baseline()->pattern,baseline));
+    CHECK(SamePattern(*host.editor.Draft(),working));CHECK(host.editor.Dirty());CHECK(!host.serial->BttModelDirty());
+    btt::Pattern p;CHECK_EQ(host.serial->WorkingTune().ReadPattern(303,p),btt::Result::Ok);CHECK_EQ(p.At(0).note,74u);
+    for(const auto& command:host.peer->ascii.commands)CHECK(command.rfind("BTPUBLISH1 BEGIN ",0)!=0);
+}
+TEST_CASE(BtxBtt_clean_reconnect_recovers_current_context_without_named_file_LOAD) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);host.Pump(4000);
+    CHECK(host.serial->WorkingTune().Ready());const auto queries=host.peer->context_queries;
+    host.peer->ascii.healthy=false;host.Pump(1);host.peer->ascii.healthy=true;host.Pump(5000);
+    CHECK(host.serial->WorkingTune().Ready());CHECK_EQ(host.peer->context_queries,queries+2);
+    CHECK(!host.serial->UserActionsBlocked());CHECK_EQ(host.serial->BttDestination(),f.load->active_path());
+}
+
+TEST_CASE(BtxBtt_discovery_fixture_matches_production_routes_and_order) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);BtxLoadPeer peer(f);peer.context_cap=true;
+    peer.Dispatch("BTTEST1 HELLO");const auto hello=peer.ascii.rx;
+    CHECK(hello.find("BTBTT1 PRIVATE")==std::string::npos);
+    CHECK(hello.find("BTAUDIO1 CAP")<hello.find("BTTEST1 STATE"));
+    CHECK(hello.find("BTBTT1 CONTEXTCAP")<hello.find("BTBTT1 STATE"));
+    CHECK(hello.find("BTPATTERN1 SNAPCAP")<hello.find("BTBTT1 STATE"));
+    CHECK(hello.find("BTBTT1 STATE")<hello.find("BTTEMPO1 CAP"));
+    peer.ascii.rx.clear();peer.Dispatch("BTTEST1 STATUS");const auto status=peer.ascii.rx;
+    CHECK(status.find("BTTEST1 STATE")!=std::string::npos);
+    CHECK(status.find("BTBTT1 PRIVATE")==std::string::npos);CHECK(status.find("BTBTT1 STATE")==std::string::npos);
+    CHECK(status.find(" CAP ")==std::string::npos);CHECK(status.find("BTSESSION1 VIEW")==std::string::npos);
+    peer.ascii.rx.clear();peer.Dispatch("BTBTT1 STATUS");
+    CHECK(peer.ascii.rx.find("BTBTT1 STATE")<peer.ascii.rx.find("BTBTT1 PRIVATE"));
+}
+TEST_CASE(BtxBtt_explicit_readiness_busy_to_ready_then_complete_adoption_without_STOP) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);host.peer->busy_private=3;
+    host.Pump(6000);CHECK(host.serial->WorkingTune().Ready());CHECK_EQ(host.peer->private_queries,4u);CHECK_EQ(host.peer->context_queries,2u);
+    const auto& commands=host.peer->ascii.commands;
+    CHECK(std::find(commands.begin(),commands.end(),"BTBTT1 STATUS")<std::find(commands.begin(),commands.end(),"BTBTT1 CONTEXT 1"));
+    CHECK(std::find(commands.begin(),commands.end(),"BTTEST1 STOP")==commands.end());
+    for(const auto& reply:host.peer->discovery_replies)CHECK(reply.find("BTBTT1 PRIVATE")==std::string::npos);
+}
+TEST_CASE(BtxBtt_initial_rejected_pattern_read_releases_startup_without_manual_STOP) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);host.peer->late_state=true;
+    host.Pump(6000);CHECK_EQ(host.peer->rejected_reads,1u);CHECK(host.serial->WorkingTune().Ready());CHECK(host.editor.Ready());
+    CHECK_EQ(host.peer->private_queries,1u);
+    CHECK(std::find(host.peer->ascii.commands.begin(),host.peer->ascii.commands.end(),"BTTEST1 STOP")==host.peer->ascii.commands.end());
+}
+TEST_CASE(BtxBtt_missing_rejected_or_nonready_discovery_fails_within_stopped_deadline) {
+    for(unsigned fault=0;fault<4;++fault){
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);
+        host.peer->missing_private=fault==0;host.peer->reject_private=fault==1;host.peer->state_only_private=fault==2;host.peer->busy_private=fault==3?100000:0;
+        for(unsigned second=0;second<80;++second){host.Pump(10);host.now+=1000;}
+        CHECK(!host.serial->WorkingTune().Ready());CHECK(!host.serial->BttLoadInProgress());CHECK(host.serial->UserActionsBlocked());
+        CHECK(std::strstr(host.serial->PublicationStatus(),fault==1?"rejected":"timed out"));
+        CHECK(host.peer->private_queries>0 && host.peer->private_queries<=60);CHECK_EQ(host.peer->context_queries,0u);CHECK_EQ(host.peer->acquires,0u);
+        CHECK(!host.serial->SessionSaveSucceeded());
+        host.controls->Request(BringUpAction::Exit,"after discovery failure",host.now);host.Pump(100);
+        CHECK(host.serial->ExitReady());CHECK(host.controls->Quit());CHECK(host.serial->ExitStatus().find("SAVE was not performed")!=std::string::npos);
+        for(const auto& command:host.peer->ascii.commands)CHECK(command.rfind("BTSTORE1 SAVE ",0)!=0);
+    }
+}
+TEST_CASE(BtxBtt_exit_during_stalled_preadmission_closes_without_unsafe_SAVE) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);const auto files=DeviceSd::files;
+    FreshContext host(f);host.peer->missing_private=true;host.Pump(600);
+    host.controls->Request(BringUpAction::Exit,"stalled discovery",host.now);host.Pump(9000);
+    CHECK(host.serial->ExitReady());CHECK(host.controls->Quit());CHECK(!host.serial->SessionSaveSucceeded());
+    CHECK(host.serial->ExitStatus().find("SAVE was not performed")!=std::string::npos);CHECK(!host.serial->BttLoadInProgress());
+    CHECK_EQ(host.peer->acquires,0u);
+    for(const auto& command:host.peer->ascii.commands)CHECK(command.rfind("BTSTORE1 SAVE ",0)!=0);
+    for(const auto& file:files){CHECK(DeviceSd::files.count(file.first));CHECK_EQ(DeviceSd::files[file.first].bytes,file.second.bytes);}
+}
+TEST_CASE(BtxBtt_playing_and_paused_deferral_excludes_deadline_and_preserves_priority_STOP) {
+    for(bool paused:{false,true}){
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);
+        host.peer->force_playing=!paused;host.peer->force_paused=paused;
+        for(unsigned second=0;second<80;++second){host.Pump(10);host.now+=1000;}
+        CHECK(!host.serial->WorkingTune().Ready());CHECK(std::strstr(host.serial->PublicationStatus(),"deferred until STOP"));
+        CHECK_EQ(host.peer->private_queries,0u);CHECK_EQ(host.peer->acquires,0u);
+        const auto mark=host.peer->ascii.commands.size();CHECK(host.serial->Stop());host.Pump(1);
+        CHECK(host.peer->ascii.commands.size()>mark);if(host.peer->ascii.commands.size()>mark)CHECK_EQ(host.peer->ascii.commands[mark],"BTTEST1 STOP");
+        host.Pump(5000);CHECK(host.serial->WorkingTune().Ready());CHECK_EQ(host.peer->context_queries,2u);
+    }
+}
+TEST_CASE(BtxBtt_exit_during_admitted_transfer_is_bounded_and_releases_without_SAVE) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);host.peer->stall_after_data=true;
+    host.Pump(1500);CHECK(host.serial->BttLoadInProgress());
+    host.controls->Request(BringUpAction::Exit,"stalled admitted transfer",host.now);host.Pump(9000);
+    CHECK(host.serial->ExitReady());CHECK(host.controls->Quit());CHECK(!host.serial->SessionSaveSucceeded());CHECK(!host.serial->BttLoadInProgress());
+    host.peer->stall=false;host.Pump(1000);CHECK(!f.load->ExportActive());
+    for(const auto& command:host.peer->ascii.commands)CHECK(command.rfind("BTSTORE1 SAVE ",0)!=0);
+}
+
+TEST_CASE(BtxBtt_configured_startup_does_not_seed_fixture_before_current_context) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);
+    host.serial->SetStartupPattern("patern4");host.serial->ConfigureStartupFallback(32);host.peer->late_state=true;
+    host.Pump(5000);CHECK(host.serial->WorkingTune().Ready());CHECK(host.editor.Ready());
+    CHECK_EQ(host.peer->rejected_reads,1u);CHECK_EQ(host.peer->private_queries,1u);
+    for(const auto& command:host.peer->ascii.commands){CHECK(command.rfind("BTSTORE1 LOAD ",0)!=0);CHECK(command.rfind("BTSTORE1 NEW ",0)!=0);CHECK(command!="BTTEST1 STOP");}
+}
+
+TEST_CASE(BtxBtt_stopped_deadline_covers_discovery_and_transfer_as_one_attempt) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);
+    host.peer->busy_private=55;host.peer->missing_context=true;
+    for(unsigned second=0;second<62;++second){host.Pump(10);host.now+=1000;}
+    CHECK_EQ(host.peer->private_queries,56u);CHECK_EQ(host.peer->context_queries,1u);
+    CHECK(!host.serial->BttLoadInProgress());CHECK(!host.serial->WorkingTune().Ready());
+    CHECK(std::strstr(host.serial->PublicationStatus(),"timed out"));CHECK(!host.serial->SessionSaveSucceeded());
 }

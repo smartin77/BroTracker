@@ -25,6 +25,16 @@
   Stable selected-pattern/BPM edits update the complete model; failures preserve
   drafts and block stale publication on mismatch. No new disk transfer candidates
   or Teensy buffers. Evidence: `build/btx-btt-load/REPORT.md`.
+* [x] Rehydrate complete current accepted BTT on fresh host/clean reconnect through
+  validated binary download plus revision/selection/destination context. Preserve
+  dirty host authority, session cursor/view/mute and STOP priority; bounded retries
+  on revision change. No named-file reload, new Teensy tune buffers or Save/As.
+  Automated/build/physical qualification: `build/btx-btt-context-restore/REPORT.md`.
+* [x] Correct retained-BTT startup readiness discovery using explicit BTBTT1 STATUS,
+  production-faithful native discovery replies, bounded pre-admission/exit waits
+  and rejected initial readback recovery. Host-only; no new Teensy storage/RAM.
+  Physical qualification of the correction remains pending a new launch approval;
+  preserve the failed run in `build/btx-btt-context-restore/physical/`.
 * [ ] Remaining integration: extend the BTX working-model ownership beyond selected-pattern edits
   and bounded Teensy playback/storage boundary, reusing the existing memory audit,
   validated codecs/export, SD transaction/recovery and audio engine.

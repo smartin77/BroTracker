@@ -20,6 +20,7 @@ enum class BttSerialCommand { Unknown, Query, PatternRead, WaveformRead, Hello,
 enum class BttSerialDisposition { Dispatch, Reject, EphemeralLineage };
 inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept {
     using C=BttSerialCommand;
+    if(line=="BTBTT1 CONTEXT 1")return C::Query;
     if(line=="BTBTT1 STATUS")return C::LoadStatus;
     if(line=="BTBTT1 CANCEL")return C::Cancel;
     if(line=="BTBTT1 CLEANUP 1")return C::Recover;

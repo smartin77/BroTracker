@@ -3635,3 +3635,17 @@ No device pattern bank or buffer was added. Existing accepted edit/session and
 realtime copies still have active users; this integration reclaims zero Teensy
 RAM. Their removal during the remaining BTX ownership migration is still required.
 Evidence and physical qualification limits: `build/btx-btt-load/REPORT.md`.
+
+### Retained current-BTT context (2026-12-02)
+
+`BTBTT1 CONTEXTCAP 1` adds the exact read-only query `BTBTT1 CONTEXT 1`.
+Reply: `BTBTT1 CONTEXT 1 <generation> <selected-pattern-id> <destination-token>`.
+Both integers are positive uint32. Destination is the existing @hex encoded path
+(maximum 255 decoded bytes), or `-` for unknown. Unretained/busy state rejects with
+`BTBTT1 ERROR context-not-settled`. It neither snapshots nor mutates the document.
+It remains an allowed query under the existing retained/export safety policy.
+
+The host pairs this context with generation-checked MAP, validated binary current
+bytes and selected working readback, then checks the exact context again before
+adoption. A final revision/selection/destination change permits at most two retries;
+other ambiguity fails closed. See [reconnect contract](RECONNECT_CONTINUITY.md#complete-retained-btt-context-recovery-2026-12-02).

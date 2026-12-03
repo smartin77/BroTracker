@@ -202,6 +202,8 @@ public:
     // Internal compatibility helper restores the retained local published baseline, without device writes.
     bool RestoreReconnectDraft(LocalPatternEditor& editor, std::uint32_t now);
     const char* PublicationStatus() const {
+        if(btt_restore_pending_)return Playing() || Paused()?"Current BTT restoration deferred until STOP; playback unchanged":"Restoring complete current BTT; editing/checkpoint paused";
+        if(btt_restore_hold_)return file_status_;
         if(btt_mismatch_)return "Device/host mismatch: prior host draft retained; publication blocked; explicitly reload to reconcile";
         if(btt_working_.Ready() && BttModelDirty() && !BttLoading()) {
             std::snprintf(btt_status_,sizeof(btt_status_),"BTT unsaved | %.120s",btt_working_.Bpm()!=tempo_.State().tempo?"BPM differs from device; pending/rejected/unconfirmed":preview_.Status());return btt_status_;
@@ -383,7 +385,7 @@ public:
     SdAvailability SdStatus() const {return connected_ ? sd_status_ : SdAvailability::Unknown;}
     // Unknown/legacy status is never converted into a card failure.
     bool UserActionsBlocked() const {
-        return btt_mismatch_ || BttLoading() || export_receiver_.Active() || !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
+        return btt_restore_pending_ || btt_restore_hold_ || btt_mismatch_ || BttLoading() || export_receiver_.Active() || !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
             (!startup_selection_enabled_ && !initial_sync_ready_) || !pattern_assembler_.Snapshot() || continuity_pending_;
     }
     bool StopAvailable() const {return connected_ && SdStatus()!=SdAvailability::Unavailable;}
@@ -417,12 +419,24 @@ public:
     std::optional<LivePlaybackView> PlaybackView(std::uint32_t now) const;
 
 private:
-    enum class BttLoad {Idle,Waiting,Device,Map,Download,Readback};
+    enum class BttLoad {Idle,Waiting,Device,Map,Download,Readback,Context,RestoreBaseline,RestoreCheck};
     BttLoad btt_load_=BttLoad::Idle;
     bool BttLoading()const{return btt_load_!=BttLoad::Idle;}
     bool btt_cap_=false,download_cap_=false,btt_mismatch_=false,btt_submitted_=false,btt_status_pending_=false,btt_editor_install_=false;
     mutable char btt_status_[160]{};
-    bool btt_private_pending_=true;
+    bool btt_private_pending_=true,btt_restore_readiness_=false;
+    bool btt_context_cap_=false,btt_restore_pending_=false,btt_restore_offered_=false;
+    bool btt_restoring_=false,btt_restore_hold_=false,btt_restore_survived_=false,btt_restore_dirty_=false;
+    bool btt_restore_verified_=false,btt_restore_install_=false;
+    unsigned btt_restore_retries_=0;
+    uint32_t btt_restore_read_id_=0;bool btt_restore_label_=false;
+    std::string btt_context_path_;
+    BroTracker::PatternSnapshotAssembler btt_restore_snapshot_; // Host-only working readback.
+    static constexpr uint32_t kBttRestoreTimeoutMs=60000,kBttRestoreExitWaitMs=15000;
+    uint32_t btt_restore_elapsed_=0,btt_restore_tick_=0;
+    void ServiceBttRestoreDeadline(uint32_t);
+    void StartBttRestore(uint32_t);
+
     uint32_t btt_at_=0,btt_poll_=0,btt_pattern_=0,btt_generation_=0,btt_map_offset_=0;
     std::array<uint32_t,99> btt_map_{};
     std::string btt_pending_path_,btt_destination_;
