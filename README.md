@@ -6,7 +6,7 @@ The project targets **Teensy 4.1** as the realtime engine and Linux-based handhe
 
 **Teensy-powered (HW). Human driven, AI-assisted (OpenAI).**
 
-The project is designed and developed with AI assistance (OpenAI), under human direction, review and hardware validation.
+The project is designed and developed with AI assistance (Hugely supported by OpenAI), under human direction, review and hardware validation.
 
 ## Project Goals
 
