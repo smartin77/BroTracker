@@ -1213,6 +1213,11 @@ void BringUpSerial::OnLine(std::uint32_t now)
         !std::strncmp(line_, "BTPATTERN1 END", 13) ||
         !std::strncmp(line_, "BTPATTERN1 SNAPERR", 17))
     {
+        // Old transfer tails cannot satisfy or reject a fresh LOAD readback.
+        if(BttPatternReadback()){
+            unsigned version=0,id=0;char kind[16]{};
+            if(btt_readback_retry_pending_ || (std::sscanf(line_,"BTPATTERN1 %15s %u %u",kind,&version,&id)==3 && id!=btt_readback_id_))return;
+        }
         const auto result = pattern_assembler_.Accept(line_, used_, now);
         if (result == BroTracker::SnapshotAssemblyStatus::Rejected ||
             result == BroTracker::SnapshotAssemblyStatus::Timeout) SnapshotFailed(now);
@@ -1338,6 +1343,7 @@ void BringUpSerial::Tick(std::uint32_t now)
 
 void BringUpSerial::SnapshotFailed(std::uint32_t now)
 {
+    if(BttPatternReadback()){BttReadbackFailed(now);return;}
     snapshot_failed_=true;
     // Read-only initial/reconnect recovery. Never retry an uncertain file load
     // or publication, or replace the retained editor/draft as a side effect.

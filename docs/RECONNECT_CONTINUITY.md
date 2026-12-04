@@ -511,3 +511,30 @@ NOT-saved failure/close path. It must not write an incomplete session or claim S
 The failed physical run under build/btx-btt-context-restore/physical remains valid
 failure evidence. This correction is host-only and requires new GUI approval for
 physical qualification; no later GUI pass is implied by native fixture results.
+
+### Session-derived audit BTT regression (2026-12-03)
+
+The exact4472-byte audit-current-session.btt is now a pinned native LOAD fixture,
+not regenerated music. It exercises production-style current-context discovery
+followed by explicit GUI-controls LOAD through the real stopped-loader/bulk/adoption
+code. Complete cells/sections, stable map, MIDI channels, Sample paths/Root/Fine,
+controls and acknowledged checkpoint are compared. Invalid input/source I/O retain
+the prior host/document and remain failure outcomes. The approved FAT32 GUI run
+accepted/downloaded the golden document but lost readback cells 233..246; host
+adoption then waited until the 60-second cancellation. BTX now retries this
+read-only baseline at most twice with fresh IDs, ignores stale transfer tails,
+and fails adoption explicitly on exhaustion. The LOAD deadline, validation and
+SAVE guards remain intact. No firmware or transport-buffer change. Physical
+qualification on2026-12-04 exhausted both retries (all three attempts lost cells).
+The later raw-capture repair identifies Windows worker receive starvation from
+unconditional5ms waits between queued read batches. With the original4KiB ring,
+bounded immediate draining plus wake-on-consume passes three before/after hardware
+regressions and headless full audit adoption. No firmware/buffer change. The lower
+USB/driver discard site remains unobserved, and explicit GUI qualification of this
+new repair now passes on the installed card: explicit LOAD/adoption505ms with zero
+retries, acknowledged mute, Instrument Escape/Backspace, STOP and exit SAVE.
+The reversible note check was60->59->60 under descending PgUp preference; an
+ascending increment was not exercised. Post-exit export is exact golden. The earlier
+exFAT btt-validation-or-io remains a separate unresolved device-stage observation;
+FAT32/native results cannot establish its resolution. See
+build/btt-audit-load-fix/REPORT.md for evidence and current physical status.

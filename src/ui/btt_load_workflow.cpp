@@ -2,7 +2,30 @@
 #include <sstream>
 #include <algorithm>
 
+bool BringUpSerial::BttPatternReadback()const{
+    return btt_load_==BttLoad::RestoreBaseline || (btt_load_==BttLoad::Readback && !btt_restoring_);
+}
+void BringUpSerial::RequestBttReadback(uint32_t now){
+    if(!next_snapshot_id_){FailBttLoad("Pattern readback identity exhausted",true);return;}
+    btt_readback_retry_pending_=false;
+    btt_readback_id_=next_snapshot_id_++;
+    pattern_assembler_.Request(btt_readback_id_,now,2);
+    tx_size_=std::snprintf(tx_,sizeof(tx_),"BTPATTERN1 GET 2 %u\n",btt_readback_id_);
+    tx_offset_=0;tx_write_attempted_=false;
+}
+void BringUpSerial::BttReadbackFailed(uint32_t now){
+    if(btt_readback_retry_pending_)return;
+    pattern_assembler_.Cancel();
+    if(btt_readback_retries_>=2){
+        FailBttLoad("BTT host adoption failed: pattern readback incomplete; prior host draft retained",true);
+        return;
+    }
+    ++btt_readback_retries_;btt_readback_retry_pending_=true;btt_readback_retry_at_=now;
+    Log("BTT pattern readback incomplete; fresh-ID read-only retry in 1000 ms; LOAD is not replayed");
+}
 void BringUpSerial::FailBttLoad(const char* why,bool mismatch){
+    btt_readback_retry_pending_=false;
+    if(BttPatternReadback())pattern_assembler_.Cancel();
     if(btt_restoring_ || btt_restore_pending_) {btt_restore_pending_=false;btt_restore_hold_=true;btt_restoring_=false;mismatch=true;}
     btt_mismatch_|=mismatch;btt_load_=BttLoad::Idle;pattern_load_state_=PatternLoadState::Failed;btt_received_.reset();btt_status_pending_=false;
     std::snprintf(file_status_,sizeof(file_status_),"%.150s",why);Log("BTT LOAD:",file_status_);
@@ -141,6 +164,10 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
     if(btt_restoring_ && btt_load_==BttLoad::Readback && btt_restore_snapshot_.Tick(now)==BroTracker::SnapshotAssemblyStatus::Timeout){FailBttLoad("Current BTT readback timed out",true);return;}
     if(now-btt_at_>=60000){CancelBttLoad();return;}
     if(tx_offset_!=tx_size_ || pending_!=Command::None)return;
+    if(BttPatternReadback() && btt_readback_retry_pending_){
+        if(now-btt_readback_retry_at_>=1000)RequestBttReadback(now);
+        return;
+    }
     auto queue=[&](const char* command){tx_size_=std::snprintf(tx_,sizeof(tx_),"%s\n",command);tx_offset_=0;tx_write_attempted_=false;btt_poll_=now;};
     if(btt_load_==BttLoad::Context || btt_load_==BttLoad::RestoreCheck){
         if(!btt_status_pending_){queue("BTBTT1 CONTEXT 1");btt_status_pending_=true;}
@@ -167,9 +194,8 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
             pattern_assembler_.Clear();
             if(btt_restoring_)btt_load_=BttLoad::RestoreBaseline;
             else {preview_.FileLoaded();preview_.Suspend(true);}
-            if(!next_snapshot_id_){FailBttLoad("Pattern readback identity exhausted",true);return;}
-            const auto id=next_snapshot_id_++;pattern_assembler_.Request(id,now,2);
-            tx_size_=std::snprintf(tx_,sizeof(tx_),"BTPATTERN1 GET 2 %u\n",id);tx_offset_=0;tx_write_attempted_=false;
+            btt_readback_retries_=0;
+            RequestBttReadback(now);
         }
     }else if(btt_load_==BttLoad::Readback){
         const auto* snapshot=btt_restoring_?btt_restore_snapshot_.Snapshot():pattern_assembler_.Snapshot();if(!snapshot)return;

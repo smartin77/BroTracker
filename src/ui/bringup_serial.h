@@ -444,6 +444,12 @@ private:
     uint64_t btt_adopted_revision_=0;
     btt::ReaderOwner btt_received_;
     BttBulkTransport* bulk_=nullptr;
+    unsigned btt_readback_retries_=0;
+    uint32_t btt_readback_id_=0,btt_readback_retry_at_=0;
+    bool btt_readback_retry_pending_=false;
+    bool BttPatternReadback()const;
+    void BttReadbackFailed(uint32_t);
+    void RequestBttReadback(uint32_t);
     void ServiceBttLoad(uint32_t);
     bool BttLine(uint32_t);
     void FailBttLoad(const char*,bool mismatch);

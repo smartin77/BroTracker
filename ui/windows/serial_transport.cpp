@@ -5,6 +5,7 @@
 #include "teensy_identity.h"
 #include "diagnostics.h"
 #include "serial_write_limits.h"
+#include "serial_receive_policy.h"
 #include "ui/serial_transport.h"
 #include <algorithm>
 #include <atomic>
@@ -130,21 +131,22 @@ class WindowsSerialTransport final : public SerialTransport {
                 tx_result_ = static_cast<int>(written);
             }
             char incoming[512];
-            bool read_failed = false;
+            bool read_failed = false, received_any = false, receive_full = false;
             // Drain queued driver data before sleeping. Check for UI writes
             // between batches and leave unread bytes in the driver when the
             // bounded queue cannot accept a full batch.
             for (unsigned batch = 0; batch < 4; ++batch) {
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
-                    if (stop_ || (tx_size_ && !tx_result_) ||
-                        rx_.size() - size_ < sizeof(incoming)) break;
+                    if (stop_ || (tx_size_ && !tx_result_)) break;
+                    if (rx_.size() - size_ < sizeof(incoming)) { receive_full = true; break; }
                 }
                 DWORD count = 0;
                 if (!ReadFile(port, incoming, sizeof(incoming), &count, nullptr)) {
                     Fail("read failed/disconnected"); read_failed = true; break;
                 }
                 if (!count) break;
+                received_any = true;
                 // Timestamp only startup landmarks and the first protocol state.
                 // The shared parser still owns handshake/command semantics.
                 for (DWORD i = 0; !binary_ && i < count; ++i) {
@@ -169,9 +171,13 @@ class WindowsSerialTransport final : public SerialTransport {
                 }
             }
             if (read_failed) break;
+            // Return through stop/TX arbitration after each bounded batch, but
+            // never impose a 5-ms rate limit while raw input is still queued.
+            if (!WindowsSerialReceiveWait(received_any, receive_full)) continue;
             std::unique_lock<std::mutex> wait_lock(mutex_);
-            wake_.wait_for(wait_lock,std::chrono::milliseconds(5),[this] {
-                return stop_ || (tx_size_ && !tx_result_);
+            wake_.wait_for(wait_lock,std::chrono::milliseconds(5),[this,receive_full] {
+                return stop_ || (tx_size_ && !tx_result_) ||
+                    (receive_full && rx_.size() - size_ >= 512);
             });
         }
         CloseHandle(port);
@@ -200,6 +206,7 @@ public:
         std::memcpy(data + first, rx_.data(), count - first);
         head_ = (head_ + count) % rx_.size();
         size_ -= count;
+        if (count) wake_.notify_one(); // Release a queue-blocked reader promptly.
         return static_cast<int>(count);
     }
     int Write(const char* data, unsigned count) override {

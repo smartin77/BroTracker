@@ -3,6 +3,8 @@
 #include "tools/bulk_usb/legacy.h"
 #include "tools/bulk_usb/host_transport.h"
 #include "ui/windows/serial_write_limits.h"
+#include "ui/windows/serial_receive_policy.h"
+#include <deque>
 #include <vector>
 #include <iostream>
 using namespace BroTracker::Bulk;
@@ -129,4 +131,54 @@ TEST_CASE(DiagnosticEntropyStartupYieldsPastFiftyMsAndFailsClosed) {
         Source bad;bad.result=result;bad.value=0;StartupIdentity rejected;rejected.Begin(bad,0);rejected.Poll(bad,999);rejected.Poll(bad,1000);
         CHECK(rejected.Done());CHECK(!*rejected.Text());
     }
+}
+
+TEST_CASE(WindowsReceiveWorkerDrainsFramedSnapshotWithoutPeriodicBacklogLoss) {
+    // Real producer and frame encoder, no omitted/injected CELL lines. Model the
+    // observed bounded driver backlog and the worker's four 512-byte reads.
+    // The consumer remains ready; an unconditional 5-ms worker sleep
+    // nevertheless overruns a 16-KiB pending-input queue during the USB burst.
+    BroTracker::RealtimePattern pattern;pattern.active_rows=32;pattern.active_channels=8;
+    for(auto& row:pattern.cells)for(auto& cell:row){cell.note=60;cell.instrument=2;}
+    BroTracker::PatternSnapshotSender sender(pattern,15500);CHECK(sender.Begin(5,1,2));
+    std::vector<uint8_t> source;Id link;link.fill(0x11);
+    while(sender.HasData()){
+        std::size_t n;const char* p=sender.Data(n);Header h;h.kind=Kind::Text;h.link=link;uint8_t frame[576];
+        const auto size=Encode(h,Payload::Span({reinterpret_cast<const uint8_t*>(p),uint16_t(n)}),frame,sizeof(frame));
+        CHECK(size>0);source.insert(source.end(),frame,frame+size);sender.Consume(n);
+    }
+    CHECK(source.size()>20480);
+    std::deque<uint8_t> driver,worker;std::vector<uint8_t> received;unsigned sent=0,lost=0,wake=0;
+    for(unsigned tick=0;tick<200 && (sent<source.size() || !driver.empty() || !worker.empty());++tick){
+        for(unsigned n=0;n<2048 && sent<source.size();++n,++sent){if(driver.size()<16384)driver.push_back(source[sent]);else ++lost;}
+        if(tick>=wake){
+            // Every bounded pass returns to the worker's stop/TX check. A
+            // nonempty driver causes another pass, not an unconditional sleep.
+            for(unsigned pass=0;pass<32;++pass){
+                bool any=false,full=false;
+                for(unsigned batch=0;batch<4;++batch){
+                    if(4096-worker.size()<512){full=true;break;}
+                    const unsigned n=std::min<unsigned>(512,driver.size());if(!n)break;any=true;
+                    for(unsigned i=0;i<n;++i){worker.push_back(driver.front());driver.pop_front();}
+                    while(!worker.empty()){received.push_back(worker.front());worker.pop_front();}
+                }
+                if(WindowsSerialReceiveWait(any,full)){wake=tick+5;break;}
+            }
+        }
+        while(!worker.empty()){received.push_back(worker.front());worker.pop_front();}
+    }
+    CHECK_EQ(lost,0u);CHECK_EQ(received,source);
+    Decoder decoder;uint8_t raw[576];unsigned invalid=0,cells=0;BroTracker::PatternSnapshotAssembler assembler;CHECK(assembler.Request(5,1,2));
+    for(auto byte:received){const auto event=decoder.Feed(byte,raw);if(event==Decoder::Event::Invalid)++invalid;
+        if(event==Decoder::Event::Frame){const auto h=ReadHeader(raw);std::string line(reinterpret_cast<char*>(raw+48),h.length);if(!line.empty()&&line.back()=='\n')line.pop_back();
+            if(line.rfind("BTPATTERN1 CELL ",0)==0)++cells;assembler.Accept(line.data(),line.size(),1);}}
+    CHECK_EQ(invalid,0u);CHECK_EQ(cells,256u);CHECK(assembler.Snapshot()!=nullptr);
+    std::cout<<"Windows snapshot pressure: source="<<source.size()<<" received="<<received.size()<<" lost="<<lost<<" invalid_frames="<<invalid<<" cells="<<cells<<" validated="<<(assembler.Snapshot()!=nullptr)<<'\n';
+}
+
+TEST_CASE(WindowsReceiveWorkerWaitsWhenIdleOrQueueBlocked) {
+    CHECK(WindowsSerialReceiveWait(false,false));
+    CHECK(WindowsSerialReceiveWait(false,true));
+    CHECK(WindowsSerialReceiveWait(true,true));
+    CHECK(!WindowsSerialReceiveWait(true,false));
 }

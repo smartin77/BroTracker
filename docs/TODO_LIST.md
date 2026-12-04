@@ -35,6 +35,23 @@
   and rejected initial readback recovery. Host-only; no new Teensy storage/RAM.
   Physical qualification of the correction remains pending a new launch approval;
   preserve the failed run in `build/btx-btt-context-restore/physical/`.
+* [x] Add an unchanged session-derived audit BTT regression (4472 bytes, golden
+  SHA-256 pinned in tests/fixtures) through explicit native GUI-controls LOAD,
+  stopped-device admission, MAP, binary download, full host adoption and checkpoint.
+  Compare all cells/sections, stable IDs, MIDI channels and Sample path/tuning.
+  Invalid/source-I/O failures preserve prior host/document. Current native path
+  exposed a physical post-download readback gap; host-only bounded fresh-ID
+  retries and explicit exhaustion failure now cover that gap. Repaired-delivery
+  GUI qualification on2026-12-04 exhausted both retries: end-to-end LOAD remains
+  failed on that delivery. A later host-only receive-worker fix removes the forced
+  sleep between queued batches; unchanged4KiB storage, deterministic byte-pressure
+  regression and same-client raw hardware comparison pass. Headless complete audit
+  adoption and approved GUI LOAD/controls/STOP/exit SAVE now pass (505ms,zero
+  retries). Note reversal passed60->59->60 under configured PgUp direction;
+  an ascending increment was not exercised. Post-exit bytes match golden.
+  All failed physical runs are preserved; lower USB/driver discard site unobserved.
+  Original-card exFAT validation/I/O discrepancy remains unresolved. Evidence:
+  `build/btt-audit-load-fix/REPORT.md`.
 * [ ] Remaining integration: extend the BTX working-model ownership beyond selected-pattern edits
   and bounded Teensy playback/storage boundary, reusing the existing memory audit,
   validated codecs/export, SD transaction/recovery and audio engine.
