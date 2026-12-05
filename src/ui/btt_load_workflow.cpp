@@ -49,14 +49,15 @@ void BringUpSerial::ServiceBttRestoreDeadline(uint32_t now){
     if(elapsed>=kBttRestoreTimeoutMs-btt_restore_elapsed_){
         bulk_->CancelDownload();
         FailBttLoad(btt_load_==BttLoad::BootDigest ?
-            "Boot context confirmation timed out; session SAVE not performed" :
+            "BTT context confirmation timed out; session SAVE not performed" :
             "Current BTT restoration timed out, including discovery; session SAVE not performed",true);
     }else btt_restore_elapsed_+=elapsed;
 }
 void BringUpSerial::StartBttRestore(uint32_t now){
     btt_restoring_=true;btt_restore_verified_=false;btt_restore_retries_=0;
-    btt_boot_matched_=false;btt_boot_request_={};
-    if(btt_boot_cap_) {
+    btt_boot_matched_=false;btt_boot_request_={};btt_current_check_=false;btt_current_state_={};
+    if(btt_boot_cap_ || btt_current_cap_) {
+        std::copy_n(device_facts_.boot,btt_restore_boot_.size(),btt_restore_boot_.begin());
         try {
             std::random_device random;
             btt_boot_request_={uint32_t(random())|1u,uint32_t(random())};
@@ -114,9 +115,14 @@ bool BringUpSerial::BttLine(uint32_t now){
         btt_map_.fill(0);btt_map_offset_=0;btt_load_=BttLoad::Map;
         return true;
     }
+    if(line==BroTracker::kBttCurrentCapability){btt_current_cap_=connected_;return true;}
+    if(line.rfind("BTBTT1 CURRENTCHECKED ",0)==0){
+        if(btt_load_==BttLoad::BootDigest && btt_current_check_ && btt_status_pending_)ConfirmBttDigest(line,true);
+        return true;
+    }
     if(line==BroTracker::kBttBootCapability){btt_boot_cap_=connected_;return true;}
     if(line.rfind("BTBTT1 BOOTCHECKED ",0)==0){
-        if(btt_load_==BttLoad::BootDigest && btt_status_pending_)ConfirmBttDigest(line,true);
+        if(btt_load_==BttLoad::BootDigest && !btt_current_check_ && btt_status_pending_)ConfirmBttDigest(line,true);
         return true;
     }
     if(line==BroTracker::kBttDigestCapability){btt_digest_cap_=connected_;return true;}
@@ -197,6 +203,10 @@ bool BringUpSerial::BttLine(uint32_t now){
     return false;
 }
 void BringUpSerial::ServiceBttLoad(uint32_t now){
+    if(btt_restoring_ && btt_boot_request_ &&
+       (!device_facts_valid_ || std::strcmp(device_facts_.boot,btt_restore_boot_.data()))){
+        bulk_->CancelDownload();FailBttLoad("BTT context boot identity changed; prior host draft retained",true);return;
+    }
     if(btt_restoring_ && btt_load_==BttLoad::Readback && btt_restore_snapshot_.Tick(now)==BroTracker::SnapshotAssemblyStatus::Timeout){FailBttLoad("Current BTT readback timed out",true);return;}
     if(now-btt_at_>=60000){CancelBttLoad();return;}
     if(tx_offset_!=tx_size_ || pending_!=Command::None)return;
@@ -242,6 +252,7 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
             if(!btt_restoring_ && btt_digest_request_){
                 btt_load_=BttLoad::Digest;btt_digest_polls_=0;btt_status_pending_=false;
             }else if(btt_restoring_ && btt_boot_request_){
+                btt_current_check_=btt_current_cap_ && (!btt_boot_cap_ || btt_generation_!=1);
                 btt_load_=BttLoad::BootDigest;btt_status_pending_=false;
             }else RequestBttReadback(now);
         }
@@ -249,8 +260,9 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
         if(btt_status_pending_)return;
         ++btt_boot_request_.low;
         char command[96];
-        std::snprintf(command,sizeof(command),"BTBTT1 BOOTCHECK 1 %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32,
-            btt_boot_request_.high,btt_boot_request_.low,btt_generation_,btt_pattern_);
+        std::snprintf(command,sizeof(command),"BTBTT1 %s 1 %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32,
+            btt_current_check_?"CURRENTCHECK":"BOOTCHECK",btt_boot_request_.high,btt_boot_request_.low,
+            btt_generation_,btt_pattern_);
         queue(command);btt_status_pending_=true;
     }else if(btt_load_==BttLoad::Digest){
         if(btt_status_pending_ && now-btt_poll_<1000)return;
@@ -276,16 +288,20 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
     }
 }
 void BringUpSerial::ConfirmBttDigest(std::string_view reply,bool boot){
-    const std::string_view prefix=boot?"BTBTT1 BOOTCHECKED 1 ":"BTBTT1 DIGESTED 1 ";
+    const bool current=boot && btt_current_check_;
+    const std::string_view prefix=current?"BTBTT1 CURRENTCHECKED 1 ":
+        boot?"BTBTT1 BOOTCHECKED 1 ":"BTBTT1 DIGESTED 1 ";
     const auto rejected=[&](){FailBttLoad("BTT runtime confirmation mismatch; prior host draft retained",true);};
     if(reply.substr(0,prefix.size())!=prefix){rejected();return;}
     reply.remove_prefix(prefix.size());
-    if(reply.size()<34 || reply.substr(0,32)!=device_facts_.boot || reply[32]!=' '){
+    const char* expected_boot=boot?btt_restore_boot_.data():device_facts_.boot;
+    if(reply.size()<34 || reply.substr(0,32)!=expected_boot ||
+       std::strcmp(expected_boot,device_facts_.boot) || reply[32]!=' '){
         rejected();return;
     }
     reply.remove_prefix(33);
-    uint32_t fields[6]{};
-    const unsigned last=boot?5:4;
+    uint32_t fields[10]{};
+    const unsigned last=current?9:boot?5:4;
     for(unsigned i=0;i<=last;++i){
         const auto split=reply.find(' ');
         if((i==last)!=(split==reply.npos)){rejected();return;}
@@ -298,10 +314,20 @@ void BringUpSerial::ConfirmBttDigest(std::string_view reply,bool boot){
     if(!device_facts_valid_ || !(request==BroTracker::BttLoadIdentity{fields[0],fields[1]}) ||
        fields[2]!=btt_generation_ || fields[3]!=btt_pattern_){rejected();return;}
     if(boot && fields[4]==1 && fields[5]==0 && !btt_boot_matched_){
+        if(!current && btt_current_cap_){
+            btt_current_check_=true;btt_status_pending_=false;return;
+        }
         btt_load_=BttLoad::RestoreBaseline;RequestBttReadback(diagnostic_now_);return;
     }
     if(boot && fields[4]!=2){rejected();return;}
-    VerifyBttDigest(fields[last],boot);
+    if(current) {
+        const std::array<uint32_t,4> state{fields[6],fields[7],fields[8],fields[9]};
+        if(!state[2] || state[2]!=state[3] || (btt_boot_matched_ && state!=btt_current_state_)){
+            rejected();return;
+        }
+        btt_current_state_=state;
+    }
+    VerifyBttDigest(fields[boot?5:4],boot);
 }
 void BringUpSerial::VerifyBttDigest(uint32_t value,bool boot){
     const auto rejected=[&](){FailBttLoad("BTT runtime confirmation mismatch; prior host draft retained",true);};
@@ -365,7 +391,9 @@ void BringUpSerial::VerifyBttDigest(uint32_t value,bool boot){
         digest.Slot(stable,saved.type,saved.type!=1 || used[slot],midi,root,fine,
                     saved.type==1 && used[slot]?80:0,path);
     }
-    if(digest.Value()!=value){rejected();return;}
+    if(digest.Value()!=value || (boot && btt_current_check_ && btt_current_state_[2]!=document.bpm)){
+        rejected();return;
+    }
     if(boot && !btt_boot_matched_){
         btt_boot_matched_=true;btt_status_pending_=false;btt_load_=BttLoad::RestoreCheck;
         return;
@@ -375,9 +403,10 @@ void BringUpSerial::VerifyBttDigest(uint32_t value,bool boot){
         pattern_assembler_.InstallConfirmed(baseline);
         if(boot){
             btt_restore_snapshot_.InstallConfirmed(baseline);
-            preview_.ConfirmBootWorking(baseline);
+            preview_.ConfirmWorking(baseline,btt_current_state_[0],btt_current_state_[1]);
         }
-        Log(boot?"BTT boot context confirmed; published and working baselines agree":
+        Log(boot?(btt_current_check_?"BTT current context confirmed; published and working baselines agree":
+                   "BTT boot context confirmed; published and working baselines agree"):
                  "BTT runtime confirmation validated; no baseline GET");
     }
 }

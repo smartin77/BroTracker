@@ -18,6 +18,8 @@ inline constexpr char kBttDigestQueryPrefix[] BTT_DIGEST_PREFIX("query")="BTBTT1
 inline constexpr char kBttDigestCapability[]="BTBTT1 DIGESTCAP 1";
 inline constexpr char kBttBootQueryPrefix[] BTT_DIGEST_PREFIX("boot")="BTBTT1 BOOTCHECK ";
 inline constexpr char kBttBootCapability[]="BTBTT1 BOOTCAP 1";
+inline constexpr char kBttCurrentQueryPrefix[] BTT_DIGEST_PREFIX("current")="BTBTT1 CURRENTCHECK ";
+inline constexpr char kBttCurrentCapability[]="BTBTT1 CURRENTCAP 1";
 
 struct BttLoadIdentity {
     uint32_t high=0, low=0;

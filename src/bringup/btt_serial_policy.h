@@ -23,6 +23,8 @@ inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept
     using C=BttSerialCommand;
     if(line=="BTBTT1 CONTEXT 1")return C::Query;
     uint32_t digest[5]{};
+    if(SnapshotFields(line.data(),line.size(),kBttCurrentQueryPrefix,digest,5) && digest[0]==1 &&
+       (digest[1] || digest[2]) && digest[3] && digest[4])return C::Query;
     if(SnapshotFields(line.data(),line.size(),kBttBootQueryPrefix,digest,5) && digest[0]==1 &&
        (digest[1] || digest[2]) && digest[3] && digest[4])return C::Query;
     if(SnapshotFields(line.data(),line.size(),kBttDigestQueryPrefix,digest,5) && digest[0]==1 &&

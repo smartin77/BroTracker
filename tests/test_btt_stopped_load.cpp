@@ -657,7 +657,8 @@ struct ExportPeer final:SerialTransport {
         fixture.load->AcceptTempo(fixture.control.Snapshot().tempo);
     }
     void Snapshot(const RealtimePattern& p,unsigned id,bool working,unsigned version=2) {
-        PatternSnapshotSender sender(p,fixture.control.Snapshot().tempo);CHECK(sender.SetWorkingNamespace(working));CHECK(sender.Begin(id,now,version));
+        const auto status=fixture.control.Snapshot();
+        PatternSnapshotSender sender(p,working?status.tempo:status.published_tempo);CHECK(sender.SetWorkingNamespace(working));CHECK(sender.Begin(id,now,version));
         while(sender.HasData()){size_t n;const auto* b=sender.Data(n);rx.append(b,n);sender.Consume(n);}
     }
     bool EditCommand(const std::string& line) {
@@ -1683,7 +1684,11 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     bool missing_private=false,state_only_private=false,reject_private=false,late_state=false,missing_context=false;unsigned private_queries=0,busy_private=0,rejected_reads=0;
     unsigned context_queries=0,acquires=0;std::vector<std::string> discovery_replies;
     unsigned gap_reads=0,missing_ends=0;std::vector<unsigned> audit_read_ids;
-    bool boot_cap=false,startup_gaps=false;
+    bool boot_cap=false,current_cap=false,startup_gaps=false;
+    enum class CurrentFault { None, Race, Drop, Replay, WrongIds };
+    CurrentFault current_fault=CurrentFault::None;
+    unsigned current_queries=0;
+    std::string first_current_receipt;
     enum class BootFault { None, Stale, Missing, ExplicitReceipt, StaleRecheck, BadDigest };
     BootFault boot_fault=BootFault::None;
     unsigned boot_queries=0,framed_baseline_reads=0;
@@ -1746,6 +1751,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         if(hello)ascii.rx+="BTMUTE1 CAP 1\nBTINS1 LIVEEDITCAP 1\n";
         if(hello && digest_cap)Reply("BTBTT1 DIGESTCAP 1\n");
         if(hello && boot_cap)Reply("BTBTT1 BOOTCAP 1\n");
+        if(hello && current_cap)Reply("BTBTT1 CURRENTCAP 1\n");
         MuteState();
         ascii.rx+="BTPATTERN1 POS 2 "+std::to_string(force_playing?1:force_paused?2:0)+" 0 0 0 0 "+std::to_string(f.load->projection().active_rows)+" "+std::to_string(f.load->projection().active_channels)+"\n";
         if(hello){
@@ -1817,6 +1823,31 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
             return;
         }
         uint32_t query[5]{};
+        if(SnapshotFields(line.data(),line.size(),kBttCurrentQueryPrefix,query,5)){
+            CHECK(owner.Framed());ascii.commands.push_back(line);++current_queries;
+            if(current_queries==2){
+                if(current_fault==CurrentFault::Drop)return;
+                if(current_fault==CurrentFault::Replay){ascii.rx+=first_current_receipt;return;}
+                if(current_fault==CurrentFault::Race){
+                    auto edited=ascii.metadata.working;edited.cells[0][0].note=63;
+                    CHECK(f.load->AcceptEdits(edited));ascii.metadata.working=edited;
+                }
+            }
+            uint32_t digest=0;
+            const auto status=f.control.Snapshot();
+            const auto proof=f.load->CurrentContextDigest(query[3],query[4],f.readback,
+                ascii.metadata.working,status.published_tempo,status,f.definitions,f.bindings,digest);
+            const auto receipt="BTBTT1 CURRENTCHECKED 1 "+std::string(export_boot)+
+                " "+std::to_string(query[1])+" "+std::to_string(query[2])+
+                " "+std::to_string(query[3])+" "+std::to_string(query[4])+
+                " "+std::to_string(uint32_t(proof))+" "+std::to_string(digest)+
+                " "+std::to_string(status.published_id)+" "+std::to_string(status.working_id+
+                    unsigned(current_queries==2 && current_fault==CurrentFault::WrongIds))+
+                " "+std::to_string(status.published_tempo)+" "+std::to_string(status.tempo)+"\n";
+            if(current_queries==1)first_current_receipt=receipt;
+            ascii.rx+=receipt;
+            return;
+        }
         if(SnapshotFields(line.data(),line.size(),kBttBootQueryPrefix,query,5)){
             CHECK(owner.Framed());ascii.commands.push_back(line);++boot_queries;
             if(boot_fault==BootFault::Missing)return;
@@ -1875,6 +1906,16 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
             // Delayed tail of the rejected transfer must not poison its retry.
             if(audit_read_ids.size()>1)ascii.rx+="BTPATTERN1 END 2 "+std::to_string(audit_read_ids[audit_read_ids.size()-2])+" 256 2092755408\n";
             ascii.rx+=reply;
+        }
+        if(startup_gaps && owner.Framed() && line.rfind("BTPREVIEW1 GET 1 ",0)==0){
+            std::istringstream reply(ascii.rx.substr(reply_start));ascii.rx.resize(reply_start);
+            std::string row;
+            while(std::getline(reply,row)){
+                unsigned version,id,index;
+                if(std::sscanf(row.c_str(),"BTPREVIEW1 CELL %u %u %u",&version,&id,&index)==3 &&
+                   index>=233 && index<=246)continue;
+                ascii.rx+=row+'\n';
+            }
         }
         if(line=="BTTEST1 STOP")force_playing=false;
         if(force_playing && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTTEST1 STATE PLAYING\n";
@@ -2454,5 +2495,110 @@ TEST_CASE(BtxBtt_boot_receipt_confirmed_divergence_reads_two_distinct_states) {
     if(host.editor.Ready()){
         CHECK(SamePattern(host.editor.Baseline()->pattern,f.readback));
         CHECK(SamePattern(*host.editor.Draft(),working));
+    }
+}
+
+namespace {
+struct SameBootCheckpoint {
+    Fixture device;
+    PatternPreviewReadback metadata;
+    PatternPublication preview;
+    explicit SameBootCheckpoint(bool reverse=true,bool tempo_split=false) {
+        BootAuditSession(device);
+        DeviceSd::files["/BroTracker/development/audit-current-session.btt"].bytes=AuditGolden();
+        FreshContext host(device);
+        host.peer->boot_cap=host.peer->digest_cap=host.peer->current_cap=true;
+        host.peer->list_name="audit-current-session.btt";
+        host.Pump(4000);
+        CHECK(host.serial->WorkingTune().Ready());
+        CHECK_EQ(host.peer->boot_queries,2u);
+        CHECK_EQ(host.peer->current_queries,0u);
+        host.controls->Request(BringUpAction::ScreenLeft,"enter file screen",host.now);host.Pump(150);
+        CHECK(host.controls->LoadSaveScreen());
+        host.controls->Request(BringUpAction::BrowserConfirm,"Load menu",host.now);host.Pump(60);
+        host.controls->Request(BringUpAction::BrowserConfirm,"select",host.now);
+        host.controls->Request(BringUpAction::BrowserConfirm,"confirm",host.now);host.Pump(1500);
+        CHECK_EQ(host.serial->PatternLoadResult(),BringUpSerial::PatternLoadState::Succeeded);
+        CHECK_EQ(host.peer->digest_queries,1u);
+        CHECK_EQ(device.load->MusicalGeneration(),2u);
+        if(!host.editor.Ready()){CHECK(false);return;}
+        CHECK_EQ(host.editor.Draft()->cells[0][0].note,60);
+        CHECK(host.editor.Apply(EditorAction::SetValue,61));host.Pump(300);
+        CHECK_EQ(host.peer->ascii.metadata.working.cells[0][0].note,61);
+        if(reverse){
+            CHECK(host.editor.Apply(EditorAction::SetValue,60));host.Pump(300);
+            CHECK_EQ(device.load->MusicalGeneration(),4u);
+        }
+        host.controls->Request(BringUpAction::Start,"play",host.now);host.Pump(50);
+        host.controls->Request(BringUpAction::Stop,"stop",host.now);host.Pump(100);
+        host.controls->Request(BringUpAction::Exit,"save and quit",host.now);host.Pump(1800);
+        CHECK(host.controls->Quit());CHECK(host.serial->SessionSaveSucceeded());
+        CHECK_EQ(device.load->SessionGeneration(),device.load->MusicalGeneration());
+        metadata=host.peer->ascii.metadata;preview=host.peer->ascii.preview;
+        if(tempo_split) {
+            CHECK_EQ(device.control.SubmitTempo(15600,1),PatternRequestStatus::Accepted);
+            host.peer->ascii.Advance();
+            CHECK_EQ(device.control.Snapshot().tempo,15600u);
+            CHECK_EQ(device.control.Snapshot().published_tempo,15500u);
+        }
+    }
+    void Connect(FreshContext& host) const {
+        host.peer->boot_cap=host.peer->current_cap=true;
+        host.peer->ascii.metadata=metadata;host.peer->ascii.preview=preview;
+    }
+};
+}
+
+TEST_CASE(BtxBtt_same_boot_generation_four_reconnects_without_text_and_preserves_ids) {
+    SameBootCheckpoint checkpoint;
+    CHECK(SamePattern(checkpoint.device.readback,checkpoint.metadata.working));
+    const auto status=checkpoint.device.control.Snapshot();
+    CHECK(status.published_id && status.working_id && !status.pending_preview_id);
+    FreshContext host(checkpoint.device);checkpoint.Connect(host);host.peer->startup_gaps=true;
+    host.Pump(5000);
+    CHECK_EQ(host.peer->current_queries,2u);CHECK_EQ(host.peer->boot_queries,0u);
+    CHECK_EQ(host.peer->framed_baseline_reads,0u);CHECK_EQ(BootCommands(host,"BTPREVIEW1 GET "),0u);
+    CHECK_EQ(checkpoint.device.load->MusicalGeneration(),4u);
+    CHECK(host.serial->WorkingTune().Ready());CHECK(host.editor.Ready());
+    if(!host.editor.Ready())return;
+    CHECK(SamePattern(host.editor.Baseline()->pattern,checkpoint.device.readback));
+    CHECK(SamePattern(*host.editor.Draft(),checkpoint.metadata.working));
+    host.editor.RestoreCursor({0,0,EditField::Note,false});
+    CHECK(host.editor.Apply(EditorAction::SetValue,62));host.Pump(500);
+    CHECK_EQ(BootCommands(host,"BTPREVIEW1 GET "),0u);
+    CHECK_EQ(BootCommands(host,"BTPREVIEW1 DBEGIN 1 "+
+        std::to_string(checkpoint.preview.NextIdentity())+" "+std::to_string(status.working_id)+" "),1u);
+    CHECK_EQ(host.peer->ascii.metadata.published_id,status.published_id);
+    CHECK_EQ(host.peer->ascii.metadata.working.cells[0][0].note,62);
+}
+
+TEST_CASE(BtxBtt_same_boot_content_or_tempo_split_uses_separate_readbacks) {
+    for(bool tempo_split:{false,true}){
+        SameBootCheckpoint checkpoint(tempo_split,tempo_split);
+        FreshContext host(checkpoint.device);checkpoint.Connect(host);
+        host.Pump(5000);
+        CHECK_EQ(host.peer->current_queries,1u);
+        CHECK_EQ(host.peer->framed_baseline_reads,1u);
+        CHECK(BootCommands(host,"BTPREVIEW1 GET ")>=1u);
+        CHECK(host.serial->WorkingTune().Ready());CHECK(host.editor.Ready());
+        if(host.editor.Ready()){
+            CHECK(SamePattern(*host.editor.Draft(),checkpoint.metadata.working));
+            CHECK_EQ(host.editor.Baseline()->tempo_hundredths,15500u);
+        }
+    }
+}
+
+TEST_CASE(BtxBtt_same_boot_uncertain_confirmation_fails_without_fallback_or_SAVE) {
+    using Fault=BtxLoadPeer::CurrentFault;
+    for(const auto fault:{Fault::Race,Fault::Drop,Fault::Replay,Fault::WrongIds}){
+        SameBootCheckpoint checkpoint;
+        FreshContext host(checkpoint.device);checkpoint.Connect(host);
+        host.peer->current_fault=fault;host.Pump(fault==Fault::Drop?32000:5000);
+        CHECK_EQ(host.peer->current_queries,2u);
+        CHECK_EQ(host.peer->framed_baseline_reads,0u);
+        CHECK_EQ(BootCommands(host,"BTPREVIEW1 GET "),0u);
+        CHECK(!host.serial->WorkingTune().Ready());CHECK(host.serial->UserActionsBlocked());
+        host.controls->Request(BringUpAction::Exit,"unverified reconnect",host.now);host.Pump(9000);
+        CHECK(host.controls->Quit());CHECK_EQ(BootCommands(host,"BTSTORE1 SAVE "),0u);
     }
 }

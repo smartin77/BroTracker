@@ -78,7 +78,8 @@ class StoppedLoad {
     // A tagged request owns this receipt until another LOAD starts or runtime changes.
     BttLoadIdentity digest_request_{};
     uint32_t digest_generation_=0, runtime_digest_=0;
-    BTT_FLASHMEM("runtime_digest") uint32_t ComputeRuntimeDigest(uint32_t bpm) const noexcept;
+    BTT_FLASHMEM("runtime_digest") uint32_t ComputeRuntimeDigest(const RealtimePattern&,uint32_t bpm,
+        const InstrumentDefinitions&,const VariableRateSampleBindings&,const RuntimeMap&) const noexcept;
     unsigned omitted_=0;
     uint16_t fresh_attempts_=0;
     char path_[kSamplePathMaximum+1]{};
@@ -123,6 +124,10 @@ public:
     BTT_FLASHMEM("boot_proof") BootProof BootContextDigest(uint32_t generation,uint32_t pattern,
         const RealtimePattern& published,const RealtimePattern& working,uint32_t published_tempo,
         const PatternBringUpStatus& status,uint32_t& digest) const noexcept;
+    BTT_FLASHMEM("current_proof") BootProof CurrentContextDigest(uint32_t generation,uint32_t pattern,
+        const RealtimePattern& published,const RealtimePattern& working,uint32_t published_tempo,
+        const PatternBringUpStatus&,const InstrumentDefinitions&,const VariableRateSampleBindings&,
+        uint32_t& digest) const noexcept;
     bool Busy() const noexcept {return phase_>=LoadPhase::Open && phase_<=LoadPhase::Cleanup;}
     bool ExportActive() const noexcept {return export_.Active();}
     bool PrivateCleanupPending()const noexcept{return private_pending_ || SaveRecoveryPending() || session_.RecoveryPending() || backings_.RetirementPending();}

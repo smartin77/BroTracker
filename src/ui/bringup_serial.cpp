@@ -212,7 +212,7 @@ void BringUpSerial::Disconnect(const char* reason)
     btt_restore_survived_=editor_seen_ || btt_working_.Ready();
     btt_context_cap_=btt_restore_pending_=btt_restore_offered_=btt_restore_hold_=false;
     btt_restoring_=false;btt_restore_readiness_=false;btt_private_pending_=true;btt_restore_dirty_=false;btt_restore_snapshot_.Clear();
-    btt_cap_=download_cap_=btt_digest_cap_=btt_boot_cap_=false;btt_digest_request_={};btt_boot_request_={};
+    btt_cap_=download_cap_=btt_digest_cap_=btt_boot_cap_=btt_current_cap_=false;btt_digest_request_={};btt_boot_request_={};
     export_receiver_.Disconnect();export_supported_=false;
     waveform_.Disconnect();
     waveform_supported_=false;

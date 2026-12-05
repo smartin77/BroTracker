@@ -448,7 +448,9 @@ private:
     bool btt_digest_cap_=false;
     BroTracker::BttLoadIdentity btt_digest_request_{};
     unsigned btt_digest_polls_=0;
-    bool btt_boot_cap_=false,btt_boot_matched_=false;
+    bool btt_boot_cap_=false,btt_boot_matched_=false,btt_current_cap_=false,btt_current_check_=false;
+    std::array<uint32_t,4> btt_current_state_{}; // published ID, working ID, published BPM, working BPM
+    std::array<char,33> btt_restore_boot_{};
     BroTracker::BttLoadIdentity btt_boot_request_{};
     void ConfirmBttDigest(std::string_view reply,bool boot);
     void VerifyBttDigest(uint32_t value,bool boot);

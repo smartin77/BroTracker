@@ -463,7 +463,7 @@ namespace
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
         if(advertise_snapshot) {static const char capability[] PROGMEM="BTBTT1 CONTEXTCAP 1\n";(void)QueueLine(capability);}
         static constexpr char btt_caps[] BTT_DIGEST_LITERAL=
-            "BTBTT1 SAVECAP 1\nBTBTT1 EXPORTCAP 1 64\nBTBTT1 LOADCAP 1\nBTBTT1 DIGESTCAP 1\nBTBTT1 BOOTCAP 1\n";
+            "BTBTT1 SAVECAP 1\nBTBTT1 EXPORTCAP 1 64\nBTBTT1 LOADCAP 1\nBTBTT1 DIGESTCAP 1\nBTBTT1 BOOTCAP 1\nBTBTT1 CURRENTCAP 1\n";
         if(advertise_snapshot) (void)QueueLine(btt_caps);
 #endif
         QueueDeviceFacts();
@@ -705,7 +705,9 @@ namespace
     }
     FLASHMEM bool BttBootCommand(const char* line) {
         uint32_t f[5]{},digest=0;
-        if(!SnapshotFields(line,std::strlen(line),kBttBootQueryPrefix,f,5) || f[0]!=1 ||
+        const auto size=std::strlen(line);
+        const bool current=SnapshotFields(line,size,kBttCurrentQueryPrefix,f,5);
+        if((!current && !SnapshotFields(line,size,kBttBootQueryPrefix,f,5)) || f[0]!=1 ||
            !(f[1] || f[2]) || !f[3] || !f[4])return false;
         const auto& facts=g_identity.Facts();
         auto proof=btt::production::StoppedLoad::BootProof::Unavailable;
@@ -713,13 +715,24 @@ namespace
         if(g_link.Framed() && facts.boot[0] && BulkSettled() && BttIdle() &&
            !g_working.pending_id && g_working.published_id==status.published_id &&
            g_working.working_id==status.working_id)
-            proof=g_btt_load.BootContextDigest(f[3],f[4],g_active_pattern,g_working.working,
-                                               g_published_tempo,status,digest);
+            proof=current?g_btt_load.CurrentContextDigest(f[3],f[4],g_active_pattern,g_working.working,
+                       g_published_tempo,status,g_instrument_definitions,g_selected_bindings,digest):
+                      g_btt_load.BootContextDigest(f[3],f[4],g_active_pattern,g_working.working,
+                       g_published_tempo,status,digest);
         if(proof==btt::production::StoppedLoad::BootProof::Matched && !BulkSettled()) {
             proof=btt::production::StoppedLoad::BootProof::Unavailable;
             digest=0;
         }
-        char reply[144];
+        char reply[176];
+        static constexpr char current_format[] BTT_DIGEST_LITERAL=
+            "BTBTT1 CURRENTCHECKED 1 %s %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32
+            " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 "\n";
+        if(current) {
+            std::snprintf(reply,sizeof(reply),current_format,facts.boot,f[1],f[2],f[3],f[4],uint32_t(proof),digest,
+                          status.published_id,status.working_id,status.published_tempo,status.tempo);
+            (void)QueueLine(reply);
+            return true;
+        }
         static constexpr char format[] BTT_DIGEST_LITERAL=
             "BTBTT1 BOOTCHECKED 1 %s %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 "\n";
         std::snprintf(reply,sizeof(reply),format,facts.boot,f[1],f[2],f[3],f[4],uint32_t(proof),digest);

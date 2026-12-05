@@ -488,22 +488,22 @@ bool StoppedLoad::Submit(SelectedPatternBringUpControl& control,PatternPublicati
     }
     publication_=publication.Identity();phase_=LoadPhase::Submitted;return true;
 }
-uint32_t StoppedLoad::ComputeRuntimeDigest(uint32_t bpm) const noexcept {
-    // StageStoredPattern copies these exact triples and SubmitStoppedTune uses
-    // these same bindings. Neither candidate changes before the matching ACK.
-    BttRuntimeDigest digest(projection_.active_rows,projection_.active_channels,bpm);
-    for(unsigned r=0;r<projection_.active_rows;++r)for(unsigned c=0;c<projection_.active_channels;++c) {
-        const auto cell=projection_.cells[r][c];
-        digest.Cell(cell.note,cell.instrument,unsigned(projection_.note_off_timing[r][c]));
+uint32_t StoppedLoad::ComputeRuntimeDigest(const RealtimePattern& pattern,uint32_t bpm,
+    const InstrumentDefinitions& definitions,const VariableRateSampleBindings& bindings,
+    const RuntimeMap& map) const noexcept {
+    BttRuntimeDigest digest(pattern.active_rows,pattern.active_channels,bpm);
+    for(unsigned r=0;r<pattern.active_rows;++r)for(unsigned c=0;c<pattern.active_channels;++c) {
+        const auto cell=pattern.cells[r][c];
+        digest.Cell(cell.note,cell.instrument,unsigned(pattern.note_off_timing[r][c]));
     }
-    digest.SlotCount(definitions_.Count());
+    digest.SlotCount(definitions.Count());
     unsigned next=0;
-    for(unsigned slot=0;slot<definitions_.Count();++slot) {
-        const auto& definition=*definitions_.At(slot);
-        const auto* binding=next<bindings_.count && bindings_.bindings[next].instrument==slot ?
-            &bindings_.bindings[next++] : nullptr;
+    for(unsigned slot=0;slot<definitions.Count();++slot) {
+        const auto& definition=*definitions.At(slot);
+        const auto* binding=next<bindings.count && bindings.bindings[next].instrument==slot ?
+            &bindings.bindings[next++] : nullptr;
         const auto type=InstrumentTypeCode(binding?binding->type:definition.type);
-        digest.Slot(maps_[staging_].ids[slot],type,binding!=nullptr,
+        digest.Slot(map.ids[slot],type,binding!=nullptr,
             type==2?(binding?binding->midi_channel:definition.midi_channel):0,
             type==1?(binding?binding->reference_note:definition.tuning.root):0,
             type==1?(binding?binding->fine_tune_cents:definition.tuning.cents):0,
@@ -527,7 +527,25 @@ StoppedLoad::BootProof StoppedLoad::BootContextDigest(uint32_t generation,uint32
        published_tempo!=tempo_ || published_tempo!=edit_tempo_ || published_tempo!=status.published_tempo ||
        status.active_rows!=projection_.active_rows || status.active_channels!=projection_.active_channels ||
        !SamePattern(published,projection_) || !SamePattern(working,edit_pattern_))return BootProof::Unavailable;
-    digest=ComputeRuntimeDigest(published_tempo);
+    digest=ComputeRuntimeDigest(projection_,published_tempo,definitions_,bindings_,maps_[active_]);
+    return BootProof::Matched;
+}
+StoppedLoad::BootProof StoppedLoad::CurrentContextDigest(uint32_t generation,uint32_t pattern,
+    const RealtimePattern& published,const RealtimePattern& working,uint32_t published_tempo,
+    const PatternBringUpStatus& status,const InstrumentDefinitions& definitions,
+    const VariableRateSampleBindings& bindings,uint32_t& digest) const noexcept {
+    if(!status.boot_configured || status.fault!=PatternFault::None ||
+       status.transport!=PatternTransportState::Stopped || status.pending_preview_id || status.pending_tempo_id ||
+       !RetainsTune() || Busy() || PlaybackBlocked() || generation!=accepted_generation_ ||
+       pattern!=accepted_pattern_ || (!boot_projection_ && !status.published_id) ||
+       published_tempo!=status.published_tempo || status.tempo!=edit_tempo_ ||
+       status.active_rows!=working.active_rows || status.active_channels!=working.active_channels ||
+       !SamePattern(working,edit_pattern_) || definitions.Count()!=maps_[active_].count)
+        return BootProof::Unavailable;
+    if(!SamePattern(published,working) || published_tempo!=status.tempo)return BootProof::Diverged;
+    // Publication and preview share one admitted binding set. Retained tunes
+    // exclude live definition mutation; previews change only cells.
+    digest=ComputeRuntimeDigest(working,status.tempo,definitions,bindings,maps_[active_]);
     return BootProof::Matched;
 }
 bool StoppedLoad::Complete(const PatternAppliedRequest& applied,InstrumentDefinitions& definitions,
@@ -543,7 +561,8 @@ bool StoppedLoad::Complete(const PatternAppliedRequest& applied,InstrumentDefini
         availability[slot]=d->type==InstrumentType::Sample?InstrumentAvailability::NotPrepared:InstrumentAvailability::Ready;
         for(unsigned i=0;i<bindings.count;++i)if(bindings.bindings[i].instrument==slot)availability[slot]=InstrumentAvailability::Ready;
     }
-    if(digest_request_)runtime_digest_=ComputeRuntimeDigest(applied.tempo);
+    // These candidate values match the frozen replacement acknowledged by audio.
+    if(digest_request_)runtime_digest_=ComputeRuntimeDigest(projection_,applied.tempo,definitions_,bindings_,maps_[staging_]);
     const int previous=active_;active_=staging_;
     if(edited_) {
         edited_.reset();
