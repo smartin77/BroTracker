@@ -95,6 +95,11 @@ namespace
 
     constexpr Layout layout{};
 
+    std::string FormatHeaderNumber(std::uint32_t number)
+    {
+        return (number < 10 ? "0" : "") + std::to_string(number);
+    }
+
     void DrawMainHeader(
         Framebuffer& framebuffer,
         const Tune& tune,
@@ -107,6 +112,59 @@ namespace
             display.device_pattern?display.device_pattern->tempo_hundredths:tune.tempo_hundredths;
         const auto tenth=BroTracker::TempoTenths(hundredths);
         tempo_stream << tenth/10 << '.' << tenth%10;
+
+        std::ostringstream pattern_tempo_stream;
+        pattern_tempo_stream << hundredths / 100 << '.' << std::setfill('0') << std::setw(2) << hundredths % 100;
+        const std::string tempo = display.device_mode && !display.device_pattern ? "--"
+            : host.load_save_screen ? tempo_stream.str() : pattern_tempo_stream.str();
+        const Color tempo_color = live && live->tempo_pending ? editing_frame : header_value;
+        const std::string performance_label = display.device_mode ? "CBpk:" : "CPU:";
+        const std::string performance = display.device_mode
+            ? (live && live->callback_performance && live->callback_performance->steady_callbacks && live->callback_performance->budget_cycles
+                ? std::to_string((std::uint64_t(live->callback_performance->maximum_cycles)*100 +
+                    live->callback_performance->budget_cycles/2)/live->callback_performance->budget_cycles) + "%"
+                : "--")
+            : "03%";
+        const std::string title(BroTracker::ResolveTuneTitle(host.project_name,host.btt_destination));
+
+        if (!host.load_save_screen)
+        {
+            constexpr int y = 9;
+            constexpr int cell_width = 6;
+            constexpr int title_x = 43;
+            constexpr int title_gap = 4;
+            constexpr int right_inset = 7;
+
+            const int width = static_cast<int>(framebuffer.Width());
+            framebuffer.Rectangle(layout.pattern_x, 0, width - layout.pattern_x, layout.header_height, border);
+
+            const auto text_width = [](const std::string& text) {
+                return static_cast<int>(text.size()) * cell_width;
+            };
+            const auto draw_field = [&](int x, const std::string& label, const std::string& value, Color color) {
+                DrawFixedText(framebuffer, x, y, label, header_name);
+                DrawFixedText(framebuffer, x + text_width(label), y, value, color);
+            };
+
+            const auto position = display.device_mode ? (display.playback_highlight ? display.row + 1 : 1) : 16;
+            const auto pattern_id = host.btt_pattern_id ? host.btt_pattern_id
+                : !display.device_mode && pattern.number ? pattern.number : 1;
+            const std::string tempo_label = "BPM:";
+            const std::string position_text = FormatHeaderNumber(position);
+            const std::string pattern_text = FormatHeaderNumber(pattern_id);
+            const int performance_x = width - right_inset - text_width(performance_label) - text_width(performance);
+            const int pat_x = performance_x - cell_width - text_width("PAT:") - text_width(pattern_text);
+            const int pos_x = pat_x - cell_width - text_width("POS:") - text_width(position_text);
+            const int tempo_value_width = std::max(6 * cell_width, text_width(tempo));
+            const int tempo_x = pos_x - cell_width - text_width(tempo_label) - tempo_value_width;
+            DrawText(framebuffer, 7, y, "TUNE:", header_name);
+            DrawClippedText(framebuffer, title_x, y, tempo_x - title_gap - title_x, title, header_value);
+            draw_field(tempo_x, tempo_label, tempo, tempo_color);
+            draw_field(pos_x, "POS:", position_text, header_value);
+            draw_field(pat_x, "PAT:", pattern_text, header_value);
+            draw_field(performance_x, performance_label, performance, header_value);
+            return;
+        }
 
         framebuffer.Rectangle(
             layout.pattern_x,
@@ -127,7 +185,7 @@ namespace
             43,
             9,
             layout.channel_start_x + 4 * layout.channel_width - 43 - 4,
-            std::string(BroTracker::ResolveTuneTitle(host.project_name,host.btt_destination)),
+            title,
             header_value);
 
         const std::string header_labels[] =
@@ -135,13 +193,13 @@ namespace
             "BPM:",
             "PAT:",
             "POS:",
-            display.device_mode ? "CBpk:" : "CPU:"
+            performance_label
         };
 
         const std::string header_values[] =
         {
-            display.device_mode && !display.device_pattern ? "--" : tempo_stream.str(),
-            
+            tempo,
+
             host.btt_pattern_id ? std::to_string(host.btt_pattern_id) : display.device_mode ? "--" : pattern.number < 10
                 ? "0" + std::to_string(pattern.number)
                 : std::to_string(pattern.number),
@@ -149,9 +207,7 @@ namespace
             display.device_mode ? (display.playback_highlight ?
                 (display.row < 9 ? "0" : "") + std::to_string(display.row + 1) : "--") : "16",
 
-            display.device_mode ? (live && live->callback_performance && live->callback_performance->steady_callbacks && live->callback_performance->budget_cycles ?
-                std::to_string((std::uint64_t(live->callback_performance->maximum_cycles)*100 +
-                    live->callback_performance->budget_cycles/2)/live->callback_performance->budget_cycles) + "%" : "--") : "03%"
+            performance
         };
 
         const int header_item_count =
@@ -195,7 +251,7 @@ namespace
                         header_labels[index].length()) * 6,
                 9,
                 header_values[index],
-                index == 0 && live && live->tempo_pending ? editing_frame : header_value);
+                index == 0 ? tempo_color : header_value);
         }
     }
 
@@ -1082,7 +1138,7 @@ static void RenderPatternScreen(
 
     if (!display.device_mode) DrawCurrentEventEdit(framebuffer);
 
-    DrawRightMenu(framebuffer);
+    if (host.load_save_screen) DrawRightMenu(framebuffer);
     DrawRightWorkspace(framebuffer);
     if (display.device_mode || !host.connection_status.empty() || !host.transport_hints.empty() || !host.publication_status.empty())
     {
