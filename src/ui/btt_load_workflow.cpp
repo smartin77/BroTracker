@@ -242,7 +242,7 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
     }else if(btt_load_==BttLoad::Map && !btt_status_pending_){
         tx_size_=std::snprintf(tx_,sizeof(tx_),"BTBTT1 MAP 1 %u\n",btt_map_offset_);tx_offset_=0;tx_write_attempted_=false;btt_status_pending_=true;
     }else if(btt_load_==BttLoad::Download){
-        if(bulk_->DownloadResult()==BttBulkTransport::Result::Failed){FailBttLoad(bulk_->Error(),true);return;}
+        if(bulk_->DownloadResult()==BttBulkTransport::Result::Failed){FailBttLoad(bulk_->DownloadError(),true);return;}
         if(bulk_->DownloadResult()==BttBulkTransport::Result::Ready){
             btt_received_=bulk_->TakeCandidate();btt_load_=BttLoad::Readback;
             pattern_assembler_.Clear();

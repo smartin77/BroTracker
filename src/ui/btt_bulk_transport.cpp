@@ -19,10 +19,11 @@ public:
 }
 BttBulkTransport::BttBulkTransport(std::unique_ptr<SerialTransport> p):native_(std::move(p)),driver_(*native_){}
 bool BttBulkTransport::Open(FILE* log,const char* device){
+    lost_=opening_=false;result_=Result::Idle;error_.clear();
     if(!native_->Open(log,device))return false;
     pump_.Reset(true,*this);driver_.at=driver_.size=driver_.pending=0;driver_.frozen=nullptr;
     received_.clear();legacy_.clear();entry_.clear();read_at_=entry_at_=text_pending_=0;text_frozen_=nullptr;
-    lost_=opening_=false;result_=Result::Idle;candidate_.reset();bytes_.clear();return true;
+    candidate_.reset();bytes_.clear();return true;
 }
 void BttBulkTransport::Close(){native_->Close();pump_.Disconnect(*this);}
 bool BttBulkTransport::Healthy(){return !lost_ && native_->Healthy();}
@@ -93,7 +94,7 @@ int BttBulkTransport::Write(const char* p,unsigned n){
 }
 bool BttBulkTransport::Download(const char* boot,uint64_t generation,uint32_t now){
     if(result_==Result::Pending||pump_.Active()||text_pending_||!generation||!Parse(boot,boot_))return false;
-    candidate_.reset();bytes_.clear();generation_=generation;offset_=total_=btt_crc_=0;result_=Result::Pending;opening_=true;started_=now;
+    error_.clear();candidate_.reset();bytes_.clear();generation_=generation;offset_=total_=btt_crc_=0;result_=Result::Pending;opening_=true;started_=now;
     try {
         if(pump_.LinkMode()==Mode::Legacy){nonce_=Fresh();if(!pump_.BeginEntry(nonce_,now)){Fail("Binary entry refused");return false;}
             entry_="BTBULK1 ENTER 1 "+Hex(nonce_)+"\n";entry_at_=0;

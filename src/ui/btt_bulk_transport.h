@@ -19,12 +19,14 @@ public:
     int Read(char*,unsigned)override;
     int Write(const char*,unsigned)override;
     bool AccessDenied()const override{return native_->AccessDenied();}
-    const char* Error()const override{return error_.c_str();}
+    // Transport loss and a failed download are independent outcomes.
+    const char* Error()const override{return lost_?error_.c_str():native_->Error();}
     void Poll(uint32_t now);
     bool Download(const char* boot,uint64_t generation,uint32_t now);
     bool Negotiate(const char* boot,uint32_t now);
     void CancelDownload();
     Result DownloadResult()const{return result_;}
+    const char* DownloadError()const{return error_.c_str();}
     btt::ReaderOwner TakeCandidate();
     bool Framed()const{return pump_.LinkMode()==BroTracker::Bulk::Mode::Framed;}
     uint32_t VerifiedRawCrc()const{return raw_crc_;}
