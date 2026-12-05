@@ -1,0 +1,140 @@
+#include "btt_bulk_transport.h"
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <random>
+using namespace BroTracker::Bulk;
+namespace {
+Id Fresh(){std::random_device r;Id id;for(auto& b:id)b=uint8_t(r());return id;}
+std::string Hex(const Id& id){const char* h="0123456789abcdef";std::string s;for(auto b:id){s+=h[b>>4];s+=h[b&15];}return s;}
+bool Parse(const char* s,Id& id){static constexpr char digits[]="0123456789abcdef";if(!s||std::strlen(s)!=32)return false;for(unsigned i=0;i<32;++i){const char* p=std::strchr(digits,s[i]);if(!p)return false;id[i/2]=uint8_t((i%2?id[i/2]<<4:0)|(p-digits));}return id!=Id{};}
+class Ram final:public btt::Reader {
+    std::vector<uint8_t> bytes_;
+public:
+    explicit Ram(std::vector<uint8_t> b):bytes_(std::move(b)){}
+    uint32_t size()const override{return uint32_t(bytes_.size());}
+    const void* identity()const override{return this;}
+    unsigned read(uint32_t at,void* p,unsigned n)const override{if(at>bytes_.size()||n>bytes_.size()-at)return 0;std::memcpy(p,bytes_.data()+at,n);return n;}
+};
+}
+BttBulkTransport::BttBulkTransport(std::unique_ptr<SerialTransport> p):native_(std::move(p)),driver_(*native_){}
+bool BttBulkTransport::Open(FILE* log,const char* device){
+    lost_=opening_=false;result_=Result::Idle;error_.clear();
+    if(!native_->Open(log,device))return false;
+    pump_.Reset(true,*this);driver_.at=driver_.size=driver_.pending=0;driver_.frozen=nullptr;
+    received_.clear();legacy_.clear();entry_.clear();read_at_=entry_at_=text_pending_=0;text_frozen_=nullptr;
+    candidate_.reset();bytes_.clear();return true;
+}
+void BttBulkTransport::Close(){native_->Close();pump_.Disconnect(*this);}
+bool BttBulkTransport::Healthy(){return !lost_ && native_->Healthy();}
+uint32_t BttBulkTransport::Micros(){return uint32_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
+void BttBulkTransport::Fail(const char* why){error_=why;result_=Result::Failed;opening_=false;candidate_.reset();std::vector<uint8_t>{}.swap(bytes_);}
+void BttBulkTransport::Append(const char* p,unsigned n){
+    try {if(read_at_){received_.erase(0,read_at_);read_at_=0;}if(received_.size()+n>65536){lost_=true;Fail("Framed reply queue exhausted");return;}received_.append(p,n);}
+    catch(const std::bad_alloc&){lost_=true;Fail("Host reply allocation failed");}
+}
+void BttBulkTransport::Poll(uint32_t now){
+    now_=now;auto mode=pump_.LinkMode();
+    if(mode==Mode::AwaitReady){
+        if(now-started_>=3000){lost_=true;Fail("Binary READY timeout; reconnect required");return;}
+        if(entry_at_<entry_.size()){
+            int n=native_->Write(entry_.data()+entry_at_,unsigned(entry_.size()-entry_at_));
+            if(n<0){lost_=true;Fail("Binary ENTER write failed");return;}entry_at_+=unsigned(n);
+        }
+        return;
+    }
+    if(mode==Mode::AwaitOk || mode==Mode::Framed){
+        pump_.Tick(*this,*this,*this,now);
+        if(pump_.LinkMode()==Mode::Lost){lost_=true;Fail("Binary link lost; reconnect required");return;}
+        if(opening_ && Framed() && !pump_.PendingBytes()){
+            opening_=false;auto d=Describe();
+            try {if(!pump_.Open(Fresh(),Direction::Download,d,*this,now))Fail("Current BTT download could not open");}
+            catch(const std::exception&){Fail("Host operation identity allocation failed");}
+        }
+        if(pump_.OperationPhase()==Phase::Retained){if(result_==Result::Pending)Fail("Current BTT transfer failed; prior host draft retained");pump_.Cancel();}
+    }
+}
+int BttBulkTransport::Read(char* p,unsigned n){
+    Poll(now_);if(lost_)return -1;
+    if(pump_.LinkMode()==Mode::Legacy)return native_->Read(p,n);
+    if(pump_.LinkMode()==Mode::AwaitReady){
+        for(unsigned i=0;i<512 && read_at_==received_.size();++i){
+            char c;int r=native_->Read(&c,1);if(r<0){lost_=true;Fail("READY read failed");return -1;}if(!r)break;
+            if(c=='\n'){
+                if(!legacy_.empty()&&legacy_.back()=='\r')legacy_.pop_back();
+                if(legacy_.rfind("BTBULK1 READY ",0)==0){
+                    if(legacy_!=expected_ready_ || entry_at_!=entry_.size() || !pump_.Ready(nonce_,boot_,now_,true)){
+                        lost_=true;Fail("Binary READY identity mismatch; no legacy fallback");return -1;
+                    }
+                    native_->BinaryMode(true);legacy_.clear();break;
+                }
+                Append(legacy_.data(),unsigned(legacy_.size()));Append("\n",1);legacy_.clear();
+            }else {if(legacy_.size()>=1024){lost_=true;Fail("Invalid READY framing");return -1;}legacy_+=c;}
+        }
+    }
+    const auto count=std::min(n,unsigned(received_.size()-read_at_));if(count)std::memcpy(p,received_.data()+read_at_,count);read_at_+=count;
+    if(read_at_==received_.size()){received_.clear();read_at_=0;}return int(count);
+}
+int BttBulkTransport::Write(const char* p,unsigned n){
+    Poll(now_);if(lost_)return -1;
+    if(pump_.LinkMode()==Mode::Legacy)return native_->Write(p,n);
+    if(!Framed())return 0;
+    if(text_pending_){
+        if(p!=text_frozen_||n<text_pending_){lost_=true;Fail("TEXT write ownership changed");return -1;}
+        if(pump_.PendingBytes())return 0;
+        const auto count=text_pending_;text_pending_=0;text_frozen_=nullptr;return int(count);
+    }
+    // The reviewed framed protocol deliberately ignores textual STOP. Its
+    // priority control owns its bounded queue storage after admission.
+    constexpr char stop[]="BTTEST1 STOP\n";
+    if(n==sizeof(stop)-1 && !std::memcmp(p,stop,sizeof(stop)-1))return pump_.Stop()?int(n):0;
+    const auto count=std::min(n,512u);if(!count)return 0;
+    if(!pump_.TextFragment({reinterpret_cast<const uint8_t*>(p),uint16_t(count)}))return 0;
+    text_pending_=count;text_frozen_=p;return 0;
+}
+bool BttBulkTransport::Download(const char* boot,uint64_t generation,uint32_t now){
+    if(result_==Result::Pending||pump_.Active()||text_pending_||!generation||!Parse(boot,boot_))return false;
+    error_.clear();candidate_.reset();bytes_.clear();generation_=generation;offset_=total_=btt_crc_=0;result_=Result::Pending;opening_=true;started_=now;
+    try {
+        if(pump_.LinkMode()==Mode::Legacy){nonce_=Fresh();if(!pump_.BeginEntry(nonce_,now)){Fail("Binary entry refused");return false;}
+            entry_="BTBULK1 ENTER 1 "+Hex(nonce_)+"\n";entry_at_=0;
+            expected_ready_="BTBULK1 READY 1 "+Hex(nonce_)+" "+Hex(boot_)+" 512 4";
+        }else if(!Framed()){Fail("Binary link unconfirmed");return false;}
+    }catch(const std::exception&){Fail("Host transfer allocation/identity failure");return false;}
+    return true;
+}
+bool BttBulkTransport::Negotiate(const char* boot,uint32_t now){
+    if(Framed())return true;
+    if(pump_.LinkMode()==Mode::AwaitReady || pump_.LinkMode()==Mode::AwaitOk)return !lost_;
+    if(pump_.LinkMode()!=Mode::Legacy || !Parse(boot,boot_))return false;
+    try {nonce_=Fresh();if(!pump_.BeginEntry(nonce_,now))return false;
+        started_=now;entry_="BTBULK1 ENTER 1 "+Hex(nonce_)+"\n";entry_at_=0;
+        expected_ready_="BTBULK1 READY 1 "+Hex(nonce_)+" "+Hex(boot_)+" 512 4";return true;
+    }catch(const std::exception&){lost_=true;Fail("Host link identity allocation failed");return false;}
+}
+bool BttBulkTransport::Open(const Descriptor& d,bool sender){return !sender && d.object==1;}
+Descriptor BttBulkTransport::Describe()const{Descriptor d;static constexpr uint8_t path[]="current";d.path={path,7};return d;}
+bool BttBulkTransport::Accepted(const Descriptor& d){
+    if(d.object!=1 || d.revision!=generation_ || d.total<32 || d.total>1048576 || d.raw_crc ||
+       d.base_present || d.base_length || d.base_crc || d.path.size!=7 || std::memcmp(d.path.data,"current",7))return false;
+    try {bytes_.resize(d.total);}catch(const std::exception&){Fail("Host BTT allocation failed");return false;}
+    total_=d.total;btt_crc_=d.btt_crc;return true;
+}
+int BttBulkTransport::Sink(uint32_t at,const uint8_t* p,unsigned n){
+    if(at!=offset_ || at>bytes_.size() || n>bytes_.size()-at || n>512)return -1;
+    std::memcpy(bytes_.data()+at,p,n);offset_+=n;return int(n);
+}
+Outcome BttBulkTransport::Verify(uint32_t total,uint32_t raw){
+    if(total!=total_||offset_!=total_||total_!=bytes_.size()||(Crc(0xffffffffu,bytes_.data(),total_)^0xffffffffu)!=raw)return Outcome::Failed;
+    try {
+        auto candidate=std::make_shared<Ram>(std::move(bytes_));btt::Document d;btt::Workspace work;
+        if(btt::Validate(candidate,d,work)!=btt::Result::Ok || d.whole_crc!=btt_crc_ || d.saved_bytes!=total_)return Outcome::Failed;
+        candidate_=std::move(candidate);raw_crc_=raw;return Outcome::Ok;
+    }catch(const std::exception&){Fail("Host BTT validation allocation failed");return Outcome::Failed;}
+}
+Outcome BttBulkTransport::Cancel(){candidate_.reset();std::vector<uint8_t>{}.swap(bytes_);return Outcome::Ok;}
+void BttBulkTransport::Text(Bytes b){Append(reinterpret_cast<const char*>(b.data),b.size);Append("\n",1);}
+void BttBulkTransport::Finished(Outcome result){if(result==Outcome::Ok && candidate_)result_=Result::Ready;else Fail("BTT download cancelled/rejected; prior host work retained");}
+void BttBulkTransport::Abandoned(){if(result_==Result::Pending)Fail("BTT transfer disconnected; prior host work retained");}
+void BttBulkTransport::CancelDownload(){if(result_!=Result::Pending)return;Fail("BTT LOAD cancelled; prior host work retained");if(pump_.Active())pump_.Cancel();else {lost_=true;native_->Close();}}
+btt::ReaderOwner BttBulkTransport::TakeCandidate(){if(result_!=Result::Ready)return {};result_=Result::Idle;return std::move(candidate_);}

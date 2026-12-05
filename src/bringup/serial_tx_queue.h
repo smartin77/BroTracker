@@ -15,6 +15,11 @@ public:
     bool Push(const char* text)noexcept {
         const auto length=std::strlen(text);
         if(!length || length>=kLineBytes || !Room(1,length)){++rejected_;return false;}
+        return PushSpan(text,unsigned(length));
+    }
+    // Existing large waveform reply: borrow this FIFO, not a second output bank.
+    bool PushSpan(const char* text,unsigned length)noexcept {
+        if(!text || !length || length>kBytes || !Room(1,length)){++rejected_;return false;}
         const auto tail=(head_+used_)%kBytes;
         const auto first=std::min<std::size_t>(length,kBytes-tail);
         std::memcpy(bytes_+tail,text,first);std::memcpy(bytes_,text+first,length-first);

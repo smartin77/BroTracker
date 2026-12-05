@@ -1,5 +1,206 @@
 # Production SD sample streaming — 2026-11-07
 
+## Separate dedicated-card diagnostic comparison (2026-11-28)
+
+The existing isolated command-driven diagnostic passed its baseline and selected
+8 KiB-ring/4 KiB-read-and-staging/50% native-rate workload on the owner's dedicated
+FAT32 32 GB card, followed by the original DrumLoop read benchmark and storage
+correctness probe. This did not change production streaming parameters or repeat
+the later production mixed/pitched measurements below. Historical exFAT results
+remain unchanged.
+
+The new isolated workload had zero underruns, I/O/content errors or pool failures,
+16,208 verified retrigger generations and matching eight-file EOF hashes.
+Largest p99 upper bound was 1.080 ms; maximum seek/read was 22.563 ms, exceeding
+the older isolated reference's 3.551 ms maximum. No stale discard was observed,
+so interrupted-read rejection is not demonstrated by this new run. FAT32/32 KiB
+clusters differ from the reference's exFAT/128 KiB clusters; card/layout/cache and
+exposure differences are not controlled away. Write throughput, audible output,
+full-capacity authenticity and power-loss recovery remain unmeasured.
+
+See [the card comparison](REFERENCE_SD_CARD.md#dedicated-32-gb-card-comparison-2026-11-28)
+and `build/sd-card-comparison/sandisk-20261128-e42d943a6c/REPORT.md`. Current normal
+firmware containing the BTT lifetime and directory fixes was restored and IDLE
+verified; the original card was not used in this task.
+
+## Stopped-only production BTT consumer (2026-11-27)
+
+The primary developer firmware now uses Candidate/SdSourceService through the
+production `tools/btt/stopped_load.cpp` coordinator. Active Sample refills remain
+first in `PatternBringUpKernelRun`; the owned preparation driver advances one
+action per turn only with refill headroom. Arbitrary BTT inputs are snapshotted
+into sealed private backing before validation/admission. Required Sample pins
+survive until the stopped audio Configure/ACK and producer voice publication;
+failed staging retains the old pattern, definitions, bindings and full backing.
+
+The live Sample installer and audition now call `AcknowledgePreparation()` at
+their actual result-consumption/discard boundary, including cancelled audition
+results. A failed Begin does not mark the live caller as preparing. BTT only
+polls/cancels its own tickets and cannot consume or acknowledge a foreign legacy
+result. Uncertain closes remain owned/quarantined until checked cleanup succeeds.
+
+This developer use requires exclusive Teensy SD ownership and unchanged WAV
+contents/card for the retained lifetime. Source pins protect metadata/prefix
+generation and resources; they do not freeze physical streamed SD contents.
+See [the complete load/media/session contract](FILE_FORMATS.md#stopped-only-developer-btt-load-2026-11-27).
+There is no song prefetch, FX execution, BTT Save or physical playback timing
+claim from these host/compile results. Earlier isolated API descriptions below
+retain their historical scope.
+
+## Candidate source pins (2026-11-27)
+
+`SdSampleStreaming` exposes a foreground-only ownership API, independent of
+`PinRollback`. The producer must remain alive at the same address until every
+pin is released; copying/moving the producer is disabled. No production BTT
+SourceService adapter or Tune Load/Save integration is included.
+
+1. Use the existing cooperative `BeginPrepareAsync` / `PreparationStep` job and
+   refill-first scheduling. Once ready, `PreparedGeneration(path)` returns the
+   exact currently prepared source generation, or zero if unavailable. It does
+   not acquire ownership and must be followed by a checked acquisition.
+2. `AcquireCandidatePin(generation, output)` accepts a zero-initialized
+   `CandidatePin` and returns `PinResult::Ready`, `InvalidGeneration`, or
+   `Capacity`. Failure leaves output and ownership unchanged. A nonempty output
+   is rejected. Acquisition rechecks the generation; a borrowed PCM view is not
+   an ownership credential.
+3. `RetainCandidatePin(token)` returns false for invalid tokens or a saturated
+   65,535-reference source. Each successful acquire/retain requires one
+   `ReleaseCandidatePin(token)`, which returns false for an invalid token.
+   Token copies alone do not retain ownership. A released copy must never be
+   used again, even if another owner retains the same generation. Release does
+   not close or reclaim the source. Clear a released token before reusing its
+   output variable. These are balanced reference operations, not unique tickets
+   capable of detecting one owner's double-release while another owner exists.
+4. `AccessCandidatePin(token, view, path)` returns false without modifying outputs
+   for invalid tokens. A successful access exposes source format, immutable
+   prepared prefix and the source-owned path. Keep a pin while using these
+   outputs; later audio binding/voice publication still uses existing rules.
+
+Tokens carry producer address, slot and nonzero uint32 generation. All three,
+occupied/ready state and a positive candidate count are checked on access,
+retain and release. Slot reuse always gets a fresh generation. The existing
+waveform/source sequence never wraps and survives Reset/Prepare. At UINT32_MAX,
+existing prepared sources can still be shared/pinned; new sources are refused.
+`PreparationCapacity()` explicitly distinguishes `Available`, `Full` and
+`GenerationExhausted` for new sources. Legacy prepare results stay unchanged
+(`PreparationFailed` on full/exhausted capacity); compatible path sharing is
+checked before capacity and remains possible when full. No protected owner is
+evicted. Root Note/Fine Tune remain instrument trigger parameters and are absent
+from the source key. Sharing means the same exact runtime path and supported
+prepared format; pins do not establish immutable physical SD contents or detect
+external media/path mutation.
+
+`ReleaseUnused` and `ReclaimOne` preserve independent candidate, binding,
+rollback and all nine published voice/span protections. `DiscardLast` requires
+an uninstalled last source (the caller must already exclude bindings); it also
+refuses candidate, rollback and published pattern/audition owners. All normal
+closes funnel through a final protection check. Async unpublished job slots
+are excluded from reclamation and synchronous slot selection. Failure/cancel
+can only discard that unpublished slot, never a compatible ready source.
+Uncertain closes quarantine the slot and retain its path until a checked close
+succeeds. Retain/release/access perform no I/O, path refcounting or allocation.
+
+`Reset()` requires stopped foreground with external bindings/renderers detached.
+It returns false without changing state if any candidate, rollback or published
+voice/span owner remains, or SD access cannot be acquired. Otherwise it closes
+handles and invalidates all old generations. A failed close disables preparation
+and retains quarantined slot/path ownership; retry Reset before reinitializing.
+`Prepare` first attempts Reset and leaves protected state unchanged on refusal.
+The identity sequence remains exhausted if it was exhausted before Reset.
+Tokens from a destroyed producer must never be used with a new object, including
+one constructed at the same address.
+
+No audio renderer, publication, refill selection or priority code changes.
+Additional fixed storage is sixteen uint16 candidate counts; there are no new
+PCM buffers or path pools. Fresh `teensy41_dev` baseline/final ELF measurements:
+producer 4,704 -> 4,736 bytes; RAM1 static 157,824 -> 157,856 (+32 bytes),
+RAM2 static unchanged at 166,688 bytes, EXTMEM zero. ITCM text grows by 1,344
+bytes within the same eight allocated banks; RAM1 local/stack gap is 104,288
+bytes. PCM storage remains 143,360 bytes. These are compile/link measurements,
+not runtime stack/heap or SD deadline qualification. Real fake-SD regression tests exercise the producer,
+including reference saturation, stale slots, reset, cancellation, close failure,
+capacity and repeated path/source reuse. Evidence and measured firmware RAM delta
+are in `build/btt-source-pins/`.
+
+The separate developer BTT SourceService adapter below now maps these tokens and
+asynchronous jobs. Pins alone confer neither playback admission nor immutable
+storage enforcement.
+
+## Developer BTT SourceService adapter (2026-11-27)
+
+`tools/btt/sd_source_service.{h,cpp}` connects SourceLease to real producer pins.
+It is built only by developer tests and the isolated ARM probe, never production
+Tune Load/Save, UI or publication handlers. Exact path/prepared-format sharing
+ignores per-instrument Root Note/Fine Tune. Ready leases own a generation and
+retain the producer's existing path/prefix/format state. `Access(token,view,path)`
+checks the producer pin; source/view publication still needs the existing rules.
+
+`Candidate::Step` starts/polls a definition through `AcquireFor(candidate,...)`.
+Pending retains the definition cursor, path and all earlier leases. It returns
+Progress until the final required acquisition has succeeded and a subsequent
+Step has completed the scan. The adapter serializes its one in-flight request by
+requester identity; another candidate can wait and cancel without touching it.
+Prepared sources are pinned immediately without acquiring a job ticket.
+
+The foreground scheduler must service active refills first, then call adapter
+`Service()` at most once per turn. Acquire, admission Step and cancellation never
+advance file work. Service yields while `RefillNeeded()` or insufficient
+`BackgroundHeadroom()` is reported. It otherwise performs one checked owned job
+step: open, inspection action, <=512-byte PCM read, or close. The existing legacy
+`PreparationStep` and `CancelPreparation` do nothing to an owned job. Legacy
+Begin refuses an owned job, and legacy completion getters hide its result.
+Do not also call `StepOwnedPreparation` from an external loop for that ticket.
+
+Producer `BeginOwnedPreparation(path,ticket)`, `OwnedPreparationStatus(ticket)`,
+`StepOwnedPreparation(ticket)`, `CancelOwnedPreparation(ticket)` and
+`TakeOwnedPreparation(ticket,pin)` check a nonzero monotonically increasing job
+ticket. Tickets survive reset and never wrap; exhaustion is explicit. Reset
+refuses any outstanding owned job. A successful completion acquires its candidate
+pin in the same serialized foreground step, before returning control to reclaim
+callers. Take transfers that pin rather than looking up a borrowed view later.
+Stale tickets cannot observe, step, cancel or acknowledge a later job.
+
+Foreign legacy jobs, including completed results, are never consumed or replaced
+by the adapter. The legacy caller/scheduler must explicitly call
+`AcknowledgePreparation()` after consuming/discarding a completed legacy result
+before a new owned job can start. Existing legacy callers still replace their
+own completed jobs as before; no production caller was changed. This conservative
+handoff is a requirement for a future scheduler integration, not evidence that
+the adapter is already integrated into Sample Browser or audition.
+
+`CancelFor(requester)` cancels only that request; a foreign waiter owns no job.
+`Candidate::Cancel` releases runtime leases/paths and returns Busy while its own
+job is closing, Io while that close is quarantined, and Ok only after checked
+cleanup is acknowledged. Inspect `cleanup_status()` for Pending/Quarantined.
+`Discard`/`Begin` and arena destruction refuse outstanding cleanup. Continue
+Service and retry Cancel/Discard; a failed close retains the reserved source slot,
+file and job path until a checked retry succeeds. No new job can replace it.
+Cancelling an already completed result drops its internal pin; its ordinary
+unowned cache entry remains reclaimable, subject to all other protections.
+
+Services/producers must outlive all leases and outstanding cleanup. Candidate
+`CanDestroy()` excludes linked or pending owners; adapter `CanDestroy()` excludes
+jobs and live leases. Do not destroy/reuse a Candidate address until cleanup has
+finished. Destructors do not spin, perform SD work, or hide a failed close.
+The legacy failure-close quarantine behavior is preserved; the new checked retry
+contract applies specifically to owned jobs. Missing/open-unavailable,
+unsupported/malformed source, source/path capacity, I/O, storage unavailable,
+generation exhaustion, stale ticket and uncertain-close outcomes remain distinct.
+
+Production firmware grows by 32 RAM1 static bytes (157,856 -> 157,888), with RAM2
+unchanged at 166,688 and PCM storage unchanged at 143,360. Producer sizeof grows
+24 bytes (4,736 -> 4,760); linker alignment makes the static delta 32. The adapter
+itself is 28 bytes on ARM and is absent from production globals. The isolated BTT
+reservation link initially used nine ITCM banks; later
+[cold BTT placement](FILE_FORMATS.md#cold-btt-code-placement-2026-11-27) returns it
+to eight. Its 64 KiB RAM2 arena and 128-byte RAM1 owner remain; these costs must
+not be reported as production firmware costs. The asynchronous adapter,
+admission/lease work and producer hot paths retain ITCM placement.
+See `build/btt-source-adapter/` for real-producer fake-SD tests, zero counted
+allocations (excluding fake I/O containers), ARM layout/frames/link evidence and
+lifecycle budgets. Physical SD timing, stack/heap peaks, source-change enforcement,
+production publication and Tune Load/Save integration remain separate work.
+
 ## Wav-LQ library rates
 
 Native PCM8 and PCM16 mono/stereo also accept 7,040, 10,000, 14,019, 16,000,

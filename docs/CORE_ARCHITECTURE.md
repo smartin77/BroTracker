@@ -13,9 +13,26 @@ It is responsible for integrating the shared core with Teensy-specific hardware 
 
 The Teensy runtime must not contain the graphical or text-based UI.
 
-The Teensy runtime must not depend on a UI client being connected.
+The realtime service must not block on a connected UI client. Continued
+arrangement progress after prepared data runs out is an open design detail.
 
-The realtime core must remain fully operational when no UI client is present.
+## Approved ownership boundary (2026-11-29)
+
+BTX owns the complete working tune, editing, order-list planning and session
+composition. Teensy owns realtime timing, audio/MIDI, effect execution, SD sample
+streaming and checked storage. BTX sends complete prepared patterns ahead of
+playback, including three FX lanes; there is no host-timed note delivery. Teensy
+retains bounded current/optional-next pattern and required runtime/instrument/
+sample-buffer state. The full editor model and arrangement need not reside there.
+BTT files and exactly one durable current session remain on Teensy SD; BTX loads
+complete music and composes complete snapshots and portable session UI for verified
+storage. Host cache is not durable. This supersedes full Teensy editor/session
+ownership. The subsystem diagram below is a logical decomposition, not a mandate
+to place the full tracker model on Teensy.
+
+Current implementation still uses the older selected-pattern editor/player and
+retained BTT coordinator. See the [ownership contract and open design details](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28)
+for transition constraints and the next implementation direction.
 
 Detailed Teensy audio architecture is documented in [TEENSY_AUDIO_ARCHITECTURE.md](TEENSY_AUDIO_ARCHITECTURE.md).
 
@@ -261,3 +278,18 @@ preparation failure never removes a definition or substitutes another instrument
 Read-only protocol v2 exposes availability independently. Definitions currently
 have no user creation or durable instrument persistence; those are deferred.
 Realtime player bindings, ownership, gains, timing and routing remain unchanged.
+
+## Native BTT LOAD ownership implemented (2026-12-01)
+
+Windows/ArkOS now use the existing LOAD screen, stopped session checkpoint and
+production BTT LOAD, then validated binary current download into the shared complete
+RAM working tune. One serial owner multiplexes existing TEXT after negotiation.
+The selected editor projection uses stable IDs; supported cells/BPM modify the
+complete RAM model before existing acknowledged playback publication. Failure
+preserves the prior draft; device/host mismatch blocks stale publication. All
+new transfer storage is RAM and transient candidates are released. Original SD
+Save destination stays separate; native complete-host upload/Save remains absent.
+Existing device edit/session/pattern copies remain necessary for current durability
+and playback paths; zero RAM reclaimed, no new banks. Continue their explicit
+removal TODO as ownership migration proceeds. See FILE_FORMATS and
+`build/btx-btt-load/REPORT.md` for limits and evidence.

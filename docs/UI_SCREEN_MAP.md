@@ -68,8 +68,9 @@ Closing BTX does not confirm assignment.
 - Use abstract Navigate, Select, Edit, Confirm, Back, Preview and Import actions.
   Current Left/Right and implemented Up bindings are distinguished in
   [BTX Controls](BTX_CONTROLS.md#instrument-entry). Other bindings remain
-  undecided. Screen entry reuses automatic STOP/acknowledged IDLE and successful
-  session persistence; future MIX allows playback to continue. Return preserves
+  undecided. LOAD/SAVE entry reuses automatic STOP/acknowledged IDLE and successful
+  session persistence. Current live Instrument entry uses a RAM visit without STOP
+  or entry-time save; future MIX allows playback to continue. Return preserves
   view context without automatic resume.
 - Keep view/navigation state separate from musical/project state. Merely opening
   a page, selecting a tab or browsing a directory must not change musical data.
@@ -85,6 +86,62 @@ Closing BTX does not confirm assignment.
 - Hide unavailable operations or disable them with a concise reason. A visible
   value may be informational without being editable. Controls require supported
   commands, validation and acknowledged results before becoming actionable.
+
+### Shared text entry (proposal)
+
+Use one text-entry design for Tune Name, the Save As filename and future
+instrument names. This is documentation only; implementing text entry is a
+separate task and does not block the host-only BTT validator.
+
+Choose the initial presentation from the input that activates the field:
+physical-keyboard activation starts normal text editing; controller activation
+opens an on-screen keyboard overlay. Support normal physical-keyboard text input
+on both desktop and handheld hosts, including while the overlay is open. Do not
+infer input mode solely from the host platform or from an earlier unrelated input.
+
+Edit a draft text value while retaining the original value. The overlay uses the
+existing orange focus frame to identify the selected character key or action.
+Character-key focus is separate from the text's insertion position: moving the
+frame must not move the insertion position or change the draft. Character
+activation and physical typing insert at that position; Backspace removes the
+preceding character. Exact insertion-position navigation remains to be designed.
+
+The accepted initial on-screen keyboard has no diacritics. Provide A–Z and a–z through an
+`ABC/abc` toggle, digits `0–9`, a `Space` key, and these symbols:
+
+```text
+- _ . ( ) ! & + = @ # $ %
+```
+
+Provide explicit `Backspace`, `OK` and `Cancel` actions alongside the character
+keys. The accepted controller bindings are:
+
+| Input | Accepted action |
+| --- | --- |
+| D-pad | Move the orange focus frame between keys/actions |
+| A | Activate the selected character key, case toggle or action |
+| Y | Quick Backspace |
+| B | Cancel the entire edit and leave the original value unchanged |
+
+Only explicit `OK` commits the draft after field-specific validation. `Cancel`
+has the same whole-edit rollback behavior as B; it does not merely close the
+keyboard while retaining changes. Physical typing remains available without
+requiring a switch away from the overlay. Invalid input keeps the draft editable
+and reports the reason. Committing a field edit is distinct from durably saving
+the tune or file.
+
+Keep the tune title separate from the filesystem filename. Save As may derive
+an editable filename from the title, but editing or validating that filename
+does not silently rename the tune. Validate the filename explicitly against
+storage rules before saving, with automatic `.btt` extension handling that
+avoids duplicate extensions. A title valid as tune text need not be a valid
+filename; do not silently sanitize it into an unreviewed save destination.
+
+The initial on-screen character repertoire and controller bindings above are
+accepted design. Physical-keyboard character acceptance, per-field length limits,
+exact overlay layout, insertion-position controls and filename/suffix edge cases
+remain open design details. This design does not expand the current backend's
+filename or path support; text entry is not yet implemented.
 
 ## Screen responsibilities
 
@@ -239,6 +296,31 @@ can promise those actions. Arrangement does not redefine stored pattern length.
 
 ### 9. Project Settings
 
+Established persistence scope: New Project means **New Tune**, replacing the one
+current session on Teensy SD. It must preserve complete working music and portable
+UI (screen, cursor, focus, selection, scroll/page, waveform zoom/range and return
+context) independently of BTT Save. Current BTM has only one pattern/definition
+table and four view bytes; BTSC now retains complete accepted BTT music plus the
+same limited view through explicit stopped session SAVE and boot. Ordinary working
+overlays and broader UI persistence remain missing. Different
+terminals must recover from the same Teensy/SD without previous-host files. Clamp
+logical coordinates and fall back from unsupported screens; optional presentation
+must not prevent musical recovery. No undo persistence or automatic playback resume.
+
+BTX owns the complete working tune, editing, order planning and session musical/
+portable UI composition (approved 2026-11-29), superseding full Teensy editor
+ownership. Teensy owns realtime playback and checked storage; BTT and exactly one
+current session remain on its SD. Host RAM/cache is not durable, and unsent or
+uncheckpointed edits are unsaved. Reconnect reconciliation remains open; no cache
+overwrite or automatic START/CONTINUE. Current implementation restores SD music
+stopped; attaching to a powered device discovers live state, retaining reconnect
+holds. BTT on Teensy SD contains tune settings, definitions/references/parameters,
+all patterns/order/three FX lanes, without UI or undo. LOAD/SAVE entry retains the
+confirmed-IDLE shortcut; otherwise wait for acknowledged STOP. Readiness, settled
+edits and successful SD session SAVE precede activation. Failed/uncertain replacement
+preserves prior recoverable work. Project folders, sample collection/copies and
+project cache packaging remain deferred. See [ownership and proposals](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
+
 The planned Right destination from Pattern is Project Settings. Propose New /
 Load / Save / Save As, project name, BPM, description, pattern management and
 missing-resource recovery. Load opens the single shared Load screen for modules,
@@ -261,8 +343,9 @@ Before New/Load, replacement, deletion, resizing or overwrite, propose confirmat
 that identifies affected data and offers cancel plus save/recovery where supported.
 Failed/cancelled load or save must preserve a recoverable current project; success
 must be reported only after durable completion. Missing-sample relinking must
-validate compatibility before replacing a resource. Save transactions, recovery,
-undo and SD read/write exclusivity (D0046) are backend prerequisites, not implemented
+validate compatibility before replacing a resource. Save transactions, recovery
+and SD read/write exclusivity (D0046) are backend prerequisites; persistent session
+undo is deferred. These are not implemented
 guarantees supplied by these screen names.
 
 ### 10. OPT — Settings
@@ -357,3 +440,24 @@ actionable as their backend support is established.
   display units, resource budgets, audio metering sources, export render scope and
   settings write/apply behavior as their backends mature. These questions do not
   reserve new input bindings or alter existing runtime behavior.
+
+## Implemented native BTT LOAD addition (2026-12-01)
+
+The shared TUNE header (corrected 2026-12-02) resolves active project name, then
+accepted BTT basename with extension, then exact `new tune`. Native project
+context/persistence is not implemented; no project is fabricated from dummy tune
+data. Accepted/restored document destination, where already available to BTX,
+remains authoritative across navigation/reconnect and unsuccessful replacement.
+The full name is preserved in context; glyphs are clipped to the existing title
+space without moving BPM/PAT/POS. Connection/mismatch stays in status areas.
+The Load/Save screen redesign remains deferred.
+
+The established Pattern Load/Save screen now lists BTT files through its existing
+paged listing and confirmation controls on Windows/ArkOS. STOP/session checkpoint
+entry precedes actual device LOAD, binary current download and complete RAM model
+adoption. The selected editor projection uses stable pattern/instrument identities;
+all other patterns/order/FX/settings/opaque data remain in the model. Supported
+cell/BPM edits are unsaved; native BTT upload/Save and arrangement UI remain pending.
+Failure retains the previous draft, exposes device/host mismatch where needed and
+blocks stale publication. This is implemented behavior, unlike proposed screens
+elsewhere in this map. See BTX_CONTROLS and `build/btx-btt-load/REPORT.md`.

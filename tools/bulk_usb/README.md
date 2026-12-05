@@ -1,0 +1,118 @@
+# Isolated generated-data CDC diagnostic
+
+Not BTT/session data, not SD storage and not a playback test. Normal firmware does
+not advertise this diagnostic. The client requires the GENERATED-NO-SD identity,
+IDLE, a valid boot identity and CAP before ENTER/READY/LINK. Never aim it at a
+production bulk-storage service. The private `@diagnostic/<length>` descriptor
+selects generated content without opening a path. Object 1 and Commit/Result are
+used only as simulated outcomes inside this explicitly identified diagnostic.
+No files or durable receipts exist on the device.
+
+Priorities remain realtime service, then minimal device RAM/work, then useful
+throughput. The pump remains fixed at 3,200 buffer bytes and <=448 state/control
+bytes. All diagnostic adapters/legacy buffers and core reservations are additional,
+reported in build/btt-bulk-usb-diagnostic/REPORT.md. No second frame bank is added.
+
+Build explicitly with CMake option BROTRACKER_BUILD_BULK_USB_DIAGNOSTIC=ON and target
+BroTrackerBulkUsbDiagnostic. It links the existing Windows or ArkOS transport;
+no SDL/UI or delivery packaging is required. Windows binary batching is opt-in
+(1,024 maximum owned request, legacy remains 96); only one request can be owned.
+A 512-byte host read batch is separate host memory. The diagnostic runs on a
+worker; Windows OS serial calls remain on its existing serial worker. No UI caller
+performs OS waits. Frozen requests survive partial/zero progress and budget changes.
+
+The explicit PlatformIO environment is teensy41_bulk_usb_diagnostic. It inherits
+USB_MIDI_AUDIO_SERIAL and existing USB audio/MIDI/lifecycle patches. Its isolated
+source excludes the application and SD. The build-local, SHA-locked serial helper
+checks current-head capacity, limits copies to 512 and refuses busy/error heads.
+The foreground wrapper masks only USB1 IRQ for this short admission/copy interval;
+other interrupts remain enabled. It never calls the core waiting/error-print path.
+Descriptor/core source installation is unchanged. Review the SHA lock if upgrading
+framework; do not bypass it. Core serial debug printf is disabled in this profile.
+
+Before upload, build and preserve the current normal firmware and identify the
+board and restoration image. Preserve working RAM intent when required by the
+owner: an SD checkpoint does not preserve uncheckpointed edits. On 2026-11-30 the
+owner explicitly waived previous unsaved-state restoration and authorized resets
+and diagnostic upload; that run completed physical Windows tests and restored the
+current normal build with confirmed identity/IDLE and closed serial. It did not
+format SD or delete files. Physical ArkOS and production realtime health remain
+pending; see the task report for actual results, logs and limitations.
+
+Production and diagnostic now share a cache-free hardware source and startup
+policy: at most one bounded foreground entropy poll per turn for up to one second,
+with no fabricated fallback. Production starts after blocking boot preparation
+and services identity after realtime/refill work. Its reconnect/restart protocol
+verification is in build/production-boot-identity/REPORT.md. The isolated diagnostic
+omits optional blocking Serial.begin because core CDC initialization is sufficient. Missing/error/zero entropy still withholds CAP. There is no startup
+spin/sleep or new frame buffer.
+
+With the required owner authorization/restoration route established, upload only
+the isolated environment, close competing serial clients, then run:
+
+    BroTrackerBulkUsbDiagnostic <new-measurement.csv>
+
+On Linux only, an optional second argument explicitly selects a diagnostic tty or
+test PTY; ordinary discovery uses existing Teensy identity filtering. The CSV must
+not exist. The worker does six integrity-checked transfers (upload/download at
+4 KiB, 64 KiB and 1 MiB), dedicated STOP observations, stalled/full-window CANCEL
+and a fresh reconnect handshake. Output includes raw device counters, host timing
+and ABI inventory. Request-to-validated-STATS STOP timings are conservative host
+observation intervals, including scheduling and queueing, not device execution
+timestamps. CANCEL intervals end at its correlated reply plus checked STATS.
+Device STATS fields: framed ticks, max complete foreground service us, max framed-service gap us, peak retained slots,
+read/write calls, zero reads/writes, partial writes, STOP/CANCEL/Verify/Commit counts.
+Physical firmware appends two read-only integers: current USB audio receive and
+transmit streaming alternate settings. Older/PTY peers may omit these trailing
+fields; existing clients still parse the first thirteen. Zero at a checkpoint
+means no streaming alternate selected then, not a realtime-health qualification.
+The STATS format string is in flash; the same existing response buffer is used.
+Counters are cumulative for the diagnostic boot; CSV peaks/counters are cumulative,
+not per-transfer differences. Useful rate is generated bytes divided by operation
+elapsed time (including simulated upload verification/commit, excluding final
+STATS). Sources/sinks verify the fixed pattern and CRC, never full-buffer a stream.
+
+Text-only diagnostic controls STATS, STALL and RUN are carried as ordinary TEXT
+after negotiation. They are not production protocol/storage verbs. STALL yields
+from source/sink, leaving priority controls operational. No raw device logs are
+written in framed mode. Reset is observed DTR/configuration/lifecycle loss, followed
+by fresh negotiation; delays alone do not prove sync, and no mutation is replayed.
+
+Record actual negotiated speed (device usb_high_speed), hub/port topology and
+host audio interface/activity independently. A profile or CDC baud setting does
+not establish USB speed or physical throughput. No audio graph is driven here;
+even successful USB measurements cannot qualify playback/refill/MIDI health.
+After device testing, restore the verified current normal firmware, verify IDLE,
+close serial and check file/working-state preservation. Do not leave diagnostic
+firmware installed as an undocumented replacement.
+
+BroTrackerBulkUsbPtyTests runs the actual Linux transport/client against the same
+legacy owner and generated endpoint over a PTY, forcing 37-byte device writes.
+It is simulation, NOT a USB benchmark; its CSV must remain separately labelled.
+
+## Production link-only verifier
+
+`production_link.py NEW_OUTPUT_DIRECTORY BOARD_SERIAL "BTINS1 TUNINGBUILD 1 ..."`
+uses pyserial and requires matching production board/build/valid boot facts. It
+explicitly negotiates the link and checks real read-only parser replies, partial
+TEXT plus dedicated STOP, unsupported OPEN and fresh reconnect. It does not
+START, save, upload data or use the generated-data diagnostic endpoint. Raw bytes,
+decoded frames and results are saved in the new output directory. Initial
+read-only discovery can repeat while foreground boot identity becomes ready.
+The generated-data client's production-firmware rejection remains unchanged.
+
+## Production stopped current-BTT download
+
+Build developer target `BroTrackerBulkBttValidate`, then run with pyserial:
+`production_download.py NEW_LOG_DIR BOARD_SERIAL "BTINS1 TUNINGBUILD 1 ..." VALIDATOR_EXE`.
+Optional final argument is the existing verified private fixture
+`BTT-export-19ab5c0b68/ordinary.btt`; this explicitly loads it for disposable-state
+verification and never stages new files or performs a Save. The verifier requires
+production identity, IDLE and separate DOWNLOADCAP, obtains a legacy export
+reference, and checks binary identity/length/CRCs and native complete BTT validation
+before promoting a host result. It exercises zero-credit stalls, conflicting OPEN,
+rejected START, real STOP, cancellation and fresh reconnect. Busy is a correlated
+known rejection handled by bounded fresh-ID admission retries, never replay after
+ACCEPT. Normal BTX editor routing and the generated-data client's firmware
+identity protection are unchanged. See FILE_FORMATS for selector `current` and
+REPORT under build/production-bulk-download for measured/remaining limits.

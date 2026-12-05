@@ -16,7 +16,7 @@ FileListView BringUpControls::BrowserList()const {
     return browser_ready_?browser_list_:FileListView{};
 }
 bool BringUpControls::FileListNavigationAvailable()const {
-    if(quit_ || exit_after_stop_ || serial_.UserActionsBlocked())return false;
+    if(quit_ || exit_after_stop_ || (serial_.UserActionsBlocked() && !(serial_.BttMismatch() && !serial_.BttLoadInProgress() && load_save_screen_ && !wav_picker_)))return false;
     if(wav_picker_)return !replace_prompt_ && !wav_browser_.Loading();
     return load_save_screen_ && !recovery_screen_ && !browser_menu_ && !browser_confirm_ &&
         !browser_loading_ && !browser_saving_ && browser_ready_;
@@ -50,10 +50,11 @@ std::string BringUpControls::BrowserText()const {
     if(browser_saving_)return "Saving pattern to its original file; waiting for confirmed result...";
     if(browser_menu_) {
         if(!*serial_.PatternSource())return "Save unavailable: load a pattern file first (no known source).";
+        if(serial_.WorkingTune().Ready())return "Host BTT in RAM; edits unsaved to original BTT. Upload/Save unavailable.";
         if(!serial_.PatternSaveAvailable())return "Save requires PATTERNSAVECAP firmware.";
         return std::string("Save original: ")+serial_.PatternSource();
     }
-    if(browser_loading_)return "Loading pattern; waiting for device and working-pattern synchronization...";
+    if(browser_loading_)return serial_.PublicationStatus();
     if(browser_confirm_)return std::string("Replace the current working session with ")+browser_list_.names[browser_list_.selected].c_str()+"?\n\nConfirm: Load\nCancel: keep current work";
     if(browser_collecting_)return "Reading all pattern filenames...";
     if(browser_ready_)return browser_list_.names.empty()?"No compatible pattern files":"Select a pattern file";
@@ -313,6 +314,7 @@ bool BringUpControls::InstrumentLoadAvailable()const {
         !serial_.UserActionsBlocked() && !serial_.FilePending() && !serial_.TransportPending() && !serial_.PublicationBusy();
 }
 void BringUpControls::Request(BringUpAction action, const char* source, std::uint32_t now) {
+    if(load_save_screen_ && browser_loading_ && action==BringUpAction::BrowserCancel){serial_.CancelBttLoad();browser_loading_=false;screen_status_="BTT LOAD cancelled; prior host draft retained";return;}
     if (action == BringUpAction::None || quit_) return;
     if(action==BringUpAction::Exit && wav_picker_) {serial_.CancelWavDirectory();wav_collecting_=false;}
     if(action==BringUpAction::Exit)serial_.CancelWavAudition();
@@ -355,6 +357,12 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
         Log(serial_.MidiDelayStatus());return;
     }
     if(load_save_screen_ && action==BringUpAction::ScreenLeft)action=BringUpAction::BrowserBack;
+    if(serial_.BttMismatch() && action==BringUpAction::ScreenLeft && !load_save_screen_ && serial_.MidiRecoveryStopped()) {
+        // Do not save an old host draft onto a different device document. Keep
+        // the prior durable checkpoint; explicit file confirmation is still required.
+        recovery_screen_=false;load_save_screen_=true;browser_initialized_=browser_confirm_=browser_ready_=browser_collecting_=false;
+        browser_list_={};browser_menu_=true;browser_action_=0;screen_status_="Device/host mismatch: prior host draft and checkpoint retained; explicit Load replaces only after validation";return;
+    }
     const bool recovery_available=serial_.RecoveryMenuAvailable();
     // Instrument owns Left for browsing; explicit recovery is entered from Pattern.
     if(action==BringUpAction::ScreenLeft && recovery_available && !load_save_screen_ && !instrument_screen_) {
@@ -581,7 +589,8 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
         }
         if(action!=BringUpAction::ResetStop)return;
     }
-    if(serial_.UserActionsBlocked() && !(action==BringUpAction::ResetStop && serial_.StopAvailable()))return;
+    if(serial_.UserActionsBlocked() && !(action==BringUpAction::ResetStop && serial_.StopAvailable()) &&
+       !(load_save_screen_ && serial_.BttMismatch() && action>=BringUpAction::BrowserUp))return;
     if(load_save_screen_ && (browser_loading_ || browser_saving_) && action!=BringUpAction::ResetStop)return;
     if(load_save_screen_ && action>=BringUpAction::BrowserUp) {
         if(action==BringUpAction::BrowserCancel || action==BringUpAction::BrowserBack) {
@@ -702,6 +711,7 @@ void BringUpControls::Tick(std::uint32_t now) {
         }
     }
     if(visit_closing_ && !serial_.InstrumentVisitActive())FinishInstrumentVisit();
+    if(instrument_screen_ && !serial_.InstrumentVisitError().empty())screen_status_=serial_.InstrumentVisitError();
     if(HasLiveTypes() && !visit_closing_)TickLiveTypes(now);
     if((assignment_confirm_ || assignment_rollback_) && !visit_closing_ && editor_) {
         if(live_assignment_ && assignment_rollback_ && !editor_->RestoreInstrumentAt(instrument_entry_.source,instrument_entry_.original))
@@ -790,7 +800,7 @@ void BringUpControls::Tick(std::uint32_t now) {
         } else if(browser_loading_) {
             const auto result=serial_.PatternLoadResult();
             if(result==BringUpSerial::PatternLoadState::Succeeded) {
-                browser_loading_=false;load_save_screen_=false;screen_status_="Pattern loaded; playback stopped";
+                browser_loading_=false;load_save_screen_=false;screen_status_=serial_.WorkingTune().Ready()?"BTT loaded into host RAM; playback stopped":"Pattern loaded; playback stopped";
             } else if(result==BringUpSerial::PatternLoadState::Failed) {
                 browser_loading_=false;screen_status_="Pattern Load failed/uncertain; current editor retained; see device status";
             }

@@ -123,6 +123,25 @@ inline PatternFileResult DecodeWorkingSession(const std::uint8_t* b,std::size_t 
     out.RestoreLineage();
     return PatternFileResult::Ok;
 }
+// Both bounded BTM and complete-BTT sessions use these same recovery paths/rules.
+// Caller owns the SD lease appropriate to each read/exists or promotion operation.
+template<class Read,class Exists> PatternFileResult SelectWorkingSession(Read read,Exists exists) noexcept {
+    auto r=read(kSessionPath);
+    if(r==PatternFileResult::Ok)return (exists(kSessionCandidatePath)||exists(kSessionPreviousPath))?PatternFileResult::BackupRetained:r;
+    if(read(kSessionPreviousPath)==PatternFileResult::Ok)return PatternFileResult::BackupRetained;
+    return exists(kSessionCandidatePath)||exists(kSessionPreviousPath)?PatternFileResult::RecoveryRequired:r;
+}
+template<class Backend> PatternFileResult PromoteWorkingSession(Backend& b) noexcept {
+    const bool old=b.Exists(kSessionPath);
+    if(old && !b.Rename(kSessionPath,kSessionPreviousPath))return PatternFileResult::RecoveryRequired;
+    if(!b.Rename(kSessionCandidatePath,kSessionPath)) {
+        if(old && !b.Rename(kSessionPreviousPath,kSessionPath))return PatternFileResult::RecoveryRequired;
+        if(!b.Remove(kSessionCandidatePath))return PatternFileResult::RecoveryRequired;
+        return PatternFileResult::Io;
+    }
+    if(old && !b.Remove(kSessionPreviousPath))return PatternFileResult::BackupRetained;
+    return PatternFileResult::Ok;
+}
 template<class Backend> class WorkingSessionStore {
 public:
     // Preserve invalid canonical bytes before automatic config-fallback persistence.
@@ -174,25 +193,17 @@ public:
             if(b.Exists(kSessionCandidatePath) && !b.Remove(kSessionCandidatePath))return PatternFileResult::RecoveryRequired;
             return PatternFileResult::Io;
         }
-        const bool old=b.Exists(kSessionPath);
-        if(old && !b.Rename(kSessionPath,kSessionPreviousPath))return PatternFileResult::RecoveryRequired;
-        if(!b.Rename(kSessionCandidatePath,kSessionPath)) {
-            if(old && !b.Rename(kSessionPreviousPath,kSessionPath))return PatternFileResult::RecoveryRequired;
-            if(!b.Remove(kSessionCandidatePath))return PatternFileResult::RecoveryRequired;
-            return PatternFileResult::Io;
-        }
-        s.lineage_persisted=s.lineage[0]!=0;
-        if(old && !b.Remove(kSessionPreviousPath))return PatternFileResult::BackupRetained;
-        return PatternFileResult::Ok;
+        const auto promoted=PromoteWorkingSession(b);
+        if(promoted==PatternFileResult::Ok || promoted==PatternFileResult::BackupRetained)s.lineage_persisted=s.lineage[0]!=0;
+        return promoted;
+    }
+    PatternFileResult ReadFile(Backend& b,const char* path,WorkingSession& s) noexcept {
+        Lease lease(b,false);if(!lease.held)return PatternFileResult::Busy;
+        return Read(b,path,s);
     }
     PatternFileResult Load(Backend& b,WorkingSession& s) noexcept {
         Lease lease(b,false);if(!lease.held)return PatternFileResult::Busy;
-        auto r=Read(b,kSessionPath,s);
-        if(r==PatternFileResult::Ok)return (b.Exists(kSessionCandidatePath)||b.Exists(kSessionPreviousPath))?PatternFileResult::BackupRetained:r;
-        // Previous is the last known committed copy. Candidate is never assumed committed.
-        const auto previous=Read(b,kSessionPreviousPath,s);
-        if(previous==PatternFileResult::Ok)return PatternFileResult::BackupRetained;
-        return b.Exists(kSessionCandidatePath)||b.Exists(kSessionPreviousPath)?PatternFileResult::RecoveryRequired:r;
+        return SelectWorkingSession([&](const char* path){return Read(b,path,s);},[&](const char* path){return b.Exists(path);});
     }
 private:
     struct Lease {Backend& b;bool write,held;Lease(Backend& v,bool w):b(v),write(w),held(b.Acquire(w)){} ~Lease(){if(held)b.Release(write);}};

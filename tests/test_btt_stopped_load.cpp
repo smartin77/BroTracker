@@ -1,0 +1,2604 @@
+#include "test_framework.h"
+#include "ui/document_title.h"
+#include "stopped_load.h"
+#include "bulk_download.h"
+#include "bringup/production_bulk_link.h"
+#include "btt_pattern_layout.h"
+#include "ui/btt_working_tune.h"
+#include "ui/bringup_controls.h"
+#include "firmware/teensy/BroTracker/sd_wav_audition.h"
+#include "bringup/midi_output.h"
+#include <memory>
+#include <string>
+#include <cstdlib>
+#include <new>
+#include <chrono>
+#include <thread>
+static bool count_save_allocations=false;
+static size_t save_allocations=0,fake_save_allocations=0,save_calls=0;
+static size_t fail_btx_allocation_size=0;
+static bool btx_allocation_failed=false;
+void* operator new(size_t n) {
+    if(n==fail_btx_allocation_size && !DeviceSd::allocation_scope){fail_btx_allocation_size=0;btx_allocation_failed=true;throw std::bad_alloc();}
+    if(auto* p=std::malloc(n?n:1)) {
+        if(count_save_allocations){if(DeviceSd::allocation_scope)++fake_save_allocations;else ++save_allocations;}
+        return p;
+    }
+    throw std::bad_alloc();
+}
+void* operator new[](size_t n){return ::operator new(n);}
+void operator delete(void* p) noexcept {std::free(p);}
+void operator delete[](void* p) noexcept {std::free(p);}
+void operator delete(void* p,size_t) noexcept {std::free(p);}
+void operator delete[](void* p,size_t) noexcept {std::free(p);}
+namespace BroTracker {
+StreamInterruptGuard::StreamInterruptGuard() noexcept {mask_=FakeStreamPlatform::primask;FakeStreamPlatform::primask=1;}
+StreamInterruptGuard::~StreamInterruptGuard() noexcept {FakeStreamPlatform::primask=mask_;}
+}
+namespace {
+using namespace BroTracker;
+using namespace btt::production;
+namespace f=btt_layout;
+void Put(std::vector<uint8_t>& b,unsigned at,uint32_t value,unsigned width){for(unsigned i=0;i<width;++i)b[at+i]=uint8_t(value>>(8*i));}
+std::vector<uint8_t> Wav(){
+    std::vector<uint8_t> b(44+7000*2);std::memcpy(b.data(),"RIFF",4);Put(b,4,b.size()-8,4);
+    std::memcpy(b.data()+8,"WAVEfmt ",8);Put(b,16,16,4);Put(b,20,1,2);Put(b,22,1,2);
+    Put(b,24,44100,4);Put(b,28,88200,4);Put(b,32,2,2);Put(b,34,16,2);
+    std::memcpy(b.data()+36,"data",4);Put(b,40,14000,4);return b;
+}
+std::vector<uint8_t> Tune(bool fx=false,bool missing=false,uint32_t bpm=14500) {
+    std::vector<uint8_t> tune,order,p1,p2;
+    f::Tlv(tune,1,4,std::vector<uint8_t>(16,1));f::Tlv(tune,2,5,{'T','u','n','e'});
+    f::Scalar(tune,3,4,bpm);f::Scalar(tune,4,1,8);f::Scalar(tune,5,4,100);f::Scalar(tune,6,4,1000);
+    f::Tlv(tune,777,99,{0,255,42},false);
+    std::vector<uint8_t> ids;for(auto id:{101,303,101})f::Put(ids,id,4);f::Tlv(order,1,6,ids);
+    std::vector<f::Section> sections{{"TUNE",0,tune},{"ORDR",0,order}};
+    for(unsigned id:{22,11,33}) {
+        std::vector<uint8_t> inst;f::Scalar(inst,1,2,1);
+        const char* path=missing?"Samples/missing.wav":"Samples/a.wav";std::vector<uint8_t> resource{0};
+        while(*path)resource.push_back(*path++);f::Tlv(inst,2,6,resource,false);
+        if(id!=11)f::Scalar(inst,3,2,id==33?0:72,false);
+        if(id!=22)f::Scalar(inst,4,2,id==33?199:12,false);
+        f::Tlv(inst,777,99,{0,254,42},false);sections.push_back({"INST",id,inst});
+    }
+    f::Pattern pattern;pattern.Clear(2);f::Cell cell;cell.note=48;cell.instrument=22;pattern.Put(0,cell);
+    // All three FX are retained on an unselected pattern, even a zero value.
+    cell.fx={601,602,603};cell.values={0,42,255};pattern.Put(8,cell);CHECK(f::Encode(pattern,3,p1));
+    pattern.Clear(3);cell={};cell.note=60;cell.instrument=11;
+    if(fx){cell.fx={601,602,603};cell.values={0,42,255};}pattern.Put(0,cell);
+    cell={};cell.note=72;cell.instrument=22;pattern.Put(1,cell);CHECK(f::Encode(pattern,3,p2));
+    f::Tlv(p1,888,99,{0,251,41},false);f::Tlv(p2,889,99,{0,250,40},false);
+    sections.push_back({"PATT",101,p1});sections.push_back({"PATT",303,p2});
+    sections.push_back({"XTRA",77,{0,1,255,7},false});return f::Envelope(sections);
+}
+static SdSampleStreaming::Storage pcm;
+struct Fixture {
+    SdSampleStreaming producer;
+    SelectedPatternBringUpControl control;
+    PatternPublication publication;
+    InstrumentDefinitions definitions{false};
+    VariableRateSampleBindings bindings;
+    InstrumentAvailability availability[99]{};
+    std::unique_ptr<StoppedLoad> load;
+    RealtimePattern old,readback;
+    Fixture() {
+        DeviceSd::files.clear();DeviceSd::fail_write=false;DeviceSd::fail_close_path.clear();DeviceSd::fail_write_path.clear();
+        DeviceSd::fail_read_path.clear();DeviceSd::fail_sync_path.clear();DeviceSd::fail_remove_path.clear();
+        DeviceSd::close_failure_closes_inner=false;DeviceSd::fat_type=32;
+        DeviceSd::fail_open_path.clear();DeviceSd::short_read=DeviceSd::short_write=DeviceSd::short_read=0;DeviceSd::max_file_bytes=SIZE_MAX;
+        DeviceSd::rename_calls=DeviceSd::fail_rename=DeviceSd::fail_rename_second=0;DeviceSd::read_open_hook={};
+        DevelopmentWavInspection inspection;producer.Prepare(true,pcm,inspection);
+        DeviceSd::files["/Samples/a.wav"].bytes=Wav();DeviceSd::files["/Tunes/test.btt"].bytes=Tune();
+        old.active_rows=7;old.active_channels=8;
+        CHECK_EQ(control.InitializeAudio(12500,44100,old,bindings),PatternPlayerStatus::Success);
+        readback=old;load=std::make_unique<StoppedLoad>(producer);
+    }
+    ~Fixture() {
+        DeviceSd::fail_write=false;DeviceSd::fail_close_path.clear();
+        DeviceSd::fail_read_path.clear();DeviceSd::fail_sync_path.clear();DeviceSd::fail_remove_path.clear();
+        DeviceSd::fail_rename=DeviceSd::fail_rename_second=0;
+        if(load->SaveRecoveryPending())CHECK_EQ(load->Recover(999,load->SavedStatus(1).id,true).status,RecoveryStatus::Cleaned);
+        load->Cancel();for(unsigned i=0;i<200 && load->Busy();++i)load->Step(true);
+        CHECK(!load->Busy());
+        CHECK_EQ(control.OutputPlayer().Configure(12500,44100,old,VariableRateSampleBindings{}),PatternPlayerStatus::Success);
+        producer.Publish(control.OutputPlayer().MidiPlayer());definitions.Reset(false);bindings={};load.reset();
+        CHECK(producer.Reset());CHECK_EQ(ResourcePaths().UniqueCount(),0u);
+        for(const auto& file:DeviceSd::files)CHECK_EQ(file.second.opens,0u);
+    }
+    bool Begin(uint32_t pattern=303){return load->Begin("Tunes/test.btt",pattern,control.StorageReady());}
+    SaveReport Save(uint32_t id,bool platform=true){
+        count_save_allocations=true;++save_calls;
+        const auto result=load->Save(id,platform && control.StorageReady() && !publication.Busy());
+        count_save_allocations=false;CHECK_EQ(save_allocations,0u);return result;
+    }
+    void Turn(){producer.Service();load->Step(control.StorageReady());}
+    void Ready(){for(unsigned i=0;i<400 && load->phase()!=LoadPhase::Ready && load->phase()!=LoadPhase::Failed;++i)Turn();CHECK_EQ(load->phase(),LoadPhase::Ready);}
+    void Commit() {
+        const auto before=control.Snapshot().tempo;
+        const auto before_definitions=definitions.Count();
+        CHECK(load->Submit(control,publication,100));CHECK_EQ(control.Snapshot().tempo,before);
+        std::int16_t out[1];control.AudioBlock(out,1,true);producer.Publish(control.OutputPlayer().MidiPlayer());
+        CHECK_EQ(definitions.Count(),before_definitions); // Foreground tables update only at ACK consumption.
+        PatternAppliedRequest ack;CHECK(control.TakeApplied(ack));
+        CHECK(load->Complete(ack,definitions,bindings,availability));
+        CHECK(publication.Complete(ack.publication_id,ack.result==PatternPlayerStatus::Success,readback));
+    }
+};
+}
+TEST_CASE(BttStopped_supported_load_coherent_and_full_saved_ownership) {
+    Fixture f;const auto original=DeviceSd::files["/Tunes/test.btt"].bytes;
+    CHECK(f.Begin());f.Ready();CHECK_EQ(f.load->omitted(),1u);
+    CHECK_EQ(f.load->projection().active_rows,3);CHECK_EQ(f.load->projection().cells[0][0].instrument,1);
+    CHECK_EQ(f.load->projection().cells[0][1].instrument,0);
+    f.Commit();CHECK_EQ(f.control.Snapshot().tempo,14500u);CHECK_EQ(f.control.Snapshot().active_rows,3u);
+    CHECK_EQ(f.control.Snapshot().transport,PatternTransportState::Stopped);CHECK(f.control.StorageReady());
+    CHECK_EQ(f.definitions.Count(),2u);CHECK_EQ(f.definitions.At(0)->tuning.root,72u);CHECK_EQ(f.definitions.At(0)->tuning.cents,0u);
+    CHECK_EQ(f.load->StableId(0),22u);CHECK_EQ(f.load->StableId(1),11u);CHECK_EQ(f.load->StableId(2),0u);
+    CHECK_EQ(f.definitions.At(1)->tuning.root,60u);CHECK_EQ(f.definitions.At(1)->tuning.cents,12u);
+    CHECK_EQ(f.load->active()->Find(33)->saved.root,0);CHECK_EQ(f.load->active()->Find(33)->saved.fine,199);
+    btt::Document doc;btt::Workspace work;btt::Pattern other;
+    CHECK_EQ(btt::Validate(f.load->active()->backing(),doc,work),btt::Result::Ok);
+    CHECK_EQ(btt::Materialize(doc,101,other,work),btt::Result::Ok);CHECK_EQ(other.At(8).fx[2],603);
+    CHECK_EQ(other.At(8).values[0],0);CHECK(btt::Find(doc,"XTRA",77));CHECK(btt::Find(doc,"ORDR",0));
+    std::vector<uint8_t> retained(original.size());
+    for(unsigned at=0;at<retained.size();at+=512){const auto n=std::min<unsigned>(512,retained.size()-at);CHECK_EQ(doc.backing->read(at,retained.data()+at,n),n);}
+    CHECK(retained==original);CHECK(DeviceSd::files["/Tunes/test.btt"].bytes==original);
+}
+TEST_CASE(BttStopped_playing_paused_pending_and_unconfirmed_reject_without_io) {
+    Fixture f;const auto opens=DeviceSd::open_calls;
+    CHECK(!f.load->Begin("BroTracker/.btt-load/owned.btt",303,true));
+    CHECK(!f.load->Begin("BROTRACKER/.BTT-LOAD/owned.btt",303,true));
+    CHECK_EQ(DeviceSd::open_calls,opens);
+    CHECK_EQ(f.control.Submit(PatternRequest::Start),PatternRequestStatus::Accepted);
+    const auto creates=DeviceSd::created;CHECK(!f.Begin());
+    std::int16_t out[1];f.control.AudioBlock(out,1,true);PatternAppliedRequest ack;CHECK(f.control.TakeApplied(ack));CHECK(!f.Begin());
+    CHECK_EQ(f.control.Submit(PatternRequest::Pause),PatternRequestStatus::Accepted);f.control.AudioBlock(out,1,true);CHECK(f.control.TakeApplied(ack));
+    CHECK(!f.Begin());CHECK(!f.load->Begin("Tunes/test.btt",303,false));CHECK_EQ(DeviceSd::created,creates);
+    CHECK_EQ(f.control.Snapshot().transport,PatternTransportState::Paused);
+}
+TEST_CASE(BttStopped_precise_fx_missing_and_selection_failures_preserve_old) {
+    for(unsigned which=0;which<4;++which) {
+        Fixture f;if(which<2)DeviceSd::files["/Tunes/test.btt"].bytes=Tune(which==0,which==1);
+        CHECK(f.Begin(which==2?999:which==3?101:303));
+        for(unsigned i=0;i<400 && f.load->phase()!=LoadPhase::Failed;++i)f.Turn();
+        CHECK_EQ(f.load->phase(),LoadPhase::Failed);
+        CHECK_EQ(f.control.Snapshot().tempo,12500u);CHECK_EQ(f.control.Snapshot().active_rows,7u);CHECK(!f.load->active());
+        if(which==0 || which==3)CHECK_EQ(std::string(f.load->reason()),"initial-pattern-fx-unsupported");
+        if(which==1)CHECK_EQ(std::string(f.load->reason()),"sample-missing");
+    }
+}
+TEST_CASE(BttStopped_cancellation_at_every_staging_boundary_and_repeat) {
+    Fixture f;
+    for(unsigned turn=0;turn<80;++turn) {
+        CHECK(f.Begin());for(unsigned i=0;i<turn && f.load->phase()!=LoadPhase::Ready;++i)f.Turn();
+        CHECK(f.load->Cancel());for(unsigned i=0;i<300 && f.load->Busy();++i)f.Turn();
+        CHECK(!f.load->Busy());CHECK(!f.load->active());CHECK_EQ(f.control.Snapshot().tempo,12500u);
+        while(f.producer.ReclaimOne(f.bindings)){}CHECK_EQ(f.producer.SourceCount(),3u);
+        CHECK_EQ(ResourcePaths().UniqueCount(),3u);
+    }
+}
+TEST_CASE(BttStopped_foreign_legacy_completion_is_never_stolen) {
+    Fixture f;CHECK(f.producer.BeginPrepareAsync("Samples/a.wav"));
+    CHECK(f.Begin());for(unsigned i=0;i<100;++i)f.Turn();
+    CHECK_EQ(f.load->phase(),LoadPhase::Prepare);CHECK(!f.producer.PreparationDone());
+    for(unsigned i=0;i<100 && !f.producer.PreparationDone();++i)f.producer.PreparationStep();
+    // Existing prepared identity may be shared without consuming the foreign result.
+    f.Ready();CHECK(f.producer.PreparationDone());CHECK(f.producer.AcknowledgePreparation());
+}
+TEST_CASE(BttStopped_io_failure_and_input_close_quarantine_keep_old) {
+    Fixture f;CHECK(f.Begin());f.Turn();f.Turn();DeviceSd::fail_write=true;
+    for(unsigned i=0;i<5;++i)f.Turn();CHECK_EQ(f.load->phase(),LoadPhase::Failed);
+    DeviceSd::fail_write=false;CHECK(f.Begin());f.Turn();DeviceSd::fail_close_path="/Tunes/test.btt";
+    for(unsigned i=0;i<100;++i)f.Turn();CHECK_EQ(f.load->phase(),LoadPhase::Cleanup);
+    CHECK(!f.Begin());CHECK_EQ(f.control.Snapshot().tempo,12500u);
+    DeviceSd::fail_close_path.clear();f.Turn();CHECK_EQ(f.load->phase(),LoadPhase::Failed);
+}
+TEST_CASE(BttStopped_repeated_publication_releases_previous_snapshot) {
+    Fixture f;
+    for(unsigned i=0;i<12;++i) {
+        CHECK(f.Begin());f.Ready();
+        CHECK(f.load->Submit(f.control,f.publication,100+i));CHECK(!f.load->Cancel());
+        std::int16_t out[1];f.control.AudioBlock(out,1,true);f.producer.Publish(f.control.OutputPlayer().MidiPlayer());
+        PatternAppliedRequest ack;CHECK(f.control.TakeApplied(ack));
+        CHECK(f.load->Complete(ack,f.definitions,f.bindings,f.availability));
+        CHECK(f.publication.Complete(ack.publication_id,true,f.readback));
+        CHECK_EQ(f.load->phase(),LoadPhase::Complete);CHECK(f.control.StorageReady());
+        unsigned snapshots=0;for(const auto& file:DeviceSd::files)if(file.first.find(".btt-load/")!=std::string::npos)++snapshots;
+        CHECK_EQ(snapshots,1u);
+    }
+}
+TEST_CASE(BttStopped_existing_namespace_load_and_rejection_preserve_other_files) {
+    Fixture f;
+    DeviceSd::files[BTT_BACKING_DIRECTORY].directory=true;
+    const std::string historical=std::string(BTT_BACKING_DIRECTORY)+"/historical.btt";
+    DeviceSd::files[historical].bytes={1,2,3,4};
+    CHECK(!SD.sdfs.mkdir(BTT_BACKING_DIRECTORY,true)); // Installed SdFat behavior.
+    CHECK(f.Begin());f.Ready();f.Commit();
+    DeviceSd::files["/Tunes/test.btt"].bytes=Tune(true);
+    CHECK(f.Begin());
+    for(unsigned i=0;i<400 && f.load->Busy();++i)f.Turn();
+    CHECK_EQ(f.load->phase(),LoadPhase::Failed);
+    CHECK_EQ(std::string(f.load->reason()),"initial-pattern-fx-unsupported");
+    CHECK(f.load->active());CHECK_EQ(f.control.Snapshot().tempo,14500u);
+    CHECK_EQ(f.control.Snapshot().active_rows,3u);
+    CHECK(DeviceSd::files[historical].bytes==std::vector<uint8_t>({1,2,3,4}));
+}
+TEST_CASE(BttStopped_retained_next_snapshot_name_is_skipped) {
+    for(unsigned count:{1u,5u,256u}) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();
+    auto pin=f.load->AcceptedBacking();const auto identity=pin->identity();
+    std::string first;
+    for(const auto& file:DeviceSd::files)
+        if(file.first.find(".btt-load/")!=std::string::npos && !file.second.directory)first=file.first;
+    CHECK(!first.empty());if(first.empty())return;
+    const auto slash=first.rfind('/');
+    const auto prefix=first.substr(0,slash+1)+first.substr(slash+1,8)+"-1-";
+    for(unsigned n=2;n<count+2;++n) {
+        char suffix[16];std::snprintf(suffix,sizeof(suffix),"%08x.btt",n);
+        DeviceSd::files[prefix+suffix].bytes={9,8,7};
+    }
+    CHECK(f.Begin());
+    if(count==256) {
+        for(unsigned n=0;n<300 && f.load->Busy();++n)f.Turn();
+        CHECK_EQ(f.load->phase(),LoadPhase::Failed);CHECK_EQ(std::string(f.load->reason()),"snapshot-namespace-exhausted");
+        CHECK_EQ(std::string(f.load->active_path()),"Tunes/test.btt");
+    }else f.Ready();
+    for(unsigned n=2;n<count+2;++n) {
+        char suffix[16];std::snprintf(suffix,sizeof(suffix),"%08x.btt",n);
+        CHECK(DeviceSd::files[prefix+suffix].bytes==std::vector<uint8_t>({9,8,7}));
+    }
+    CHECK_EQ(pin->identity(),identity);uint8_t header[4];CHECK_EQ(pin->read(0,header,4),4u);CHECK(!std::memcmp(header,"BTT1",4));
+    CHECK_EQ(f.control.Snapshot().tempo,14500u);CHECK(f.load->active());
+    }
+}
+TEST_CASE(BttStopped_initial_collisions_yield_cancel_and_exhaust_without_touching_files) {
+    for(unsigned count:{1u,5u,256u}) {
+        // Discover the next process domain without production hooks or a scan.
+        btt::prototype::FsBackend backend(true);btt::prototype::FsBackings probe(backend);
+        btt::prototype::FsBackings::Output writer;btt::prototype::FsBackings::Token token;
+        CHECK_EQ(probe.Create(writer,token),btt::prototype::Code::Ok);
+        CHECK_EQ(writer.Cancel(),btt::prototype::Code::Ok);CHECK_EQ(probe.Discard(token),btt::prototype::Code::Ok);
+        Fixture f;
+        for(unsigned n=1;n<=count;++n) {
+            char path[96];std::snprintf(path,sizeof(path),BTT_BACKING_DIRECTORY "/%08x-0-%08x.btt",token.domain+1,n);
+            DeviceSd::files[path].bytes={9,8,7};
+        }
+        CHECK(f.Begin());f.Turn();const auto creates=DeviceSd::created,removes=DeviceSd::removed;
+        for(unsigned n=0;n<count;++n) {
+            const auto probes=DeviceSd::exists_calls;f.Turn();
+            CHECK_EQ(f.load->phase(),LoadPhase::Copy);CHECK_EQ(DeviceSd::exists_calls,probes+1);
+            CHECK_EQ(DeviceSd::created,creates);CHECK_EQ(DeviceSd::removed,removes);
+        }
+        if(count==256) {
+            for(unsigned n=0;n<3 && f.load->Busy();++n)f.Turn();
+            CHECK_EQ(f.load->phase(),LoadPhase::Failed);CHECK_EQ(std::string(f.load->reason()),"snapshot-namespace-exhausted");
+        } else if(count==1) {
+            CHECK(f.load->Cancel());f.Turn();CHECK_EQ(f.load->phase(),LoadPhase::Failed);
+        } else {f.Ready();f.Commit();}
+        for(const auto& file:DeviceSd::files)
+            if(file.second.bytes.size()==3)CHECK(file.second.bytes==std::vector<uint8_t>({9,8,7}));
+    }
+}
+TEST_CASE(BttStopped_acquisition_io_preserves_accepted_bytes_destination_and_pin) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();
+    auto pin=f.load->AcceptedBacking();const auto identity=pin->identity();const auto length=pin->size();
+    const auto expected=DeviceSd::files["/Tunes/test.btt"].bytes;
+    std::string first;for(const auto& file:DeviceSd::files)
+        if(file.first.find(".btt-load/")!=std::string::npos && !file.second.directory)first=file.first;
+    const auto slash=first.rfind('/');const auto failed=first.substr(0,slash+1)+first.substr(slash+1,8)+"-1-00000002.btt";
+    DeviceSd::fail_open_path=failed;
+    DeviceSd::files["/Tunes/other.btt"].bytes=Tune(false,false,16000);
+    CHECK(f.load->Begin("Tunes/other.btt",303,true));for(unsigned n=0;n<10 && f.load->Busy();++n)f.Turn();
+    CHECK_EQ(f.load->phase(),LoadPhase::Failed);CHECK_EQ(std::string(f.load->reason()),"snapshot-create-io");
+    CHECK_EQ(std::string(f.load->active_path()),"Tunes/test.btt");CHECK_EQ(f.control.Snapshot().tempo,14500u);
+    CHECK_EQ(pin->identity(),identity);CHECK_EQ(pin->size(),length);
+    uint8_t bytes[512];for(unsigned at=0;at<expected.size();at+=512) {
+        const auto n=std::min<unsigned>(512,expected.size()-at);CHECK_EQ(pin->read(at,bytes,n),n);
+        CHECK(!std::memcmp(bytes,expected.data()+at,n));
+    }
+    DeviceSd::fail_open_path.clear();CHECK(f.load->AcquireBinaryExport(true));
+    CHECK(!f.Begin());f.load->ExportLease().ReleaseBinary();
+}
+TEST_CASE(BttStopped_namespace_file_and_close_quarantine_never_stage_input) {
+    {
+        Fixture f;DeviceSd::files[BTT_BACKING_DIRECTORY].bytes={9,8,7};
+        const auto creates=DeviceSd::created,removes=DeviceSd::removed;
+        CHECK(f.Begin());for(unsigned i=0;i<10 && f.load->Busy();++i)f.Turn();
+        CHECK_EQ(f.load->phase(),LoadPhase::Failed);
+        CHECK(DeviceSd::files[BTT_BACKING_DIRECTORY].bytes==std::vector<uint8_t>({9,8,7}));
+        CHECK_EQ(DeviceSd::created,creates);CHECK_EQ(DeviceSd::removed,removes);
+        CHECK_EQ(DeviceSd::files["/Tunes/test.btt"].opens,0u);
+    }
+    {
+        Fixture f;DeviceSd::files[BTT_BACKING_DIRECTORY].directory=true;
+        DeviceSd::fail_close_path=BTT_BACKING_DIRECTORY;
+        CHECK(f.Begin());f.Turn();
+        CHECK_EQ(f.load->phase(),LoadPhase::Cleanup);
+        CHECK_EQ(std::string(f.load->reason()),"namespace-close-quarantine");
+        CHECK_EQ(DeviceSd::files[BTT_BACKING_DIRECTORY].opens,1u);
+        CHECK_EQ(DeviceSd::files["/Tunes/test.btt"].opens,0u);
+        CHECK(!f.Begin());f.Turn();CHECK(f.load->Busy());
+        DeviceSd::fail_close_path.clear();f.Turn();
+        CHECK_EQ(f.load->phase(),LoadPhase::Failed);
+        CHECK_EQ(DeviceSd::files[BTT_BACKING_DIRECTORY].opens,0u);
+        CHECK_EQ(f.control.Snapshot().tempo,12500u);
+    }
+}
+TEST_CASE(BttStopped_audition_acknowledges_consumed_and_cancelled_legacy_jobs) {
+    Fixture f;SdWavAudition audition(f.producer);
+    CHECK(audition.Request(1,"Samples/a.wav"));
+    for(unsigned i=0;i<100 && audition.Busy();++i)audition.Service(f.bindings);
+    CHECK(!audition.Busy());uint32_t ticket=0;CHECK(f.producer.BeginOwnedPreparation("Samples/a.wav",ticket));
+    SdSampleStreaming::CandidatePin pin;CHECK(f.producer.TakeOwnedPreparation(ticket,pin));CHECK(f.producer.ReleaseCandidatePin(pin));
+    audition.Cancel();CHECK(audition.Request(2,"Samples/a.wav"));audition.Service(f.bindings);audition.Cancel();
+    for(unsigned i=0;i<100 && audition.Busy();++i)audition.Service(f.bindings);
+    ticket=0;pin={};CHECK(f.producer.BeginOwnedPreparation("Samples/a.wav",ticket));
+    for(unsigned i=0;i<100 && f.producer.OwnedPreparationStatus(ticket)==SdSampleStreaming::PreparationStatus::Pending;++i)f.producer.StepOwnedPreparation(ticket);
+    CHECK(f.producer.TakeOwnedPreparation(ticket,pin));CHECK(f.producer.ReleaseCandidatePin(pin));
+}
+TEST_CASE(BttStopped_source_and_path_capacity_preserve_working_state) {
+    {
+        Fixture f;SdSampleStreaming::CandidatePin pins[13];
+        for(unsigned i=0;i<13;++i) {
+            const auto path="Samples/filled"+std::to_string(i)+".wav";DeviceSd::files["/"+path].bytes=Wav();
+            Pcm16MixedSampleView view;CHECK_EQ(f.producer.PreparePath(path.c_str(),view),InstrumentAvailability::Ready);
+            CHECK_EQ(f.producer.AcquireCandidatePin(f.producer.PreparedGeneration(path.c_str()),pins[i]),SdSampleStreaming::PinResult::Ready);
+        }
+        CHECK(f.Begin());for(unsigned i=0;i<150 && f.load->phase()!=LoadPhase::Failed;++i)f.Turn();
+        CHECK_EQ(std::string(f.load->reason()),"sample-capacity");CHECK_EQ(f.control.Snapshot().tempo,12500u);
+        for(auto pin:pins)CHECK(f.producer.ReleaseCandidatePin(pin));
+    }
+    {
+        Fixture f;std::vector<ResourcePathRef> held;
+        for(unsigned i=0;i<256;++i) {
+            auto path="Samples/"+std::to_string(i)+std::string(180,'x')+".wav";ResourcePathRef ref;
+            if(!ref.Assign(path.c_str()))break;held.push_back(std::move(ref));
+        }
+        for(unsigned i=0;i<256;++i){ResourcePathRef ref;const auto path="p"+std::to_string(i);if(!ref.Assign(path.c_str()))break;held.push_back(ref);}
+        CHECK(f.Begin());for(unsigned i=0;i<150 && f.load->phase()!=LoadPhase::Failed;++i)f.Turn();
+        CHECK_EQ(std::string(f.load->reason()),"path-capacity");CHECK_EQ(f.definitions.Count(),0u);
+    }
+}
+TEST_CASE(BttStopped_owned_sample_close_quarantine_drains_without_replacing_active) {
+    Fixture f;CHECK(f.Begin());
+    for(unsigned i=0;i<150 && !DeviceSd::files["/Samples/a.wav"].opens;++i)f.Turn();
+    CHECK(DeviceSd::files["/Samples/a.wav"].opens>0);
+    DeviceSd::fail_close_path="/Samples/a.wav";CHECK(f.load->Cancel());
+    for(unsigned i=0;i<10;++i)f.Turn();CHECK_EQ(f.load->phase(),LoadPhase::Cleanup);
+    CHECK_EQ(f.control.Snapshot().tempo,12500u);CHECK(!f.Begin());
+    DeviceSd::fail_close_path.clear();for(unsigned i=0;i<100 && f.load->Busy();++i)f.Turn();
+    CHECK_EQ(f.load->phase(),LoadPhase::Failed);CHECK(!f.load->active());
+}
+TEST_CASE(BttStopped_cancel_and_failure_keep_previous_full_tune) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();const auto* old=f.load->active();
+    const auto old_identity=old->backing()->identity();
+    DeviceSd::files["/Tunes/test.btt"].bytes=Tune(false,true,16000);
+    CHECK(f.Begin());for(unsigned i=0;i<150 && f.load->phase()!=LoadPhase::Failed;++i)f.Turn();
+    CHECK_EQ(f.load->phase(),LoadPhase::Failed);CHECK_EQ(f.load->active()->backing()->identity(),old_identity);
+    CHECK_EQ(f.control.Snapshot().tempo,14500u);CHECK_EQ(f.definitions.Count(),2u);
+    CHECK_EQ(f.load->StableId(0),22u);CHECK_EQ(f.load->StableId(1),11u);
+    CHECK(f.Begin());f.Turn();CHECK(f.load->Cancel());for(unsigned i=0;i<100 && f.load->Busy();++i)f.Turn();
+    CHECK_EQ(f.load->active()->backing()->identity(),old_identity);CHECK_EQ(f.control.Snapshot().active_rows,3u);
+}
+TEST_CASE(BttStopped_rechecks_idle_before_submit_and_rejects_invalid_configuration_atomically) {
+    Fixture f;CHECK(f.Begin());f.Ready();CHECK_EQ(f.control.Submit(PatternRequest::Start),PatternRequestStatus::Accepted);
+    CHECK(!f.load->Submit(f.control,f.publication,0));CHECK(!f.publication.Busy());CHECK_EQ(f.control.Snapshot().tempo,12500u);
+    CHECK(f.load->Cancel());for(unsigned i=0;i<100 && f.load->Busy();++i)f.Turn();
+    // Separate real FIFO rejection: Configure must leave the old tempo/pattern
+    // and playable configuration intact when a frozen binding is invalid.
+    std::int16_t out[1];f.control.AudioBlock(out,1,true);PatternAppliedRequest ack;CHECK(f.control.TakeApplied(ack));
+    CHECK_EQ(f.control.Submit(PatternRequest::Stop),PatternRequestStatus::Accepted);f.control.AudioBlock(out,1,true);CHECK(f.control.TakeApplied(ack));
+    RealtimePattern next;next.active_rows=3;VariableRateSampleBindings invalid;invalid.count=1;
+    invalid.bindings[0].instrument=0;invalid.bindings[0].reference_note=60;
+    CHECK_EQ(f.control.SubmitStoppedTune(next,invalid,77,16000),PatternRequestStatus::Accepted);
+    f.control.AudioBlock(out,1,true);CHECK(f.control.TakeApplied(ack));CHECK(ack.result!=PatternPlayerStatus::Success);
+    CHECK_EQ(f.control.Snapshot().tempo,12500u);CHECK_EQ(f.control.Snapshot().active_rows,7u);
+    CHECK_EQ(f.control.Snapshot().transport,PatternTransportState::Stopped);
+}
+TEST_CASE(BttStopped_read_seal_scan_and_projection_faults_preserve_active_tune) {
+    for(const auto boundary:{LoadPhase::Copy,LoadPhase::Seal,LoadPhase::Validate,LoadPhase::Scan,LoadPhase::Project}) {
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();const auto* identity=f.load->active()->backing()->identity();
+        CHECK(f.Begin());for(unsigned i=0;i<200 && f.load->phase()!=boundary;++i)f.Turn();
+        CHECK_EQ(f.load->phase(),boundary);
+        std::string snapshot;
+        for(const auto& file:DeviceSd::files)if(file.first.find(".btt-load/")!=std::string::npos && !file.second.bytes.empty())snapshot=file.first;
+        // Select the new snapshot by its open exclusive writer (the accepted
+        // old snapshot also remains open); Copy still starts before create.
+        if(boundary==LoadPhase::Copy)DeviceSd::fail_read_path="/Tunes/test.btt";
+        else {
+            for(const auto& file:DeviceSd::files)if(file.first.find(".btt-load/")!=std::string::npos && file.first!=snapshot) {
+                // Registry slot 1 is the candidate after first publication.
+                if(file.first.find("-1-")!=std::string::npos)snapshot=file.first;
+            }
+            if(boundary==LoadPhase::Seal)DeviceSd::fail_sync_path=snapshot;
+            else DeviceSd::fail_read_path=snapshot;
+        }
+        for(unsigned i=0;i<200 && f.load->phase()!=LoadPhase::Failed;++i)f.Turn();
+        CHECK_EQ(f.load->phase(),LoadPhase::Failed);CHECK_EQ(f.load->active()->backing()->identity(),identity);
+        CHECK_EQ(f.control.Snapshot().tempo,14500u);CHECK_EQ(f.definitions.Count(),2u);
+    }
+}
+namespace {
+struct SavedBytes final:btt::Reader {
+    std::vector<uint8_t> bytes;
+    explicit SavedBytes(std::vector<uint8_t> b):bytes(std::move(b)){}
+    uint32_t size() const override{return bytes.size();}
+    const void* identity() const override{return this;}
+    unsigned read(uint32_t at,void* p,unsigned n)const override {
+        if(n>512 || at>bytes.size() || n>bytes.size()-at)return 0;
+        std::memcpy(p,bytes.data()+at,n);return n;
+    }
+};
+void CheckSaved(const std::vector<uint8_t>& original,const std::vector<uint8_t>& saved) {
+    btt::Document old,now;btt::Workspace work;
+    CHECK_EQ(btt::Validate(std::make_shared<SavedBytes>(original),old,work),btt::Result::Ok);
+    CHECK_EQ(btt::Validate(std::make_shared<SavedBytes>(saved),now,work),btt::Result::Ok);
+    CHECK_EQ(old.count,now.count);CHECK_EQ(old.bpm,now.bpm);CHECK_EQ(saved.size(),original.size()+20);
+    for(unsigned i=0;i<old.count;++i) {
+        const auto& a=old.entries[i];const auto& b=now.entries[i];
+        CHECK(!std::memcmp(a.type,b.type,4));CHECK_EQ(a.id,b.id);CHECK_EQ(a.flags,b.flags);
+        if(std::memcmp(a.type,"INST",4) || a.id==33) {
+            CHECK_EQ(a.length,b.length);CHECK(!std::memcmp(original.data()+a.offset,saved.data()+b.offset,a.length));
+        } else {
+            // Original complete TLVs are unchanged; only the absent default is appended.
+            CHECK_EQ(a.length+10,b.length);CHECK(!std::memcmp(original.data()+a.offset,saved.data()+b.offset,a.length));
+        }
+    }
+    btt::SavedInstrument inst;
+    CHECK_EQ(btt::InspectInstrument(now,11,inst,work),btt::Result::Ok);CHECK_EQ(inst.root,60u);CHECK_EQ(inst.fine,12u);
+    CHECK_EQ(btt::InspectInstrument(now,22,inst,work),btt::Result::Ok);CHECK_EQ(inst.root,72u);CHECK_EQ(inst.fine,0u);
+    CHECK_EQ(btt::InspectInstrument(now,33,inst,work),btt::Result::Ok);CHECK_EQ(inst.root,0u);CHECK_EQ(inst.fine,199u);
+}
+}
+TEST_CASE(BttStoppedSave_full_document_repeats_duplicates_and_original_destination) {
+    Fixture f;const auto original=DeviceSd::files["/Tunes/test.btt"].bytes;
+    const std::vector<uint8_t> legacy{4,8,3,42};
+    DeviceSd::files["/BroTracker/current.btsession"].bytes=legacy;
+    DeviceSd::files["/BroTracker/current.btsession.previous"].bytes=legacy;
+    CHECK(f.Begin());f.Ready();f.Commit();const auto* owner=f.load->active();const auto* identity=owner->backing()->identity();
+    const auto refs=owner->backing().use_count();const auto paths=ResourcePaths().UniqueCount();
+    const auto bindings=f.bindings;const auto notes=f.readback;
+    for(uint32_t id=1;id<=8;++id) {
+        CHECK_EQ(f.Save(id).status,SaveStatus::Saved);
+        CheckSaved(original,DeviceSd::files["/Tunes/test.btt"].bytes);
+        const auto writes=DeviceSd::write_calls,opens=DeviceSd::open_calls,renames=DeviceSd::rename_calls;
+        CHECK_EQ(f.Save(id,false).status,SaveStatus::Saved); // Replay even if transport is no longer settled.
+        CHECK_EQ(DeviceSd::write_calls,writes);CHECK_EQ(DeviceSd::open_calls,opens);CHECK_EQ(DeviceSd::rename_calls,renames);
+        CHECK_EQ(f.load->active(),owner);CHECK_EQ(owner->backing()->identity(),identity);CHECK_EQ(owner->backing().use_count(),refs);
+        CHECK_EQ(ResourcePaths().UniqueCount(),paths);CHECK(!std::memcmp(&f.bindings,&bindings,sizeof(bindings)));
+        CHECK(!std::memcmp(&f.readback,&notes,sizeof(notes)));CHECK_EQ(f.control.Snapshot().tempo,14500u);
+        CHECK_EQ(f.control.Snapshot().transport,PatternTransportState::Stopped);
+        uint8_t block[512];for(unsigned at=0;at<original.size();at+=512){const auto n=std::min<size_t>(512,original.size()-at);
+            CHECK_EQ(owner->backing()->read(at,block,n),n);CHECK(!std::memcmp(block,original.data()+at,n));}
+    }
+    const auto writes=DeviceSd::write_calls;CHECK_EQ(f.Save(1).status,SaveStatus::Rejected);CHECK_EQ(DeviceSd::write_calls,writes);
+    DeviceSd::files["/Tunes/failed.btt"].bytes=Tune(true);
+    CHECK(f.load->Begin("Tunes/failed.btt",303,true));for(unsigned i=0;i<300 && f.load->Busy();++i)f.Turn();
+    CHECK_EQ(f.load->phase(),LoadPhase::Failed);CHECK_EQ(std::string(f.load->active_path()),"Tunes/test.btt");
+    const auto bad=DeviceSd::files["/Tunes/failed.btt"].bytes;CHECK_EQ(f.Save(9).status,SaveStatus::Saved);
+    CHECK(DeviceSd::files["/Tunes/failed.btt"].bytes==bad);CheckSaved(original,DeviceSd::files["/Tunes/test.btt"].bytes);
+    CHECK(f.load->Begin("Tunes/failed.btt",303,true));CHECK(f.load->Cancel());for(unsigned i=0;i<50 && f.load->Busy();++i)f.Turn();
+    CHECK_EQ(f.Save(10).status,SaveStatus::Saved);CHECK_EQ(std::string(f.load->active_path()),"Tunes/test.btt");
+    // Switching the scratch union back to Pattern and then comparison is repeatable.
+    DeviceSd::files["/Tunes/new.btt"].bytes=Tune(false,false,16000);
+    CHECK(f.load->Begin("Tunes/new.btt",303,true));f.Ready();f.Commit();
+    CHECK_EQ(std::string(f.load->active_path()),"Tunes/new.btt");CHECK_EQ(f.Save(11).status,SaveStatus::Saved);
+    CHECK_EQ(f.control.Snapshot().tempo,16000u);
+    CHECK(DeviceSd::files["/BroTracker/current.btsession"].bytes==legacy);
+    CHECK(DeviceSd::files["/BroTracker/current.btsession.previous"].bytes==legacy);
+    CHECK(!SD.sdfs.exists("/BroTracker/current.btsession.candidate"));CHECK(!SD.sdfs.exists("/BroTracker/tune.btdraft"));
+}
+TEST_CASE(BttStoppedSave_guards_reject_before_io_and_cache_rejections) {
+    Fixture f;CHECK_EQ(f.Save(1).status,SaveStatus::Rejected);
+    CHECK_EQ(std::string(f.load->SavedStatus(1).reason),"no-retained-tune");
+    CHECK(f.Begin());const auto opens=DeviceSd::open_calls;
+    CHECK_EQ(f.Save(2).status,SaveStatus::Rejected);CHECK_EQ(DeviceSd::open_calls,opens);
+    f.Ready();f.Commit();CHECK_EQ(f.Save(1).status,SaveStatus::Rejected);
+    uint32_t id=3;
+    for(auto transport:{PatternRequest::Start,PatternRequest::Pause,PatternRequest::Stop}) {
+        CHECK_EQ(f.control.Submit(transport),PatternRequestStatus::Accepted);
+        const auto before=DeviceSd::open_calls;CHECK_EQ(f.Save(id++).status,SaveStatus::Rejected);CHECK_EQ(DeviceSd::open_calls,before);
+        std::int16_t out[1];f.control.AudioBlock(out,1,true);f.producer.Publish(f.control.OutputPlayer().MidiPlayer());
+        CHECK_EQ(f.Save(id++).status,SaveStatus::Rejected);CHECK_EQ(DeviceSd::open_calls,before); // ACK still pending.
+        PatternAppliedRequest ack;CHECK(f.control.TakeApplied(ack));
+        if(transport!=PatternRequest::Stop){CHECK_EQ(f.Save(id++).status,SaveStatus::Rejected);CHECK_EQ(DeviceSd::open_calls,before);}
+    }
+    const auto before=DeviceSd::open_calls;const auto rejected=id++;
+    CHECK_EQ(f.Save(rejected,false).status,SaveStatus::Rejected);CHECK_EQ(f.Save(rejected).status,SaveStatus::Rejected);
+    CHECK_EQ(DeviceSd::open_calls,before); // Rejected ID cannot become an implicit deferred Save.
+    CHECK_EQ(f.Save(id).status,SaveStatus::Saved);CHECK_EQ(f.Save(0).status,SaveStatus::Rejected);
+}
+TEST_CASE(BttStoppedSave_real_publication_audition_and_midi_readiness_reject_before_io) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();uint32_t id=1;
+    CHECK(StageStoredPattern(f.publication,f.readback,14500,0));
+    auto before=DeviceSd::open_calls;CHECK_EQ(f.Save(id++).status,SaveStatus::Rejected);CHECK_EQ(DeviceSd::open_calls,before);
+    f.publication.Finish();
+    SdWavAudition audition(f.producer);CHECK(audition.Request(1,"Samples/a.wav"));CHECK(audition.Busy());
+    before=DeviceSd::open_calls;
+    CHECK_EQ(f.Save(id++,!audition.Busy() && !audition.Snapshot().sample).status,SaveStatus::Rejected);
+    CHECK_EQ(DeviceSd::open_calls,before);audition.Cancel();
+    MidiOutput midi;CHECK(!midi.StorageReady(false));
+    CHECK_EQ(f.Save(id++,midi.StorageReady(false)).status,SaveStatus::Rejected);CHECK_EQ(DeviceSd::open_calls,before);
+    midi.Reset();CHECK(!midi.StorageReady(true));
+    CHECK_EQ(f.Save(id++,midi.StorageReady(true)).status,SaveStatus::Rejected);CHECK_EQ(DeviceSd::open_calls,before);
+    CHECK_EQ(f.control.SubmitMute(1,1),PatternRequestStatus::Accepted);
+    CHECK_EQ(f.Save(id++).status,SaveStatus::Rejected);CHECK_EQ(DeviceSd::open_calls,before);
+    std::int16_t out[1];f.control.AudioBlock(out,1,true);CHECK_EQ(f.control.Snapshot().applied_mute_id,1u);
+    CHECK_EQ(f.Save(id++).status,SaveStatus::Saved);
+    CHECK_EQ(f.Save(UINT32_MAX).status,SaveStatus::Saved);
+    before=DeviceSd::open_calls;CHECK_EQ(f.Save(1).status,SaveStatus::Rejected);CHECK_EQ(DeviceSd::open_calls,before);
+    CHECK_EQ(f.Save(UINT32_MAX).status,SaveStatus::Saved);CHECK_EQ(DeviceSd::open_calls,before);
+}
+TEST_CASE(BttStoppedSave_fault_recovery_keeps_failure_commit_and_active_ownership) {
+    constexpr auto candidate="/Tunes/test.btt.candidate",previous="/Tunes/test.btt.previous";
+    for(unsigned fault=0;fault<7;++fault) {
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();const auto old=DeviceSd::files["/Tunes/test.btt"].bytes;
+        const auto* identity=f.load->active()->backing()->identity();const auto paths=ResourcePaths().UniqueCount();
+        if(fault==0)DeviceSd::fail_write_path=candidate;
+        if(fault==1)DeviceSd::fail_close_path=candidate;
+        if(fault==2 || fault==3 || fault==5)DeviceSd::fail_rename=2;
+        if(fault==3)DeviceSd::fail_rename_second=3;
+        if(fault==4)DeviceSd::fail_remove_path=previous;
+        if(fault==5)DeviceSd::fail_remove_path=candidate;
+        if(fault==6)DeviceSd::files[candidate].bytes={9,8,7};
+        const auto result=f.Save(1);CHECK_EQ(result.committed,fault==4);
+        if(fault==0 || fault==2)CHECK_EQ(result.status,SaveStatus::Failed);
+        else CHECK_EQ(result.status,fault==4?SaveStatus::BackupRetained:SaveStatus::RecoveryRequired);
+        if(fault==3){CHECK(!SD.sdfs.exists("/Tunes/test.btt"));CHECK(DeviceSd::files[previous].bytes==old);CheckSaved(old,DeviceSd::files[candidate].bytes);}
+        else if(fault==4){CheckSaved(old,DeviceSd::files["/Tunes/test.btt"].bytes);CHECK(DeviceSd::files[previous].bytes==old);}
+        else CHECK(DeviceSd::files["/Tunes/test.btt"].bytes==old);
+        if(fault==5)CHECK_EQ(result.cause,SaveOutcome::PromotionFailed);
+        CHECK_EQ(f.load->active()->backing()->identity(),identity);CHECK_EQ(ResourcePaths().UniqueCount(),paths);
+        CHECK_EQ(f.control.Snapshot().tempo,14500u);CHECK_EQ(f.definitions.Count(),2u);
+        const auto opens=DeviceSd::open_calls;CHECK_EQ(f.Save(1).status,result.status);CHECK_EQ(DeviceSd::open_calls,opens);
+        const bool pending=fault==1 || fault==3 || fault==4 || fault==5;
+        CHECK_EQ(f.load->SaveRecoveryPending(),pending);
+        if(pending) {
+            CHECK(!f.Begin());CHECK_EQ(f.Save(2).status,SaveStatus::Rejected);
+            CHECK_EQ(f.load->SavedStatus(1).status,result.status);CHECK_EQ(f.load->SavedStatus(1).committed,result.committed);
+            CHECK_EQ(f.load->Recover(1,1,false).status,RecoveryStatus::Rejected);
+            CHECK_EQ(f.load->Recover(1,1,true).status,RecoveryStatus::Rejected); // Replay, no automatic cleanup retry.
+        }
+        DeviceSd::fail_write_path.clear();DeviceSd::fail_close_path.clear();DeviceSd::fail_remove_path.clear();
+        DeviceSd::fail_rename=DeviceSd::fail_rename_second=0;
+        if(fault==6) {
+            CHECK_EQ(f.load->Recover(2,1,true).status,RecoveryStatus::Rejected);
+            CHECK(DeviceSd::files[candidate].bytes==std::vector<uint8_t>({9,8,7}));DeviceSd::files.erase(candidate);
+        } else {
+            CHECK_EQ(f.load->Recover(2,1,true).status,RecoveryStatus::Cleaned);CHECK(!f.load->SaveRecoveryPending());
+            const auto calls=DeviceSd::rename_calls;CHECK_EQ(f.load->Recover(2,1,true).status,RecoveryStatus::Cleaned);CHECK_EQ(DeviceSd::rename_calls,calls);
+            CHECK_EQ(f.load->Recover(2,999,true).status,RecoveryStatus::Rejected);
+        }
+        CHECK_EQ(f.load->SavedStatus(1).outcome,result.outcome);CHECK_EQ(f.load->SavedStatus(1).cause,result.cause);
+        CHECK_EQ(f.Save(3).status,SaveStatus::Saved);CheckSaved(old,DeviceSd::files["/Tunes/test.btt"].bytes);
+    }
+}
+TEST_CASE(BttStoppedSave_source_read_failure_releases_only_disposable_index) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();const auto* owner=f.load->active();
+    const auto refs=owner->backing().use_count();const auto* identity=owner->backing()->identity();
+    for(const auto& file:DeviceSd::files)if(file.first.find(".btt-load/")!=std::string::npos && file.second.opens)
+        DeviceSd::fail_read_path=file.first;
+    const auto created=DeviceSd::created,opens=DeviceSd::open_calls;
+    const auto failed=f.Save(1);CHECK_EQ(failed.status,SaveStatus::Failed);CHECK_EQ(failed.detail,btt::Result::Io);
+    CHECK_EQ(std::string(failed.reason),"source-validation");CHECK_EQ(DeviceSd::created,created);CHECK_EQ(DeviceSd::open_calls,opens);
+    CHECK_EQ(owner->backing().use_count(),refs);CHECK_EQ(owner->backing()->identity(),identity);
+    CHECK_EQ(f.control.Snapshot().tempo,14500u);CHECK(!f.load->SaveRecoveryPending());
+    DeviceSd::fail_read_path.clear();CHECK_EQ(f.Save(1).status,SaveStatus::Failed);CHECK_EQ(DeviceSd::open_calls,opens);
+    CHECK_EQ(f.Save(2).status,SaveStatus::Saved);
+}
+TEST_CASE(BttStoppedSave_retirement_cleanup_blocks_save_without_changing_confirmed_destination) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();
+    for(const auto& file:DeviceSd::files)if(file.first.find(".btt-load/")!=std::string::npos && file.second.opens)
+        DeviceSd::fail_close_path=file.first;
+    DeviceSd::files["/Tunes/new.btt"].bytes=Tune(false,false,16000);
+    CHECK(f.load->Begin("Tunes/new.btt",303,true));f.Ready();f.Commit();
+    CHECK_EQ(f.load->phase(),LoadPhase::Cleanup);CHECK_EQ(std::string(f.load->active_path()),"Tunes/new.btt");
+    const auto opens=DeviceSd::open_calls;CHECK_EQ(f.Save(1).status,SaveStatus::Rejected);CHECK_EQ(DeviceSd::open_calls,opens);
+    CHECK_EQ(f.control.Snapshot().tempo,16000u);
+    DeviceSd::fail_close_path.clear();for(unsigned i=0;i<100 && f.load->Busy();++i)f.Turn();
+    CHECK_EQ(f.load->phase(),LoadPhase::Complete);CHECK_EQ(f.Save(2).status,SaveStatus::Saved);
+}
+TEST_CASE(BttStoppedSave_rejects_even_valid_substitution_of_accepted_snapshot) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();std::string path;
+    for(const auto& file:DeviceSd::files)if(file.first.find(".btt-load/")!=std::string::npos && file.second.opens)path=file.first;
+    CHECK(!path.empty());const auto original=DeviceSd::files[path].bytes;
+    const auto* identity=f.load->active()->backing()->identity();
+    const auto replacement=Tune(false,false,14600);CHECK_EQ(replacement.size(),original.size());
+    DeviceSd::files[path].bytes=replacement; // Deliberate registry-contract violation, with valid recomputed CRCs.
+    const auto created=DeviceSd::created;const auto result=f.Save(1);
+    CHECK_EQ(result.status,SaveStatus::Failed);CHECK_EQ(result.detail,btt::Result::Backing);
+    CHECK_EQ(DeviceSd::created,created);CHECK_EQ(f.control.Snapshot().tempo,14500u);
+    CHECK_EQ(f.load->active()->backing()->identity(),identity);
+    DeviceSd::files[path].bytes=original;CHECK_EQ(f.Save(2).status,SaveStatus::Saved);
+    std::cout<<"production-save allocation audit: calls="<<save_calls<<" adapter="<<save_allocations
+        <<" fake-STL="<<fake_save_allocations<<"\n";
+}
+
+
+#include "ui/bringup_serial.h"
+#include "bringup/btt_serial_policy.h"
+#include "temporary_directory.h"
+#include "bringup/pattern_preview.h"
+#include "bringup/pattern_tempo.h"
+namespace {
+constexpr char export_boot[]="1234567890abcdef1234567890abcdef";
+BttExportRequest TestExportRequest(BttExportVerb v,uint32_t id,uint32_t g,uint32_t o) {
+    BttExportRequest r{v,id,g,o};std::strcpy(r.nonce,export_boot);return r;
+}
+struct ExportPeer final:SerialTransport {
+    Fixture& fixture;std::string rx,partial;bool healthy=true,hold=false,advertise=true,boot_available=true;
+    unsigned write_limit=7,read_limit=5,now=0,export_lines=0,backpressure=0;
+    std::string fault;bool disconnect_end=false,disconnect_last=false;std::vector<std::string> commands;
+    bool editing=false,delay_ack=false,reject_edit=false,lose_preview_ack=false;
+    PatternPublication preview;
+    PatternPreviewReadback metadata;
+    explicit ExportPeer(Fixture& f):fixture(f){}
+    void EnableEditing() {editing=true;metadata.working=fixture.readback;metadata.published_id=fixture.control.Snapshot().published_id;}
+    void Advance(unsigned frames=0) {
+        int16_t out[128]{};fixture.control.AudioBlock(out,frames,true);fixture.producer.Publish(fixture.control.OutputPlayer().MidiPlayer());
+        if(delay_ack)return;
+        PatternAppliedRequest ack;
+        while(fixture.control.TakeApplied(ack)) {
+            const auto id=std::to_string(ack.publication_id);
+            if(ack.request==PatternRequest::Preview) {
+                const bool ok=ack.result==PatternPlayerStatus::Success;
+                if(ok)CHECK(fixture.load->AcceptEdits(*preview.Frozen()));
+                CHECK(metadata.Accepted(preview,ack.publication_id,ok));
+                if(!lose_preview_ack)rx+=std::string("BTPREVIEW1 ")+(ok?"ACCEPTED":"REJECTED")+" 1 "+id+(ok?"\n":" unsupported-pitch\n");
+            } else if(ack.request==PatternRequest::PreviewApplied) {CHECK(metadata.Applied(ack.publication_id));if(!lose_preview_ack)rx+="BTPREVIEW1 APPLIED 1 "+id+"\n";}
+            else if(ack.request==PatternRequest::PreviewSuperseded) {metadata.Superseded(ack.publication_id);rx+="BTPREVIEW1 SUPERSEDED 1 "+id+"\n";}
+            else if(ack.request==PatternRequest::Tempo)rx+="BTTEMPO1 APPLIED 1 "+id+"\n";
+            else if(ack.request==PatternRequest::Replace) {
+                CHECK(fixture.publication.Complete(ack.publication_id,ack.result==PatternPlayerStatus::Success,fixture.readback));
+                if(ack.result==PatternPlayerStatus::Success){CHECK(fixture.load->AcceptEdits(fixture.readback));metadata.Published(fixture.readback,ack.publication_id);rx+="BTPUBLISH1 APPLIED 1 "+id+"\n";}
+                else rx+="BTPUBLISH1 REJECTED 1 "+id+" playing-or-paused\n";
+            } else rx+="BTTEST1 "+std::string(ack.request==PatternRequest::Start?"STARTED":ack.request==PatternRequest::Stop?"STOPPED":ack.request==PatternRequest::Pause?"PAUSED":"CONTINUED")+"\n";
+        }
+        fixture.load->AcceptTempo(fixture.control.Snapshot().tempo);
+    }
+    void Snapshot(const RealtimePattern& p,unsigned id,bool working,unsigned version=2) {
+        const auto status=fixture.control.Snapshot();
+        PatternSnapshotSender sender(p,working?status.tempo:status.published_tempo);CHECK(sender.SetWorkingNamespace(working));CHECK(sender.Begin(id,now,version));
+        while(sender.HasData()){size_t n;const auto* b=sender.Data(n);rx.append(b,n);sender.Consume(n);}
+    }
+    bool EditCommand(const std::string& line) {
+        if(!editing)return false;
+        if(BttSerialPolicy(line,fixture.load->Busy(),true,fixture.load->SaveRecoveryPending(),fixture.control.StorageReady(),fixture.load->ExportActive())==BttSerialDisposition::Reject){rx+="BTBTT1 ERROR retained-tune-or-load-busy\n";return true;}
+        uint32_t fields[2]{};unsigned version=0,id=0;
+        if(ParseSnapshotRequest(line.data(),line.size(),id,version)){Snapshot(fixture.readback,id,false,version);return true;}
+        if(SnapshotFields(line.data(),line.size(),"BTPREVIEW1 GET 1 ",fields,2)) {
+            rx+="BTPREVIEW1 READ 1 "+std::to_string(fields[0])+" "+std::to_string(fields[1])+" "+std::to_string(metadata.published_id)+" "+std::to_string(fields[1]?metadata.pending_id:metadata.working_id)+"\n";
+            Snapshot(fields[1]?metadata.pending:metadata.working,fields[0],true);return true;
+        }
+        if(line=="BTTEMPO1 GET 1") {
+            const auto s=fixture.control.Snapshot();char reply[128];CHECK(FormatTempoState({s.settled_tempo_id,s.applied_tempo_id,s.next_tempo_id,s.pending_tempo_id,s.tempo,s.published_tempo},reply,sizeof(reply)));rx+=reply;return true;
+        }
+        if(SnapshotFields(line.data(),line.size(),"BTTEMPO1 SET 1 ",fields,2)) {
+            CHECK_EQ(fixture.control.SubmitTempo(fields[1],fields[0]),PatternRequestStatus::Accepted);
+            rx+="BTTEMPO1 SUBMITTED 1 "+std::to_string(fields[0])+"\n";Advance();return true;
+        }
+        if(line=="BTTEST1 START" || line=="BTTEST1 STOP") {
+            CHECK_EQ(fixture.control.Submit(line=="BTTEST1 START"?PatternRequest::Start:PatternRequest::Stop),PatternRequestStatus::Accepted);Advance();return true;
+        }
+        SparsePreviewMessage sparse;PublicationMessage message;
+        const bool delta=ParseSparsePreview(line.data(),line.size(),sparse);
+        const bool is_preview=line.find("BTPREVIEW1")==0;
+        if(!delta && !ParsePublication(line.data(),line.size(),message,is_preview))return false;
+        auto& transfer=is_preview?preview:fixture.publication;
+        const auto result=delta?transfer.AcceptSparse(sparse,now,metadata.pending_id?metadata.pending:metadata.working,metadata.pending_id?metadata.pending_id:metadata.working_id,fixture.publication.Busy()):
+            transfer.Accept(message,now,(is_preview?fixture.publication:preview).Busy());
+        const auto request=delta?sparse.fields[0]:message.fields[0];const auto kind=delta?sparse.kind:message.kind;
+        const auto prefix=is_preview?"BTPREVIEW1":"BTPUBLISH1";
+        if(result==PublicationStatus::Ready) {
+            CHECK(transfer.Freeze());
+            if(reject_edit || !fixture.load->CanEdit(*transfer.Frozen())){transfer.Finish();rx+=std::string(prefix)+" SUBMITTED 1 "+std::to_string(request)+"\n"+prefix+" REJECTED 1 "+std::to_string(request)+" unsupported-pitch\n";return true;}
+            CHECK_EQ(is_preview?fixture.control.SubmitPreview(*transfer.Frozen(),transfer.Identity()):fixture.control.SubmitPattern(*transfer.Frozen(),transfer.Identity(),transfer.Tempo()),PatternRequestStatus::Accepted);
+            rx+=std::string(prefix)+" SUBMITTED 1 "+std::to_string(request)+"\n";Advance();
+        } else if(result==PublicationStatus::Receiving && is_preview && kind==PublicationKind::Begin)rx+="BTPREVIEW1 RECEIVING 1 "+std::to_string(request)+"\n";
+        else if(result!=PublicationStatus::Receiving)rx+=std::string(prefix)+" ERROR 1 "+std::to_string(request)+" "+std::to_string(unsigned(result))+"\n";
+        return true;
+    }
+    bool Open(FILE*,const char*)override{return healthy;}
+    void Close()override{fixture.load->ExportDisconnect();rx.clear();partial.clear();}
+    bool Healthy()override{return healthy;}
+    const char* Error()const override{return "export test disconnect";}
+    int Read(char* out,unsigned capacity)override {
+        if(hold)return 0;
+        const auto n=std::min<unsigned>({capacity,read_limit,unsigned(rx.size())});
+        std::memcpy(out,rx.data(),n);rx.erase(0,n);return n;
+    }
+    int Write(const char* in,unsigned count)override {
+        if(++backpressure%4==0)return 0;
+        const auto n=std::min(count,write_limit);partial.append(in,n);
+        if(partial.find('\n')!=partial.npos){const auto line=partial.substr(0,partial.find('\n'));partial.erase(0,line.size()+1);Dispatch(line);}
+        return n;
+    }
+    void Dispatch(const std::string& line) {
+        commands.push_back(line);char reply[kBttExportLine];BttExportRequest request;
+        if(EditCommand(line))return;
+        if(ParseBttExportRequest(line,request)) {
+            ++export_lines;
+            if(request.verb==BttExportVerb::Next && fault=="substitute")
+                for(auto& pair:DeviceSd::files)if(pair.first.find(".btt-load/")!=std::string::npos)pair.second.bytes=Tune(false,false,14501);
+            if(request.verb==BttExportVerb::Next && fault=="source-read")
+                for(const auto& pair:DeviceSd::files)if(pair.first.find(".btt-load/")!=std::string::npos)DeviceSd::fail_read_path=pair.first;
+            const auto* result=fixture.load->ExportCommand(request,boot_available?export_boot:"",fixture.control.StorageReady(),now,reply);
+            DeviceSd::fail_read_path.clear();
+            std::string response=result;
+            if((disconnect_end && request.verb==BttExportVerb::End) ||
+               (disconnect_last && request.verb==BttExportVerb::Next && request.offset+64>=fixture.load->active()->backing()->size())){healthy=false;return;}
+            if(request.verb==BttExportVerb::Begin && fault=="boot")response.replace(response.find(export_boot),32,"abcdef1234567890abcdef1234567890");
+            if((request.verb==BttExportVerb::Next && (fault=="offset" || fault=="generation")) ||
+               (request.verb==BttExportVerb::Begin && fault=="capacity")) {
+                std::array<std::string_view,10> words{};const auto count=BttExportWords(std::string_view(response).substr(0,response.size()-1),words);
+                const unsigned field=fault=="generation"?4:5;std::string changed;
+                for(unsigned i=0;i<count;++i){if(i)changed+=' ';changed+=i==field?(fault=="capacity"?"1048577":"999"):std::string(words[i]);}
+                response=changed+'\n';
+            }
+            if(request.verb==BttExportVerb::Next && !fault.empty()) {
+                if(fault=="challenge")response[response.size()-2]=response[response.size()-2]=='0'?'1':'0';
+                if(fault=="hex")response[response.find_last_of(' ')-1]='z';
+                if(fault=="crc")response[response.find_last_of(' ')-1]=response[response.find_last_of(' ')-1]=='0'?'1':'0';
+                if(fault=="duplicate")response+=response;
+                if(fault=="identity")response.replace(response.find(" 1 ")+3,1,"9");
+                if(fault=="truncated")response="BTBTT1 EXPORTDATA 1 1\n";
+            }
+            rx+=response;return;
+        }
+        if(line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS") {
+            rx+="BTAUDIO1 CAP 1\nBTTEST1 STATE IDLE\nBTPATTERN1 SNAPCAP 2\nBTPATTERN1 POS 2 0 0 0 0 0 "+std::to_string(fixture.load->projection().active_rows)+" "+std::to_string(fixture.load->projection().active_channels)+"\n";
+            rx+=std::string("BTDEVICE1 CAP 1\nBTDEVICE1 FACTS 1 17681760 ")+(boot_available?export_boot:"unavailable")+" initialized bridge\n";
+            if(advertise)rx+="BTBTT1 EXPORTCAP 1 64\n";
+            if(editing) {
+                rx+="BTPUBLISH1 CAP 1\nBTPUBLISH1 TEMPOCAP 2\nBTPUBLISH1 NEXT 1 "+std::to_string(fixture.publication.NextIdentity())+"\nBTPREVIEW1 CAP 1\nBTPREVIEW1 DELTACAP 1\nBTPREVIEW1 NEXT 1 "+std::to_string(preview.NextIdentity())+"\nBTPREVIEW1 STATE 1 "+std::to_string(metadata.published_id)+" "+std::to_string(metadata.working_id)+" "+std::to_string(metadata.pending_id)+"\nBTTEMPO1 CAP 1\n";
+                EditCommand("BTTEMPO1 GET 1");
+            }
+        }else if(line=="BTAUDIO1 SET 1 default")rx+="BTAUDIO1 SELECTED 1 bridge\n";
+        else if(line=="BTTEST1 STOP")rx+="BTTEST1 STOPPED\n";
+        else {uint32_t id=0;unsigned version=0;if(ParseSnapshotRequest(line.data(),line.size(),id,version)) {
+            PatternSnapshotSender sender(fixture.load->projection(),fixture.load->tempo());CHECK(sender.Begin(id,now,version));
+            while(sender.HasData()){size_t n;const auto* p=sender.Data(n);rx.append(p,n);sender.Consume(n);}
+        }}
+    }
+};
+struct ClientFixture {
+    TemporaryTestDirectory directory;Fixture device;ExportPeer* wire;
+    std::unique_ptr<BringUpSerial> client;LocalPatternEditor editor;unsigned now=1;
+    ClientFixture(bool boot=true,bool capability=true,std::shared_ptr<BttCandidateIo> io={},FILE* log=nullptr,bool editing=false) {
+        CHECK(device.Begin());device.Ready();device.Commit();
+        auto peer=std::make_unique<ExportPeer>(device);wire=peer.get();wire->boot_available=boot;wire->advertise=capability;client=std::make_unique<BringUpSerial>(log,std::move(peer),std::move(io));
+        if(editing)wire->EnableEditing();
+        Pump(400);CHECK(!client->UserActionsBlocked());CHECK(client->BttExportSupported()==capability);
+    }
+    void Pump(unsigned turns) {for(unsigned i=0;i<turns;++i){wire->now=now;client->Tick(now);client->SyncEditor(editor,now);now+=2;std::this_thread::yield();}}
+    void Export() {
+        CHECK(client->RequestBttExport(now,directory.Path()));
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while(client->BttExportActive() && std::chrono::steady_clock::now()<deadline) {
+            const auto frozen=now;Pump(1);now=frozen; // Real worker completion must not race simulated timeout.
+        }
+        CHECK(!client->BttExportActive());
+    }
+};
+std::vector<uint8_t> CandidateBytes(const btt::ReaderOwner& owner) {
+    CHECK(owner);if(!owner)return {};std::vector<uint8_t> data(owner->size());
+    for(unsigned at=0;at<data.size();at+=512){const unsigned n=std::min<unsigned>(512,data.size()-at);CHECK_EQ(owner->read(at,data.data()+at,n),n);}return data;
+}
+}
+TEST_CASE(BttExport_actual_client_complete_exact_independent_candidate_and_repeated) {
+    ClientFixture f;const auto expected=DeviceSd::files["/Tunes/test.btt"].bytes;
+    const auto created=DeviceSd::created;f.Export();CHECK(f.client->BttCandidate());
+    CHECK(CandidateBytes(f.client->BttCandidate())==expected);CHECK_EQ(DeviceSd::created,created);
+    btt::Document doc;btt::Workspace work;CHECK_EQ(btt::Validate(f.client->BttCandidate(),doc,work),btt::Result::Ok);
+    // Changing the original pathname cannot substitute for the immutable source.
+    DeviceSd::files["/Tunes/test.btt"].bytes=Tune(false,false,14600);
+    // A failed new LOAD changes attempt metadata, not the accepted export identity.
+    CHECK(f.device.load->Begin("Tunes/absent.btt",999,true));for(unsigned i=0;i<50 && f.device.load->Busy();++i)f.device.Turn();
+    f.Export();CHECK(CandidateBytes(f.client->BttCandidate())==expected);
+    const auto independent=f.client->BttCandidate();f.wire->healthy=false;f.Pump(1);
+    CHECK(CandidateBytes(independent)==expected);CHECK(!f.device.load->ExportActive());
+}
+TEST_CASE(BttWorkingTune_explicit_actual_client_adoption_outlives_disconnect_and_client) {
+    BroTracker::BttWorkingTune model;std::vector<uint8_t> expected;
+    {
+        ClientFixture f;f.Export();
+        CHECK_EQ(model.AdoptCandidate(f.client->BttCandidate()),btt::Result::Ok);
+        CHECK_EQ(model.SnapshotRevision(),0u);
+        BroTracker::BttWorkingSnapshot baseline;
+        CHECK_EQ(model.Snapshot(baseline),btt::Result::Ok);
+        // This legacy fixture omits Sample defaults that Rewrite inserts.
+        expected=CandidateBytes(baseline.Document().backing);
+        f.wire->healthy=false;f.Pump(1);f.client.reset();
+    }
+    CHECK(model.Ready());CHECK_EQ(model.SnapshotRevision(),model.Revision());
+    BroTracker::BttWorkingSnapshot snapshot;
+    CHECK_EQ(model.Snapshot(snapshot),btt::Result::Ok);
+    CHECK_EQ(CandidateBytes(snapshot.Document().backing),expected);
+    CHECK_EQ(model.EditBpm(14600),btt::Result::Ok);
+    CHECK_EQ(model.SnapshotRevision(),snapshot.Revision());
+    CHECK_EQ(model.Snapshot(snapshot),btt::Result::Ok);CHECK_EQ(snapshot.Document().bpm,14600u);
+}
+TEST_CASE(BttExport_actual_client_rejects_malformed_corrupt_duplicate_stale_boot_and_preserves_prior) {
+    for(const auto* fault:{"hex","crc","duplicate","identity","truncated","boot","substitute","source-read","offset","generation","capacity","challenge"}) {
+        ClientFixture f;f.Export();const auto old=f.client->BttCandidate();f.wire->fault=fault;
+        f.Export();CHECK(f.client->BttCandidate().get()==old.get());CHECK(!f.device.load->ExportActive());
+        CHECK(CandidateBytes(old)==DeviceSd::files["/Tunes/test.btt"].bytes);
+    }
+}
+TEST_CASE(BttExport_guards_pin_cancel_timeout_read_failure_and_source_substitution) {
+    Fixture f;char reply[kBttExportLine];auto command=[&](BttExportRequest r,bool ready=true,unsigned now=1){std::strcpy(r.nonce,export_boot);return std::string(f.load->ExportCommand(r,export_boot,ready,now,reply));};
+    CHECK(command({BttExportVerb::Begin,1,0,0}).find("no-source")!=std::string::npos);
+    CHECK(f.Begin());f.Ready();f.Commit();const auto pins=f.load->active()->backing().use_count();
+    CHECK(command({BttExportVerb::Begin,2,0,0},false).find("not-settled")!=std::string::npos);
+    CHECK(command({BttExportVerb::Begin,3,0,0}).find("EXPORTBEGIN 1 3 1 ")!=std::string::npos);
+    CHECK_EQ(f.load->active()->backing().use_count(),pins+1);
+    CHECK(!f.load->Begin("Tunes/test.btt",303,true));CHECK_EQ(f.load->Save(1,true).status,SaveStatus::Rejected);
+    CHECK(BttSerialPolicy("BTTEST1 STOP",false,true,false,true,true)==BttSerialDisposition::Dispatch);
+    for(const auto* line:{"BTTEST1 START","BTTEST1 HELLO","BTBTT1 SAVE 1 2","BTBTT1 LOAD 303 Tunes/test.btt","BTPATTERN1 GET 2 17"})
+        CHECK(BttSerialPolicy(line,false,true,false,true,true)==BttSerialDisposition::Reject);
+    CHECK(command({BttExportVerb::Cancel,3,0,0}).find("EXPORTCANCELLED")!=std::string::npos);CHECK_EQ(f.load->active()->backing().use_count(),pins);
+    CHECK(command({BttExportVerb::Begin,4,0,0}).find("EXPORTBEGIN")!=std::string::npos);
+    CHECK(f.load->ExportPoll(kBttExportTimeout+2,true,reply));CHECK(std::string(reply).find("timeout")!=std::string::npos);
+    CHECK_EQ(f.load->active()->backing().use_count(),pins);
+    CHECK(command({BttExportVerb::Begin,5,0,0}).find("EXPORTBEGIN")!=std::string::npos);
+    for(auto& pair:DeviceSd::files)if(pair.first.find(".btt-load/")!=std::string::npos)DeviceSd::fail_read_path=pair.first;
+    CHECK(command({BttExportVerb::Next,5,1,0}).find(" read")!=std::string::npos);DeviceSd::fail_read_path.clear();
+    CHECK(!f.load->ExportActive());CHECK_EQ(f.load->active()->backing().use_count(),pins);
+    CHECK(command({BttExportVerb::Begin,6,0,0}).find("EXPORTBEGIN")!=std::string::npos);
+    CHECK(command({BttExportVerb::Next,6,1,64}).find("offset")!=std::string::npos);CHECK(!f.load->ExportActive());
+}
+TEST_CASE(BttExport_actual_client_cancel_disconnect_and_host_storage_failure_keep_previous) {
+    for(unsigned boundary:{0u,1u,2u,4u,8u,16u}) {
+        ClientFixture f;f.Export();const auto old=f.client->BttCandidate();
+        CHECK(f.client->RequestBttExport(f.now,f.directory.Path()));f.Pump(boundary);f.client->CancelBttExport();
+        for(unsigned i=0;i<5000 && f.client->BttExportActive();++i)f.Pump(1);
+        CHECK(!f.client->BttExportActive());CHECK(f.client->BttCandidate().get()==old.get());
+        CHECK(!f.device.load->ExportActive());
+        CHECK(f.client->RequestBttExport(f.now,f.directory.Path()));f.Pump(boundary);f.wire->healthy=false;f.Pump(1);
+        CHECK(!f.client->BttExportActive());CHECK(f.client->BttCandidate().get()==old.get());CHECK(!f.device.load->ExportActive());
+    }
+    ClientFixture f;f.Export();const auto old=f.client->BttCandidate();
+    const auto path=f.directory.Path()/"not-a-directory";FILE* file=std::fopen(path.string().c_str(),"wb");CHECK(file);CHECK_EQ(std::fclose(file),0);
+    CHECK(!f.client->RequestBttExport(f.now,path));CHECK(f.client->BttCandidate().get()==old.get());
+}
+TEST_CASE(BttExport_actual_client_timeout_preserves_previous_without_restart) {
+    ClientFixture f;f.Export();const auto old=f.client->BttCandidate();
+    CHECK(f.client->RequestBttExport(f.now,f.directory.Path()));f.wire->hold=true;f.Pump(100);
+    f.now+=kBttExportTimeout;f.Pump(1);f.wire->hold=false;f.Pump(500);
+    CHECK(f.client->BttCandidate().get()==old.get());CHECK(!f.client->BttExportActive());CHECK(!f.device.load->ExportActive());
+}
+
+TEST_CASE(BttExport_completion_boundaries_and_unsupported_firmware_do_not_replace_prior) {
+    for(bool final_ack:{false,true}) {
+        ClientFixture f;f.Export();const auto old=f.client->BttCandidate();
+        f.wire->disconnect_end=final_ack;f.wire->disconnect_last=!final_ack;
+        CHECK(f.client->RequestBttExport(f.now,f.directory.Path()));
+        for(unsigned i=0;i<5000 && f.client->BttExportActive();++i)f.Pump(1);
+        CHECK(!f.client->BttExportActive());CHECK(f.client->BttCandidate().get()==old.get());CHECK(!f.device.load->ExportActive());
+    }
+    ClientFixture f(true,false);CHECK(!f.client->RequestBttExport(f.now,f.directory.Path()));
+    // An unchanged legacy host connection never schedules export spontaneously.
+    CHECK(std::none_of(f.wire->commands.begin(),f.wire->commands.end(),[](const auto& line){return line.find("BTBTT1 EXPORT")==0;}));
+}
+TEST_CASE(BttExport_capacity_stale_identity_and_unsettled_poll_are_bounded) {
+    struct Huge final:btt::Reader {
+        uint32_t size()const override{return kBttExportMax+1;}const void* identity()const override{return this;}
+        unsigned read(uint32_t,void*,unsigned)const override{CHECK(false);return 0;}
+    };
+    btt::Export sender;char line[kBttExportLine];auto source=std::make_shared<Huge>();
+    CHECK(std::string(sender.Command(TestExportRequest(BttExportVerb::Begin,1,0,0),source,1,1,export_boot,true,1,line)).find("no-source")!=std::string::npos);
+    CHECK(!sender.Active());
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();
+    CHECK(std::string(f.load->ExportCommand(TestExportRequest(BttExportVerb::Begin,1,0,0),export_boot,true,1,line)).find("EXPORTBEGIN")!=std::string::npos);
+    CHECK(f.load->ExportPoll(2,false,line));CHECK(!f.load->ExportActive());
+    CHECK(std::string(f.load->ExportCommand(TestExportRequest(BttExportVerb::Begin,1,0,0),export_boot,true,3,line)).find("stale-request")!=std::string::npos);
+}
+
+TEST_CASE(BttExport_unknown_boot_uses_fresh_transfer_challenge_without_claiming_boot_identity) {
+    ClientFixture f(false);f.Export();CHECK(f.client->BttCandidate());
+    CHECK(CandidateBytes(f.client->BttCandidate())==DeviceSd::files["/Tunes/test.btt"].bytes);
+    const auto old=f.client->BttCandidate();
+    // A complete stale transfer frame with the same R/G must still fail a new
+    // challenge. Explicit new connection starts R at one on the device too.
+    f.device.load->ExportDisconnect();
+    char reply[kBttExportLine];auto r=TestExportRequest(BttExportVerb::Begin,1,0,0);
+    CHECK(std::string(f.device.load->ExportCommand(r,"",true,f.now,reply)).find("unavailable")!=std::string::npos);
+    r.verb=BttExportVerb::Next;r.nonce[0]='f';
+    CHECK(std::string(f.device.load->ExportCommand(r,"",true,f.now,reply)).find("identity")!=std::string::npos);
+    CHECK(f.device.load->ExportActive());f.device.load->ExportDisconnect();
+    CHECK(f.client->BttCandidate().get()==old.get());
+}
+
+TEST_CASE(BttExport_fresh_poll_samples_and_natural_millis_rollover_keep_timeout_correct) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();char reply[kBttExportLine];
+    const uint32_t before_wrap=UINT32_MAX-7;
+    auto begin=TestExportRequest(BttExportVerb::Begin,1,0,0);
+    CHECK(std::string(f.load->ExportCommand(begin,export_boot,true,before_wrap,reply)).find("EXPORTBEGIN")!=std::string::npos);
+    // The real dispatcher now polls with millis() after Command, not its older
+    // serial-loop sample. Several credits can cross millisecond boundaries.
+    for(unsigned i=0;i<3;++i){auto next=TestExportRequest(BttExportVerb::Next,1,1,i*64);
+        const uint32_t command_now=before_wrap+1+i*5;
+        CHECK(std::string(f.load->ExportCommand(next,export_boot,true,command_now,reply)).find("EXPORTDATA")!=std::string::npos);
+        CHECK(!f.load->ExportPoll(command_now+1,true,reply));CHECK(f.load->ExportActive());}
+    CHECK(f.load->ExportPoll(before_wrap+11+kBttExportTimeout,true,reply));CHECK(!f.load->ExportActive());
+}
+
+
+#include "btt_candidate_io_faults.h"
+#include <fstream>
+#include <thread>
+namespace {
+using Fault=CandidateIoFaults::Fault;
+template<class Predicate> void PumpUntil(ClientFixture& f,Predicate predicate) {
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(!predicate() && std::chrono::steady_clock::now()<deadline) {
+        // Worker scheduling, not an artificial protocol timeout, determines this
+        // wait. Freeze simulated time and yield; the worker gate provides order.
+        const auto now=f.now;f.Pump(1);f.now=now;std::this_thread::yield();
+    }
+    CHECK(predicate());if(!predicate())throw std::runtime_error("Host IO regression wait timed out");
+}
+std::set<std::filesystem::path> CandidateDirectories(const ClientFixture& f) {
+    std::set<std::filesystem::path> result;
+    for(const auto& entry:std::filesystem::directory_iterator(f.directory.Path()))if(entry.is_directory())result.insert(entry.path());
+    return result;
+}
+std::filesystem::path StartIoAttempt(ClientFixture& f) {
+    const auto before=CandidateDirectories(f);CHECK(f.client->RequestBttExport(f.now,f.directory.Path()));
+    auto after=CandidateDirectories(f);for(const auto& path:before)after.erase(path);
+    CHECK_EQ(after.size(),1u);if(after.size()!=1)throw std::runtime_error("Missing exclusive candidate directory");return *after.begin();
+}
+unsigned ExportEnds(const ClientFixture& f) {return std::count_if(f.wire->commands.begin(),f.wire->commands.end(),[](const auto& line){return line.find("BTBTT1 EXPORTEND ")==0;});}
+void CheckPrior(ClientFixture& f,const btt::ReaderOwner& old,const std::vector<uint8_t>& bytes) {
+    CHECK(f.client->BttCandidate().get()==old.get());CHECK(CandidateBytes(old)==bytes);
+}
+std::string LogContents(FILE* file) {
+    CHECK_EQ(std::fflush(file),0);CHECK_EQ(std::fseek(file,0,SEEK_SET),0);
+    std::string result;char block[512];while(const auto n=std::fread(block,1,sizeof(block),file))result.append(block,n);return result;
+}
+}
+TEST_CASE(BttHostIoFailures_preserve_prior_candidate_and_report_cleanup) {
+    for(auto fault:{Fault::ShortWrite,Fault::FlushFailure,Fault::SyncFailure,Fault::CloseFailure,Fault::ReopenFailure}) {
+        auto io=std::make_shared<CandidateIoFaults>();ClientFixture f(true,true,io);f.Export();
+        const auto old=f.client->BttCandidate();const auto bytes=CandidateBytes(old);const auto ends=ExportEnds(f);
+        const auto sentinel=f.directory.Path()/"current-session-sentinel";
+        {std::ofstream file(sentinel);file<<"recoverable-current-session";}
+        io->Arm(fault);const auto dir=StartIoAttempt(f);
+        PumpUntil(f,[&]{return !f.client->BttExportActive();});
+        CHECK_EQ(io->Hits(fault),1u);CheckPrior(f,old,bytes);CHECK_EQ(ExportEnds(f),ends);CHECK_EQ(io->Handles(),1u);
+        std::ifstream file(sentinel);std::string text;std::getline(file,text);CHECK(text=="recoverable-current-session");
+        const auto& status=f.client->BttExportStatus();
+        if(fault==Fault::ShortWrite || fault==Fault::ReopenFailure) {
+            CHECK(!std::filesystem::exists(dir));CHECK(status.find("temporary artifact cleaned")!=std::string::npos);
+            CHECK(status.find("artifact retained at "+dir.string())==std::string::npos);
+        } else {
+            CHECK(std::filesystem::exists(dir/"candidate.btt"));CHECK(status.find("artifact retained at "+dir.string())!=std::string::npos);
+            CHECK_EQ(io->Removes(),0u);
+        }
+        const char* reason=fault==Fault::ShortWrite?"write failed":fault==Fault::FlushFailure?"flush uncertain":fault==Fault::SyncFailure?"sync uncertain":fault==Fault::CloseFailure?"close uncertain":"reopen failed";
+        CHECK(status.find(reason)!=std::string::npos);
+    }
+}
+TEST_CASE(BttHostCleanupFailures_retain_artifacts_without_destructor_retry) {
+    for(auto secondary:{Fault::CloseFailure,Fault::RemoveFileFailure,Fault::RemoveDirectoryFailure}) {
+        auto io=std::make_shared<CandidateIoFaults>();ClientFixture f(true,true,io);f.Export();
+        const auto old=f.client->BttCandidate();const auto bytes=CandidateBytes(old);
+        const auto primary=secondary==Fault::CloseFailure?Fault::ShortWrite:Fault::ReopenFailure;
+        io->Arm({primary,secondary});const auto dir=StartIoAttempt(f);
+        PumpUntil(f,[&]{return !f.client->BttExportActive();});
+        CHECK_EQ(io->Hits(primary),1u);CHECK_EQ(io->Hits(secondary),1u);CheckPrior(f,old,bytes);
+        CHECK(std::filesystem::exists(dir));CHECK(std::filesystem::exists(dir/"candidate.btt")==bool(secondary!=Fault::RemoveDirectoryFailure));
+        CHECK(f.client->BttExportStatus().find("artifact retained at "+dir.string())!=std::string::npos);
+        const auto removals=io->Removes();f.Pump(10);CHECK_EQ(io->Removes(),removals);
+        f.client.reset();CHECK_EQ(io->Removes(),removals);CHECK(std::filesystem::exists(dir));CHECK(CandidateBytes(old)==bytes);
+    }
+}
+TEST_CASE(BttHostLateValidation_after_cancel_or_disconnect_never_promotes_and_keeps_diagnostics) {
+    for(unsigned action:{0u,1u,2u})for(auto fault:{Fault::None,Fault::FlushFailure,Fault::SyncFailure,Fault::CloseFailure,
+        Fault::ReopenFailure,Fault::ReaderCloseFailure,Fault::RemoveFileFailure,Fault::RemoveDirectoryFailure}) {
+        std::unique_ptr<FILE,decltype(&std::fclose)> log(std::tmpfile(),std::fclose);CHECK(log);
+        auto io=std::make_shared<CandidateIoFaults>();ClientFixture f(true,true,io,log.get());f.Export();
+        const auto old=f.client->BttCandidate();const auto bytes=CandidateBytes(old);const auto ends=ExportEnds(f);
+        io->Arm(fault,true);CandidateGateRelease release{io};const auto dir=StartIoAttempt(f);
+        PumpUntil(f,[&]{return io->Written()==bytes.size();});CHECK(io->AwaitFlush());
+        // Worker owns the file and is blocked before reporting Finish's outcome.
+        if(action==2){f.wire->healthy=false;f.Pump(1);CHECK(!f.client->BttExportActive());}
+        else {f.client->CancelBttExport();if(action==0)f.wire->hold=true;
+            else PumpUntil(f,[&]{return !f.client->BttExportActive();});}
+        io->Release();
+        const bool retained=fault!=Fault::None && fault!=Fault::ReopenFailure;
+        PumpUntil(f,[&]{const auto& status=f.client->BttExportStatus();return retained?
+            status.find("artifact retained at "+dir.string())!=std::string::npos:
+            status.find(fault==Fault::None?"late validation discarded":"Candidate reopen failed")!=std::string::npos;});
+        CheckPrior(f,old,bytes);CHECK_EQ(ExportEnds(f),ends);CHECK_EQ(io->Handles(),1u);
+        CHECK(std::filesystem::exists(dir)==retained);
+        if(retained){CHECK(io->Reported(dir.string()));CHECK(LogContents(log.get()).find(dir.string())!=std::string::npos);}
+        else CHECK(f.client->BttExportStatus().find("temporary artifact cleaned")!=std::string::npos);
+        if(fault!=Fault::None)CHECK_EQ(io->Hits(fault),1u);
+        if(fault==Fault::RemoveDirectoryFailure)CHECK(!std::filesystem::exists(dir/"candidate.btt"));
+        if(action==0) {
+            CHECK(f.client->BttExportActive());
+            PumpUntil(f,[&]{return std::any_of(f.wire->commands.begin(),f.wire->commands.end(),[](const auto& line){return line.find("BTBTT1 EXPORTCANCEL ")==0;});});
+            if(fault==Fault::CloseFailure) {
+                // A subsequent cancellation error must not overwrite the late
+                // worker's retained-artifact notice and absolute path.
+                BttExportRequest request;CHECK(ParseBttExportRequest(f.wire->commands.back(),request));
+                f.wire->rx="BTBTT1 EXPORTERROR 1 "+std::to_string(request.id)+" cancelled-late "+request.nonce+"\n";
+            }
+            f.wire->hold=false;PumpUntil(f,[&]{return !f.client->BttExportActive();});
+            if(retained)CHECK(f.client->BttExportStatus().find("artifact retained at "+dir.string())!=std::string::npos);
+        }
+        const auto removals=io->Removes();f.Pump(3);CHECK_EQ(io->Removes(),removals);CheckPrior(f,old,bytes);
+    }
+}
+TEST_CASE(BttHostValidation_destructor_drains_late_uncertainty_without_replacing_prior) {
+    auto io=std::make_shared<CandidateIoFaults>();ClientFixture f(true,true,io);f.Export();
+    auto old=f.client->BttCandidate();const auto bytes=CandidateBytes(old);
+    io->Arm(Fault::CloseFailure,true);CandidateGateRelease release{io};const auto dir=StartIoAttempt(f);
+    PumpUntil(f,[&]{return io->Written()==bytes.size();});CHECK(io->AwaitFlush());
+    f.wire->healthy=false;f.Pump(1);io->Release();f.client.reset();
+    CHECK(io->Reported("artifact retained at "+dir.string()));CHECK(std::filesystem::exists(dir/"candidate.btt"));
+    CHECK(CandidateBytes(old)==bytes);CHECK_EQ(io->Handles(),1u);old.reset();CHECK_EQ(io->Handles(),0u);
+}
+
+namespace {
+std::vector<uint8_t> SessionTune() {
+    const auto raw=Tune();std::vector<f::Section> sections;
+    const unsigned count=f::Get(raw.data()+12,2);
+    for(unsigned i=0;i<count;++i) {
+        const auto* e=raw.data()+32+24*i;const auto at=f::Get(e+8,4),n=f::Get(e+12,4);
+        const char* type=!std::memcmp(e,"TUNE",4)?"TUNE":!std::memcmp(e,"ORDR",4)?"ORDR":!std::memcmp(e,"INST",4)?"INST":!std::memcmp(e,"PATT",4)?"PATT":"XTRA";
+        sections.push_back({type,f::Get(e+4,4),std::vector<uint8_t>(raw.begin()+at,raw.begin()+at+n),f::Get(e+20,4)});
+    }
+    std::vector<uint8_t> unknown;f::Scalar(unknown,1,2,999);f::Tlv(unknown,888,99,{0,255,42},false);sections.push_back({"INST",77,unknown});
+    std::vector<uint8_t> unused;f::Scalar(unused,1,2,1);std::vector<uint8_t> path{0};const char* name="Samples/missing-unused.wav";while(*name)path.push_back(*name++);
+    f::Tlv(unused,2,6,path,false);sections.push_back({"INST",88,unused});return f::Envelope(sections);
+}
+WorkingSession SessionMetadata() {
+    WorkingSession s;s.view={2,7,1,0};s.mute_mask=165;s.EstablishLineage(export_boot);return s;
+}
+void RestartSessionDevice(Fixture& f) {
+    CHECK_EQ(f.control.OutputPlayer().Configure(12500,44100,f.old,VariableRateSampleBindings{}),PatternPlayerStatus::Success);
+    f.producer.Publish(f.control.OutputPlayer().MidiPlayer());f.definitions.Reset(false);f.bindings={};f.load.reset();
+    CHECK(f.producer.Reset());DevelopmentWavInspection inspection;f.producer.Prepare(true,pcm,inspection);
+    f.load=std::make_unique<StoppedLoad>(f.producer);
+}
+struct LegacySessionBackend {
+    bool Acquire(bool w){return w?SdAccess::AcquireWrite():SdAccess::AcquireRead();}
+    void Release(bool w){if(w)SdAccess::ReleaseWrite();else SdAccess::ReleaseRead();}
+    bool Exists(const char* p){return SD.sdfs.exists(p);}
+    PatternFileResult Read(const char* p,uint8_t* b,size_t cap,size_t& n) {
+        FsFile file;if(!file.open(p,O_RDONLY))return PatternFileResult::Io;
+        const auto size=file.size();bool ok=size<=cap && file.read(b,size)==int(size);const bool closed=file.close();
+        if(!ok || !closed)return PatternFileResult::Invalid;n=size;return PatternFileResult::Ok;
+    }
+};
+PatternFileResult RestoreEither(Fixture& f,WorkingSession& s) {
+    LegacySessionBackend backend;WorkingSessionStore<LegacySessionBackend> old;
+    return SelectWorkingSession([&](const char* path){auto r=f.load->RestoreSession(path,s);
+        if(r==PatternFileResult::Unsupported && !f.load->SessionRecognized())r=old.ReadFile(backend,path,s);return r;
+    },[&](const char* path){return SD.sdfs.exists(path);});
+}
+std::vector<uint8_t> ExportRestored(Fixture& f) {
+    TemporaryTestDirectory temp;auto peer=std::make_unique<ExportPeer>(f);auto* wire=peer.get();
+    BringUpSerial client(nullptr,std::move(peer));LocalPatternEditor editor;unsigned now=0;
+    const auto pump=[&](){wire->now=now;client.Tick(now);client.SyncEditor(editor,now);now+=2;};
+    for(unsigned i=0;i<400;++i)pump();CHECK(client.RequestBttExport(now,temp.Path()));
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(client.BttExportActive() && std::chrono::steady_clock::now()<deadline) {const auto frozen=now;pump();now=frozen;std::this_thread::yield();}
+    CHECK(!client.BttExportActive());
+    CHECK(client.BttCandidate());const auto bytes=CandidateBytes(client.BttCandidate());
+    for(const auto& command:wire->commands)CHECK(command!="BTTEST1 STOP" && command!="BTTEST1 START" && command!="BTTEST1 CONTINUE" && command.find("BTSTORE1 SAVE")!=0);
+    return bytes;
+}
+}
+TEST_CASE(BttSession_checkpoint_fresh_boot_exact_export_metadata_and_original_Save_destination) {
+    Fixture f;DeviceSd::files["/Tunes/test.btt"].bytes=SessionTune();CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();
+    const auto expected=DeviceSd::files["/Tunes/test.btt"].bytes;
+    // Failed new LOAD must not change the accepted pattern/destination checkpoint.
+    CHECK(f.load->Begin("Tunes/absent.btt",999,true));for(unsigned i=0;i<30 && f.load->Busy();++i)f.Turn();
+    CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);CHECK(metadata.lineage_persisted);
+    CHECK_EQ(DeviceSd::files[kSessionPath].bytes.size(),SdBttSession::kHeader+expected.size());
+    CHECK(std::equal(expected.begin(),expected.end(),DeviceSd::files[kSessionPath].bytes.begin()+SdBttSession::kHeader));
+    RestartSessionDevice(f);DeviceSd::files.erase("/Tunes/test.btt"); // No previous terminal or input file.
+    WorkingSession restored;CHECK_EQ(RestoreEither(f,restored),PatternFileResult::Ok);
+    CHECK(f.load->RetainsTune());CHECK(!f.load->PlaybackBlocked());CHECK_EQ(f.load->pattern_id(),303u);
+    CHECK_EQ(std::string(f.load->active_path()),std::string("Tunes/test.btt"));
+    CHECK_EQ(restored.view.row,2);CHECK_EQ(restored.view.channel,7);CHECK_EQ(restored.view.field,1);CHECK_EQ(restored.view.header,0);
+    CHECK_EQ(restored.mute_mask,165);CHECK_EQ(std::string(restored.lineage),std::string(export_boot));CHECK(restored.lineage_persisted);
+    CHECK(CandidateBytes(f.load->AcceptedBacking())==expected);CHECK(ExportRestored(f)==expected);
+    CHECK_EQ(f.control.Snapshot().transport,PatternTransportState::Stopped);
+    // Uses source identity, not current.btsession or private immutable backing.
+    const auto saved=f.Save(1);CHECK_EQ(saved.status,SaveStatus::Saved);CHECK(DeviceSd::files.count("/Tunes/test.btt"));
+    CHECK(std::memcmp(DeviceSd::files["/Tunes/test.btt"].bytes.data(),"BTT",3)==0);
+    CHECK(CandidateBytes(f.load->AcceptedBacking())==expected);
+}
+namespace {void DrainPrivate(Fixture&);}
+TEST_CASE(BttSession_boot_retains_complete_document_with_missing_resources_or_selected_FX) {
+    for(bool fx:{false,true}) {
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);
+        const auto expected=DeviceSd::files["/Tunes/test.btt"].bytes;
+        if(fx) {auto& bytes=DeviceSd::files[kSessionPath].bytes;PatternFilePut32(bytes.data()+16,101);PatternFilePut32(bytes.data()+20,PatternFileCrc(bytes.data(),SdBttSession::kHeader));}
+        RestartSessionDevice(f);DeviceSd::files.erase("/Tunes/test.btt");if(!fx)DeviceSd::files.erase("/Samples/a.wav");
+        WorkingSession restored;CHECK_EQ(RestoreEither(f,restored),PatternFileResult::Ok);CHECK(f.load->PlaybackBlocked());CHECK(f.load->RetainsTune());
+        CHECK(CandidateBytes(f.load->AcceptedBacking())==expected);CHECK(ExportRestored(f)==expected);
+        CHECK_EQ(f.control.Snapshot().transport,PatternTransportState::Stopped);
+        CHECK_EQ(BttSerialPolicy("BTTEST1 START",false,true,false,true,false,f.load->PlaybackBlocked()),BttSerialDisposition::Reject);
+        CHECK_EQ(BttSerialPolicy("BTTEST1 CONTINUE",false,true,false,true,false,f.load->PlaybackBlocked()),BttSerialDisposition::Reject);
+        CHECK_EQ(f.load->Checkpoint(restored,true),PatternFileResult::Busy);DrainPrivate(f);
+        CHECK_EQ(f.load->Checkpoint(restored,true),PatternFileResult::Ok); // No lossy projection on a second checkpoint.
+    }
+}
+TEST_CASE(BttSession_faults_preserve_committed_session_and_report_uncertainty) {
+    for(unsigned fault=0;fault<14;++fault) {
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);
+        const auto previous=DeviceSd::files[kSessionPath].bytes;metadata.view.row=1;
+        const std::string candidate=kSessionCandidatePath;
+        if(fault==0)DeviceSd::short_write=100;
+        if(fault==1)DeviceSd::fail_sync_path=candidate;
+        if(fault==2)DeviceSd::fail_close_path=candidate;
+        if(fault==3)DeviceSd::read_open_hook=[&](const std::string& p){if(p==candidate)DeviceSd::fail_open_path=p;};
+        if(fault==4)DeviceSd::read_open_hook=[&](const std::string& p){if(p==candidate)DeviceSd::files[p].bytes.back()^=1;};
+        if(fault==5)DeviceSd::max_file_bytes=SdBttSession::kHeader+10;
+        const auto rename=DeviceSd::rename_calls;
+        if(fault==6)DeviceSd::fail_rename=rename+1;
+        if(fault==7)DeviceSd::fail_rename=rename+2;
+        if(fault==8){DeviceSd::fail_rename=rename+2;DeviceSd::fail_rename_second=rename+3;}
+        if(fault==9)DeviceSd::fail_remove_path=kSessionPreviousPath;
+        if(fault==10)DeviceSd::read_open_hook=[&](const std::string& p){if(p==candidate)DeviceSd::fail_close_path=p;};
+        if(fault==11)DeviceSd::read_open_hook=[&](const std::string& p){if(p==candidate){auto& b=DeviceSd::files[p].bytes;const auto other=Tune(false,false,14600);
+            b.resize(SdBttSession::kHeader+other.size());std::copy(other.begin(),other.end(),b.begin()+SdBttSession::kHeader);
+            PatternFilePut32(b.data()+8,other.size());PatternFilePut32(b.data()+12,PatternFileU32(other.data()+20));PatternFilePut32(b.data()+20,PatternFileCrc(b.data(),SdBttSession::kHeader));}};
+        if(fault==13)DeviceSd::read_open_hook=[&](const std::string& p){if(p==candidate){auto& b=DeviceSd::files[p].bytes;b[28]^=1;PatternFilePut32(b.data()+20,PatternFileCrc(b.data(),SdBttSession::kHeader));}};
+        if(fault==12)DeviceSd::read_open_hook=[&](const std::string& p){if(p==candidate)DeviceSd::short_read=100;};
+        const auto result=f.load->Checkpoint(metadata,true);CHECK(result!=PatternFileResult::Ok);
+        if(fault==9)CHECK_EQ(result,PatternFileResult::BackupRetained);
+        else if(DeviceSd::files.count(kSessionPath))CHECK(DeviceSd::files[kSessionPath].bytes==previous);
+        else CHECK(DeviceSd::files[kSessionPreviousPath].bytes==previous);
+        DeviceSd::short_write=DeviceSd::short_read=0;DeviceSd::max_file_bytes=SIZE_MAX;DeviceSd::fail_sync_path.clear();DeviceSd::fail_close_path.clear();DeviceSd::fail_open_path.clear();
+        DeviceSd::read_open_hook={};DeviceSd::fail_rename=DeviceSd::fail_rename_second=0;DeviceSd::fail_remove_path.clear();
+        // Current object cannot guess away a close uncertainty or recovery siblings.
+        const auto retry=f.load->Checkpoint(metadata,true);
+        std::cout<<"session fault="<<fault<<" result="<<PatternFileResultName(result)<<" after-clear="<<PatternFileResultName(retry)<<"\n";
+        if(result!=PatternFileResult::Io)CHECK(retry!=PatternFileResult::Ok);
+        RestartSessionDevice(f);WorkingSession restored;const auto recovered=RestoreEither(f,restored);
+        CHECK(recovered==PatternFileResult::Ok || recovered==PatternFileResult::BackupRetained);
+        CHECK(f.load->RetainsTune());CHECK_EQ(restored.view.row,(fault==9 || retry==PatternFileResult::Ok)?1:2);
+    }
+}
+TEST_CASE(BttSession_legacy_BTM_BTWS_BTSS_selection_and_corrupt_complete_preservation) {
+    for(unsigned kind=0;kind<3;++kind) {
+        Fixture f;std::vector<uint8_t> pattern(kPatternFileCapacity);size_t n=0;
+        CHECK_EQ(EncodePatternFile(PatternFileKind::Session,f.old,13700,pattern.data(),pattern.size(),n),PatternFileResult::Ok);pattern.resize(n);
+        auto bytes=pattern;
+        if(kind==1) {bytes.assign(24+2*n+8,0);std::memcpy(bytes.data(),"BTWS",4);bytes[4]=2;bytes[6]=24;PatternFilePut32(bytes.data()+8,n);PatternFilePut32(bytes.data()+12,n);
+            std::memcpy(bytes.data()+24,pattern.data(),n);std::memcpy(bytes.data()+24+n,pattern.data(),n);bytes[24+2*n]=2;bytes[24+2*n+4]=165;PatternFilePut32(bytes.data()+20,PatternFileCrc(bytes.data(),bytes.size()));}
+        if(kind==2) {bytes.assign(24+n+8,0);std::memcpy(bytes.data(),"BTM1",4);bytes[4]=3;bytes[6]=24;PatternFilePut32(bytes.data()+8,n);std::memcpy(bytes.data()+24,pattern.data(),n);
+            bytes[24+n]=2;bytes[24+n+4]=165;PatternFilePut32(bytes.data()+20,PatternFileCrc(bytes.data(),bytes.size()));}
+        DeviceSd::files[kSessionPath].bytes=bytes;WorkingSession restored;CHECK_EQ(RestoreEither(f,restored),PatternFileResult::Ok);
+        CHECK(!f.load->RetainsTune());CHECK_EQ(restored.working_tempo,13700u);CHECK_EQ(restored.view.row,kind?2:0);CHECK_EQ(restored.mute_mask,kind?165:0);
+        CHECK(DeviceSd::files[kSessionPath].bytes==bytes);
+    }
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);
+    auto& bytes=DeviceSd::files[kSessionPath].bytes;bytes.back()^=1;const auto invalid=bytes;
+    RestartSessionDevice(f);WorkingSession restored;CHECK_EQ(RestoreEither(f,restored),PatternFileResult::Invalid);
+    CHECK(!f.load->RetainsTune());CHECK(DeviceSd::files[kSessionPath].bytes==invalid);
+}
+
+TEST_CASE(BttSession_bounded_boot_backing_exhaustion_never_deletes_committed_music) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);
+    const auto committed=DeviceSd::files[kSessionPath].bytes;unsigned domain=0;
+    for(const auto& file:DeviceSd::files)if(file.first.find(".btt-load/")!=std::string::npos) {
+        const auto pos=file.first.find_last_of('/');unsigned found=0;if(std::sscanf(file.first.c_str()+pos+1,"%x-",&found)==1)domain=std::max(domain,found);
+    }
+    // The fresh process-local registry domain follows this Fixture's old pool.
+    for(unsigned g=1;g<=256;++g){char name[96];std::snprintf(name,sizeof(name),"/BroTracker/.btt-load/%08x-0-%08x.btt",domain+1,g);DeviceSd::files[name].bytes={7};}
+    RestartSessionDevice(f);WorkingSession restored;CHECK_EQ(RestoreEither(f,restored),PatternFileResult::ResourceCapacity);
+    CHECK(!f.load->RetainsTune());CHECK(DeviceSd::files[kSessionPath].bytes==committed);
+}
+
+TEST_CASE(BttEdits_actual_client_preview_tempo_checkpoint_boot_export_and_explicit_save) {
+    ClientFixture f(true,true,{},nullptr,true);
+    CHECK_EQ(f.device.load->SessionGeneration(),0u);CHECK_EQ(f.device.load->BttGeneration(),0u);
+    CHECK(f.editor.Ready());CHECK(f.client->LivePatternEditingAvailable());
+    auto invalid=f.device.readback;++invalid.active_rows;CHECK(!f.device.load->CanEdit(invalid));
+    invalid=f.device.readback;invalid.cells[0][0].instrument=98;CHECK(!f.device.load->CanEdit(invalid));
+    const auto original=DeviceSd::files["/Tunes/test.btt"].bytes;
+    const auto creates=DeviceSd::created;
+    CHECK(f.editor.Apply(EditorAction::SetValue,67));f.Pump(600);
+    CHECK_EQ(f.wire->metadata.working.cells[0][0].note,67);
+    CHECK_EQ(f.device.readback.cells[0][0].note,60); // Accepted preview is not publication.
+    CHECK(f.editor.AssignInstrumentAt({0,0,EditField::Note,false},0));f.Pump(600);
+    f.editor.RestoreCursor({1,2,EditField::Note,false});CHECK(f.editor.Apply(EditorAction::NoteOff));f.Pump(600);
+    f.editor.RestoreCursor({1,2,EditField::Instrument,false});CHECK(f.editor.Apply(EditorAction::Increment));f.Pump(600);
+    CHECK(f.client->StepTempo(100));f.Pump(600);
+    CHECK_EQ(f.device.control.Snapshot().tempo,14600u);
+    CHECK_EQ(DeviceSd::created,creates);CHECK(DeviceSd::files["/Tunes/test.btt"].bytes==original);
+    CHECK(f.client->Publish(f.editor,f.now));f.Pump(600);
+    CHECK_EQ(f.device.readback.cells[0][0].note,67);CHECK(!f.editor.Dirty());
+    auto metadata=SessionMetadata();CHECK_EQ(f.device.load->Checkpoint(metadata,f.device.control.StorageReady()),PatternFileResult::Ok);
+    CHECK_EQ(f.device.load->SessionGeneration(),f.device.load->MusicalGeneration());
+    CHECK(f.device.load->BttGeneration()!=f.device.load->MusicalGeneration());
+    f.Export();const auto expected=CandidateBytes(f.client->BttCandidate());CHECK(expected!=original);
+    btt::Document doc;btt::Workspace work;btt::Pattern selected,other;
+    CHECK_EQ(btt::Validate(f.client->BttCandidate(),doc,work),btt::Result::Ok);CHECK_EQ(doc.bpm,14600u);
+    CHECK_EQ(btt::Materialize(doc,303,selected,work),btt::Result::Ok);
+    CHECK_EQ(selected.At(0).note,67);CHECK_EQ(selected.At(0).instrument,22u);
+    CHECK_EQ(selected.At(10).note,NOTE_OFF);CHECK_EQ(selected.At(10).timing,1);
+    CHECK_EQ(btt::Materialize(doc,101,other,work),btt::Result::Ok);
+    CHECK_EQ(other.At(8).fx[0],601);CHECK_EQ(other.At(8).fx[1],602);CHECK_EQ(other.At(8).fx[2],603);
+    CHECK_EQ(other.At(8).values[0],0);CHECK_EQ(other.At(8).values[1],42);CHECK_EQ(other.At(8).values[2],255);
+    // Opaque sections/order and all original definition fields are unchanged.
+    const auto before=std::make_shared<SavedBytes>(original);
+    btt::Document baseline;CHECK_EQ(btt::Validate(before,baseline,work),btt::Result::Ok);
+    for(const auto& entry:baseline.entries) {
+        if(!entry.length || !std::memcmp(entry.type,"TUNE",4) || !std::memcmp(entry.type,"PATT",4) && entry.id==303)continue;
+        const auto* after=btt::Find(doc,entry.type,entry.id);CHECK(after);CHECK(after->length>=entry.length);
+        std::vector<uint8_t> a(entry.length),b(entry.length);
+        for(unsigned at=0;at<a.size();at+=512){const auto n=std::min<unsigned>(512,a.size()-at);CHECK_EQ(before->read(entry.offset+at,a.data()+at,n),n);CHECK_EQ(doc.backing->read(after->offset+at,b.data()+at,n),n);}CHECK(a==b);
+    }
+    doc.backing.reset();baseline.backing.reset();
+    f.client.reset();RestartSessionDevice(f.device);WorkingSession restored;CHECK_EQ(RestoreEither(f.device,restored),PatternFileResult::Ok);
+    CHECK_EQ(f.device.load->tempo(),14600u);CHECK_EQ(f.device.load->projection().cells[0][0].note,67);
+    CHECK_EQ(f.device.load->projection().cells[0][0].instrument,0);
+    CHECK(ExportRestored(f.device)==expected);
+    CHECK_EQ(f.device.Save(1).status,SaveStatus::Saved);
+    CHECK_EQ(f.device.load->BttGeneration(),f.device.load->MusicalGeneration());
+    CHECK(DeviceSd::files["/Tunes/test.btt"].bytes==expected);
+}
+
+TEST_CASE(BttEdits_actual_client_delayed_rejected_and_playing_edits_keep_prior_recoverable_music) {
+    ClientFixture f(true,true,{},nullptr,true);auto metadata=SessionMetadata();
+    CHECK_EQ(f.device.load->Checkpoint(metadata,true),PatternFileResult::Ok);const auto checkpoint=DeviceSd::files[kSessionPath].bytes;
+    const auto creates=DeviceSd::created;
+    f.wire->delay_ack=true;CHECK(f.editor.Apply(EditorAction::SetValue,66));f.Pump(200);
+    CHECK(f.wire->preview.Submitted());CHECK_EQ(f.wire->metadata.working.cells[0][0].note,60);
+    CHECK_EQ(f.device.load->Checkpoint(metadata,f.device.control.StorageReady() && !f.wire->preview.Busy()),PatternFileResult::Busy);
+    CHECK(DeviceSd::files[kSessionPath].bytes==checkpoint);
+    f.wire->delay_ack=false;f.wire->Advance();f.Pump(600);CHECK_EQ(f.wire->metadata.working.cells[0][0].note,66);
+    CHECK(f.client->Start());f.Pump(300);CHECK_EQ(f.device.control.Snapshot().transport,PatternTransportState::Playing);
+    CHECK(f.editor.Apply(EditorAction::SetValue,68));f.Pump(600);
+    CHECK_EQ(f.wire->metadata.pending.cells[0][0].note,68);CHECK(f.wire->metadata.pending_id);
+    CHECK_EQ(f.device.load->Checkpoint(metadata,f.device.control.StorageReady()),PatternFileResult::Busy);
+    CHECK_EQ(DeviceSd::created,creates);CHECK(DeviceSd::files[kSessionPath].bytes==checkpoint);
+    CHECK(f.client->Stop());f.Pump(600);CHECK_EQ(f.wire->metadata.working.cells[0][0].note,68);
+    CHECK_EQ(f.device.load->Checkpoint(metadata,true),PatternFileResult::Ok);const auto accepted=DeviceSd::files[kSessionPath].bytes;
+    f.wire->reject_edit=true;CHECK(f.editor.Apply(EditorAction::SetValue,70));f.Pump(600);
+    CHECK_EQ(f.wire->metadata.working.cells[0][0].note,68);
+    CHECK_EQ(f.device.load->Checkpoint(metadata,true),PatternFileResult::Ok);CHECK(DeviceSd::files[kSessionPath].bytes==accepted);
+    // A disconnected terminal's unaccepted draft cannot replace live authority.
+    f.wire->healthy=false;f.Pump(1);CHECK(f.editor.Locked());CHECK(DeviceSd::files[kSessionPath].bytes==accepted);
+}
+
+TEST_CASE(BttEdits_snapshot_and_checkpoint_failures_keep_RAM_and_previous_checkpoint) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();
+    CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);const auto old=DeviceSd::files[kSessionPath].bytes;
+    auto edited=f.readback;edited.cells[0][0].note=69;CHECK(f.load->AcceptEdits(edited));f.load->AcceptTempo(15100);
+    DeviceSd::fail_write=true;CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Io);CHECK(DeviceSd::files[kSessionPath].bytes==old);
+    DeviceSd::fail_write=false;DeviceSd::fail_sync_path=std::string(kSessionPath)+".candidate";
+    CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::RecoveryRequired);CHECK(DeviceSd::files[kSessionPath].bytes==old);
+    CHECK(!metadata.lineage_persisted);
+    DeviceSd::fail_sync_path.clear();CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::RecoveryRequired);
+    btt::Document pending;btt::Workspace work;btt::Pattern p;
+    CHECK_EQ(btt::Validate(f.load->AcceptedBacking(),pending,work),btt::Result::Ok);CHECK_EQ(pending.bpm,15100u);
+    CHECK_EQ(btt::Materialize(pending,303,p,work),btt::Result::Ok);CHECK_EQ(p.At(0).note,69);pending.backing.reset();
+    RestartSessionDevice(f);WorkingSession restored;CHECK_EQ(RestoreEither(f,restored),PatternFileResult::BackupRetained);
+    CHECK_EQ(f.load->tempo(),14500u);CHECK_EQ(f.load->projection().cells[0][0].note,60);
+}
+
+TEST_CASE(BttEdits_actual_client_lost_ack_reconnect_reads_accepted_authority_without_replaying) {
+    ClientFixture f(true,true,{},nullptr,true);f.wire->lose_preview_ack=true;
+    CHECK(f.editor.Apply(EditorAction::SetValue,74));f.Pump(400);
+    CHECK_EQ(f.wire->metadata.working.cells[0][0].note,74);const auto generation=f.device.load->MusicalGeneration();
+    const auto committed=f.wire->preview.NextIdentity();
+    f.wire->healthy=false;f.Pump(1);CHECK(f.editor.Locked());f.wire->healthy=true;f.wire->lose_preview_ack=false;f.Pump(1200);
+    CHECK(f.client->Connected());CHECK_EQ(f.wire->metadata.working.cells[0][0].note,74);
+    CHECK_EQ(f.wire->preview.NextIdentity(),committed);CHECK_EQ(f.device.load->MusicalGeneration(),generation);
+    auto metadata=SessionMetadata();CHECK_EQ(f.device.load->Checkpoint(metadata,true),PatternFileResult::Ok);
+    f.client.reset();RestartSessionDevice(f.device);WorkingSession restored;CHECK_EQ(RestoreEither(f.device,restored),PatternFileResult::Ok);
+    CHECK_EQ(f.device.load->projection().cells[0][0].note,74);
+}
+
+TEST_CASE(BttEdits_quarantined_snapshot_requires_explicit_recovery_without_losing_RAM) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);
+    const auto previous=DeviceSd::files[kSessionPath].bytes;const auto durable=f.load->SessionGeneration();
+    auto next=f.readback;next.cells[0][0].note=71;CHECK(f.load->AcceptEdits(next));
+    DeviceSd::read_open_hook=[&](const std::string& path) {
+        if(path.find(".btt-load/")!=std::string::npos && path.find("00000002.btt")!=std::string::npos)DeviceSd::fail_close_path=path;
+    };
+    // The fresh snapshot normally uses registry generation 2, slot 1.
+    // Force a close failure before seal, without touching the accepted original.
+    for(const auto& item:DeviceSd::files)if(item.first.find(".btt-load/")!=std::string::npos) {
+        auto path=item.first;const auto slash=path.find_last_of('/');const auto domain=path.substr(slash+1,8);
+        DeviceSd::fail_close_path=std::string(BTT_BACKING_DIRECTORY)+"/"+domain+"-1-00000002.btt";break;
+    }
+    CHECK_EQ(f.Save(1).status,SaveStatus::RecoveryRequired);CHECK(f.load->SaveRecoveryPending());
+    CHECK_EQ(f.load->SessionGeneration(),durable);CHECK(DeviceSd::files[kSessionPath].bytes==previous);
+    const auto opens=DeviceSd::open_calls;CHECK_EQ(f.Save(1).status,SaveStatus::RecoveryRequired);CHECK_EQ(DeviceSd::open_calls,opens);
+    DeviceSd::read_open_hook={};DeviceSd::fail_close_path.clear();
+    CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Busy);
+    CHECK_EQ(f.load->Recover(1,1,true).status,RecoveryStatus::Cleaned);CHECK(!f.load->SaveRecoveryPending());
+    CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);
+    RestartSessionDevice(f);WorkingSession restored;CHECK_EQ(RestoreEither(f,restored),PatternFileResult::Ok);CHECK_EQ(f.load->projection().cells[0][0].note,71);
+}
+
+TEST_CASE(BttEdits_rewrite_preserves_selected_three_FX_lanes_and_optional_pattern_TLV) {
+    auto source=std::make_shared<SavedBytes>(Tune());btt::Document original;btt::Workspace work;btt::Pattern p;
+    CHECK_EQ(btt::Validate(source,original,work),btt::Result::Ok);CHECK_EQ(btt::Materialize(original,101,p,work),btt::Result::Ok);
+    p.notes[8]=NOTE_OFF;p.timing[8]=1;p.instruments[8]=11;
+    struct Output final:btt::Writer {
+        std::vector<uint8_t> bytes;
+        const void* identity()const override{return this;}
+        bool resize(uint32_t n)override{bytes.resize(n);return true;}
+        unsigned write(uint32_t at,const void* data,unsigned n)override{if(bytes.size()<at+n)bytes.resize(at+n);std::memcpy(bytes.data()+at,data,n);return n;}
+    } output;
+    CHECK_EQ(btt::Rewrite(original,output,work,15000,101,&p),btt::Result::Ok);
+    auto result=std::make_shared<SavedBytes>(output.bytes);btt::Document changed;btt::Pattern checked;
+    CHECK_EQ(btt::Validate(result,changed,work),btt::Result::Ok);CHECK_EQ(btt::Materialize(changed,101,checked,work),btt::Result::Ok);
+    CHECK_EQ(checked.At(8).note,NOTE_OFF);CHECK_EQ(checked.At(8).timing,1);CHECK_EQ(checked.At(8).instrument,11u);
+    CHECK(checked.At(8).fx==p.At(8).fx);CHECK(checked.At(8).values==p.At(8).values);
+    const auto* entry=btt::Find(changed,"PATT",101);CHECK(entry);uint8_t tail[11];
+    CHECK_EQ(result->read(entry->offset+entry->length-11,tail,11),11u);
+    CHECK_EQ(f::Get(tail,2),888u);CHECK_EQ(tail[8],0);CHECK_EQ(tail[9],251);CHECK_EQ(tail[10],41);
+}
+
+TEST_CASE(BttEdits_blocked_boot_runtime_fallback_tempo_never_overwrites_saved_intent) {
+    Fixture f;const auto bytes=Tune(false,false,31000);auto source=std::make_shared<SavedBytes>(bytes);
+    btt::Document document,comparison;btt::Workspace work;
+    CHECK_EQ(btt::Validate(source,document,work),btt::Result::Ok);
+    BttSessionInfo info;info.pattern=303;std::strcpy(info.destination,"Tunes/test.btt");std::strcpy(info.lineage,export_boot);
+    SdBttSession writer;CHECK_EQ(writer.Checkpoint(document,info,comparison,work),PatternFileResult::Ok);
+    WorkingSession restored;CHECK_EQ(f.load->RestoreSession(kSessionPath,restored),PatternFileResult::Ok);CHECK(f.load->PlaybackBlocked());
+    const auto generation=f.load->MusicalGeneration();f.load->AcceptTempo(12500);CHECK_EQ(f.load->MusicalGeneration(),generation);
+    CHECK_EQ(f.load->Checkpoint(restored,true),PatternFileResult::Busy);DrainPrivate(f);
+    CHECK_EQ(f.load->Checkpoint(restored,true),PatternFileResult::Ok);CHECK(CandidateBytes(f.load->AcceptedBacking())==bytes);
+}
+
+namespace {
+namespace bulk=BroTracker::Bulk;
+struct DownloadClock:bulk::Clock{uint32_t us=0;uint32_t Micros()override{return us;}};
+struct DownloadWire:bulk::Transport {
+ std::vector<uint8_t> in,out;unsigned limit=37;bool zero=false;
+ int Read(uint8_t* p,unsigned)override{if(in.empty())return 0;*p=in.front();in.erase(in.begin());return 1;}
+ int Write(const uint8_t* p,unsigned n)override{if(zero)return 0;n=std::min(n,limit);out.insert(out.end(),p,p+n);return int(n);}
+};
+struct DownloadProvider:btt::CurrentBttDownload::Provider {
+ StoppedLoad& load;bool ready=true;uint32_t ticks=0,acquisitions=0;DownloadClock* clock=nullptr;uint32_t delay=0;
+ explicit DownloadProvider(StoppedLoad& p):load(p){}
+ bool Acquire()override{++acquisitions;return load.AcquireBinaryExport(ready);}
+ btt::Export& Lease()override{return load.ExportLease();}
+ uint32_t Micros()override{return clock?(clock->us+=delay):ticks++;}
+};
+struct DownloadRoute:ProductionBulkLink::Routing {
+ unsigned stops=0;std::vector<std::string> replies;
+ bool CommandRoom()const override{return true;}
+ void Command(bulk::Bytes)override{}
+ void Stop()override{++stops;}
+ void Reply(const char* s)override{replies.emplace_back(s);}
+};
+struct DownloadPeer {
+ Fixture fixture;DownloadProvider provider{*fixture.load};btt::CurrentBttDownload endpoint{provider};
+ bulk::Buffers buffers;bulk::TextStorage text;DownloadRoute route;
+ ProductionBulkLink owner{buffers,text,route,&endpoint};DownloadWire wire;DownloadClock clock;
+ bulk::Id link{},id{};uint32_t now=1;bulk::Decoder decoder;uint8_t decoded[576]{};
+ struct Record{bulk::Header h;std::vector<uint8_t> body;};std::vector<Record> records;
+ DownloadPeer(){CHECK(fixture.Begin());fixture.Ready();fixture.Commit();link.fill(0x11);id.fill(0x22);owner.Observe(true,1);
+  CHECK(owner.Entry("BTBULK1 ENTER 1 11111111111111111111111111111111","0123456789abcdef0123456789abcdef",true,true,now));
+  for(unsigned i=0;i<20;++i)owner.Service(wire,clock,now++);wire.out.clear();Feed(bulk::Kind::LinkAck,{},{});Step(20);CHECK(owner.Framed());records.clear();}
+ void Feed(bulk::Kind kind,bulk::Bytes body={},bulk::Id op={},uint32_t offset=0,uint32_t value=0,uint16_t flags=0,bulk::Id* nonce=nullptr){
+  bulk::Header h;h.kind=kind;h.link=nonce?*nonce:link;h.operation=op;h.offset=offset;h.value=value;h.flags=flags;
+  uint8_t encoded[568];auto n=bulk::Encode(h,bulk::Payload::Span(body),encoded,sizeof(encoded));wire.in.insert(wire.in.end(),encoded,encoded+n);
+ }
+ void Step(unsigned n=1){while(n--){const auto before=endpoint.ReadSteps();owner.Service(wire,clock,now++);CHECK(endpoint.ReadSteps()<=before+1);
+  for(auto b:wire.out)if(decoder.Feed(b,decoded)==bulk::Decoder::Event::Frame){auto h=bulk::ReadHeader(decoded);records.push_back({h,{decoded+48,decoded+48+h.length}});}wire.out.clear();}}
+ void Open(bulk::Id operation={},unsigned direction=0,const char* selector="current"){
+  if(operation==bulk::Id{})operation=id;bulk::Descriptor d;d.total=direction?4096:0;d.path={reinterpret_cast<const uint8_t*>(selector),uint16_t(std::strlen(selector))};
+  auto payload=bulk::DescribePayload(d);uint8_t bytes[512];for(unsigned i=0;i<payload.size;++i)bytes[i]=payload.byte(payload.context,i);
+  Feed(bulk::Kind::Open,{bytes,payload.size},operation,0,0,uint16_t(direction));Step(40);
+ }
+ void Window(uint32_t offset,uint32_t grant){uint8_t stage[4];for(unsigned i=0;i<4;++i)stage[i]=uint8_t(offset>>(8*i));Feed(bulk::Kind::Window,{stage,4},id,offset,grant);}
+};
+}
+TEST_CASE(BttBinary_actual_endpoint_download_lease_credit_integrity_and_conflicts) {
+ DownloadPeer p;const auto expected=DeviceSd::files["/Tunes/test.btt"].bytes;const auto generation=p.fixture.load->MusicalGeneration();
+ const auto session=p.fixture.load->SessionGeneration();const auto saved=p.fixture.load->BttGeneration();const auto path=std::string(p.fixture.load->active_path());
+ const auto created=DeviceSd::created;const auto pins=p.fixture.load->AcceptedBacking().use_count();p.Open();CHECK(p.endpoint.Active());
+ CHECK_EQ(DeviceSd::created,created);CHECK_EQ(p.fixture.load->AcceptedBacking().use_count(),pins+1);
+ CHECK_EQ(p.endpoint.Describe().revision,generation);CHECK_EQ(p.endpoint.Describe().total,expected.size());
+ auto edit=p.fixture.readback;CHECK(!p.fixture.load->AcceptEdits(edit));p.fixture.load->AcceptTempo(17000);CHECK_EQ(p.fixture.load->MusicalGeneration(),generation);
+ CHECK(!p.fixture.load->Begin("Tunes/test.btt",303,true));CHECK_EQ(p.fixture.Save(1).status,SaveStatus::Rejected);
+ const auto acquisitions=p.provider.acquisitions;p.Step(60);CHECK_EQ(p.endpoint.ReadSteps(),0u); // No initial WINDOW, no SD reads.
+ auto other=p.id;other[0]++;p.Open(other,1);p.Open(other,0);CHECK_EQ(p.provider.acquisitions,acquisitions);CHECK(p.endpoint.Active());
+ unsigned busy=0;for(auto& r:p.records)if(r.h.kind==bulk::Kind::Status && r.h.operation==other && r.h.value==9)++busy;CHECK_EQ(busy,2u);
+ p.Feed(bulk::Kind::Stop);p.Step(20);CHECK_EQ(p.route.stops,1u);CHECK(p.endpoint.Active());
+ // Real source may overrun 100us: preserve the filled slot for the next turn.
+ p.provider.clock=&p.clock;p.provider.delay=150;
+ std::vector<uint8_t> received;unsigned cursor=0;uint32_t endcrc=0;bool ended=false;
+ for(unsigned turns=0;turns<10000 && !ended;++turns){
+  if(turns%40==0)p.Window(received.size(),std::min<uint32_t>(expected.size(),received.size()+2048));p.Step();
+  while(cursor<p.records.size()){auto& r=p.records[cursor++];if(r.h.kind==bulk::Kind::Data){CHECK_EQ(r.h.offset,received.size());received.insert(received.end(),r.body.begin(),r.body.end());}
+   if(r.h.kind==bulk::Kind::End){CHECK_EQ(r.body.size(),8u);for(unsigned i=0;i<4;++i)endcrc|=uint32_t(r.body[4+i])<<(8*i);ended=true;}}
+ }
+ CHECK(ended);CHECK_EQ(received,expected);CHECK_EQ(endcrc,bulk::Crc(0xffffffffu,expected.data(),expected.size())^0xffffffffu);
+ CHECK(p.endpoint.Active());uint8_t done[8];for(unsigned i=0;i<4;++i){done[i]=uint8_t(received.size()>>(8*i));done[4+i]=uint8_t(endcrc>>(8*i));}
+ auto stale=p.id;stale[1]++;p.Feed(bulk::Kind::Verified,{done,8},stale);p.Step(20);CHECK(p.endpoint.Active());
+ p.Feed(bulk::Kind::Verified,{done,8},p.id);p.Step(20);CHECK(!p.endpoint.Active());CHECK(!p.owner.State().Active());
+ CHECK_EQ(p.fixture.load->AcceptedBacking().use_count(),pins);CHECK_EQ(p.fixture.load->MusicalGeneration(),generation);
+ CHECK_EQ(p.fixture.load->SessionGeneration(),session);CHECK_EQ(p.fixture.load->BttGeneration(),saved);CHECK_EQ(std::string(p.fixture.load->active_path()),path);
+ CHECK_EQ(DeviceSd::files["/Tunes/test.btt"].bytes,expected);
+}
+TEST_CASE(BttBinary_actual_endpoint_failure_cancel_disconnect_and_stale_identity) {
+ for(unsigned scenario=0;scenario<4;++scenario){DownloadPeer p;p.Open();CHECK(p.endpoint.Active());const auto acquisitions=p.provider.acquisitions;
+  auto stale=p.link;stale[0]++;p.Feed(bulk::Kind::Cancel,{},p.id,0,0,0,&stale);p.Step(20);CHECK(p.endpoint.Active());
+  if(scenario==0){DeviceSd::short_read=1;p.Window(0,2048);p.Step(60);CHECK(p.owner.State().OperationPhase()==bulk::Phase::Retained);CHECK(p.endpoint.Active());DeviceSd::short_read=0;}
+  if(scenario==1){for(const auto& f:DeviceSd::files)if(f.first.find(".btt-load/")!=std::string::npos && f.second.opens)DeviceSd::fail_read_path=f.first;p.Window(0,2048);p.Step(60);CHECK(p.owner.State().OperationPhase()==bulk::Phase::Retained);CHECK(p.endpoint.Active());DeviceSd::fail_read_path.clear();}
+  if(scenario<2){p.Feed(bulk::Kind::Cancel,{},p.id);p.Step(40);CHECK(!p.endpoint.Active());bool cancelled=false;for(auto& r:p.records)cancelled|=r.h.kind==bulk::Kind::Cancelled && r.h.operation==p.id;CHECK(cancelled);}
+  else {if(scenario==3){p.Window(0,2048);p.wire.zero=true;p.Step(50);CHECK(p.endpoint.ReadSteps()<=1u);}p.owner.Observe(false,1);CHECK(!p.endpoint.Active());CHECK(!p.owner.State().Active());}
+  CHECK_EQ(p.provider.acquisitions,acquisitions);CHECK(p.fixture.load->RetainsTune());
+ }
+}
+TEST_CASE(BttBinary_reuses_snapshot_edits_and_rejects_noncurrent_or_unsettled_admission) {
+ DownloadPeer p;p.provider.ready=false;p.Open();CHECK(!p.endpoint.Active());p.provider.ready=true;
+ p.Open({},0,"Tunes/test.btt");CHECK(!p.endpoint.Active());p.Open({},1);CHECK(!p.endpoint.Active());
+ CHECK(p.fixture.load->AcceptEdits(p.fixture.readback));const auto generation=p.fixture.load->MusicalGeneration();
+ count_save_allocations=true;CHECK(p.fixture.load->AcquireBinaryExport(true));count_save_allocations=false;CHECK_EQ(save_allocations,0u);
+ CHECK(p.endpoint.Active());CHECK_EQ(p.endpoint.Describe().revision,generation);CHECK(p.fixture.load->SaveRecoveryPending()==false);
+ char line[kBttExportLine];CHECK(!p.fixture.load->ExportPoll(UINT32_MAX,false,line));CHECK(p.endpoint.Active());
+ BttExportRequest request;request.id=100;std::strcpy(request.nonce,"0123456789abcdef0123456789abcdef");
+ CHECK(std::string(p.fixture.load->ExportCommand(request,"",true,0,line)).find("busy")!=std::string::npos);CHECK(p.endpoint.Active());
+ p.endpoint.Abandoned();CHECK(!p.endpoint.Active());CHECK(p.fixture.load->RetainsTune());
+}
+
+TEST_CASE(BttBinary_endpoint_pin_lifetime_short_reads_and_last_release_quarantine) {
+ struct ShortReader final:btt::Reader {
+  std::vector<uint8_t> bytes=Tune();mutable bool fail=false;
+  uint32_t size()const override{return bytes.size();}
+  const void* identity()const override{return this;}
+  unsigned read(uint32_t at,void* out,unsigned n)const override{if(fail)return 0;n=std::min(n,13u);if(at>bytes.size() || n>bytes.size()-at)return 0;std::memcpy(out,bytes.data()+at,n);return n;}
+ };
+ struct Provider final:btt::CurrentBttDownload::Provider {
+  btt::Export lease;btt::ReaderOwner source;
+  bool Acquire()override{return lease.AcquireBinary(source,17,123);}
+  btt::Export& Lease()override{return lease;}
+  uint32_t Micros()override{return 0;}
+ } provider;
+ auto source=std::make_shared<ShortReader>();auto weak=std::weak_ptr<ShortReader>(source);const auto expected=source->bytes;
+ provider.source=source;btt::CurrentBttDownload endpoint(provider);bulk::Descriptor d;d.path={reinterpret_cast<const uint8_t*>("current"),7};
+ CHECK(endpoint.Open(d,true));source.reset();provider.source.reset();CHECK(!weak.expired());
+ std::vector<uint8_t> bytes;uint8_t block[512];
+ while(bytes.size()<expected.size()){const auto n=endpoint.Source(bytes.size(),block,std::min<unsigned>(512,expected.size()-bytes.size()));CHECK(n>0 && n<=13);bytes.insert(bytes.end(),block,block+n);}
+ CHECK_EQ(bytes,expected);CHECK_EQ(endpoint.Source(0,block,512),-1);CHECK(endpoint.Active());
+ endpoint.Finished(bulk::Outcome::Ok);CHECK(weak.expired());CHECK(!endpoint.Active());
+ // Actual fixed registry quarantine remains observable and is not silently retried.
+ DeviceSd::files.clear();DeviceSd::fail_close_path.clear();btt::prototype::FsBackend backend(true);btt::prototype::FsBackings pool(backend);
+ btt::prototype::FsBackings::Output output;btt::prototype::FsBackings::Token token;btt::ReaderOwner pin;
+ CHECK_EQ(pool.Create(output,token),btt::prototype::Code::Ok);CHECK_EQ(output.write(0,expected.data(),32),32u);CHECK_EQ(output.Finish(pin),btt::prototype::Code::Ok);
+ CHECK(provider.lease.AcquireBinary(pin,18,0));pin.reset();
+ for(const auto& f:DeviceSd::files)if(f.second.opens)DeviceSd::fail_close_path=f.first;
+ endpoint.Abandoned();btt::prototype::FsBackings::Resources state;CHECK(pool.InspectResources(token,state));CHECK(state.quarantined);CHECK_EQ(state.refs,0u);
+ endpoint.Abandoned();CHECK(pool.InspectResources(token,state));CHECK(state.quarantined);DeviceSd::fail_close_path.clear();CHECK_EQ(pool.Discard(token),btt::prototype::Code::Ok);
+}
+
+namespace {
+unsigned PrivateFiles() {
+    unsigned n=0;for(const auto& file:DeviceSd::files) {
+        const auto slash=file.first.rfind('/');
+        if(file.first.substr(0,slash)==BTT_BACKING_DIRECTORY && !file.second.directory &&
+           btt::prototype::FsBackings::PrivateName(file.first.c_str()+slash+1))++n;
+    }return n;
+}
+void DrainPrivate(Fixture& f) {
+    for(unsigned n=0;n<4096 && (f.load->PrivateCleanupPending() || f.load->Busy());++n) {
+        if(f.load->PrivateCleanupCode()==btt::prototype::Code::Io)break;
+        const auto removed=DeviceSd::removed;f.Turn();CHECK(DeviceSd::removed<=removed+1);
+    }
+    CHECK(!f.load->PrivateCleanupPending());CHECK_EQ(f.load->PrivateCleanupCode(),btt::prototype::Code::Ok);
+    CHECK_EQ(f.load->PrivateRetainedCount(),PrivateFiles());
+}
+std::string Historical(unsigned generation=1) {
+    char name[96];std::snprintf(name,sizeof(name),BTT_BACKING_DIRECTORY "/abcdef12-0-%08x.btt",generation);return name;
+}
+}
+TEST_CASE(BttPrivate_retirement_removes_previous_boots_preserves_namespace_and_current_session) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();
+    CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);
+    const auto session=DeviceSd::files[kSessionPath].bytes,original=DeviceSd::files["/Tunes/test.btt"].bytes;
+    for(unsigned n=1;n<40;++n)DeviceSd::files[Historical(n)].bytes=original;
+    const std::string unrelated=std::string(BTT_BACKING_DIRECTORY)+"/user.btt";
+    DeviceSd::files[unrelated].bytes=original;
+    const auto long_name=std::string(BTT_BACKING_DIRECTORY)+"/"+std::string(200,'x')+".btt";
+    DeviceSd::files[long_name].bytes=original;
+    DeviceSd::files[Historical(99)].directory=true;
+    DeviceSd::files[Historical(100)+".candidate"].bytes=original;
+    const auto removes=DeviceSd::removed,opens=DeviceSd::open_calls;
+    for(unsigned n=0;n<20;++n)f.load->Step(false);
+    CHECK_EQ(DeviceSd::removed,removes);CHECK_EQ(DeviceSd::open_calls,opens);
+    DrainPrivate(f);CHECK_EQ(PrivateFiles(),1u);
+    for(unsigned n=1;n<40;++n)CHECK(!DeviceSd::files.count(Historical(n)));
+    CHECK(DeviceSd::files[unrelated].bytes==original);CHECK(DeviceSd::files[Historical(99)].directory);
+    CHECK(DeviceSd::files[long_name].bytes==original);
+    CHECK(DeviceSd::files[Historical(100)+".candidate"].bytes==original);
+    CHECK(DeviceSd::files[kSessionPath].bytes==session);CHECK(DeviceSd::files["/Tunes/test.btt"].bytes==original);
+    CHECK(CandidateBytes(f.load->AcceptedBacking())==original);
+}
+TEST_CASE(BttPrivate_repeated_LOAD_edits_exports_and_cancellation_converge_without_stale_owners) {
+    Fixture f;
+    for(unsigned cycle=0;cycle<6;++cycle) {
+        CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);CHECK_EQ(PrivateFiles(),1u);
+        for(unsigned edit=0;edit<4;++edit) {
+            f.load->AcceptTempo(15000+edit*100);CHECK(f.load->AcquireBinaryExport(true));
+            const auto bytes=CandidateBytes(f.load->AcceptedBacking());CHECK_EQ(f::Get(bytes.data()+20,4),f.load->AcceptedCrc());
+            f.load->ExportLease().ReleaseBinary();DrainPrivate(f);CHECK_EQ(PrivateFiles(),2u);
+        }
+        CHECK(f.Begin());f.Turn();f.Turn();CHECK(f.load->Cancel());
+        for(unsigned n=0;n<50 && f.load->Busy();++n)f.Turn();DrainPrivate(f);CHECK_EQ(PrivateFiles(),2u);
+    }
+}
+TEST_CASE(BttPrivate_superseded_pin_retires_as_soon_as_reader_releases) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);
+    f.load->AcceptTempo(15000);CHECK(f.load->AcquireBinaryExport(true));
+    auto old=f.load->AcceptedBacking();const auto bytes=CandidateBytes(old);
+    CHECK(!f.Begin());f.load->ExportLease().ReleaseBinary();
+    f.load->AcceptTempo(15100);CHECK(!f.load->AcquireBinaryExport(true));
+    CHECK(f.load->PrivateCleanupPending());CHECK_EQ(PrivateFiles(),3u);
+    for(unsigned n=0;n<20;++n)f.Turn();CHECK(CandidateBytes(old)==bytes);CHECK_EQ(PrivateFiles(),3u);
+    old.reset();DrainPrivate(f);CHECK_EQ(PrivateFiles(),2u);
+    CHECK(f.load->AcquireBinaryExport(true));f.load->ExportLease().ReleaseBinary();
+}
+TEST_CASE(BttPrivate_checked_scan_close_remove_and_read_failures_require_explicit_retry) {
+    for(unsigned fault=0;fault<4;++fault) {
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();const auto original=DeviceSd::files["/Tunes/test.btt"].bytes;
+        const auto path=Historical();DeviceSd::files[path].bytes=original;
+        if(fault==0)DeviceSd::fail_close_path=path;
+        if(fault==1)DeviceSd::fail_remove_path=path;
+        if(fault==2)DeviceSd::fail_read_path=BTT_BACKING_DIRECTORY;
+        if(fault==3)DeviceSd::fail_open_path=path;
+        for(unsigned n=0;n<100 && f.load->PrivateCleanupCode()!=btt::prototype::Code::Io;++n)f.Turn();
+        CHECK_EQ(f.load->PrivateCleanupCode(),btt::prototype::Code::Io);CHECK(f.load->PrivateCleanupPending());
+        CHECK(DeviceSd::files[path].bytes==original);CHECK(CandidateBytes(f.load->AcceptedBacking())==original);
+        const auto removes=DeviceSd::removed,opens=DeviceSd::open_calls;
+        for(unsigned n=0;n<10;++n)f.Turn();CHECK_EQ(DeviceSd::removed,removes);CHECK_EQ(DeviceSd::open_calls,opens);
+        CHECK(!f.load->RetryPrivateCleanup(false));
+        DeviceSd::fail_close_path.clear();DeviceSd::fail_remove_path.clear();DeviceSd::fail_read_path.clear();DeviceSd::fail_open_path.clear();
+        CHECK(f.load->RetryPrivateCleanup(true));DrainPrivate(f);CHECK(!DeviceSd::files.count(path));CHECK_EQ(PrivateFiles(),1u);
+    }
+}
+TEST_CASE(BttPrivate_restart_selects_valid_session_before_deleting_siblings_or_private_history) {
+    for(unsigned previous=0;previous<3;++previous) {
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();
+        CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);const auto session=DeviceSd::files[kSessionPath].bytes;
+        DeviceSd::files[kSessionPreviousPath].bytes=session;DeviceSd::files[kSessionCandidatePath].bytes={1,2,3};
+        if(previous==1)DeviceSd::files[kSessionPath].bytes.back()^=1;
+        if(previous==2)DeviceSd::files.erase(kSessionPath);
+        DeviceSd::files[Historical()].bytes=Tune();RestartSessionDevice(f);WorkingSession restored;
+        CHECK_EQ(RestoreEither(f,restored),PatternFileResult::BackupRetained);DrainPrivate(f);
+        CHECK(DeviceSd::files[kSessionPath].bytes==session);CHECK(!DeviceSd::files.count(kSessionPreviousPath));
+        CHECK(!DeviceSd::files.count(kSessionCandidatePath));CHECK(!DeviceSd::files.count(Historical()));CHECK_EQ(PrivateFiles(),1u);
+    }
+}
+TEST_CASE(BttPrivate_session_recovery_failures_preserve_authority_and_block_sweeping) {
+    for(unsigned fault=0;fault<4;++fault) {
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();
+        CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);const auto session=DeviceSd::files[kSessionPath].bytes;
+        DeviceSd::files[kSessionCandidatePath].bytes=session;DeviceSd::files[Historical()].bytes=Tune();
+        RestartSessionDevice(f);WorkingSession restored;CHECK_EQ(RestoreEither(f,restored),PatternFileResult::BackupRetained);
+        if(fault==0)DeviceSd::fail_remove_path=kSessionCandidatePath;
+        if(fault==1)DeviceSd::fail_close_path=kSessionCandidatePath;
+        if(fault==2)DeviceSd::fail_exists_path=kSessionCandidatePath;
+        if(fault==3)DeviceSd::fail_open_path=kSessionCandidatePath;
+        for(unsigned n=0;n<10 && f.load->PrivateCleanupCode()!=btt::prototype::Code::Io;++n)f.Turn();
+        CHECK_EQ(f.load->PrivateCleanupCode(),btt::prototype::Code::Io);
+        CHECK(DeviceSd::files[kSessionPath].bytes==session);CHECK(DeviceSd::files.count(Historical()));
+        CHECK(DeviceSd::files[kSessionCandidatePath].bytes==session);
+        DeviceSd::fail_remove_path.clear();DeviceSd::fail_close_path.clear();DeviceSd::fail_exists_path.clear();DeviceSd::fail_open_path.clear();
+        if(fault!=1){CHECK(f.load->RetryPrivateCleanup(true));DrainPrivate(f);CHECK_EQ(PrivateFiles(),1u);}
+        else { // Existing session close uncertainty remains latched until restart.
+            CHECK(f.load->RetryPrivateCleanup(true));f.Turn();CHECK_EQ(f.load->PrivateCleanupCode(),btt::prototype::Code::Io);
+            RestartSessionDevice(f);CHECK_EQ(RestoreEither(f,restored),PatternFileResult::BackupRetained);DrainPrivate(f);
+        }
+    }
+}
+TEST_CASE(BttPrivate_recovery_rename_failure_and_exfat_primary_records) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();
+    CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);const auto session=DeviceSd::files[kSessionPath].bytes;
+    DeviceSd::files[kSessionPreviousPath].bytes=session;DeviceSd::files.erase(kSessionPath);
+    DeviceSd::files[Historical()].bytes=Tune();RestartSessionDevice(f);WorkingSession restored;
+    CHECK_EQ(RestoreEither(f,restored),PatternFileResult::BackupRetained);
+    DeviceSd::fail_rename=DeviceSd::rename_calls+1;f.Turn();
+    CHECK_EQ(f.load->PrivateCleanupCode(),btt::prototype::Code::Io);
+    CHECK(!DeviceSd::files.count(kSessionPath));CHECK(DeviceSd::files[kSessionPreviousPath].bytes==session);
+    CHECK(DeviceSd::files.count(Historical()));DeviceSd::fail_rename=0;
+    CHECK(f.load->RetryPrivateCleanup(true));DeviceSd::fat_type=64;DrainPrivate(f);
+    CHECK(DeviceSd::files[kSessionPath].bytes==session);CHECK_EQ(PrivateFiles(),1u);
+    DeviceSd::fat_type=32;
+}
+TEST_CASE(BttPrivate_ambiguous_canonical_read_never_authorizes_recovery_deletion) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();
+    CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);const auto session=DeviceSd::files[kSessionPath].bytes;
+    DeviceSd::files[kSessionPreviousPath].bytes=session;DeviceSd::files[Historical()].bytes=Tune();
+    RestartSessionDevice(f);DeviceSd::fail_read_path=kSessionPath;WorkingSession restored;
+    CHECK_EQ(RestoreEither(f,restored),PatternFileResult::BackupRetained);f.Turn();
+    CHECK_EQ(f.load->PrivateCleanupCode(),btt::prototype::Code::Io);
+    CHECK(DeviceSd::files[kSessionPath].bytes==session);CHECK(DeviceSd::files[kSessionPreviousPath].bytes==session);
+    CHECK(DeviceSd::files.count(Historical()));DeviceSd::fail_read_path.clear();
+    CHECK(f.load->RetryPrivateCleanup(true));f.Turn();CHECK_EQ(f.load->PrivateCleanupCode(),btt::prototype::Code::Io);
+    RestartSessionDevice(f);CHECK_EQ(RestoreEither(f,restored),PatternFileResult::BackupRetained);DrainPrivate(f);
+}
+TEST_CASE(BttPrivate_checkpoint_before_recovery_drain_preserves_selected_authority) {
+    for(bool previous:{false,true}) {
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();
+        CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);
+        const auto session=DeviceSd::files[kSessionPath].bytes;
+        DeviceSd::files[kSessionPreviousPath].bytes=session;DeviceSd::files[kSessionCandidatePath].bytes={1,2,3};
+        if(previous)DeviceSd::files[kSessionPath].bytes.back()^=1;
+        RestartSessionDevice(f);WorkingSession restored;CHECK_EQ(RestoreEither(f,restored),PatternFileResult::BackupRetained);
+        f.load->AcceptTempo(14900); // Would invalidate lineage and snapshot before the old sibling check.
+        restored.lineage[0]=0;restored.lineage_persisted=true;const auto before=restored;
+        const auto files=DeviceSd::files;const auto creates=DeviceSd::created,opens=DeviceSd::open_calls,removes=DeviceSd::removed,renames=DeviceSd::rename_calls;
+        const auto generation=f.load->SessionGeneration();const auto accepted=f.load->AcceptedBacking()->identity();
+        CHECK_EQ(f.load->Checkpoint(restored,true),PatternFileResult::Busy);
+        CHECK_EQ(DeviceSd::created,creates);CHECK_EQ(DeviceSd::open_calls,opens);CHECK_EQ(DeviceSd::removed,removes);CHECK_EQ(DeviceSd::rename_calls,renames);
+        CHECK_EQ(DeviceSd::files.size(),files.size());for(const auto& item:files)CHECK(DeviceSd::files[item.first].bytes==item.second.bytes);
+        CHECK_EQ(restored.lineage_persisted,before.lineage_persisted);CHECK_EQ(std::string(restored.lineage),std::string(before.lineage));
+        CHECK_EQ(restored.view.row,before.view.row);CHECK_EQ(restored.view.channel,before.view.channel);CHECK_EQ(restored.view.field,before.view.field);CHECK_EQ(restored.view.header,before.view.header);CHECK_EQ(restored.mute_mask,before.mute_mask);
+        CHECK_EQ(f.load->SessionGeneration(),generation);CHECK_EQ(f.load->AcceptedBacking()->identity(),accepted);
+        DrainPrivate(f);CHECK(DeviceSd::files[kSessionPath].bytes==session);
+        CHECK_EQ(f.load->Checkpoint(restored,true),PatternFileResult::Ok);CHECK(restored.lineage_persisted);
+        CHECK_EQ(f.load->SessionGeneration(),f.load->MusicalGeneration());DrainPrivate(f);
+    }
+}
+TEST_CASE(BttPrivate_direct_session_checkpoint_defers_selected_recovery_without_masking_uncertainty) {
+    for(bool previous:{false,true}) {
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();
+        CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);const auto bytes=DeviceSd::files[kSessionPath].bytes;
+        DeviceSd::files[kSessionPreviousPath].bytes=bytes;DeviceSd::files[kSessionCandidatePath].bytes={1,2,3};
+        if(previous)DeviceSd::files[kSessionPath].bytes.back()^=1;
+        SdBttSession session;BttSessionInfo info;btt::Document source,comparison;btt::Workspace work;
+        CHECK_EQ(session.Open(previous?kSessionPreviousPath:kSessionPath,info,source,work),PatternFileResult::Ok);
+        source.backing.reset();CHECK(session.FinishRead());session.RecoverSelected(previous,previous);
+        CHECK_EQ(btt::Validate(f.load->AcceptedBacking(),source,work),btt::Result::Ok);
+        const auto files=DeviceSd::files;const auto creates=DeviceSd::created,opens=DeviceSd::open_calls,removes=DeviceSd::removed,renames=DeviceSd::rename_calls;
+        CHECK_EQ(session.Checkpoint(source,info,comparison,work),PatternFileResult::Busy);CHECK(session.RecoveryPending());
+        CHECK_EQ(DeviceSd::created,creates);CHECK_EQ(DeviceSd::open_calls,opens);CHECK_EQ(DeviceSd::removed,removes);CHECK_EQ(DeviceSd::rename_calls,renames);
+        for(const auto& item:files)CHECK(DeviceSd::files[item.first].bytes==item.second.bytes);
+        for(unsigned n=0;n<8 && session.RecoveryPending();++n)CHECK(session.RecoveryStep()!=btt::prototype::Code::Io);
+        CHECK(!session.RecoveryPending());CHECK(DeviceSd::files[kSessionPath].bytes==bytes);
+        CHECK_EQ(session.Checkpoint(source,info,comparison,work),PatternFileResult::Ok);
+        DeviceSd::fail_close_path=kSessionCandidatePath;
+        CHECK_EQ(session.Checkpoint(source,info,comparison,work),PatternFileResult::RecoveryRequired);CHECK(session.uncertain());
+        DeviceSd::fail_close_path.clear();const auto uncertain_opens=DeviceSd::open_calls;
+        CHECK_EQ(session.Checkpoint(source,info,comparison,work),PatternFileResult::RecoveryRequired);CHECK(session.uncertain());CHECK_EQ(DeviceSd::open_calls,uncertain_opens);
+    }
+}
+
+namespace {
+// Actual application serial owner + actual device bulk endpoint, sharing the
+// existing restart/SD/editor fixture. No alternate host transfer implementation.
+struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Transport,bulk::Clock,btt::CurrentBttDownload::Provider {
+    Fixture& f;ExportPeer ascii;
+    bulk::Buffers buffers;bulk::TextStorage text;btt::CurrentBttDownload endpoint{*this};
+    ProductionBulkLink owner{buffers,text,*this,&endpoint};
+    std::vector<uint8_t> in,out,fault_frame;bulk::Decoder fault_decoder;std::string partial;uint32_t now=1,generation=1;
+    bool loading=false,advertise=true,corrupt=false,corrupted=false,corrupt_document=false,drop=false,stall=false,fail_allocation=false,stall_after_data=false,reject_tempo=false;
+    bool context_cap=false,change_once=false,change_always=false,force_playing=false,force_paused=false;
+    bool missing_private=false,state_only_private=false,reject_private=false,late_state=false,missing_context=false;unsigned private_queries=0,busy_private=0,rejected_reads=0;
+    unsigned context_queries=0,acquires=0;std::vector<std::string> discovery_replies;
+    unsigned gap_reads=0,missing_ends=0;std::vector<unsigned> audit_read_ids;
+    bool boot_cap=false,current_cap=false,startup_gaps=false;
+    enum class CurrentFault { None, Race, Drop, Replay, WrongIds };
+    CurrentFault current_fault=CurrentFault::None;
+    unsigned current_queries=0;
+    std::string first_current_receipt;
+    enum class BootFault { None, Stale, Missing, ExplicitReceipt, StaleRecheck, BadDigest };
+    BootFault boot_fault=BootFault::None;
+    unsigned boot_queries=0,framed_baseline_reads=0;
+    bool digest_cap=false,wrong_digest=false,wrong_identity=false,change_digest_tempo=false;
+    unsigned digest_queries=0,lost_digest_receipts=0;bool drop_apply_notice=false;
+    std::string list_name="ordinary.btt";
+    bool reject_mute=false,reject_visit=false,hold_visit=false;unsigned live_visit=0;
+    explicit BtxLoadPeer(Fixture& fixture):f(fixture),ascii(fixture){ascii.EnableEditing();}
+    bool Open(FILE*,const char*)override{if(!ascii.healthy)return false;owner.Observe(true,generation);return true;}
+    void Close()override{owner.Observe(false,generation);++generation;in.clear();out.clear();fault_frame.clear();fault_decoder.Reset();partial.clear();ascii.Close();}
+    bool Healthy()override{return ascii.healthy;}
+    const char* Error()const override{return "application test disconnect";}
+    uint32_t Micros()override{return 0;}
+    bool Acquire()override{++acquires;if(drop){ascii.healthy=false;return false;}const auto result=f.load->AcquireBinaryExport(true);if(result && fail_allocation)fail_btx_allocation_size=f.load->AcceptedBacking()->size();return result;}
+    btt::Export& Lease()override{return f.load->ExportLease();}
+    bool CommandRoom()const override{return true;}
+    void Reply(const char* s)override{ascii.rx+=s;}
+    void Stop()override{force_playing=force_paused=false;ascii.Dispatch("BTTEST1 STOP");}
+    void Command(bulk::Bytes b)override{Dispatch(std::string(reinterpret_cast<const char*>(b.data),b.size));}
+    int Read(uint8_t* p,unsigned n)override {n=std::min(n,unsigned(in.size()));if(n)std::memcpy(p,in.data(),n);in.erase(in.begin(),in.begin()+n);return int(n);}
+    int Write(const uint8_t* p,unsigned n)override {
+        if(!owner.Framed() || (!(corrupt && !corrupted) && !stall_after_data && fault_frame.empty())){
+            out.insert(out.end(),p,p+n);return int(n);
+        }
+        // Native writes may split a frame anywhere. Hold only this test wire's
+        // frame until its delimiter so corruption always targets DATA CRC,
+        // never a subsequent TEXT frame or a discarded partial decoder.
+        uint8_t decoded[576];
+        for(unsigned i=0;i<n;++i){
+            fault_frame.push_back(p[i]);const auto event=fault_decoder.Feed(p[i],decoded);
+            if(event==bulk::Decoder::Event::Frame){
+                if(bulk::ReadHeader(decoded).kind==bulk::Kind::Data){
+                    if(stall_after_data){stall=true;stall_after_data=false;}
+                    else if(corrupt && !corrupted){
+                        if(corrupt_document){
+                            const auto header=bulk::ReadHeader(decoded);CHECK(header.length>0);decoded[48]^=1;
+                            uint8_t encoded[576];const auto size=bulk::Encode(header,bulk::Payload::Span({decoded+48,header.length}),encoded,sizeof(encoded));
+                            CHECK(size);fault_frame.assign(encoded,encoded+size);
+                        }else {CHECK(fault_frame.size()>1);auto& byte=fault_frame[fault_frame.size()-2];byte=byte==1?2:1;}
+                        corrupted=true;
+                    }
+                }
+                out.insert(out.end(),fault_frame.begin(),fault_frame.end());fault_frame.clear();
+            }
+        }
+        return int(n);
+    }
+    void Status(bool include_private=true){char line[192];std::snprintf(line,sizeof(line),"BTBTT1 STATE 1 %u %s %u %u %u 1\nBTBTT1 PRIVATE 1 %u %u %u\n",
+        unsigned(f.load->phase()),f.load->reason(),f.load->pattern_id(),f.load->tempo(),f.load->omitted(),unsigned(f.load->PrivateCleanupCode()),unsigned(f.load->PrivateCleanupPending()),f.load->PrivateRetainedCount());
+        if(!include_private){auto* end=std::strchr(line,'\n');CHECK(end);if(end)end[1]=0;}
+        ascii.rx+=line;}
+    void Discovery(bool hello){
+        // Supported subset of production QueueStatus: CAP before associated data;
+        // BTT STATE and saved VIEW only on HELLO; PRIVATE never on this route.
+        const auto start=ascii.rx.size();
+        if(hello)ascii.rx+="BTAUDIO1 CAP 1\n";
+        ascii.rx+=std::string("BTTEST1 STATE ")+(force_playing?"PLAYING":force_paused?"PAUSED":"IDLE")+"\n";
+        if(hello)ascii.rx+="BTDEVICE1 CAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTBTT1 CONTEXTCAP 1\nBTBTT1 LOADCAP 1\n";
+        ascii.rx+=std::string("BTDEVICE1 FACTS 1 17681760 ")+export_boot+" initialized bridge\n";
+        if(hello)ascii.rx+="BTMUTE1 CAP 1\nBTINS1 LIVEEDITCAP 1\n";
+        if(hello && digest_cap)Reply("BTBTT1 DIGESTCAP 1\n");
+        if(hello && boot_cap)Reply("BTBTT1 BOOTCAP 1\n");
+        if(hello && current_cap)Reply("BTBTT1 CURRENTCAP 1\n");
+        MuteState();
+        ascii.rx+="BTPATTERN1 POS 2 "+std::to_string(force_playing?1:force_paused?2:0)+" 0 0 0 0 "+std::to_string(f.load->projection().active_rows)+" "+std::to_string(f.load->projection().active_channels)+"\n";
+        if(hello){
+            ascii.rx+="BTPATTERN1 SNAPCAP 2\nBTPATTERN1 TRANSPORTCAP 1\nBTPUBLISH1 CAP 1\nBTPREVIEW1 CAP 1\nBTPREVIEW1 DELTACAP 1\nBTSTORE1 CAP 1\nBTSTORE1 SESSIONCAP 2\nBTSESSION1 CAP 1\nBTSESSION1 VIEW 1 1 1 0 0\nBTSTORE1 READYCAP 1\nBTSTORE1 LISTCAP 1\n";
+            if(!late_state)Status(false);
+            ascii.rx+="BTTEMPO1 CAP 1\nBTPUBLISH1 TEMPOCAP 2\n";
+        }
+        ascii.EditCommand("BTTEMPO1 GET 1");
+        ascii.rx+="BTPREVIEW1 NEXT 1 "+std::to_string(ascii.preview.NextIdentity())+"\nBTPREVIEW1 STATE 1 "+std::to_string(ascii.metadata.published_id)+" "+std::to_string(ascii.metadata.working_id)+" "+std::to_string(ascii.metadata.pending_id)+"\nBTPUBLISH1 NEXT 1 "+std::to_string(f.publication.NextIdentity())+"\n";
+        discovery_replies.push_back(ascii.rx.substr(start));
+    }
+    void MuteState(){const auto state=f.control.Snapshot();ascii.rx+="BTMUTE1 STATE 1 "+std::to_string(state.applied_mute_id)+" "+std::to_string(state.next_mute_id)+" "+std::to_string(state.mute_mask)+"\n";}
+    void Dispatch(const std::string& line){
+        if(context_cap && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS")){
+            ascii.commands.push_back(line);Discovery(line=="BTTEST1 HELLO");return;
+        }
+        unsigned snapshot_id=0,version=0;
+        if(context_cap && late_state && ParseSnapshotRequest(line.data(),line.size(),snapshot_id,version)){
+            ascii.commands.push_back(line);late_state=false;++rejected_reads;Status(false);
+            Reply("BTBTT1 ERROR retained-tune-or-load-busy\n");return;
+        }
+        if(line=="BTBTT1 CONTEXT 1"){
+            ascii.commands.push_back(line);++context_queries;if(missing_context)return;
+            if(context_queries>=2 && (change_always || (change_once && context_queries==2))) {
+                auto edited=f.readback;edited.cells[0][0].note=60+context_queries;
+                CHECK(f.load->AcceptEdits(edited));f.readback=edited;ascii.metadata.working=edited;
+            }
+            char token[kPathProtocolCapacity];CHECK(EncodePathToken(f.load->active_path(),token,sizeof(token)));
+            ascii.rx+="BTBTT1 CONTEXT 1 "+std::to_string(f.load->MusicalGeneration())+" "+std::to_string(f.load->AcceptedPattern())+" "+token+"\n";
+            return;
+        }
+        if(line=="BTMUTE1 GET 1"){MuteState();return;}
+        const auto control_command=ClassifyBttSerialCommand(line);
+        if(control_command==BttSerialCommand::Mute || control_command==BttSerialCommand::Visit) {
+            ascii.commands.push_back(line);char rejection[96];
+            if(BttSerialPolicy(line,f.load->Busy() || (control_command==BttSerialCommand::Mute?reject_mute:reject_visit),true)==BttSerialDisposition::Reject) {
+                FormatBttSerialRejection(line,rejection,sizeof(rejection));ascii.rx+=rejection;return;
+            }
+            uint32_t fields[2]{};
+            if(control_command==BttSerialCommand::Mute) {
+                CHECK(SnapshotFields(line.data(),line.size(),"BTMUTE1 SET 1 ",fields,2));
+                CHECK_EQ(f.control.SubmitMute(fields[1],fields[0]),PatternRequestStatus::Accepted);
+                ascii.rx+="BTMUTE1 SUBMITTED 1 "+std::to_string(fields[0])+"\n";
+                ascii.Advance();ascii.rx+="BTMUTE1 APPLIED 1 "+std::to_string(fields[0])+"\n";MuteState();
+            } else if(line.rfind("BTINS1 VISIT BEGIN ",0)==0) {
+                CHECK(SnapshotFields(line.data(),line.size(),"BTINS1 VISIT BEGIN ",fields,2));live_visit=fields[1];
+                if(!hold_visit)ascii.rx+="BTINS1 VISIT READY 1 "+std::to_string(fields[1])+"\n";
+            } else {
+                CHECK(SnapshotFields(line.data(),line.size(),"BTINS1 VISIT END ",fields,2));live_visit=0;
+                ascii.rx+="BTINS1 VISIT ENDED 1 "+std::to_string(fields[1])+"\n";
+            }
+            return;
+        }
+        if(owner.Entry(line.c_str(),export_boot,true,true,now))return;
+        uint32_t tempo_fields[2];if(reject_tempo && SnapshotFields(line.data(),line.size(),"BTTEMPO1 SET 1 ",tempo_fields,2)){ascii.rx+="BTTEMPO1 REJECTED 1 "+std::to_string(tempo_fields[0])+"\n";return;}
+        if(line=="BTBTT1 STATUS"){
+            ++private_queries;ascii.commands.push_back(line);
+            if(missing_private)return;
+            if(state_only_private){Status(false);return;}
+            if(reject_private){Reply("BTBTT1 ERROR retained-tune-or-load-busy\n");return;}
+            if(busy_private){--busy_private;Status(false);Reply("BTBTT1 PRIVATE 1 0 1 1\n");}
+            else Status();return;
+        }
+        BttLoadIdentity digest_id;std::string_view digest_path;
+        if(ParseBttDigestLoad(line,digest_id,digest_path)){
+            CHECK(owner.Framed());ascii.commands.push_back(line);
+            loading=f.load->Begin(digest_path.data(),0,true,digest_id);
+            if(!loading)Reply("BTBTT1 ERROR digest-load-not-settled\n");
+            return;
+        }
+        uint32_t query[5]{};
+        if(SnapshotFields(line.data(),line.size(),kBttCurrentQueryPrefix,query,5)){
+            CHECK(owner.Framed());ascii.commands.push_back(line);++current_queries;
+            if(current_queries==2){
+                if(current_fault==CurrentFault::Drop)return;
+                if(current_fault==CurrentFault::Replay){ascii.rx+=first_current_receipt;return;}
+                if(current_fault==CurrentFault::Race){
+                    auto edited=ascii.metadata.working;edited.cells[0][0].note=63;
+                    CHECK(f.load->AcceptEdits(edited));ascii.metadata.working=edited;
+                }
+            }
+            uint32_t digest=0;
+            const auto status=f.control.Snapshot();
+            const auto proof=f.load->CurrentContextDigest(query[3],query[4],f.readback,
+                ascii.metadata.working,status.published_tempo,status,f.definitions,f.bindings,digest);
+            const auto receipt="BTBTT1 CURRENTCHECKED 1 "+std::string(export_boot)+
+                " "+std::to_string(query[1])+" "+std::to_string(query[2])+
+                " "+std::to_string(query[3])+" "+std::to_string(query[4])+
+                " "+std::to_string(uint32_t(proof))+" "+std::to_string(digest)+
+                " "+std::to_string(status.published_id)+" "+std::to_string(status.working_id+
+                    unsigned(current_queries==2 && current_fault==CurrentFault::WrongIds))+
+                " "+std::to_string(status.published_tempo)+" "+std::to_string(status.tempo)+"\n";
+            if(current_queries==1)first_current_receipt=receipt;
+            ascii.rx+=receipt;
+            return;
+        }
+        if(SnapshotFields(line.data(),line.size(),kBttBootQueryPrefix,query,5)){
+            CHECK(owner.Framed());ascii.commands.push_back(line);++boot_queries;
+            if(boot_fault==BootFault::Missing)return;
+            uint32_t digest=0;
+            const auto status=f.control.Snapshot();
+            const auto proof=f.load->BootContextDigest(query[3],query[4],f.readback,
+                ascii.metadata.working,status.published_tempo,status,digest);
+            const bool stale=boot_fault==BootFault::Stale ||
+                (boot_fault==BootFault::StaleRecheck && boot_queries==2);
+            const auto fields=std::string(export_boot)+" "+std::to_string(query[1])+
+                " "+std::to_string(query[2]-unsigned(stale))+" "+std::to_string(query[3])+" "+std::to_string(query[4]);
+            if(boot_fault==BootFault::ExplicitReceipt)
+                ascii.rx+="BTBTT1 DIGESTED 1 "+fields+" "+std::to_string(digest)+"\n";
+            else ascii.rx+="BTBTT1 BOOTCHECKED 1 "+fields+" "+std::to_string(uint32_t(proof))+
+                " "+std::to_string(digest^unsigned(boot_fault==BootFault::BadDigest))+"\n";
+            return;
+        }
+        if(SnapshotFields(line.data(),line.size(),"BTBTT1 DIGEST ",query,5)){
+            CHECK(owner.Framed());ascii.commands.push_back(line);++digest_queries;
+            if(change_digest_tempo)f.load->AcceptTempo(15600);
+            uint32_t digest=0;
+            if(!f.load->RuntimeDigest({query[1],query[2]},query[3],query[4],f.control.Snapshot(),digest)){
+                Reply("BTBTT1 ERROR digest-not-current\n");return;
+            }
+            if(lost_digest_receipts){--lost_digest_receipts;return;}
+            ascii.rx+=std::string("BTBTT1 DIGESTED 1 ")+export_boot+
+                " "+std::to_string(query[1])+" "+std::to_string(query[2]+unsigned(wrong_identity))+
+                " "+std::to_string(query[3])+" "+std::to_string(query[4])+
+                " "+std::to_string(digest^unsigned(wrong_digest))+"\n";
+            return;
+        }
+        if(line.rfind("BTBTT1 LOAD 0 ",0)==0){ascii.commands.push_back(line);loading=f.load->Begin(line.c_str()+14,0,true);if(!loading)Reply("BTBTT1 ERROR idle-required-or-busy-or-invalid\n");return;}
+        if(line.rfind("BTBTT1 MAP 1 ",0)==0){const unsigned offset=std::strtoul(line.c_str()+12,nullptr,10);ascii.rx+="BTBTT1 MAP 1 "+std::to_string(f.load->MusicalGeneration())+" "+std::to_string(f.load->AcceptedPattern())+" "+std::to_string(offset);
+            for(unsigned i=offset;i<std::min(99u,offset+8);++i)ascii.rx+=" "+std::to_string(f.load->StableId(i));ascii.rx+='\n';return;}
+        if(line.rfind("BTSTORE1 LIST 2 ",0)==0){unsigned id,offset;CHECK(std::sscanf(line.c_str(),"BTSTORE1 LIST 2 %u %u",&id,&offset)==2);ascii.rx+="BTSTORE1 FILE 2 "+std::to_string(id)+" "+list_name+"\nBTSTORE1 LISTEND 2 "+std::to_string(id)+" 32 1\n";return;}
+        if(line=="BTSTORE1 READY 1"){Reply("BTSTORE1 READY 1\n");return;}
+        if(line.rfind("BTSTORE1 SAVE ",0)==0){ascii.commands.push_back(line);auto metadata=SessionMetadata();const auto result=f.load->Checkpoint(metadata,true);ascii.rx+=std::string("BTSTORE1 RESULT 1 save ")+PatternFileResultName(result)+" 1\n";return;}
+        const auto reply_start=ascii.rx.size();
+        ascii.Dispatch(line);
+        if(ParseSnapshotRequest(line.data(),line.size(),snapshot_id,version) && f.load->projection().active_rows==32){
+            audit_read_ids.push_back(snapshot_id);
+            auto reply=ascii.rx.substr(reply_start);ascii.rx.resize(reply_start);
+            if(owner.Framed())++framed_baseline_reads;
+            const bool startup_gap=startup_gaps && owner.Framed();
+            const unsigned last_gap=startup_gap && framed_baseline_reads==1?252:246;
+            if(gap_reads || missing_ends || startup_gap){
+                std::istringstream lines(reply);std::string row;reply.clear();
+                while(std::getline(lines,row)){
+                    unsigned v,id,index;
+                    if((gap_reads || startup_gap) && std::sscanf(row.c_str(),"BTPATTERN1 CELL %u %u %u",&v,&id,&index)==3 && index>=233 && index<=last_gap)continue;
+                    if(missing_ends && row.rfind("BTPATTERN1 END ",0)==0)continue;
+                    reply+=row+'\n';
+                }
+                if(gap_reads)--gap_reads;if(missing_ends)--missing_ends;
+            }
+            // Delayed tail of the rejected transfer must not poison its retry.
+            if(audit_read_ids.size()>1)ascii.rx+="BTPATTERN1 END 2 "+std::to_string(audit_read_ids[audit_read_ids.size()-2])+" 256 2092755408\n";
+            ascii.rx+=reply;
+        }
+        if(startup_gaps && owner.Framed() && line.rfind("BTPREVIEW1 GET 1 ",0)==0){
+            std::istringstream reply(ascii.rx.substr(reply_start));ascii.rx.resize(reply_start);
+            std::string row;
+            while(std::getline(reply,row)){
+                unsigned version,id,index;
+                if(std::sscanf(row.c_str(),"BTPREVIEW1 CELL %u %u %u",&version,&id,&index)==3 &&
+                   index>=233 && index<=246)continue;
+                ascii.rx+=row+'\n';
+            }
+        }
+        if(line=="BTTEST1 STOP")force_playing=false;
+        if(force_playing && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTTEST1 STATE PLAYING\n";
+        if(line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"){ascii.rx+="BTMUTE1 CAP 1\nBTINS1 LIVEEDITCAP 1\n";MuteState();}
+        if(advertise && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTBTT1 LOADCAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTSTORE1 CAP 1\nBTSTORE1 SESSIONCAP 2\nBTSESSION1 CAP 1\nBTSTORE1 READYCAP 1\nBTSTORE1 LISTCAP 1\n";
+
+    }
+    int Write(const char* p,unsigned n)override{
+        n=std::min(n,31u);
+        if(owner.Legacy()){for(unsigned i=0;i<n;++i){if(p[i]=='\n'){Dispatch(partial);partial.clear();}else partial+=p[i];}}
+        else in.insert(in.end(),reinterpret_cast<const uint8_t*>(p),reinterpret_cast<const uint8_t*>(p)+n);
+        return int(n);
+    }
+    int Read(char* p,unsigned n)override{
+        if(stall)return 0;
+        f.Turn();if(loading){if(f.load->phase()==LoadPhase::Ready){f.Commit();ascii.EnableEditing();loading=false;if(!drop_apply_notice)Status();drop_apply_notice=false;}else if(f.load->phase()==LoadPhase::Failed){loading=false;Status();}}
+        owner.Service(*this,*this,now);
+        if(!ascii.rx.empty()){const auto count=owner.Output(*this,reinterpret_cast<const uint8_t*>(ascii.rx.data()),std::min<unsigned>(512,ascii.rx.size()));ascii.rx.erase(0,count);}
+        n=std::min<unsigned>({n,37,unsigned(out.size())});if(n)std::memcpy(p,out.data(),n);out.erase(out.begin(),out.begin()+n);return int(n);
+    }
+};
+struct BtxApplication {
+    Fixture device;BtxLoadPeer* peer;std::unique_ptr<BringUpSerial> serial;
+    LocalPatternEditor editor;std::unique_ptr<BringUpControls> controls;uint32_t now=1;
+    explicit BtxApplication(bool production_context=false,bool digest=false){CHECK(device.Begin());device.Ready();device.Commit();DrainPrivate(device);
+        DeviceSd::files["/BroTracker/development/ordinary.btt"].bytes=Tune(false,false,15000);
+        auto p=std::make_unique<BtxLoadPeer>(device);peer=p.get();peer->context_cap=production_context || digest;peer->digest_cap=digest;serial=std::make_unique<BringUpSerial>(nullptr,std::move(p));controls=std::make_unique<BringUpControls>(*serial,nullptr);controls->ObserveEditor(editor);Pump(production_context?3000:150);CHECK(editor.Ready());}
+    void Pump(unsigned n){while(n--){peer->now=now;serial->Tick(now);serial->SyncEditor(editor,now);controls->Tick(now);now+=2;}}
+    bool Load(){controls->Request(BringUpAction::ScreenLeft,"test native entry",now);Pump(150);CHECK(controls->LoadSaveScreen());
+        controls->Request(BringUpAction::BrowserConfirm,"Load menu",now);Pump(60);CHECK_EQ(controls->BrowserList().names.size(),1u);
+        controls->Request(BringUpAction::BrowserConfirm,"select",now);controls->Request(BringUpAction::BrowserConfirm,"confirm",now);
+        for(unsigned n=0;n<10000 && serial->PatternLoadResult()==BringUpSerial::PatternLoadState::Pending;++n)Pump(1);
+        if(serial->PatternLoadResult()!=BringUpSerial::PatternLoadState::Succeeded)std::cerr<<"BTT app failed: "<<serial->PublicationStatus()<<" phase="<<unsigned(device.load->phase())<<" reason="<<device.load->reason()<<"\n";
+        return serial->PatternLoadResult()==BringUpSerial::PatternLoadState::Succeeded;}
+};
+}
+TEST_CASE(BtxBtt_actual_LOAD_screen_binary_adoption_editor_stable_ids_and_complete_content) {
+    BtxApplication app;CHECK(app.Load());if(!app.serial->WorkingTune().Ready())return;
+    CHECK(!app.controls->LoadSaveScreen());CHECK_EQ(app.serial->BttPatternId(),303u);CHECK_EQ(app.editor.Draft()->active_rows,3u);
+    CHECK_EQ(app.editor.Draft()->cells[0][0].note,60);CHECK_EQ(app.serial->BttDestination(),"BroTracker/development/ordinary.btt");
+    CHECK_EQ(app.serial->WorkingTune().PatternIds().size(),2u);CHECK_EQ(app.serial->WorkingTune().Order(),std::vector<uint32_t>({101,303,101}));
+    btt::Pattern unselected;CHECK_EQ(app.serial->WorkingTune().ReadPattern(101,unselected),btt::Result::Ok);CHECK_EQ(unselected.At(8).fx[2],603u);
+    std::vector<uint8_t> opaque;CHECK_EQ(app.serial->WorkingTune().OriginalSection("XTRA",77,opaque),btt::Result::Ok);CHECK_EQ(opaque,std::vector<uint8_t>({0,1,255,7}));
+    app.Pump(200);CHECK(app.editor.Apply(EditorAction::SetValue,69));app.Pump(300);
+    btt::Pattern edited;CHECK_EQ(app.serial->WorkingTune().ReadPattern(303,edited),btt::Result::Ok);CHECK_EQ(edited.At(0).note,69u);CHECK_EQ(edited.At(0).instrument,11u);
+    CHECK(app.serial->BttModelDirty());CHECK(!app.serial->PatternSaveAvailable());
+    CHECK(app.serial->StepTempo(100));app.Pump(200);BttTuneSettings settings;CHECK_EQ(app.serial->WorkingTune().Settings(settings),btt::Result::Ok);CHECK_EQ(settings.bpm,15100u);
+}
+TEST_CASE(BtxBtt_failed_download_preserves_host_model_and_locks_old_draft_on_new_device) {
+    BtxApplication app;CHECK(app.Load());app.Pump(150);const auto revision=app.serial->WorkingTune().Revision();const auto prior=*app.editor.Draft();
+    app.peer->corrupt=true;app.peer->corrupted=false;
+    DeviceSd::files["/BroTracker/development/replacement.btt"].bytes=DeviceSd::files["/BroTracker/development/ordinary.btt"].bytes;
+    CHECK(app.serial->RequestPatternLoad("replacement.btt",app.now));
+    CHECK_EQ(BroTracker::ResolveTuneTitle({},app.serial->BttDestination()),"ordinary.btt");
+    for(unsigned n=0;n<10000 && app.serial->PatternLoadResult()==BringUpSerial::PatternLoadState::Pending;++n)app.Pump(1);
+    CHECK_EQ(BroTracker::ResolveTuneTitle({},app.serial->BttDestination()),"ordinary.btt");
+    CHECK(app.peer->corrupted);CHECK_EQ(app.serial->PatternLoadResult(),BringUpSerial::PatternLoadState::Failed);CHECK(app.serial->BttMismatch());
+    CHECK_EQ(app.serial->WorkingTune().Revision(),revision);CHECK(BroTracker::SamePattern(*app.editor.Draft(),prior));CHECK(app.editor.Locked());CHECK(!app.serial->Publish(app.editor,app.now));
+    app.controls->Request(BringUpAction::ScreenLeft,"explicit mismatch reload",app.now);app.Pump(100);
+    app.controls->Request(BringUpAction::BrowserConfirm,"Load menu",app.now);app.Pump(100);
+    CHECK(app.controls->FileListNavigationAvailable());
+}
+TEST_CASE(BtxBtt_repeated_native_LOAD_after_framing_keeps_STOP_ack_and_checkpoint_entry) {
+    BtxApplication app;CHECK(app.Load());app.Pump(150);CHECK(app.serial->Stop());app.Pump(150);
+    CHECK(app.serial->Connected());CHECK(app.serial->MidiRecoveryStopped());
+    CHECK(app.Load());CHECK(!app.serial->BttMismatch());CHECK_EQ(app.serial->BttPatternId(),303u);
+}
+TEST_CASE(BtxBtt_rejected_playback_edits_remain_unsaved_in_complete_host_model) {
+    BtxApplication app;CHECK(app.Load());app.Pump(150);
+    app.peer->ascii.reject_edit=true;CHECK(app.editor.Apply(EditorAction::SetValue,70));app.Pump(3000);
+    btt::Pattern p;CHECK_EQ(app.serial->WorkingTune().ReadPattern(303,p),btt::Result::Ok);CHECK_EQ(p.At(0).note,70u);
+    CHECK(std::string(app.serial->PublicationStatus()).find("unsaved")!=std::string::npos);
+    CHECK_EQ(app.peer->ascii.metadata.working.cells[0][0].note,60u);
+    CHECK(std::string(app.serial->PublicationStatus()).find("not applied")!=std::string::npos || std::string(app.serial->PublicationStatus()).find("rejected")!=std::string::npos);
+    app.peer->reject_tempo=true;CHECK(app.serial->StepTempo(100));app.Pump(300);
+    CHECK_EQ(app.serial->WorkingTune().Bpm(),15100u);CHECK_EQ(app.serial->Tempo().State().tempo,15000u);
+    CHECK(std::string(app.serial->PublicationStatus()).find("BPM differs")!=std::string::npos);
+}
+TEST_CASE(BtxBtt_disconnect_retains_dirty_host_authority_without_replay) {
+    BtxApplication app;CHECK(app.Load());app.Pump(150);CHECK(app.editor.Apply(EditorAction::SetValue,70));app.Pump(100);
+    const auto revision=app.serial->WorkingTune().Revision();const auto prior=*app.editor.Draft();app.peer->ascii.healthy=false;app.Pump(2);
+    CHECK(app.serial->BttMismatch());CHECK_EQ(app.serial->WorkingTune().Revision(),revision);CHECK(BroTracker::SamePattern(*app.editor.Draft(),prior));CHECK(app.editor.Locked());
+    CHECK_EQ(BroTracker::ResolveTuneTitle({},app.serial->BttDestination()),"ordinary.btt");
+}
+TEST_CASE(BtxBtt_host_allocation_failure_and_cancellation_release_endpoint_keep_previous_model) {
+    for(bool allocation:{false,true}) {
+        BtxApplication app;CHECK(app.Load());app.Pump(150);const auto revision=app.serial->WorkingTune().Revision();const auto prior=*app.editor.Draft();
+        app.peer->fail_allocation=allocation;app.peer->stall_after_data=!allocation;btx_allocation_failed=false;
+        DeviceSd::files["/BroTracker/development/cancelled.btt"].bytes=DeviceSd::files["/BroTracker/development/ordinary.btt"].bytes;
+        CHECK(app.serial->RequestPatternLoad("cancelled.btt",app.now));
+        for(unsigned n=0;n<10000 && !app.peer->stall && app.serial->PatternLoadResult()==BringUpSerial::PatternLoadState::Pending;++n)app.Pump(1);
+        if(!allocation){CHECK(app.peer->stall);app.serial->CancelBttLoad();app.peer->stall=false;}
+        app.Pump(200);fail_btx_allocation_size=0;
+        CHECK_EQ(BroTracker::ResolveTuneTitle({},app.serial->BttDestination()),"ordinary.btt");
+        if(allocation)CHECK(btx_allocation_failed);
+        CHECK_EQ(app.serial->PatternLoadResult(),BringUpSerial::PatternLoadState::Failed);CHECK(app.serial->BttMismatch());
+        CHECK_EQ(app.serial->WorkingTune().Revision(),revision);CHECK(BroTracker::SamePattern(*app.editor.Draft(),prior));CHECK(!app.peer->endpoint.Active());
+    }
+}
+TEST_CASE(BtxBtt_RAM_transfer_is_independent_of_caller_working_directory_and_leaves_no_candidates) {
+    const auto cwd=std::filesystem::current_path();const auto folder=cwd/"build/btx-btt-load/caller-cwd";
+    std::filesystem::create_directories(folder);
+    struct Restore{std::filesystem::path original;~Restore(){std::filesystem::current_path(original);}} restore{cwd};
+    std::filesystem::current_path(folder);const auto before=std::distance(std::filesystem::directory_iterator(folder),std::filesystem::directory_iterator{});
+    {BtxApplication app;CHECK(app.Load());}
+    CHECK_EQ(std::distance(std::filesystem::directory_iterator(folder),std::filesystem::directory_iterator{}),before);
+}
+
+TEST_CASE(BtxBtt_adopted_document_mute_and_rejected_mute_settle_before_checkpoint) {
+    for(bool rejected:{false,true}) {
+        BtxApplication app;CHECK(app.Load());app.Pump(150);app.peer->reject_mute=rejected;
+        CHECK(app.serial->ToggleChannelMute(0));app.Pump(600);
+        CHECK_EQ(app.device.control.Snapshot().mute_mask,rejected?0u:1u);
+        CHECK_EQ(app.serial->PlaybackView(app.now)->mute_mask,rejected?0u:1u);
+        if(rejected)CHECK(std::strstr(app.serial->PlaybackView(app.now)->mute_status.c_str(),"rejected"));
+        else {CHECK(app.serial->ToggleChannelMute(0));app.Pump(600);CHECK_EQ(app.device.control.Snapshot().mute_mask,0u);}
+        app.controls->Request(BringUpAction::Exit,"checkpoint after mute",app.now);app.Pump(1800);
+        CHECK(app.serial->SessionSaveSucceeded());CHECK(app.controls->Quit());
+    }
+}
+TEST_CASE(BtxBtt_rejected_or_pending_visit_returns_without_begin_retry_and_checkpoint_survives) {
+    for(bool pending:{false,true})for(auto cancel:{BringUpAction::InstrumentCancel,BringUpAction::BrowserBack}) {
+        BtxApplication app;CHECK(app.Load());app.Pump(150);app.peer->reject_visit=!pending;app.peer->hold_visit=pending;
+        app.controls->Request(BringUpAction::ScreenUp,"visit",app.now);app.Pump(150);
+        CHECK(app.controls->InstrumentScreen());CHECK(!app.serial->InstrumentVisitReady());
+        if(!pending)CHECK(!app.serial->InstrumentVisitActive());
+        app.controls->Request(cancel,"safe return",app.now);app.Pump(1700);
+        CHECK(!app.controls->InstrumentScreen());CHECK(!app.serial->InstrumentVisitActive());
+        CHECK_EQ(app.peer->live_visit,0u);
+        CHECK_EQ(std::count_if(app.peer->ascii.commands.begin(),app.peer->ascii.commands.end(),[](const auto& s){return s.rfind("BTINS1 VISIT BEGIN ",0)==0;}),1);
+        app.controls->Request(BringUpAction::Exit,"checkpoint after visit",app.now);app.Pump(1800);
+        CHECK(app.serial->SessionSaveSucceeded());CHECK(app.controls->Quit());
+    }
+}
+
+TEST_CASE(BtxBtt_supported_visit_keep_cancel_and_busy_end_retain_ownership_until_ack) {
+    for(auto action:{BringUpAction::ScreenDown,BringUpAction::InstrumentCancel}) {
+        BtxApplication app;CHECK(app.Load());app.Pump(150);
+        app.controls->Request(BringUpAction::ScreenUp,"supported visit",app.now);app.Pump(150);
+        CHECK(app.serial->InstrumentVisitReady());CHECK(app.controls->InstrumentScreen());
+        app.peer->reject_visit=true;
+        app.controls->Request(action,"return",app.now);app.Pump(150);
+        CHECK(app.serial->InstrumentVisitActive());CHECK(app.controls->InstrumentScreen());
+        app.peer->reject_visit=false;app.Pump(1200);
+        CHECK(!app.serial->InstrumentVisitActive());CHECK(!app.controls->InstrumentScreen());
+        CHECK_EQ(app.peer->live_visit,0u);
+    }
+}
+
+TEST_CASE(BtxBtt_lost_visit_READY_ends_once_without_replaying_entry) {
+    BtxApplication app;CHECK(app.Load());app.Pump(150);app.peer->hold_visit=true;
+    app.controls->Request(BringUpAction::ScreenUp,"lost READY",app.now);app.Pump(2000);
+    CHECK(!app.serial->InstrumentVisitActive());CHECK_EQ(app.peer->live_visit,0u);
+    CHECK(!app.serial->InstrumentVisitError().empty());
+    CHECK_EQ(std::count_if(app.peer->ascii.commands.begin(),app.peer->ascii.commands.end(),[](const auto& s){return s.rfind("BTINS1 VISIT BEGIN ",0)==0;}),1);
+    app.controls->Request(BringUpAction::InstrumentCancel,"return after reconciled END",app.now);app.Pump(150);
+    CHECK(!app.controls->InstrumentScreen());
+}
+
+namespace {
+struct FreshContext {
+    BtxLoadPeer* peer;std::unique_ptr<BringUpSerial> serial;LocalPatternEditor editor;
+    std::unique_ptr<BringUpControls> controls;unsigned now=1;
+    FreshContext(Fixture& f,bool corrupt=false){auto p=std::make_unique<BtxLoadPeer>(f);peer=p.get();peer->context_cap=true;peer->corrupt=corrupt;peer->corrupt_document=corrupt;
+        serial=std::make_unique<BringUpSerial>(nullptr,std::move(p));controls=std::make_unique<BringUpControls>(*serial,nullptr);controls->ObserveEditor(editor);}
+    void Pump(unsigned n){while(n--){peer->now=now;serial->Tick(now);serial->SyncEditor(editor,now);controls->Tick(now);now+=2;}}
+};
+}
+TEST_CASE(BtxBtt_fresh_context_restores_entire_current_checkpoint_not_named_file) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);
+    auto edited=f.readback;edited.cells[0][0].note=71;CHECK(f.load->AcceptEdits(edited));
+    // The device working metadata and actual playback baseline are separate.
+    f.readback=edited;
+    auto session=SessionMetadata();CHECK_EQ(f.load->Checkpoint(session,true),PatternFileResult::Ok);DrainPrivate(f);
+    BttWorkingTune expected;CHECK_EQ(expected.AdoptCandidate(f.load->AcceptedBacking()),btt::Result::Ok);
+    BttWorkingSnapshot expected_snapshot;CHECK_EQ(expected.Snapshot(expected_snapshot),btt::Result::Ok);
+    DeviceSd::files["/Tunes/test.btt"].bytes=Tune(false,false,19900);
+    CHECK_EQ(f.control.SubmitMute(2,1),PatternRequestStatus::Accepted);std::int16_t audio[1];f.control.AudioBlock(audio,1,true);
+    FreshContext host(f);host.Pump(5000);
+    if(!host.serial->WorkingTune().Ready())std::cerr<<"restore: "<<host.serial->PublicationStatus()<<" context queries="<<host.peer->context_queries<<"\n";
+    CHECK(host.serial->WorkingTune().Ready());if(!host.serial->WorkingTune().Ready())return;
+    BttWorkingSnapshot actual;CHECK_EQ(const_cast<BttWorkingTune&>(host.serial->WorkingTune()).Snapshot(actual),btt::Result::Ok);
+    CHECK_EQ(CandidateBytes(actual.Document().backing),CandidateBytes(expected_snapshot.Document().backing));
+    CHECK_EQ(host.serial->BttPatternId(),f.load->AcceptedPattern());CHECK_EQ(host.serial->BttDestination(),f.load->active_path());
+    CHECK_EQ(ResolveTuneTitle({},host.serial->BttDestination()),"test.btt");
+    CHECK_EQ(host.editor.Draft()->cells[0][0].note,71);CHECK_EQ(host.editor.Cursor().row,1u);CHECK_EQ(host.editor.Cursor().channel,1u);
+    CHECK_EQ(host.serial->PlaybackView(host.now)->mute_mask,2u);
+    CHECK_EQ(host.peer->context_queries,2u);
+    for(const auto& command:host.peer->ascii.commands){CHECK(command.rfind("BTBTT1 LOAD ",0)!=0);CHECK(command!="BTTEST1 START");CHECK(command!="BTTEST1 STOP");CHECK(command.rfind("BTSTORE1 SAVE ",0)!=0);}
+    CHECK(host.serial->ToggleChannelMute(0));host.Pump(300);CHECK_EQ(f.control.Snapshot().mute_mask,3u);
+    host.controls->Request(BringUpAction::ScreenUp,"visit after restore",host.now);host.Pump(200);CHECK(host.serial->InstrumentVisitReady());
+    host.controls->Request(BringUpAction::BrowserBack,"return",host.now);host.Pump(300);CHECK(!host.controls->InstrumentScreen());
+    host.controls->Request(BringUpAction::Exit,"checkpoint restored context",host.now);host.Pump(1800);CHECK(host.serial->SessionSaveSucceeded());
+}
+TEST_CASE(BtxBtt_corrupt_context_transfer_never_adopts_or_checkpoints) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f,true);host.Pump(5000);CHECK(host.peer->corrupted);
+    CHECK(!host.serial->WorkingTune().Ready());CHECK(host.serial->UserActionsBlocked());CHECK(!host.serial->SessionSaveSucceeded());
+}
+
+TEST_CASE(BtxBtt_context_revision_race_retries_boundedly_without_mixing) {
+    for(bool repeated:{false,true}) {
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);
+        host.peer->change_once=!repeated;host.peer->change_always=repeated;host.Pump(8000);
+        std::cerr<<"race repeated="<<repeated<<" queries="<<host.peer->context_queries<<" status="<<host.serial->PublicationStatus()<<" gen="<<f.load->MusicalGeneration()<<"\n";
+        CHECK_EQ(host.peer->context_queries,repeated?4u:3u);
+        CHECK_EQ(host.serial->WorkingTune().Ready(),!repeated);
+        if(!repeated){CHECK_EQ(host.editor.Draft()->cells[0][0].note,62);btt::Pattern p;CHECK_EQ(host.serial->WorkingTune().ReadPattern(303,p),btt::Result::Ok);CHECK_EQ(p.At(0).note,62u);}
+        else CHECK(host.serial->UserActionsBlocked());
+    }
+}
+TEST_CASE(BtxBtt_context_interruption_and_cancellation_never_checkpoint_or_publish) {
+    for(bool cancel:{false,true}) {
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);
+        if(!cancel)host.peer->drop=true;
+        else host.peer->stall_after_data=true;
+        host.Pump(1500);if(cancel){CHECK(host.serial->BttLoadInProgress());host.serial->CancelBttLoad();host.peer->stall=false;host.Pump(1000);}
+        CHECK(!host.serial->WorkingTune().Ready());CHECK(!host.serial->SessionSaveSucceeded());
+        for(const auto& command:host.peer->ascii.commands){CHECK(command.rfind("BTPUBLISH1 BEGIN ",0)!=0);CHECK(command.rfind("BTSTORE1 SAVE ",0)!=0);}
+    }
+}
+TEST_CASE(BtxBtt_context_playing_defers_without_automatic_STOP_and_keeps_user_STOP) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);host.peer->force_playing=true;
+    host.Pump(2000);CHECK_EQ(host.peer->acquires,0u);CHECK(!host.serial->WorkingTune().Ready());
+    CHECK(std::strstr(host.serial->PublicationStatus(),"deferred until STOP"));
+    CHECK(std::find(host.peer->ascii.commands.begin(),host.peer->ascii.commands.end(),"BTTEST1 STOP")==host.peer->ascii.commands.end());
+    CHECK(host.serial->Stop());host.Pump(5000);std::cerr<<"defer status="<<host.serial->PublicationStatus()<<" queries="<<host.peer->context_queries<<" state="<<host.serial->Playing()<<"\n";CHECK(host.serial->WorkingTune().Ready());
+}
+TEST_CASE(BtxBtt_context_dirty_reconnect_preserves_surviving_host_draft) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);host.Pump(4000);
+    CHECK(host.serial->WorkingTune().Ready());CHECK(host.editor.Apply(EditorAction::SetValue,73));host.Pump(1);
+    const auto prior=*host.editor.Draft();const auto revision=host.serial->WorkingTune().Revision();const auto queries=host.peer->context_queries;
+    host.peer->ascii.healthy=false;host.Pump(1);host.peer->ascii.healthy=true;host.Pump(5000);
+    CHECK(SamePattern(*host.editor.Draft(),prior));CHECK_EQ(host.serial->WorkingTune().Revision(),revision);
+    CHECK_EQ(host.peer->context_queries,queries);CHECK(host.serial->UserActionsBlocked());
+}
+
+TEST_CASE(BtxBtt_context_adopts_working_edits_separately_from_playback_baseline) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);
+    const auto baseline=f.readback;auto working=baseline;working.cells[0][0].note=74;
+    CHECK(f.load->AcceptEdits(working));FreshContext host(f);host.peer->ascii.metadata.working=working;host.Pump(5000);
+    CHECK(host.serial->WorkingTune().Ready());CHECK(SamePattern(host.editor.Baseline()->pattern,baseline));
+    CHECK(SamePattern(*host.editor.Draft(),working));CHECK(host.editor.Dirty());CHECK(!host.serial->BttModelDirty());
+    btt::Pattern p;CHECK_EQ(host.serial->WorkingTune().ReadPattern(303,p),btt::Result::Ok);CHECK_EQ(p.At(0).note,74u);
+    for(const auto& command:host.peer->ascii.commands)CHECK(command.rfind("BTPUBLISH1 BEGIN ",0)!=0);
+}
+TEST_CASE(BtxBtt_clean_reconnect_recovers_current_context_without_named_file_LOAD) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);host.Pump(4000);
+    CHECK(host.serial->WorkingTune().Ready());const auto queries=host.peer->context_queries;
+    host.peer->ascii.healthy=false;host.Pump(1);host.peer->ascii.healthy=true;host.Pump(5000);
+    CHECK(host.serial->WorkingTune().Ready());CHECK_EQ(host.peer->context_queries,queries+2);
+    CHECK(!host.serial->UserActionsBlocked());CHECK_EQ(host.serial->BttDestination(),f.load->active_path());
+}
+
+TEST_CASE(BtxBtt_discovery_fixture_matches_production_routes_and_order) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);BtxLoadPeer peer(f);peer.context_cap=true;
+    peer.Dispatch("BTTEST1 HELLO");const auto hello=peer.ascii.rx;
+    CHECK(hello.find("BTBTT1 PRIVATE")==std::string::npos);
+    CHECK(hello.find("BTAUDIO1 CAP")<hello.find("BTTEST1 STATE"));
+    CHECK(hello.find("BTBTT1 CONTEXTCAP")<hello.find("BTBTT1 STATE"));
+    CHECK(hello.find("BTPATTERN1 SNAPCAP")<hello.find("BTBTT1 STATE"));
+    CHECK(hello.find("BTBTT1 STATE")<hello.find("BTTEMPO1 CAP"));
+    peer.ascii.rx.clear();peer.Dispatch("BTTEST1 STATUS");const auto status=peer.ascii.rx;
+    CHECK(status.find("BTTEST1 STATE")!=std::string::npos);
+    CHECK(status.find("BTBTT1 PRIVATE")==std::string::npos);CHECK(status.find("BTBTT1 STATE")==std::string::npos);
+    CHECK(status.find(" CAP ")==std::string::npos);CHECK(status.find("BTSESSION1 VIEW")==std::string::npos);
+    peer.ascii.rx.clear();peer.Dispatch("BTBTT1 STATUS");
+    CHECK(peer.ascii.rx.find("BTBTT1 STATE")<peer.ascii.rx.find("BTBTT1 PRIVATE"));
+}
+TEST_CASE(BtxBtt_explicit_readiness_busy_to_ready_then_complete_adoption_without_STOP) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);host.peer->busy_private=3;
+    host.Pump(6000);CHECK(host.serial->WorkingTune().Ready());CHECK_EQ(host.peer->private_queries,4u);CHECK_EQ(host.peer->context_queries,2u);
+    const auto& commands=host.peer->ascii.commands;
+    CHECK(std::find(commands.begin(),commands.end(),"BTBTT1 STATUS")<std::find(commands.begin(),commands.end(),"BTBTT1 CONTEXT 1"));
+    CHECK(std::find(commands.begin(),commands.end(),"BTTEST1 STOP")==commands.end());
+    for(const auto& reply:host.peer->discovery_replies)CHECK(reply.find("BTBTT1 PRIVATE")==std::string::npos);
+}
+TEST_CASE(BtxBtt_initial_rejected_pattern_read_releases_startup_without_manual_STOP) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);host.peer->late_state=true;
+    host.Pump(6000);CHECK_EQ(host.peer->rejected_reads,1u);CHECK(host.serial->WorkingTune().Ready());CHECK(host.editor.Ready());
+    CHECK_EQ(host.peer->private_queries,1u);
+    CHECK(std::find(host.peer->ascii.commands.begin(),host.peer->ascii.commands.end(),"BTTEST1 STOP")==host.peer->ascii.commands.end());
+}
+TEST_CASE(BtxBtt_missing_rejected_or_nonready_discovery_fails_within_stopped_deadline) {
+    for(unsigned fault=0;fault<4;++fault){
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);
+        host.peer->missing_private=fault==0;host.peer->reject_private=fault==1;host.peer->state_only_private=fault==2;host.peer->busy_private=fault==3?100000:0;
+        for(unsigned second=0;second<80;++second){host.Pump(10);host.now+=1000;}
+        CHECK(!host.serial->WorkingTune().Ready());CHECK(!host.serial->BttLoadInProgress());CHECK(host.serial->UserActionsBlocked());
+        CHECK(std::strstr(host.serial->PublicationStatus(),fault==1?"rejected":"timed out"));
+        CHECK(host.peer->private_queries>0 && host.peer->private_queries<=60);CHECK_EQ(host.peer->context_queries,0u);CHECK_EQ(host.peer->acquires,0u);
+        CHECK(!host.serial->SessionSaveSucceeded());
+        host.controls->Request(BringUpAction::Exit,"after discovery failure",host.now);host.Pump(100);
+        CHECK(host.serial->ExitReady());CHECK(host.controls->Quit());CHECK(host.serial->ExitStatus().find("SAVE was not performed")!=std::string::npos);
+        for(const auto& command:host.peer->ascii.commands)CHECK(command.rfind("BTSTORE1 SAVE ",0)!=0);
+    }
+}
+TEST_CASE(BtxBtt_exit_during_stalled_preadmission_closes_without_unsafe_SAVE) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);const auto files=DeviceSd::files;
+    FreshContext host(f);host.peer->missing_private=true;host.Pump(600);
+    host.controls->Request(BringUpAction::Exit,"stalled discovery",host.now);host.Pump(9000);
+    CHECK(host.serial->ExitReady());CHECK(host.controls->Quit());CHECK(!host.serial->SessionSaveSucceeded());
+    CHECK(host.serial->ExitStatus().find("SAVE was not performed")!=std::string::npos);CHECK(!host.serial->BttLoadInProgress());
+    CHECK_EQ(host.peer->acquires,0u);
+    for(const auto& command:host.peer->ascii.commands)CHECK(command.rfind("BTSTORE1 SAVE ",0)!=0);
+    for(const auto& file:files){CHECK(DeviceSd::files.count(file.first));CHECK_EQ(DeviceSd::files[file.first].bytes,file.second.bytes);}
+}
+TEST_CASE(BtxBtt_playing_and_paused_deferral_excludes_deadline_and_preserves_priority_STOP) {
+    for(bool paused:{false,true}){
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);
+        host.peer->force_playing=!paused;host.peer->force_paused=paused;
+        for(unsigned second=0;second<80;++second){host.Pump(10);host.now+=1000;}
+        CHECK(!host.serial->WorkingTune().Ready());CHECK(std::strstr(host.serial->PublicationStatus(),"deferred until STOP"));
+        CHECK_EQ(host.peer->private_queries,0u);CHECK_EQ(host.peer->acquires,0u);
+        const auto mark=host.peer->ascii.commands.size();CHECK(host.serial->Stop());host.Pump(1);
+        CHECK(host.peer->ascii.commands.size()>mark);if(host.peer->ascii.commands.size()>mark)CHECK_EQ(host.peer->ascii.commands[mark],"BTTEST1 STOP");
+        host.Pump(5000);CHECK(host.serial->WorkingTune().Ready());CHECK_EQ(host.peer->context_queries,2u);
+    }
+}
+TEST_CASE(BtxBtt_exit_during_admitted_transfer_is_bounded_and_releases_without_SAVE) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);host.peer->stall_after_data=true;
+    host.Pump(1500);CHECK(host.serial->BttLoadInProgress());
+    host.controls->Request(BringUpAction::Exit,"stalled admitted transfer",host.now);host.Pump(9000);
+    CHECK(host.serial->ExitReady());CHECK(host.controls->Quit());CHECK(!host.serial->SessionSaveSucceeded());CHECK(!host.serial->BttLoadInProgress());
+    host.peer->stall=false;host.Pump(1000);CHECK(!f.load->ExportActive());
+    for(const auto& command:host.peer->ascii.commands)CHECK(command.rfind("BTSTORE1 SAVE ",0)!=0);
+}
+
+TEST_CASE(BtxBtt_configured_startup_does_not_seed_fixture_before_current_context) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);
+    host.serial->SetStartupPattern("patern4");host.serial->ConfigureStartupFallback(32);host.peer->late_state=true;
+    host.Pump(5000);CHECK(host.serial->WorkingTune().Ready());CHECK(host.editor.Ready());
+    CHECK_EQ(host.peer->rejected_reads,1u);CHECK_EQ(host.peer->private_queries,1u);
+    for(const auto& command:host.peer->ascii.commands){CHECK(command.rfind("BTSTORE1 LOAD ",0)!=0);CHECK(command.rfind("BTSTORE1 NEW ",0)!=0);CHECK(command!="BTTEST1 STOP");}
+}
+
+TEST_CASE(BtxBtt_stopped_deadline_covers_discovery_and_transfer_as_one_attempt) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);
+    host.peer->busy_private=55;host.peer->missing_context=true;
+    for(unsigned second=0;second<62;++second){host.Pump(10);host.now+=1000;}
+    CHECK_EQ(host.peer->private_queries,56u);CHECK_EQ(host.peer->context_queries,1u);
+    CHECK(!host.serial->BttLoadInProgress());CHECK(!host.serial->WorkingTune().Ready());
+    CHECK(std::strstr(host.serial->PublicationStatus(),"timed out"));CHECK(!host.serial->SessionSaveSucceeded());
+}
+
+namespace {
+std::vector<uint8_t> AuditGolden(){
+    const auto path=std::filesystem::path(__FILE__).parent_path()/"fixtures/audit-current-session.btt";
+    std::ifstream input(path,std::ios::binary);CHECK(input.good());
+    return {std::istreambuf_iterator<char>(input),{}};
+}
+void AuditResources(){for(const auto* path:{"/Samples/test2.wav","/Samples/_new/bb1-160bpm.wav","/Samples/Wav-LQ/Acid/303-02_a.wav"})DeviceSd::files[path].bytes=Wav();}
+void CompareAudit(const BringUpSerial& serial,Fixture& device,const std::vector<uint8_t>& bytes){
+    const auto& model=serial.WorkingTune();CHECK(model.Ready());if(!model.Ready())return;
+    CHECK_EQ(serial.BttPatternId(),1u);CHECK_EQ(serial.BttDestination(),"BroTracker/development/audit-current-session.btt");
+    CHECK_EQ(ResolveTuneTitle({},serial.BttDestination()),"audit-current-session.btt");
+    CHECK_EQ(model.PatternIds(),std::vector<uint32_t>({1}));CHECK_EQ(model.Order(),std::vector<uint32_t>({1}));
+    CHECK_EQ(model.InstrumentIds().size(),6u);CHECK_EQ(model.Bpm(),15500u);
+    btt::Document document;btt::Workspace work;
+    CHECK_EQ(btt::Validate(device.load->AcceptedBacking(),document,work),btt::Result::Ok);
+    CHECK_EQ(document.saved_bytes,4472u);CHECK_EQ(document.whole_crc,4223378512u);
+    CHECK_EQ(CandidateBytes(document.backing),bytes); // Accepted device source is the exact file.
+    btt::Pattern expected,actual;CHECK_EQ(btt::Materialize(document,1,expected,work),btt::Result::Ok);
+    CHECK_EQ(model.ReadPattern(1,actual),btt::Result::Ok);CHECK_EQ(actual.rows,32u);CHECK_EQ(actual.channels,8u);
+    for(unsigned i=0;i<256;++i){const auto a=actual.At(i),e=expected.At(i);CHECK_EQ(a.note,e.note);CHECK_EQ(a.instrument,e.instrument);CHECK_EQ(a.timing,e.timing);CHECK_EQ(a.fx,e.fx);CHECK_EQ(a.values,e.values);}
+    for(unsigned i=0;i<document.count;++i){const auto& entry=document.entries[i];char type[5]{};std::memcpy(type,entry.type,4);
+        std::vector<uint8_t> section,expected_bytes(entry.length);
+        for(unsigned at=0;at<entry.length;at+=512){const auto n=std::min(512u,entry.length-at);CHECK_EQ(document.backing->read(entry.offset+at,expected_bytes.data()+at,n),n);}
+        CHECK_EQ(model.OriginalSection(type,entry.id,section),btt::Result::Ok);CHECK_EQ(section,expected_bytes);
+    }
+    for(unsigned i=0;i<6;++i){CHECK_EQ(device.load->StableId(i),i+1);btt::SavedInstrument instrument;CHECK_EQ(model.ReadInstrument(i+1,instrument),btt::Result::Ok);
+        if(i<2){CHECK_EQ(instrument.type,2u);CHECK_EQ(instrument.midi,12u);CHECK_EQ(device.definitions.At(i)->midi_channel,12u);}
+        else if(i==2)CHECK_EQ(instrument.type,3u);
+        else {CHECK_EQ(instrument.type,1u);CHECK_EQ(instrument.root,60u);CHECK_EQ(instrument.fine,i==5?72u:0u);
+            CHECK_EQ(device.definitions.At(i)->tuning.root,60u);CHECK_EQ(device.definitions.At(i)->tuning.cents,i==5?72u:0u);
+            const char* paths[]={"Samples/test2.wav","Samples/_new/bb1-160bpm.wav","Samples/Wav-LQ/Acid/303-02_a.wav"};
+            CHECK_EQ(std::string(device.definitions.At(i)->resource),paths[i-3]);
+        }
+    }
+}
+}
+TEST_CASE(BtxBtt_exact_audit_golden_explicit_GUI_path_adopts_complete_document_and_controls) {
+    BtxApplication app(true);CHECK(app.serial->WorkingTune().Ready());CHECK(app.Load());app.Pump(200);
+    const auto bytes=AuditGolden();CHECK_EQ(bytes.size(),4472u);AuditResources();
+    DeviceSd::files["/BroTracker/development/audit-current-session.btt"].bytes=bytes;app.peer->list_name="audit-current-session.btt";
+    CHECK(app.Load());if(!app.serial->WorkingTune().Ready() || app.serial->BttPatternId()!=1)return;app.Pump(300);
+    CompareAudit(*app.serial,app.device,bytes);
+    CHECK(app.editor.Ready());if(!app.editor.Ready())return;CHECK_EQ(app.editor.Draft()->active_rows,32u);CHECK_EQ(app.editor.Draft()->active_channels,8u);
+    CHECK(app.serial->ToggleChannelMute(0));app.Pump(300);CHECK_EQ(app.device.control.Snapshot().mute_mask,1u);CHECK_EQ(app.serial->PlaybackView(app.now)->mute_mask,1u);
+    CHECK(app.serial->ToggleChannelMute(0));app.Pump(300);CHECK_EQ(app.device.control.Snapshot().mute_mask,0u);
+    for(auto action:{BringUpAction::InstrumentCancel,BringUpAction::BrowserBack}){
+        app.controls->Request(BringUpAction::ScreenUp,"audit visit",app.now);app.Pump(100);CHECK(app.serial->InstrumentVisitReady());
+        app.controls->Request(action,"audit return",app.now);app.Pump(150);CHECK(!app.controls->InstrumentScreen());CHECK(!app.serial->InstrumentVisitActive());
+    }
+    CHECK(app.editor.Apply(EditorAction::SetValue,62));app.Pump(300);btt::Pattern edited;CHECK_EQ(app.serial->WorkingTune().ReadPattern(1,edited),btt::Result::Ok);CHECK_EQ(edited.At(0).note,62u);
+    app.controls->Request(BringUpAction::Exit,"audit checkpoint",app.now);app.Pump(1800);CHECK(app.serial->SessionSaveSucceeded());CHECK(app.controls->Quit());
+    CHECK_EQ(DeviceSd::files["/BroTracker/development/audit-current-session.btt"].bytes,bytes);
+}
+TEST_CASE(BtxBtt_audit_invalid_or_source_IO_failure_preserves_prior_host_and_document) {
+    for(bool io:{false,true}){
+        BtxApplication app(true);CHECK(app.Load());app.Pump(200);const auto revision=app.serial->WorkingTune().Revision();const auto prior=CandidateBytes(app.device.load->AcceptedBacking());const auto destination=app.serial->BttDestination();
+        auto bytes=AuditGolden();AuditResources();if(!io)bytes.back()^=1;
+        DeviceSd::files["/BroTracker/development/invalid-audit.btt"].bytes=bytes;app.peer->list_name="invalid-audit.btt";
+        if(io)DeviceSd::fail_read_path="/BroTracker/development/invalid-audit.btt";
+        CHECK(!app.Load());DeviceSd::fail_read_path.clear();
+        CHECK_EQ(app.device.load->phase(),LoadPhase::Failed);CHECK_EQ(app.serial->WorkingTune().Revision(),revision);CHECK_EQ(app.serial->BttDestination(),destination);
+        CHECK_EQ(CandidateBytes(app.device.load->AcceptedBacking()),prior);
+        CHECK_EQ(std::string(app.device.load->reason()),io?"snapshot-read-or-source-change":"btt-validation-or-io");
+        // Entering Load/Save normally checkpoints the prior tune. A failed
+        // replacement must leave that durable prior document, never the input.
+        SdBttSession checkpoint;BttSessionInfo info;btt::Document saved;btt::Workspace work;
+        CHECK_EQ(checkpoint.Open(kSessionPath,info,saved,work),PatternFileResult::Ok);
+        CHECK_EQ(std::string(info.destination),destination);CHECK_EQ(CandidateBytes(saved.backing),prior);
+        saved.backing.reset();CHECK(checkpoint.FinishRead());
+    }
+}
+
+TEST_CASE(BtxBtt_audit_incomplete_readback_retries_read_only_with_fresh_identity) {
+    for(bool missing_end:{false,true}){
+        BtxApplication app(true);CHECK(app.Load());app.Pump(200);
+        const auto bytes=AuditGolden();AuditResources();
+        DeviceSd::files["/BroTracker/development/audit-current-session.btt"].bytes=bytes;app.peer->list_name="audit-current-session.btt";
+        if(missing_end)app.peer->missing_ends=1;else app.peer->gap_reads=1;
+        CHECK(app.Load());app.Pump(200);CompareAudit(*app.serial,app.device,bytes);
+        CHECK_EQ(app.peer->audit_read_ids.size(),2u);
+        if(app.peer->audit_read_ids.size()==2)CHECK(app.peer->audit_read_ids[0]!=app.peer->audit_read_ids[1]);
+        CHECK_EQ(std::count(app.peer->ascii.commands.begin(),app.peer->ascii.commands.end(),"BTBTT1 LOAD 0 BroTracker/development/audit-current-session.btt"),1);
+        app.controls->Request(BringUpAction::Exit,"retry checkpoint",app.now);app.Pump(1800);
+        CHECK(app.serial->SessionSaveSucceeded());CHECK(app.controls->Quit());
+    }
+}
+TEST_CASE(BtxBtt_audit_readback_exhaustion_fails_bounded_without_unsafe_save) {
+    BtxApplication app(true);CHECK(app.Load());app.Pump(200);
+    const auto revision=app.serial->WorkingTune().Revision();const auto destination=app.serial->BttDestination();
+    AuditResources();DeviceSd::files["/BroTracker/development/audit-current-session.btt"].bytes=AuditGolden();app.peer->list_name="audit-current-session.btt";app.peer->gap_reads=10;
+    const auto start=app.now;CHECK(!app.Load());CHECK(app.now-start<15000);
+    CHECK_EQ(app.peer->audit_read_ids.size(),3u);CHECK_EQ(app.serial->WorkingTune().Revision(),revision);CHECK_EQ(app.serial->BttDestination(),destination);
+    const auto before=std::count_if(app.peer->ascii.commands.begin(),app.peer->ascii.commands.end(),[](const auto& c){return c.rfind("BTSTORE1 SAVE ",0)==0;});
+    CHECK(before>0); // Load/Save entry checkpointed the prior complete tune.
+    app.controls->Request(BringUpAction::Exit,"failed adoption exit",app.now);app.Pump(9000);
+    CHECK(app.controls->Quit());CHECK(app.serial->ExitStatus().find("recovery is required")!=std::string::npos);
+    CHECK_EQ(std::count_if(app.peer->ascii.commands.begin(),app.peer->ascii.commands.end(),[](const auto& c){return c.rfind("BTSTORE1 SAVE ",0)==0;}),before);
+}
+
+TEST_CASE(BtxBtt_digest_golden_confirms_actual_apply_without_baseline_GET) {
+    for(unsigned lost:{0u,1u}){
+        BtxApplication app(true,true);
+        const auto mark=app.peer->ascii.commands.size();
+        AuditResources();const auto bytes=AuditGolden();
+        DeviceSd::files["/BroTracker/development/audit-current-session.btt"].bytes=bytes;
+        app.peer->list_name="audit-current-session.btt";app.peer->lost_digest_receipts=lost;app.peer->drop_apply_notice=lost!=0;
+        CHECK(app.Load());app.Pump(400);CompareAudit(*app.serial,app.device,bytes);
+        CHECK_EQ(app.peer->digest_queries,1u+lost);
+        unsigned named_loads=0;
+        for(auto i=mark;i<app.peer->ascii.commands.size();++i){
+            const auto& command=app.peer->ascii.commands[i];
+            named_loads+=command.rfind("BTBTT1 LOAD2 1 ",0)==0;
+            CHECK(command.rfind("BTPATTERN1 GET ",0)!=0);
+        }
+        CHECK_EQ(named_loads,1u);
+        CHECK(app.editor.Ready());if(!app.editor.Ready())continue;
+        CHECK_EQ(app.editor.Draft()->active_rows,32u);
+        CHECK(app.editor.Apply(EditorAction::SetValue,62));app.Pump(300);
+        btt::Pattern edited;CHECK_EQ(app.serial->WorkingTune().ReadPattern(1,edited),btt::Result::Ok);CHECK_EQ(edited.At(0).note,62u);
+        CHECK(app.editor.Apply(EditorAction::SetValue,60));app.Pump(300);
+        const auto exit_mark=app.peer->ascii.commands.size();
+        app.controls->Request(BringUpAction::Exit,"digest checkpoint",app.now);app.Pump(1800);
+        CHECK(app.serial->SessionSaveSucceeded());CHECK(app.controls->Quit());
+        CHECK_EQ(std::count_if(app.peer->ascii.commands.begin()+exit_mark,app.peer->ascii.commands.end(),
+            [](const auto& c){return c.rfind("BTSTORE1 SAVE ",0)==0;}),1);
+    }
+}
+
+TEST_CASE(BtxBtt_digest_rejects_mismatch_stale_receipt_changed_tempo_and_total_loss) {
+    for(unsigned fault=0;fault<4;++fault){
+        BtxApplication app(true,true);
+        CHECK(app.serial->WorkingTune().Ready());
+        const auto revision=app.serial->WorkingTune().Revision();
+        const auto destination=app.serial->BttDestination();
+        AuditResources();const auto bytes=AuditGolden();
+        DeviceSd::files["/BroTracker/development/audit-current-session.btt"].bytes=bytes;
+        app.peer->list_name="audit-current-session.btt";
+        app.peer->wrong_digest=fault==0;app.peer->wrong_identity=fault==1;
+        app.peer->change_digest_tempo=fault==2;app.peer->lost_digest_receipts=fault==3?3:0;
+        const auto mark=app.peer->ascii.commands.size();
+        CHECK(!app.Load());CHECK(app.serial->BttMismatch());
+        CHECK_EQ(app.serial->WorkingTune().Revision(),revision);
+        CHECK_EQ(app.serial->BttDestination(),destination);
+        CHECK_EQ(app.device.load->AcceptedPattern(),1u);
+        CHECK_EQ(app.peer->digest_queries,fault==3?3u:1u);
+        unsigned named_loads=0;
+        for(auto i=mark;i<app.peer->ascii.commands.size();++i){
+            const auto& command=app.peer->ascii.commands[i];
+            named_loads+=command.rfind("BTBTT1 LOAD2 1 ",0)==0;
+            CHECK(command.rfind("BTPATTERN1 GET ",0)!=0);
+        }
+        CHECK_EQ(named_loads,1u);
+        const auto exit_mark=app.peer->ascii.commands.size();
+        app.controls->Request(BringUpAction::Exit,"digest failed",app.now);app.Pump(4000);
+        CHECK(app.controls->Quit());CHECK(app.serial->ExitStatus().find("recovery is required")!=std::string::npos);
+        for(auto i=exit_mark;i<app.peer->ascii.commands.size();++i)
+            CHECK(app.peer->ascii.commands[i].rfind("BTSTORE1 SAVE ",0)!=0);
+    }
+}
+
+namespace {
+void BootAuditSession(Fixture& f) {
+    AuditResources();
+    DeviceSd::files["/Tunes/test.btt"].bytes=AuditGolden();
+    CHECK(f.Begin(1));f.Ready();f.Commit();DrainPrivate(f);
+    auto session=SessionMetadata();
+    CHECK_EQ(f.load->Checkpoint(session,true),PatternFileResult::Ok);DrainPrivate(f);
+    RestartSessionDevice(f);
+    CHECK_EQ(RestoreEither(f,session),PatternFileResult::Ok);DrainPrivate(f);
+    f.control.~SelectedPatternBringUpControl();
+    new (&f.control) SelectedPatternBringUpControl;
+    f.readback=f.load->projection();
+    CHECK_EQ(f.control.InitializeAudio(f.load->tempo(),44100,f.readback,f.load->bindings(),f.load->tempo()),
+             PatternPlayerStatus::Success);
+}
+unsigned BootCommands(const FreshContext& host,std::string_view prefix) {
+    return unsigned(std::count_if(host.peer->ascii.commands.begin(),host.peer->ascii.commands.end(),
+        [prefix](const auto& command){return command.rfind(prefix,0)==0;}));
+}
+}
+
+TEST_CASE(BtxBtt_boot_receipt_bypasses_reproduced_startup_baseline_gaps) {
+    for(bool capable:{false,true}){
+        Fixture f;BootAuditSession(f);
+        FreshContext host(f);host.peer->boot_cap=capable;host.peer->startup_gaps=true;
+        host.Pump(5000);
+        CHECK_EQ(host.peer->framed_baseline_reads,capable?0u:3u);
+        CHECK_EQ(BootCommands(host,"BTPREVIEW1 GET "),0u);
+        CHECK_EQ(host.peer->boot_queries,capable?2u:0u);
+        CHECK_EQ(host.serial->WorkingTune().Ready(),capable);
+        if(capable){
+            CHECK(host.editor.Ready());
+            if(host.editor.Ready()){
+                CHECK(SamePattern(host.editor.Baseline()->pattern,f.readback));
+                CHECK(SamePattern(*host.editor.Draft(),f.readback));
+            }
+            CHECK(!host.serial->UserActionsBlocked());
+            CHECK_EQ(host.serial->BttPatternId(),1u);
+            host.controls->Request(BringUpAction::Exit,"verified boot",host.now);host.Pump(1800);
+            CHECK(host.controls->Quit());CHECK(host.serial->SessionSaveSucceeded());
+            CHECK_EQ(BootCommands(host,"BTSTORE1 SAVE "),1u);
+        }else CHECK(host.serial->UserActionsBlocked());
+    }
+}
+
+TEST_CASE(BtxBtt_boot_receipt_refuses_uncertain_proof_without_text_fallback_or_SAVE) {
+    using Fault=BtxLoadPeer::BootFault;
+    for(const auto fault:{Fault::None,Fault::Stale,Fault::Missing,Fault::ExplicitReceipt,Fault::StaleRecheck,Fault::BadDigest}){
+        Fixture f;BootAuditSession(f);
+        if(fault==Fault::None)
+            CHECK(f.control.InitializeAudio(0,44100,f.readback,f.load->bindings())!=PatternPlayerStatus::Success);
+        FreshContext host(f);host.peer->boot_cap=true;host.peer->boot_fault=fault;
+        host.Pump(fault==Fault::Missing || fault==Fault::ExplicitReceipt?32000:5000);
+        CHECK_EQ(host.peer->boot_queries,fault==Fault::StaleRecheck?2u:1u);
+        CHECK(!host.serial->WorkingTune().Ready());CHECK(host.serial->UserActionsBlocked());
+        CHECK_EQ(host.peer->framed_baseline_reads,0u);
+        CHECK_EQ(BootCommands(host,"BTPREVIEW1 GET "),0u);
+        host.controls->Request(BringUpAction::Exit,"unverified boot",host.now);host.Pump(9000);
+        CHECK(host.controls->Quit());CHECK(!host.serial->SessionSaveSucceeded());
+        CHECK_EQ(BootCommands(host,"BTSTORE1 SAVE "),0u);
+    }
+}
+
+TEST_CASE(BtxBtt_boot_receipt_confirmed_divergence_reads_two_distinct_states) {
+    Fixture f;BootAuditSession(f);
+    auto working=f.readback;working.cells[0][0].note=74;
+    CHECK(f.load->AcceptEdits(working));
+    FreshContext host(f);host.peer->boot_cap=true;host.peer->ascii.metadata.working=working;
+    host.Pump(5000);
+    CHECK_EQ(host.peer->boot_queries,1u);CHECK_EQ(host.peer->framed_baseline_reads,1u);
+    CHECK(BootCommands(host,"BTPREVIEW1 GET ")>=1u);
+    CHECK(host.serial->WorkingTune().Ready());CHECK(host.editor.Ready());
+    if(host.editor.Ready()){
+        CHECK(SamePattern(host.editor.Baseline()->pattern,f.readback));
+        CHECK(SamePattern(*host.editor.Draft(),working));
+    }
+}
+
+namespace {
+struct SameBootCheckpoint {
+    Fixture device;
+    PatternPreviewReadback metadata;
+    PatternPublication preview;
+    explicit SameBootCheckpoint(bool reverse=true,bool tempo_split=false) {
+        BootAuditSession(device);
+        DeviceSd::files["/BroTracker/development/audit-current-session.btt"].bytes=AuditGolden();
+        FreshContext host(device);
+        host.peer->boot_cap=host.peer->digest_cap=host.peer->current_cap=true;
+        host.peer->list_name="audit-current-session.btt";
+        host.Pump(4000);
+        CHECK(host.serial->WorkingTune().Ready());
+        CHECK_EQ(host.peer->boot_queries,2u);
+        CHECK_EQ(host.peer->current_queries,0u);
+        host.controls->Request(BringUpAction::ScreenLeft,"enter file screen",host.now);host.Pump(150);
+        CHECK(host.controls->LoadSaveScreen());
+        host.controls->Request(BringUpAction::BrowserConfirm,"Load menu",host.now);host.Pump(60);
+        host.controls->Request(BringUpAction::BrowserConfirm,"select",host.now);
+        host.controls->Request(BringUpAction::BrowserConfirm,"confirm",host.now);host.Pump(1500);
+        CHECK_EQ(host.serial->PatternLoadResult(),BringUpSerial::PatternLoadState::Succeeded);
+        CHECK_EQ(host.peer->digest_queries,1u);
+        CHECK_EQ(device.load->MusicalGeneration(),2u);
+        if(!host.editor.Ready()){CHECK(false);return;}
+        CHECK_EQ(host.editor.Draft()->cells[0][0].note,60);
+        CHECK(host.editor.Apply(EditorAction::SetValue,61));host.Pump(300);
+        CHECK_EQ(host.peer->ascii.metadata.working.cells[0][0].note,61);
+        if(reverse){
+            CHECK(host.editor.Apply(EditorAction::SetValue,60));host.Pump(300);
+            CHECK_EQ(device.load->MusicalGeneration(),4u);
+        }
+        host.controls->Request(BringUpAction::Start,"play",host.now);host.Pump(50);
+        host.controls->Request(BringUpAction::Stop,"stop",host.now);host.Pump(100);
+        host.controls->Request(BringUpAction::Exit,"save and quit",host.now);host.Pump(1800);
+        CHECK(host.controls->Quit());CHECK(host.serial->SessionSaveSucceeded());
+        CHECK_EQ(device.load->SessionGeneration(),device.load->MusicalGeneration());
+        metadata=host.peer->ascii.metadata;preview=host.peer->ascii.preview;
+        if(tempo_split) {
+            CHECK_EQ(device.control.SubmitTempo(15600,1),PatternRequestStatus::Accepted);
+            host.peer->ascii.Advance();
+            CHECK_EQ(device.control.Snapshot().tempo,15600u);
+            CHECK_EQ(device.control.Snapshot().published_tempo,15500u);
+        }
+    }
+    void Connect(FreshContext& host) const {
+        host.peer->boot_cap=host.peer->current_cap=true;
+        host.peer->ascii.metadata=metadata;host.peer->ascii.preview=preview;
+    }
+};
+}
+
+TEST_CASE(BtxBtt_same_boot_generation_four_reconnects_without_text_and_preserves_ids) {
+    SameBootCheckpoint checkpoint;
+    CHECK(SamePattern(checkpoint.device.readback,checkpoint.metadata.working));
+    const auto status=checkpoint.device.control.Snapshot();
+    CHECK(status.published_id && status.working_id && !status.pending_preview_id);
+    FreshContext host(checkpoint.device);checkpoint.Connect(host);host.peer->startup_gaps=true;
+    host.Pump(5000);
+    CHECK_EQ(host.peer->current_queries,2u);CHECK_EQ(host.peer->boot_queries,0u);
+    CHECK_EQ(host.peer->framed_baseline_reads,0u);CHECK_EQ(BootCommands(host,"BTPREVIEW1 GET "),0u);
+    CHECK_EQ(checkpoint.device.load->MusicalGeneration(),4u);
+    CHECK(host.serial->WorkingTune().Ready());CHECK(host.editor.Ready());
+    if(!host.editor.Ready())return;
+    CHECK(SamePattern(host.editor.Baseline()->pattern,checkpoint.device.readback));
+    CHECK(SamePattern(*host.editor.Draft(),checkpoint.metadata.working));
+    host.editor.RestoreCursor({0,0,EditField::Note,false});
+    CHECK(host.editor.Apply(EditorAction::SetValue,62));host.Pump(500);
+    CHECK_EQ(BootCommands(host,"BTPREVIEW1 GET "),0u);
+    CHECK_EQ(BootCommands(host,"BTPREVIEW1 DBEGIN 1 "+
+        std::to_string(checkpoint.preview.NextIdentity())+" "+std::to_string(status.working_id)+" "),1u);
+    CHECK_EQ(host.peer->ascii.metadata.published_id,status.published_id);
+    CHECK_EQ(host.peer->ascii.metadata.working.cells[0][0].note,62);
+}
+
+TEST_CASE(BtxBtt_same_boot_content_or_tempo_split_uses_separate_readbacks) {
+    for(bool tempo_split:{false,true}){
+        SameBootCheckpoint checkpoint(tempo_split,tempo_split);
+        FreshContext host(checkpoint.device);checkpoint.Connect(host);
+        host.Pump(5000);
+        CHECK_EQ(host.peer->current_queries,1u);
+        CHECK_EQ(host.peer->framed_baseline_reads,1u);
+        CHECK(BootCommands(host,"BTPREVIEW1 GET ")>=1u);
+        CHECK(host.serial->WorkingTune().Ready());CHECK(host.editor.Ready());
+        if(host.editor.Ready()){
+            CHECK(SamePattern(*host.editor.Draft(),checkpoint.metadata.working));
+            CHECK_EQ(host.editor.Baseline()->tempo_hundredths,15500u);
+        }
+    }
+}
+
+TEST_CASE(BtxBtt_same_boot_uncertain_confirmation_fails_without_fallback_or_SAVE) {
+    using Fault=BtxLoadPeer::CurrentFault;
+    for(const auto fault:{Fault::Race,Fault::Drop,Fault::Replay,Fault::WrongIds}){
+        SameBootCheckpoint checkpoint;
+        FreshContext host(checkpoint.device);checkpoint.Connect(host);
+        host.peer->current_fault=fault;host.Pump(fault==Fault::Drop?32000:5000);
+        CHECK_EQ(host.peer->current_queries,2u);
+        CHECK_EQ(host.peer->framed_baseline_reads,0u);
+        CHECK_EQ(BootCommands(host,"BTPREVIEW1 GET "),0u);
+        CHECK(!host.serial->WorkingTune().Ready());CHECK(host.serial->UserActionsBlocked());
+        host.controls->Request(BringUpAction::Exit,"unverified reconnect",host.now);host.Pump(9000);
+        CHECK(host.controls->Quit());CHECK_EQ(BootCommands(host,"BTSTORE1 SAVE "),0u);
+    }
+}

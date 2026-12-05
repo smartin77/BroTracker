@@ -1,5 +1,9 @@
 # Instrument foundation
 
+See the [native instrument-file foundation draft](INSTRUMENT_FILE_FOUNDATION.md)
+for saved presets, engine-scoped parameters and the approved BTX/runtime ownership
+boundary. The live behavior below remains the current implementation record.
+
 Agreed Instrument behavior on feature/instrument-screen. Changes to these rules
 require explicit agreement with the project owner and a corresponding documentation
 update. Physical verification is recorded separately from automated tests.
@@ -147,6 +151,23 @@ Synth controls, presets and engine parameter editing are deferred. Browser audit
 behavior is documented below.
 
 ## Session snapshot
+
+Revised ownership (2026-11-28): exactly one current session on Teensy SD must
+retain the complete working tune and portable UI, independently of explicit BTT
+Save. Teensy owns application/realtime/session authority; terminal switching must
+not require the previous host's files. The current bounded BTM snapshot below
+is incomplete: its whole development definition table is not the whole lossless
+BTT instrument collection. Preserve original saved paths/settings, unused and
+unavailable definitions and optional unknown data through the lossless document;
+never reconstruct them solely from representable runtime slots/facts. Screen,
+focus, selection, scroll, return context and waveform zoom must be retained where
+applicable, with safe cross-terminal fallback. Persistent undo is deferred.
+See [the ownership contract](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
+Accepted-BTT explicit stopped session SAVE/boot now preserves the whole lossless
+document in [BTSC v1](FILE_FORMATS.md#complete-accepted-btt-sd-session-btsc-version-1),
+including unavailable/unused definitions and original settings/paths. Runtime
+admission is separate and may block playback without losing saved music. Ordinary
+working overlays and broader UI metadata remain deferred.
 
 See [format](FILE_FORMATS.md#instrument-foundation-session-snapshot-2026-11-09).
 Legacy stopped Instrument entry requires snapshot-capable firmware; otherwise
@@ -562,6 +583,14 @@ Only the first GET on selection requests it. GET 1 remains available to older
 BTX. The live generation guard remains independent of disk identity.
 
 ### Persistent terminal waveform cache
+
+This cache is rebuildable terminal-derived data, not the authoritative current
+session or a complete musical snapshot. Its current durable lineage originates
+from the Teensy SD save acknowledgment. Session format evolution must switch
+cache identity/cleanup only after the device checkpoint is durable and reconciled;
+unknown/uncertain identities must not delete recoverable state. Preserve source
+validation, live-generation guards and current quota behavior. Project cache
+packaging, sample copying and new filesystem/benchmark work remain deferred.
 
 BTX uses `[btx] waveform_cache_mb` in executable-relative `config/config.ini`.
 The default, zero, keeps an on-disk cache for the current durable saved-session

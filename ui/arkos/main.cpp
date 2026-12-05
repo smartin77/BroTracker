@@ -1,3 +1,4 @@
+#include "ui/sdl/btt_export_mode.h"
 #include "volume_input.h"
 #include "tools/alsa_bridge/listening_control.h"
 /*
@@ -75,6 +76,7 @@ void WriteSdlFailure(
 
 int main(int argc, char* argv[])
 {
+    if(const auto result=BttExportMode::Run(argc,argv))return *result;
     HostWarningPresentation warning_presentation(SDL_GetTicks());
     if(argc==2 && !std::strcmp(argv[1],"--offline-diagnostic-info")) {
         std::puts("{\"id\":\"btx-offline-clicks-v2\"}"); return 0;
@@ -436,6 +438,8 @@ int main(int argc, char* argv[])
         midi_exchange.Tick(serial.MidiHealth(SDL_GetTicks()),serial.Playing()?"playing":serial.Paused()?"paused":serial.MidiRecoveryStopped()?"stopped":"unknown",BroTracker::MidiStatusExchange::Now());
         panel.midi_route_status=midi_exchange.route;panel.midi_usb_status=midi_exchange.usb;
         panel.midi_status+=std::string(" | ")+serial.MidiDelayStatus();
+        if(serial.WorkingTune().Ready())panel.btt_pattern_id=serial.BttPatternId();
+        panel.btt_destination=serial.BttDestination();
         panel.text=warning_text;
         panel.instrument_original_number=controls.OriginalInstrumentNumber();
         panel.instrument_modified=controls.InstrumentVisitModified();

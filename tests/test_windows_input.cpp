@@ -457,6 +457,10 @@ int main() {
         e.type=SDL_WINDOWEVENT;e.window.event=SDL_WINDOWEVENT_FOCUS_LOST;input.Handle(e);
         e={};e.type=SDL_KEYDOWN;e.key.keysym.sym=SDLK_ESCAPE;CHECK(input.Handle(e)==BringUpAction::None);
     }
+    {WindowsScreenInput input;SDL_Event e{};e.type=SDL_KEYDOWN;e.key.keysym.sym=SDLK_BACKSPACE;
+        CHECK(input.Handle(e)==BringUpAction::InstrumentCancel);
+        e.key.repeat=1;CHECK(input.Handle(e)==BringUpAction::None);
+        e.key.repeat=0;e.key.keysym.mod=KMOD_CTRL;CHECK(input.Handle(e)==BringUpAction::None);}
     for(auto pair:{std::pair<SDL_Keycode,BringUpAction>{SDLK_1,BringUpAction::None},
         {SDLK_2,BringUpAction::None},{SDLK_3,BringUpAction::None}}) {
         for(auto locks:{KMOD_NONE,KMOD_NUM,KMOD_CAPS,SDL_Keymod(KMOD_NUM|KMOD_CAPS)}) {

@@ -6,12 +6,60 @@ accepted audio-owner notifications. Audio and connected hardware service continu
 while Teensy remains powered. Physical USB removal can independently disrupt USB
 MIDI/audio endpoints; CDC continuity is not a guarantee of external delivery.
 
-## Current session and explicit files
+## Corrected product ownership and lifecycle
 
-`/BroTracker/current.btsession` preserves separate published and working patterns,
-with separate published/applied tempos. Unpublished edits delivered through working
-preview are session content. The current format also retains Instrument definitions,
-view and acknowledged channel mute. Gains, master volume, transport position,
+The approved 2026-11-29 architecture puts the complete in-memory working tune,
+editing, order-list planning and session composition in BTX. It supersedes the
+previous full Teensy editor/session-model requirement. Teensy owns realtime
+playback and checked storage; exactly one current session and BTT files remain on
+Teensy SD. A different terminal must recover checkpointed music and portable UI
+without previous-terminal files. BTT contains music only; undo persistence is
+deferred. Host cache is not durable and unsent/uncheckpointed edits are unsaved.
+
+See the authoritative [ownership contract and open design details](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
+Prefetch/deadlines, safe exhaustion/disconnect behavior, reconnect reconciliation,
+bounded instrument preparation and complete snapshot upload remain undecided.
+No automatic START/CONTINUE or host-cache overwrite is permitted on reconnect.
+Playback priority and stopped Load/Save safeguards remain required.
+
+The remainder records current implementation and existing safeguards, not the
+future full editor ownership model. Keep session/recovery files and boot/autosave
+guards until validated replacement commits. Current live readbacks do not imply
+that future bounded playback state contains a complete BTX working tune.
+
+On device restart, boot restores the validated SD session stopped; a fresh terminal
+reads live state and compatible saved view. Switching terminals on a powered device
+must discover its current RAM state without STOP/load/replay. A surviving host keeps
+its UI and retained draft under the existing readback/recovery hold. IDLE alone is
+not permission to replace conflicting work. Missing/corrupt/unsupported SD sessions,
+readback failures and optional UI incompatibility have distinct handling; optional
+presentation cannot block musical recovery. No automatic START/CONTINUE.
+
+Saved logical screen, cursor, focus, selection, scroll and waveform zoom must adapt
+to terminal capabilities and geometry. Unsupported screens fall back safely and
+coordinates clamp without changing music or executing stale actions. These broader
+fields and exchange are still missing; current saved view is four bytes only.
+Waveform caches remain disposable, keyed by confirmed device durable lineage;
+cache cleanup cannot delete recoverable work on uncertain identity.
+
+## Current session and explicit files (implemented, incomplete payload)
+
+The legacy-pattern path still writes temporary BTM in `/BroTracker/current.btsession`;
+complete accepted BTT checkpoints use [BTSC v1](FILE_FORMATS.md#complete-accepted-btt-sd-session-btsc-version-1).
+BTSC retains exact complete bytes, original Save destination and current view/mute/
+lineage. Boot keeps music even when FX/resources block playback, and stays stopped.
+It does not depend on a previous terminal or replay a cached host session.
+
+The temporary BTM encoding writes
+one working pattern and its BPM; on restore, published pattern and tempo are
+reconstructed from that working record. Unpublished edits delivered through
+working preview are therefore recoverable, but the earlier published baseline is
+not stored separately by the current writer. Older BTWS sessions remain readable
+and can contain separate published/working records and tempos. See
+`src/bringup/working_session.h` (`WorkingSessionStore::Save`, `DecodeWorkingSession`
+BTM branch versus the older BTWS branch).
+The current BTM format also retains Instrument definitions, view and acknowledged
+channel mute. Gains, master volume, transport position,
 voice phase, host-only edits, routing, Sample PCM and external instrument state
 are outside this bounded format. See
 [file formats](FILE_FORMATS.md#working-session-separate-from-tunesprojects).
@@ -31,8 +79,8 @@ A valid previous copy can be read with a `backup-retained` warning. Interrupted
 replacement files are retained for manual recovery and block subsequent writes.
 
 Ordinary Pattern edits are sent through automatic working preview. Open Pattern
-Load/Save with Ctrl+Left or Select+D-pad Left. Entry waits for confirmed STOP and
-a session SAVE. Load validates the selected file before replacement and returns
+Load/Save with Ctrl+Left or Select+D-pad Left. Entry uses the confirmed-IDLE shortcut, or waits for acknowledged STOP,
+then readiness/edit synchronization and a successful session SAVE before activation. Load validates the selected file before replacement and returns
 stopped. Save writes the last successfully loaded Pattern source when one is
 known. Rejected loads retain current work. See
 [Pattern Load/Save controls](BTX_CONTROLS.md#pattern-loadsave).
@@ -73,6 +121,15 @@ edits lost in a crash are not recoverable. See
 [Exit and recovery controls](BTX_CONTROLS.md#recovery-warnings-and-listening-volume).
 
 ## Reconnect protection
+
+Production `BTDEVICE1` facts now obtain the boot nonce through bounded foreground
+startup servicing, below realtime/refill work. Pending/unavailable identity means
+unknown, not a fresh boot or permission to replay work. Queries only read cached
+facts. Once valid, the nonce survives CDC reconnect and changes on a new application
+boot; 2026-11-30 automated physical protocol checks verified both transitions.
+See [identity behavior and limits](TEENSY_AUDIO_ARCHITECTURE.md#read-only-device-and-application-boot-facts)
+and `build/production-boot-identity/REPORT.md`. Identity does not establish saved
+music, playback continuity or automatic START/CONTINUE authority.
 
 A surviving BTX retains its draft/baseline before disconnected Sync could clear it.
 After complete baseline and working/pending readbacks, matching contents release
@@ -356,3 +413,128 @@ Only boot applies disk mutes via the authoritative audio-owner coordination.
 HELLO/reconnect does not overwrite the live device or alter uncertain working/mute
 recovery, and never automatically starts playback. See [format and coordination](FILE_FORMATS.md#instrument-foundation-session-snapshot-2026-11-09).
 Physical validation remains pending for this extension.
+
+### Production CDC link-only integration (2026-11-30)
+
+Normal firmware now uses explicit CAP/ENTER/READY/LINK negotiation with its cached
+valid boot identity. Stopped/settled entry never automatically stops playback or
+saves dirty state. Realtime/refill servicing precedes bounded foreground link
+work. One CDC owner preserves partial frame suffixes and frames existing command
+replies/diagnostics; dedicated STOP uses the actual transport submission and
+applied acknowledgement. Disconnect/lifecycle reset requires a fresh nonce and
+never replays commands or automatically STARTs/CONTINUEs. Upload remains Unsupported; the separately advertised current-BTT download
+now uses the existing stopped immutable export lease. No editor routing or
+playback admission is enabled.
+See [implementation status](FILE_FORMATS.md#proposed-bidirectional-bulk-snapshot-transfer-2026-11-29)
+and `build/production-bulk-link/REPORT.md` for measured memory and verification
+limits. Stopped protocol checks do not qualify loaded realtime behavior.
+
+### Stopped retained-BTT binary download (2026-12-01)
+
+The production CDC owner now delegates only object-1 download selector `current`
+to the existing export/backing coordinator. Stopped/settled admission pins a frozen
+identity/generation/length/CRC; the lease blocks playback changes, musical edits,
+storage and lineage mutations, including legacy export controls. Independent STOP
+and safe queries remain responsive between bounded source steps. Each source step
+is <=512 bytes directly into an existing pump slot, with no extra file/window bank.
+Synchronous SD calls can exceed the polling budget (138 us observed); retain a
+filled slot across that yield. Acquisition reuses existing synchronous snapshot
+preparation, whose dirty-source timing is not qualified by the clean-source run.
+Success, cancellation and observed disconnect release only that operation's pin;
+retained tune/session/destination are not replaced. I/O uncertainty retains the
+existing recovery/quarantine owner. No reconnect replay, automatic START/CONTINUE,
+upload/Save or BTX editor integration is added. See [exact request contract](FILE_FORMATS.md#implemented-stopped-current-btt-download-2026-12-01)
+and `build/production-bulk-download/REPORT.md` for target memory and separated
+host/physical evidence; loaded realtime/listening and physical ArkOS remain open.
+
+Private snapshot acquisition now shares bounded collision skipping with boot/edit
+snapshots: at most 256 positive occupied names, one probe/create action per LOAD
+foreground turn. A failed exclusive create remains I/O; no unknown failure is
+replayed. The accepted retention policy now retires obsolete generated private
+files after validated recovery, under stopped/settled guards. Current working BTT
+and at most one selected backup survive; named user files and the independent
+current session remain. Existing immutable
+export pins, accepted tune and original Save destination survive failed acquisition.
+See `build/btt-load-snapshot-collision/REPORT.md` for the separated native fault
+injection and physical protocol/file preservation evidence.
+See also `build/btt-private-file-retirement/REPORT.md` for bounded retirement,
+explicit pending/error status, before/after inventories and current-file count.
+
+## Complete retained-BTT context recovery (2026-12-02)
+
+A fresh capable BTX reads the current accepted document through the existing
+stopped binary `current` download, rather than LOAD of its original filename.
+`BTBTT1 CONTEXTCAP 1` advertises the read-only `BTBTT1 CONTEXT 1` query. Its reply
+is `BTBTT1 CONTEXT 1 <musical-generation> <selected-stable-pattern> <destination>`.
+Destination uses the existing @hex path token, or `-` when unknown; it is never
+inferred from a fixture, title or prior terminal cache.
+
+BTX checks context before map/download and again after validated working-pattern
+readback. Map and download generations must agree. Changed final context permits
+two fresh attempts within the existing 60-second transaction deadline; persistent
+change, corruption, interruption or cancellation preserves prior host work and
+blocks publication/checkpoint. Full-document validation/adoption stays on BTX.
+The existing device lease/snapshot coordinator is reused; no firmware pattern bank,
+tune buffer or second persistent session is introduced.
+
+All patterns/order/instrument definitions/settings and stable IDs rehydrate into
+the shared host model. The selected working pattern is checked independently of
+the playback baseline. Session-owned cursor/view and acknowledged mute remain
+separate. The original destination supplies the shared tune title where known.
+While playing/paused, restoration visibly waits for user STOP; it never sends
+LOAD, START, STOP or SAVE merely to recover context. STOP retains control priority.
+
+A surviving dirty host model/editor is held for explicit reconciliation, with an
+admission guard inside the serial service burst as well as the editor frame.
+There is no automatic dirty-draft replacement/replay. Clean reconnect may recover
+current context. Legacy/no-session startup remains capability-gated and unchanged.
+Normal acknowledged session checkpoint remains separate from BTT original Save;
+Save/As, definition mutation and arrangement playback remain outside this change.
+Verification and physical limits: `build/btx-btt-context-restore/REPORT.md`.
+
+### Startup readiness discovery correction (2026-12-03)
+
+Production HELLO advertises retained STATE, but neither HELLO nor ordinary
+BTTEST1 STATUS supplies PRIVATE. BTX explicitly polls the existing BTBTT1 STATUS
+route at most once per second while stopped, with one serial owner and no overlap
+with an initial pattern read. Only a valid authoritative PRIVATE response can
+release cleanup/recovery admission guards. A rejected initial pattern read releases
+its assembler; the admitted restoration obtains a fresh baseline and working
+readback, without requiring manual STOP on an already stopped device.
+
+The complete restoration budget now includes pre-admission discovery: at most
+60 seconds of stopped/handshake/transfer time. Deliberate pre-transfer Playing/
+Paused deferral does not consume that budget; explicit STOP retains priority.
+Missing/nonready discovery times out; rejection/I/O failures fail closed. Exit
+waits at most15 seconds for restoration after STOP before using the existing
+NOT-saved failure/close path. It must not write an incomplete session or claim SAVE.
+The failed physical run under build/btx-btt-context-restore/physical remains valid
+failure evidence. This correction is host-only and requires new GUI approval for
+physical qualification; no later GUI pass is implied by native fixture results.
+
+### Session-derived audit BTT regression (2026-12-03)
+
+The exact4472-byte audit-current-session.btt is now a pinned native LOAD fixture,
+not regenerated music. It exercises production-style current-context discovery
+followed by explicit GUI-controls LOAD through the real stopped-loader/bulk/adoption
+code. Complete cells/sections, stable map, MIDI channels, Sample paths/Root/Fine,
+controls and acknowledged checkpoint are compared. Invalid input/source I/O retain
+the prior host/document and remain failure outcomes. The approved FAT32 GUI run
+accepted/downloaded the golden document but lost readback cells 233..246; host
+adoption then waited until the 60-second cancellation. BTX now retries this
+read-only baseline at most twice with fresh IDs, ignores stale transfer tails,
+and fails adoption explicitly on exhaustion. The LOAD deadline, validation and
+SAVE guards remain intact. No firmware or transport-buffer change. Physical
+qualification on2026-12-04 exhausted both retries (all three attempts lost cells).
+The later raw-capture repair identifies Windows worker receive starvation from
+unconditional5ms waits between queued read batches. With the original4KiB ring,
+bounded immediate draining plus wake-on-consume passes three before/after hardware
+regressions and headless full audit adoption. No firmware/buffer change. The lower
+USB/driver discard site remains unobserved, and explicit GUI qualification of this
+new repair now passes on the installed card: explicit LOAD/adoption505ms with zero
+retries, acknowledged mute, Instrument Escape/Backspace, STOP and exit SAVE.
+The reversible note check was60->59->60 under descending PgUp preference; an
+ascending increment was not exercised. Post-exit export is exact golden. The earlier
+exFAT btt-validation-or-io remains a separate unresolved device-stage observation;
+FAT32/native results cannot establish its resolution. See
+build/btt-audit-load-fix/REPORT.md for evidence and current physical status.

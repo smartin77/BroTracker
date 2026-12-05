@@ -10,3 +10,9 @@ constexpr unsigned kWindowsSerialWriteCapacity = BroTracker::kPatternSnapshotLin
 inline unsigned WindowsSerialWritePrefix(unsigned count) noexcept {
     return std::min(count, kWindowsSerialWriteCapacity);
 }
+
+// Diagnostic opt-in only; one outstanding owned prefix, no queued write-ahead.
+constexpr unsigned kWindowsSerialBinaryCapacity = 1024;
+inline unsigned WindowsSerialBinaryPrefix(unsigned count, bool binary) noexcept {
+    return std::min(count, binary ? kWindowsSerialBinaryCapacity : kWindowsSerialWriteCapacity);
+}

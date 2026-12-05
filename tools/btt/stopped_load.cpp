@@ -1,0 +1,591 @@
+#include "stopped_load.h"
+#include "bringup/host_pattern_publication.h"
+#include <cstring>
+
+namespace btt::production {
+bool StoppedLoad::CanEdit(const RealtimePattern& p) const noexcept {
+    if(!RetainsTune() || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || SaveRecoveryPending() || PlaybackBlocked() ||
+       accepted_generation_==UINT32_MAX || p.active_rows!=edit_pattern_.active_rows ||
+       p.active_channels!=edit_pattern_.active_channels)return false;
+    for(unsigned r=0;r<p.active_rows;++r)for(unsigned c=0;c<p.active_channels;++c) {
+        const auto slot=p.cells[r][c].instrument;
+        if(slot!=kNoInstrumentUpdate && !StableId(slot))return false;
+    }
+    return true;
+}
+bool StoppedLoad::AcceptEdits(const RealtimePattern& p) noexcept {
+    if(!CanEdit(p))return false;
+    edit_pattern_=p;edit_dirty_=true;digest_generation_=0;++accepted_generation_;return true;
+}
+void StoppedLoad::AcceptTempo(uint32_t bpm) noexcept {
+    if(!RetainsTune() || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || PlaybackBlocked() || !ValidInteractiveTempo(bpm) || bpm==edit_tempo_)return;
+    edit_tempo_=bpm;edit_dirty_=true;digest_generation_=0;
+    if(accepted_generation_!=UINT32_MAX)++accepted_generation_;
+}
+bool StoppedLoad::SnapshotEdits() noexcept {
+    if(private_scanning_ || private_code_==Code::Io || backings_.RetirementPending())return false;
+    if(edit_candidate_live_)return false; // Retain uncertain ownership; never replay IO.
+    if(!edit_dirty_)return true;
+    ReleaseDocument();UsePattern();
+    auto result=Validate(AcceptedBacking(),document_,work_);
+    if(result==Result::Ok && document_.whole_crc!=AcceptedCrc())result=Result::Backing;
+    if(result==Result::Ok)result=Materialize(document_,accepted_pattern_,buffers_.pattern,work_);
+    if(result==Result::Ok) {
+        auto& p=buffers_.pattern;
+        if(p.rows!=edit_pattern_.active_rows || p.channels!=edit_pattern_.active_channels)result=Result::Invalid;
+        else for(unsigned r=0;r<p.rows;++r)for(unsigned c=0;c<p.channels;++c) {
+            const auto i=r*p.channels+c;const auto cell=edit_pattern_.cells[r][c];
+            p.notes[i]=cell.note;p.timing[i]=static_cast<uint8_t>(edit_pattern_.note_off_timing[r][c]);
+            p.instruments[i]=cell.instrument==kNoInstrumentUpdate?0:StableId(cell.instrument);
+        }
+    }
+    if(result!=Result::Ok){ReleaseDocument();return false;}
+    FsBackings::Output output;ReaderOwner candidate;
+    auto code=backings_.CreateFresh(output,edit_candidate_);
+    FsBackings::Resources resources;edit_candidate_live_=backings_.InspectResources(edit_candidate_,resources);
+    if(code==Code::Ok) {
+        result=Rewrite(document_,output,work_,edit_tempo_,accepted_pattern_,&buffers_.pattern);
+        if(result==Result::Ok && output.Finish(candidate)==Code::Ok) {
+            Document checked;
+            result=Validate(candidate,checked,work_);
+            if(result==Result::Ok) {
+                struct Compare final:Writer {
+                    const Reader& r;
+                    explicit Compare(const Reader& source):r(source){}
+                    const void* identity()const override{return this;}
+                    bool resize(uint32_t n)override{return n==r.size();}
+                    unsigned write(uint32_t at,const void* p,unsigned n)override {
+                        uint8_t bytes[512];return n<=512 && r.read(at,bytes,n)==n && !std::memcmp(p,bytes,n)?n:0;
+                    }
+                } compare(*candidate);
+                result=Rewrite(document_,compare,work_,edit_tempo_,accepted_pattern_,&buffers_.pattern);
+            }
+            checked.backing.reset();
+            if(result==Result::Ok) {
+                ReleaseDocument();const auto previous=edited_token_;const bool had_previous=bool(edited_);
+                edited_=std::move(candidate);edited_token_=edit_candidate_;edited_crc_=checked.whole_crc;
+                edit_candidate_live_=false;edit_dirty_=false;
+                private_pending_=true;
+                if(had_previous && backings_.Discard(previous)!=Code::Ok) {
+                    (void)backings_.Retire(previous);private_pending_=true;private_code_=Code::Busy;return false;
+                }
+                return true;
+            }
+        }
+    }
+    (void)output.Cancel();candidate.reset();ReleaseDocument();
+    // A quarantine is ambiguous: keep its wrapper/artifact and block later IO.
+    if(edit_candidate_live_ && backings_.InspectResources(edit_candidate_,resources) && !resources.quarantined &&
+       backings_.Discard(edit_candidate_)==Code::Ok)edit_candidate_live_=false;
+    return false;
+}
+void StoppedLoad::UsePattern() noexcept {
+    if(comparing_) {buffers_.comparison.~Document();new(&buffers_.pattern) Pattern;comparing_=false;}
+}
+void StoppedLoad::UseComparison() noexcept {
+    if(!comparing_) {buffers_.pattern.~Pattern();new(&buffers_.comparison) Document;comparing_=true;}
+}
+SaveReport StoppedLoad::SavedStatus(uint32_t id) const noexcept {
+    if(id && id==transaction_.id)return transaction_;
+    if(id && id==last_save_.id)return last_save_;
+    SaveReport report;report.id=id;report.reason="unknown-request";return report;
+}
+SaveReport StoppedLoad::Save(uint32_t id,bool ready) noexcept {
+    SaveReport report;report.id=id;
+    if(!id || id<last_save_.id) {report.reason="stale-request";return report;}
+    if(id==last_save_.id)return last_save_; // Includes rejected requests; never re-execute.
+    if(ready && edit_candidate_live_ && !Busy() && !ExportActive()) {
+        report.status=SaveStatus::RecoveryRequired;report.outcome=SaveOutcome::CleanupRequired;
+        report.reason="edit-snapshot-recovery";return transaction_=last_save_=report;
+    }
+    const char* rejected=!ready?"not-settled":ExportActive()?"export-busy":Busy()?"load-busy":SaveRecoveryPending()?"save-recovery":
+        !RetainsTune()?"no-retained-tune":std::strlen(active_path_)>245?"path-capacity":nullptr;
+    if(rejected){report.reason=rejected;return last_save_=report;}
+    if(!SnapshotEdits()) {
+        report.status=edit_candidate_live_?SaveStatus::RecoveryRequired:SaveStatus::Failed;
+        report.outcome=edit_candidate_live_?SaveOutcome::CleanupRequired:SaveOutcome::Failed;
+        report.reason="edit-snapshot";return transaction_=last_save_=report;
+    }
+    // Rebuild the complete index from the active accepted immutable snapshot.
+    // No runtime projection is consulted and the active owner's pins stay put.
+    ReleaseDocument();UseComparison();
+    auto validated=Validate(AcceptedBacking(),document_,work_);
+    // Keep the original acceptance fingerprint, even though the index is
+    // rebuilt. A substituted valid document must not become a new Save source.
+    if(validated==Result::Ok && document_.whole_crc!=AcceptedCrc())validated=Result::Backing;
+    if(validated!=Result::Ok) {
+        report.status=SaveStatus::Failed;report.detail=validated;report.reason="source-validation";
+    } else {
+        report.outcome=save_.Run(document_,backings_,edited_?edited_token_:tokens_[active_],active_path_,buffers_.comparison,work_,true);
+        report.cause=save_.cause();report.detail=save_.detail();
+        if(report.outcome==SaveOutcome::Invalid || report.outcome==SaveOutcome::Busy) {
+            report.cause=report.outcome;report.detail=report.outcome==SaveOutcome::Invalid?Result::Backing:Result::Io;
+        }
+        report.committed=report.outcome==SaveOutcome::Saved || report.outcome==SaveOutcome::BackupRetained;
+        switch(report.outcome) {
+        case SaveOutcome::Saved:report.status=SaveStatus::Saved;report.reason="ok";break;
+        case SaveOutcome::BackupRetained:report.status=SaveStatus::BackupRetained;report.reason="backup-retained";break;
+        case SaveOutcome::Collision:case SaveOutcome::RollbackFailed:case SaveOutcome::CleanupRequired:
+            report.status=SaveStatus::RecoveryRequired;report.reason="recovery-required";break;
+        case SaveOutcome::Busy:case SaveOutcome::Invalid:
+            report.status=SaveStatus::Rejected;report.reason="backend-rejected";break;
+        default:report.status=SaveStatus::Failed;report.reason="save-failed";break;
+        }
+    }
+    if(report.status==SaveStatus::Saved)btt_generation_=accepted_generation_;
+    ReleaseDocument(); // Immutable active backing stays unchanged even on success.
+    transaction_=last_save_=report;return report;
+}
+RecoveryReport StoppedLoad::Recover(uint32_t id,uint32_t target,bool ready) noexcept {
+    RecoveryReport report{id,target,RecoveryStatus::Rejected,"stale-request"};
+    if(!id || id<last_recovery_.id)return report;
+    if(id==last_recovery_.id) {
+        if(target==last_recovery_.target)return last_recovery_;
+        report.reason="request-mismatch";return report;
+    }
+    if(!target || target!=transaction_.id)report.reason="unknown-save";
+    else if(!ready || Busy() || ExportActive())report.reason="not-settled";
+    else if(transaction_.outcome==SaveOutcome::Collision)report.reason="unowned-artifacts";
+    else if(edit_candidate_live_ && backings_.Discard(edit_candidate_)!=Code::Ok) {
+        report.status=RecoveryStatus::Required;report.reason="edit-snapshot-recovery";
+    }
+    else if(edit_candidate_live_) {
+        edit_candidate_live_=false;report.status=RecoveryStatus::Cleaned;report.reason="cleaned";
+    }
+    else if(save_.Cleanup(true)){report.status=RecoveryStatus::Cleaned;report.reason="cleaned";}
+    else {report.status=RecoveryStatus::Required;report.reason="recovery-required";}
+    return last_recovery_=report;
+}
+PatternFileResult StoppedLoad::Checkpoint(WorkingSession& metadata,bool ready) noexcept {
+    if(!ready || Busy() || ExportActive() || SaveRecoveryPending() || !RetainsTune())return PatternFileResult::Busy;
+    // Do not snapshot edits, invalidate lineage or replace the selected recovery
+    // authority while sibling cleanup is still in progress.
+    if(session_.RecoveryPending())return session_.RecoveryBlocked()?PatternFileResult::RecoveryRequired:PatternFileResult::Busy;
+    if(session_generation_!=accepted_generation_)metadata.lineage_persisted=false;
+    if(!SnapshotEdits())return edit_candidate_live_?PatternFileResult::RecoveryRequired:PatternFileResult::Io;
+    ReleaseDocument();UseComparison();
+    auto result=Validate(AcceptedBacking(),document_,work_);
+    if(result!=Result::Ok || document_.whole_crc!=AcceptedCrc()) {ReleaseDocument();return PatternFileResult::Invalid;}
+    if(!metadata.lineage[0]) {
+        char id[33];std::snprintf(id,sizeof(id),"%08lx%08lx%08lx%08lx",(unsigned long)document_.whole_crc,
+            (unsigned long)document_.saved_bytes,(unsigned long)accepted_pattern_,(unsigned long)accepted_generation_);
+        metadata.EstablishLineage(id); // Content/generation fallback when no terminal claim exists.
+    }
+    BttSessionInfo info;info.view=metadata.view;info.mute=metadata.mute_mask;
+    std::memcpy(info.lineage,metadata.lineage,sizeof(info.lineage));std::strcpy(info.destination,active_path_);info.pattern=accepted_pattern_;
+    const auto saved=session_.Checkpoint(document_,info,buffers_.comparison,work_);
+    ReleaseDocument();
+    if(saved==PatternFileResult::BackupRetained){session_.RecoverSelected(false);private_pending_=true;}
+    if(saved==PatternFileResult::RecoveryRequired){session_.RecoverSelected(true);private_pending_=true;}
+    if(saved==PatternFileResult::Ok){metadata.lineage_persisted=true;session_generation_=accepted_generation_;}
+    return saved;
+}
+PatternFileResult StoppedLoad::RestoreSession(const char* path,WorkingSession& metadata) noexcept {
+    session_recognized_=false;
+    if(Busy() || RetainsTune() || token_live_[0] || token_live_[1])return PatternFileResult::Busy;
+    UsePattern();ReleaseDocument();BttSessionInfo info;
+    auto result=session_.Open(path,info,document_,work_);session_recognized_=session_.recognized();
+    if(!std::strcmp(path,kSessionPath)) {
+        canonical_invalid_=result==PatternFileResult::Invalid;
+        canonical_missing_=result==PatternFileResult::Missing;
+    }
+    const auto close=[&](){ReleaseDocument();return session_.FinishRead();};
+    if(result!=PatternFileResult::Ok){
+        if(session_recognized_)session_.RecoverSelected(true); // No selected authority: preserve recovery evidence.
+        if(!close())return PatternFileResult::RecoveryRequired;
+        return result;
+    }
+    // Snapshot the committed body into ordinary owned immutable backing. Never
+    // retain a pathname into a mutable canonical/candidate/previous transaction.
+    bool directory=false;
+    {LoadWriteScope lease;directory=lease && (SD.sdfs.exists(BTT_BACKING_DIRECTORY) || SD.sdfs.mkdir(BTT_BACKING_DIRECTORY,true));}
+    if(!directory){close();return PatternFileResult::Io;}
+    staging_=0;
+    auto created=backings_.CreateFresh(output_,tokens_[0]);
+    FsBackings::Resources resources;token_live_[0]=backings_.InspectResources(tokens_[0],resources);
+    bool copied=created==Code::Ok;
+    for(uint32_t at=0;copied && at<info.bytes;) {
+        const auto n=std::min<uint32_t>(512,info.bytes-at);
+        copied=document_.backing->read(at,work_.block.data(),n)==n && output_.write(at,work_.block.data(),n)==n;at+=n;
+    }
+    const bool closed=close();
+    const bool sealed=copied && closed && output_.Finish(recovered_)==Code::Ok;
+    if(!sealed) {
+        (void)output_.Cancel();recovered_.reset();
+        if(token_live_[0] && backings_.Discard(tokens_[0])==Code::Ok)token_live_[0]=false;
+        return created==Code::Capacity || created==Code::NamespaceExhausted?PatternFileResult::ResourceCapacity:PatternFileResult::RecoveryRequired;
+    }
+    if(Validate(recovered_,document_,work_)!=Result::Ok || document_.whole_crc!=info.crc || document_.saved_bytes!=info.bytes) {
+        close();recovered_.reset();if(backings_.Discard(tokens_[0])==Code::Ok)token_live_[0]=false;return PatternFileResult::Invalid;
+    }
+    // Lossless recovery is now established, even if runtime admission fails.
+    active_=0;accepted_generation_=1;accepted_pattern_=info.pattern;maps_[0].whole_crc=info.crc;
+    session_generation_=accepted_generation_;btt_generation_=0;
+    std::strcpy(active_path_,info.destination);pattern_id_=info.pattern;tempo_=document_.bpm;
+    metadata.view=info.view;metadata.mute_mask=info.mute;metadata.RestoreLineage(info.lineage);
+    playback_blocked_=true;reason_="session-runtime-blocked";phase_=LoadPhase::Complete;
+    if(ValidInteractiveTempo(tempo_) && owners_[0].Begin(document_,{pattern_id_,{}},work_,buffers_.pattern,scratch_)==Result::Ok) {
+        bool supported=buffers_.pattern.rows<=kRealtimePatternRowCapacity && buffers_.pattern.channels<=kRealtimePatternChannelCapacity;
+        for(unsigned i=0;i<buffers_.pattern.rows*buffers_.pattern.channels;++i)
+            for(unsigned fx=0;fx<3;++fx)supported&=!buffers_.pattern.fx[i][fx];
+        if(supported) {
+            // Boot-only bounded admission: no audio callbacks or transport yet.
+            Admission state=Admission::Progress;
+            for(unsigned i=0;i<8192 && (state==Admission::Progress || state==Admission::Scanned);++i) {
+                (void)sources_.Service();state=owners_[0].Step(sources_,scratch_);
+            }
+            if(state==Admission::Ready && Project()) {playback_blocked_=false;boot_projection_=true;reason_="session-restored";}
+            else reason_="session-resources-unavailable";
+        } else reason_="session-effects-or-geometry-unsupported";
+    }
+    // Project failure uses the ordinary load-failure path; boot retains music.
+    phase_=LoadPhase::Complete;ReleaseDocument();
+    edit_pattern_=projection_;edit_tempo_=tempo_;edit_dirty_=false;
+    session_.RecoverSelected(!std::strcmp(path,kSessionPreviousPath),canonical_invalid_,canonical_missing_);private_pending_=true;
+    return PatternFileResult::Ok;
+}
+void StoppedLoad::ServicePrivate(bool ready) noexcept {
+    if(!ready || Busy() || ExportActive() || !RetainsTune() || SaveRecoveryPending() || private_code_==Code::Io)return;
+    if(backings_.RetirementPending()) {
+        private_code_=backings_.RetirementStep();return;
+    }
+    if(session_.RecoveryPending()) {
+        // Selection/validation precedes retirement of any recovery siblings.
+        private_code_=session_.RecoveryStep();return;
+    }
+    if(!private_pending_)return;
+    private_code_=Code::Busy;
+    if(private_restart_) {
+        if(backings_.SweepHandlePending()) {
+            if(backings_.SweepStep(input_,reinterpret_cast<char*>(work_.block.data()),work_.block.size())==Code::Io)private_code_=Code::Io;
+            return;
+        }
+        if(!CloseInput()){private_code_=Code::Io;return;}
+        private_scanning_=private_restart_=false;return;
+    }
+    if(!private_scanning_) {
+        LoadWriteScope lease;if(!lease)return;
+        if(input_.isOpen() || !input_.open(BTT_BACKING_DIRECTORY,O_RDONLY) || !input_.isDirectory()) {
+            private_code_=Code::Io;return;
+        }
+        backings_.StartSweep();private_scanning_=true;return;
+    }
+    const auto code=backings_.SweepStep(input_,reinterpret_cast<char*>(work_.block.data()),work_.block.size());
+    if(code==Code::Io){private_code_=Code::Io;return;}
+    if(code==Code::Ok) {
+        if(!CloseInput()){private_code_=Code::Io;return;}
+        private_scanning_=private_pending_=false;private_code_=Code::Ok;
+    }
+}
+bool StoppedLoad::CloseInput() noexcept {
+    if(!input_.isOpen())return true;
+    LoadWriteScope lease;
+    return lease && input_.close();
+}
+bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready,BttLoadIdentity request) noexcept {
+    if(!ready || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || accepted_generation_==UINT32_MAX || SaveRecoveryPending() || !path || !ValidSamplePath(path))return false;
+    // The reserved registry namespace is never an arbitrary input domain.
+    // FAT names are case-insensitive; rejecting only literal spelling could
+    // allow retirement of an old snapshot to remove a requested "original".
+    const char* directory=BTT_BACKING_DIRECTORY+1;
+    const auto lower=[](char c){return c>='A' && c<='Z'?char(c-'A'+'a'):c;};
+    unsigned prefix=0;
+    while(directory[prefix] && path[prefix] && lower(directory[prefix])==lower(path[prefix]))++prefix;
+    if(!directory[prefix] && (!path[prefix] || path[prefix]=='/'))return false;
+    staging_=active_==0?1:0;
+    if(token_live_[staging_] || !owners_[staging_].CanDestroy() || input_.isOpen())return false;
+    definitions_.Reset(false);bindings_={};ReleaseDocument();sealed_.reset();UsePattern();
+    digest_request_=request;digest_generation_=0;boot_projection_=false;
+    bytes_=offset_=publication_=omitted_=0;pattern_id_=initial_pattern;tempo_=0;
+    fresh_attempts_=0;
+    std::strcpy(path_,path);committed_cleanup_=false;reason_="pending";phase_=LoadPhase::Open;return true;
+}
+bool StoppedLoad::Cancel() noexcept {
+    if(phase_==LoadPhase::Submitted || committed_cleanup_)return false; // No rollback after publication.
+    if(!Busy())return true;
+    Fail("cancelled");return true;
+}
+void StoppedLoad::Cleanup() noexcept {
+    if(!CloseInput())return; // Quarantined wrapper remains owned, retry explicitly/next turn.
+    if(owners_[staging_].Discard()!=Code::Ok)return;
+    definitions_.Reset(false);bindings_={};sealed_.reset();ReleaseDocument();
+    (void)output_.Cancel();
+    if(token_live_[staging_]) {
+        if(backings_.Discard(tokens_[staging_])!=Code::Ok)return;
+        token_live_[staging_]=false;
+    }
+    phase_=committed_cleanup_?LoadPhase::Complete:LoadPhase::Failed;
+    if(committed_cleanup_){committed_cleanup_=false;reason_="ok";}
+}
+void StoppedLoad::Step(bool ready) noexcept {
+    // Service advances at most one producer action and itself yields to refills.
+    (void)sources_.Service();
+    if(phase_==LoadPhase::Cleanup){if(ready)Cleanup();return;}
+    if(!Busy()){ServicePrivate(ready);return;}
+    if(!Busy() || phase_==LoadPhase::Submitted || phase_==LoadPhase::Ready)return;
+    if(!ready){Fail("device-no-longer-idle");return;}
+    switch(phase_) {
+    case LoadPhase::Open: {
+        LoadWriteScope lease;if(!lease)return;
+        // SdFat mkdir fails when the final directory already exists. Reuse it
+        // only after a checked directory open/close; a regular file is no namespace.
+        // Keep this handle in input_ so a failed close stays owned for Cleanup.
+        if((!SD.sdfs.exists(BTT_BACKING_DIRECTORY) && !SD.sdfs.mkdir(BTT_BACKING_DIRECTORY,true)) ||
+           !input_.open(BTT_BACKING_DIRECTORY,O_RDONLY)) {Fail("input-open-or-namespace");return;}
+        const bool directory=input_.isDirectory();
+        if(!input_.close()){Fail("namespace-close-quarantine");return;}
+        if(!directory || !input_.open(path_,O_RDONLY)) {Fail("input-open-or-namespace");return;}
+        if(input_.isDirectory() || !input_.size() || input_.size()>FsBackings::kMaxBytes){Fail("input-size-capacity");return;}
+        bytes_=static_cast<uint32_t>(input_.size());
+        // Do not nest registry's SD write guard.
+        phase_=LoadPhase::Copy;return;
+    }
+    case LoadPhase::Copy: {
+        if(!token_live_[staging_]) {
+            if(fresh_attempts_==FsBackings::kFreshAttempts){Fail("snapshot-namespace-exhausted");return;}
+            ++fresh_attempts_;
+            const auto result=backings_.CreateFreshStep(output_,tokens_[staging_]);
+            if(result==Code::Occupied)return; // Yield after each positively occupied name.
+            if(result!=Code::Ok){
+                FsBackings::Resources resources;
+                token_live_[staging_]=backings_.InspectResources(tokens_[staging_],resources);
+                Fail(result==Code::NamespaceExhausted?"snapshot-namespace-exhausted":
+                     result==Code::Capacity?"snapshot-resource-capacity":
+                     result==Code::Busy?"snapshot-owner-busy":"snapshot-create-io");return;
+            }
+            token_live_[staging_]=true;return;
+        }
+        const unsigned n=std::min<uint32_t>(work_.block.size(),bytes_-offset_);
+        {
+            SdReadScope lease;if(!lease)return;
+            if(input_.size()!=bytes_ || !input_.seekSet(offset_) || input_.read(work_.block.data(),n)!=int(n) || input_.getError()){
+                Fail("snapshot-read-or-source-change");return;
+            }
+        }
+        if(output_.write(offset_,work_.block.data(),n)!=n){Fail("snapshot-write");return;}
+        offset_+=n;if(offset_==bytes_)phase_=LoadPhase::Seal;return;
+    }
+    case LoadPhase::Seal:
+        if(!CloseInput()){Fail("input-close-quarantine");return;}
+        if(output_.Finish(sealed_)!=Code::Ok){Fail("snapshot-seal-or-reopen");return;}
+        phase_=LoadPhase::Validate;return;
+    case LoadPhase::Validate: {
+        const auto result=btt::Validate(sealed_,document_,work_);
+        if(result!=Result::Ok){Fail(result==Result::Capacity?"btt-capacity":result==Result::Unsupported?"btt-required-unsupported":"btt-validation-or-io");return;}
+        if(!ValidInteractiveTempo(document_.bpm)){Fail("unsupported-bpm");return;}
+        tempo_=document_.bpm;fresh_attempts_=0;phase_=LoadPhase::Scan;return;
+    }
+    case LoadPhase::Scan:
+        if(!pattern_id_) {
+            // Explicit LOAD 0: first representable stored pattern, one candidate
+            // per foreground turn, borrowing the existing decode scratch only.
+            while(fresh_attempts_<document_.count) {
+                const auto& e=document_.entries[fresh_attempts_++];if(std::memcmp(e.type,"PATT",4))continue;
+                const auto result=Materialize(document_,e.id,buffers_.pattern,work_);
+                if(result!=Result::Ok){Fail("initial-pattern-read");return;}
+                bool supported=buffers_.pattern.rows<=kRealtimePatternRowCapacity && buffers_.pattern.channels<=kRealtimePatternChannelCapacity;
+                for(unsigned i=0;i<buffers_.pattern.rows*buffers_.pattern.channels;++i)
+                    for(unsigned fx=0;fx<3;++fx)supported&=!buffers_.pattern.fx[i][fx];
+                if(supported)pattern_id_=e.id;
+                return;
+            }
+            Fail("no-supported-initial-pattern");return;
+        }
+        if(owners_[staging_].Begin(document_,{pattern_id_,{}},work_,buffers_.pattern,scratch_)!=Result::Ok){Fail("initial-pattern-or-definition-scan");return;}
+        maps_[staging_].whole_crc=document_.whole_crc;
+        if(buffers_.pattern.rows>kRealtimePatternRowCapacity || buffers_.pattern.channels>kRealtimePatternChannelCapacity){Fail("runtime-pattern-capacity");return;}
+        for(unsigned i=0;i<buffers_.pattern.rows*buffers_.pattern.channels;++i)
+            for(unsigned slot=0;slot<3;++slot)if(buffers_.pattern.fx[i][slot]){Fail("initial-pattern-fx-unsupported");return;}
+        ReleaseDocument();sealed_.reset(); // Candidate retains every original byte.
+        phase_=LoadPhase::Prepare;return;
+    case LoadPhase::Prepare: {
+        const auto state=owners_[staging_].Step(sources_,scratch_);
+        if(state==Admission::Ready)phase_=LoadPhase::Project;
+        else if(state==Admission::Blocked || state==Admission::Io) {
+            const auto& owner=owners_[staging_];
+            const char* reason=owner.unresolved_requirements()?"unresolved-initial-instrument":"required-settings-or-path-unsupported";
+            for(unsigned i=0;i<owner.count();++i) {
+                const auto* d=owner.At(i);if(!d->required)continue;
+                if(d->path_status==PathStatus::Capacity)reason="path-capacity";
+                switch(d->source_status) {
+                case SourceStatus::Missing:reason="sample-missing";break;
+                case SourceStatus::Unsupported:reason="sample-format-unsupported";break;
+                case SourceStatus::Capacity:reason="sample-capacity";break;
+                case SourceStatus::PathCapacity:reason="path-capacity";break;
+                case SourceStatus::Quarantined:reason="sample-close-quarantine";break;
+                case SourceStatus::Io:reason="sample-io";break;
+                case SourceStatus::StorageUnavailable:reason="sample-storage-unavailable";break;
+                case SourceStatus::GenerationExhausted:reason="sample-generation-or-ticket-exhausted";break;
+                case SourceStatus::Stale:reason="sample-generation-stale";break;
+                default:break;
+                }
+            }
+            Fail(reason);
+        }
+        return;
+    }
+    case LoadPhase::Project:
+        if(Project())phase_=LoadPhase::Ready;
+        return;
+    default:return;
+    }
+}
+bool StoppedLoad::Project() noexcept {
+    const auto& pattern_=buffers_.pattern;
+    auto& owner=owners_[staging_];
+    definitions_.Reset(false);bindings_={};omitted_=0;maps_[staging_].count=0;
+    for(unsigned i=0;i<owner.count();++i) {
+        const auto* d=owner.At(i);const auto& saved=d->saved;
+        // Runtime slots contain representable definitions only. Stable IDs for
+        // every omitted definition and its exact settings remain in the owner.
+        if(d->settings!=SettingStatus::Supported || (saved.type==1 && d->path_status!=PathStatus::Valid && d->path_status!=PathStatus::Owned)) {
+            if(d->required){Fail("required-definition-unsupported");return false;}
+            ++omitted_;continue;
+        }
+        const char* path=nullptr;
+        if(saved.type==1) {
+            const auto n=saved.resource_length-1;
+            if(n>kSamplePathMaximum || owner.backing()->read(saved.resource_offset+1,scratch_.path,n)!=n){Fail("definition-path-io");return false;}
+            scratch_.path[n]=0;path=scratch_.path;
+        }
+        const unsigned slot=definitions_.Count();
+        if(!definitions_.Append(slot,saved.type,path,d->effective_midi,
+            saved.type==1?SampleTuning{d->effective_root,d->effective_fine}:kDefaultSampleTuning)){
+            Fail("runtime-definition-or-path-capacity");return false;
+        }
+        maps_[staging_].ids[slot]=saved.id;++maps_[staging_].count;
+        VariableRateSampleBinding binding;binding.instrument=slot;
+        binding.type=saved.type==1?InstrumentType::Sample:saved.type==2?InstrumentType::MIDI:InstrumentType::Synth;
+        binding.midi_channel=d->effective_midi;
+        if(saved.type==1) {
+            if(!d->source)continue; // Unused Sample definition: saved, no runtime PCM.
+            const char* source_path=nullptr;
+            if(!sources_.Access(d->source.token(),binding.sample,source_path)){Fail("sample-generation-stale");return false;}
+            binding.reference_note=d->effective_root;binding.fine_tune_cents=d->effective_fine;binding.sample_level_percent=80;
+        }
+        if(bindings_.count==kVariableRateSampleBindingCapacity){Fail("runtime-binding-capacity");return false;}
+        bindings_.bindings[bindings_.count++]=binding;
+    }
+    projection_={};projection_.active_rows=pattern_.rows;projection_.active_channels=pattern_.channels;
+    for(unsigned i=0;i<pattern_.rows*pattern_.channels;++i) {
+        const auto cell=pattern_.At(i);unsigned slot=kNoInstrumentUpdate;
+        if(cell.instrument) {
+            slot=0;while(slot<definitions_.Count() && maps_[staging_].ids[slot]!=cell.instrument)++slot;
+            if(slot==definitions_.Count()){Fail("initial-instrument-not-representable");return false;}
+        }
+        const unsigned row=i/pattern_.channels,channel=i%pattern_.channels;
+        projection_.cells[row][channel]={cell.note,static_cast<uint8_t>(slot)};
+        projection_.note_off_timing[row][channel]=static_cast<NoteOffTiming>(cell.timing);
+    }
+    if(VariableRatePatternPlayer::ValidateTune(projection_,bindings_)!=VariableRatePatternPlayerStatus::Success){Fail("initial-runtime-musical-projection");return false;}
+    return true;
+}
+bool StoppedLoad::Submit(SelectedPatternBringUpControl& control,PatternPublication& publication,uint32_t now) noexcept {
+    if(phase_!=LoadPhase::Ready || !control.StorageReady() || publication.Busy())return false;
+    if(!StageStoredPattern(publication,projection_,tempo_,now)){Fail("publication-capacity-or-identity");return false;}
+    if(control.SubmitStoppedTune(*publication.Frozen(),bindings_,publication.Identity(),tempo_)!=PatternRequestStatus::Accepted){
+        publication.Finish();Fail("publication-rejected");return false;
+    }
+    publication_=publication.Identity();phase_=LoadPhase::Submitted;return true;
+}
+uint32_t StoppedLoad::ComputeRuntimeDigest(const RealtimePattern& pattern,uint32_t bpm,
+    const InstrumentDefinitions& definitions,const VariableRateSampleBindings& bindings,
+    const RuntimeMap& map) const noexcept {
+    BttRuntimeDigest digest(pattern.active_rows,pattern.active_channels,bpm);
+    for(unsigned r=0;r<pattern.active_rows;++r)for(unsigned c=0;c<pattern.active_channels;++c) {
+        const auto cell=pattern.cells[r][c];
+        digest.Cell(cell.note,cell.instrument,unsigned(pattern.note_off_timing[r][c]));
+    }
+    digest.SlotCount(definitions.Count());
+    unsigned next=0;
+    for(unsigned slot=0;slot<definitions.Count();++slot) {
+        const auto& definition=*definitions.At(slot);
+        const auto* binding=next<bindings.count && bindings.bindings[next].instrument==slot ?
+            &bindings.bindings[next++] : nullptr;
+        const auto type=InstrumentTypeCode(binding?binding->type:definition.type);
+        digest.Slot(map.ids[slot],type,binding!=nullptr,
+            type==2?(binding?binding->midi_channel:definition.midi_channel):0,
+            type==1?(binding?binding->reference_note:definition.tuning.root):0,
+            type==1?(binding?binding->fine_tune_cents:definition.tuning.cents):0,
+            type==1 && binding?binding->sample_level_percent:0,
+            type==1?std::string_view(definition.resource):std::string_view{});
+    }
+    return digest.Value();
+}
+StoppedLoad::BootProof StoppedLoad::BootContextDigest(uint32_t generation,uint32_t pattern,
+    const RealtimePattern& published,const RealtimePattern& working,uint32_t published_tempo,
+    const PatternBringUpStatus& status,uint32_t& digest) const noexcept {
+    if(!status.boot_configured || status.fault!=PatternFault::None ||
+       status.transport!=PatternTransportState::Stopped || status.pending_preview_id || status.pending_tempo_id ||
+       !RetainsTune() || Busy() || PlaybackBlocked() || generation!=accepted_generation_ ||
+       pattern!=accepted_pattern_)return BootProof::Unavailable;
+    // A settled replacement/edit is explicitly outside the boot lifetime even
+    // if the two mirrors happen to contain equal cells again.
+    if(generation!=1 || status.published_id || status.working_id ||
+       !SamePattern(published,working) || published_tempo!=status.tempo)return BootProof::Diverged;
+    if(!boot_projection_ ||
+       published_tempo!=tempo_ || published_tempo!=edit_tempo_ || published_tempo!=status.published_tempo ||
+       status.active_rows!=projection_.active_rows || status.active_channels!=projection_.active_channels ||
+       !SamePattern(published,projection_) || !SamePattern(working,edit_pattern_))return BootProof::Unavailable;
+    digest=ComputeRuntimeDigest(projection_,published_tempo,definitions_,bindings_,maps_[active_]);
+    return BootProof::Matched;
+}
+StoppedLoad::BootProof StoppedLoad::CurrentContextDigest(uint32_t generation,uint32_t pattern,
+    const RealtimePattern& published,const RealtimePattern& working,uint32_t published_tempo,
+    const PatternBringUpStatus& status,const InstrumentDefinitions& definitions,
+    const VariableRateSampleBindings& bindings,uint32_t& digest) const noexcept {
+    if(!status.boot_configured || status.fault!=PatternFault::None ||
+       status.transport!=PatternTransportState::Stopped || status.pending_preview_id || status.pending_tempo_id ||
+       !RetainsTune() || Busy() || PlaybackBlocked() || generation!=accepted_generation_ ||
+       pattern!=accepted_pattern_ || (!boot_projection_ && !status.published_id) ||
+       published_tempo!=status.published_tempo || status.tempo!=edit_tempo_ ||
+       status.active_rows!=working.active_rows || status.active_channels!=working.active_channels ||
+       !SamePattern(working,edit_pattern_) || definitions.Count()!=maps_[active_].count)
+        return BootProof::Unavailable;
+    if(!SamePattern(published,working) || published_tempo!=status.tempo)return BootProof::Diverged;
+    // Publication and preview share one admitted binding set. Retained tunes
+    // exclude live definition mutation; previews change only cells.
+    digest=ComputeRuntimeDigest(working,status.tempo,definitions,bindings,maps_[active_]);
+    return BootProof::Matched;
+}
+bool StoppedLoad::Complete(const PatternAppliedRequest& applied,InstrumentDefinitions& definitions,
+    VariableRateSampleBindings& bindings,InstrumentAvailability* availability) noexcept {
+    if(phase_!=LoadPhase::Submitted || applied.request!=PatternRequest::Replace || applied.publication_id!=publication_)return false;
+    if(applied.result!=PatternPlayerStatus::Success){Fail("audio-publication-rejected");return true;}
+    // Candidate path refs keep assignment fallible allocation out of the handoff;
+    // all matching strings already exist in the singleton pool.
+    definitions=definitions_;bindings=bindings_;
+    if(availability)for(unsigned slot=0;slot<99;++slot) {
+        availability[slot]=InstrumentAvailability::Undefined;
+        const auto* d=definitions.At(slot);if(!d)continue;
+        availability[slot]=d->type==InstrumentType::Sample?InstrumentAvailability::NotPrepared:InstrumentAvailability::Ready;
+        for(unsigned i=0;i<bindings.count;++i)if(bindings.bindings[i].instrument==slot)availability[slot]=InstrumentAvailability::Ready;
+    }
+    // These candidate values match the frozen replacement acknowledged by audio.
+    if(digest_request_)runtime_digest_=ComputeRuntimeDigest(projection_,applied.tempo,definitions_,bindings_,maps_[staging_]);
+    const int previous=active_;active_=staging_;
+    if(edited_) {
+        edited_.reset();
+        if(backings_.Discard(edited_token_)!=Code::Ok)(void)backings_.Retire(edited_token_);
+    }
+    recovered_.reset();playback_blocked_=false;
+    edit_pattern_=projection_;edit_tempo_=tempo_;edit_dirty_=false;
+    accepted_pattern_=pattern_id_;
+    ++accepted_generation_; // Only successful real ACK establishes a new lifetime.
+    if(digest_request_)digest_generation_=accepted_generation_;
+    session_generation_=0;btt_generation_=0;
+    std::strcpy(active_path_,path_); // Only a successfully acknowledged tune owns this destination.
+    definitions_.Reset(false);bindings_={};
+    reason_="ok";phase_=LoadPhase::Complete;
+    private_pending_=true;
+    if(previous>=0) {
+        // Audio Configure has detached the old voices/bindings. Its producer
+        // publication completed before this foreground ACK was consumed.
+        staging_=previous;
+        if(owners_[previous].Discard()!=Code::Ok || backings_.Discard(tokens_[previous])!=Code::Ok){
+            committed_cleanup_=true;reason_="committed-old-backing-cleanup-pending";phase_=LoadPhase::Cleanup;
+        } else token_live_[previous]=false;
+    }
+    return true;
+}
+}

@@ -314,6 +314,29 @@ int main()
             serial.Tick(6002);
             CHECK(!serial.Connected() && !serial.Stopped());
         }
+        // A binary-link diagnostic must survive on that connection only.
+        {
+            Peer first;
+            BttBulkTransport transport(MakeSerialTransport());
+            CHECK(transport.Open(log,first.path));
+            CHECK(transport.Download("1234567890abcdef1234567890abcdef",1,0));
+            transport.Poll(3000);
+            CHECK(!transport.Healthy());
+            CHECK(std::strcmp(transport.Error(),"Binary READY timeout; reconnect required")==0);
+            CHECK(transport.DownloadResult()==BttBulkTransport::Result::Failed);
+            CHECK(std::strcmp(transport.DownloadError(),transport.Error())==0);
+            transport.Close();
+
+            Peer replacement;
+            CHECK(transport.Open(log,replacement.path));
+            CHECK(transport.DownloadResult()==BttBulkTransport::Result::Idle);
+            CHECK(*transport.DownloadError()=='\0');
+            CHECK(close(replacement.master)==0);
+            replacement.master=-1;
+            CHECK(!transport.Healthy());
+            CHECK(std::strcmp(transport.Error(),"USB hangup")==0);
+            transport.Close();
+        }
         CHECK(std::fseek(log,0,SEEK_END)==0);
         const auto length=std::ftell(log); CHECK(length>0);
         std::string captured(static_cast<std::size_t>(length),'\0');

@@ -54,7 +54,7 @@ public:
         if(instrument_number_ && instrument_number_<=99 && original_types_[instrument_number_-1] && desired_types_[instrument_number_-1]==1 && desired_resources_[instrument_number_-1]!=applied_resources_[instrument_number_-1])return desired_resources_[instrument_number_-1];
         return instrument_number_==draft_slot_ && definition_draft_.type==1?sample_path_:std::string{};
     }
-    bool BrowserInputAvailable()const{return (wav_picker_ || InstrumentLoadAvailable() || load_save_screen_) && !browser_loading_ && !browser_saving_;}
+    bool BrowserInputAvailable()const{return (wav_picker_ || InstrumentLoadAvailable() || load_save_screen_) && (!browser_loading_ || serial_.BttLoadInProgress()) && !browser_saving_;}
     bool RecoveryScreen()const{return recovery_screen_;}
     bool BrowserConfirming()const{return browser_confirm_ || recovery_confirm_;}
     bool BrowserLoading()const{return browser_loading_ || browser_saving_;}

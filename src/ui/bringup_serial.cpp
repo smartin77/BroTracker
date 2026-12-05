@@ -5,13 +5,14 @@
 #include <cstring>
 
 BringUpSerial::BringUpSerial(FILE* log, const char* test_device)
-    : transport_(MakeSerialTransport()), log_(log), test_device_(test_device)
+    : transport_(std::make_unique<BttBulkTransport>(MakeSerialTransport())), log_(log), test_device_(test_device)
 {
+    bulk_=static_cast<BttBulkTransport*>(transport_.get());
     Log("waiting for Teensy USB CDC 16c0:048a");
 }
 
-BringUpSerial::BringUpSerial(FILE* log, std::unique_ptr<SerialTransport> transport)
-    : transport_(std::move(transport)), log_(log), test_device_(nullptr) {}
+BringUpSerial::BringUpSerial(FILE* log, std::unique_ptr<SerialTransport> transport, std::shared_ptr<BttCandidateIo> candidate_io)
+    : export_receiver_(std::move(candidate_io)), transport_(std::make_unique<BttBulkTransport>(std::move(transport))), log_(log), test_device_(nullptr) {bulk_=static_cast<BttBulkTransport*>(transport_.get());}
 BringUpSerial::~BringUpSerial() = default;
 
 void BringUpSerial::Log(const char* message, const char* detail)
@@ -28,12 +29,19 @@ void BringUpSerial::Log(const char* message, const char* detail)
 const char* BringUpSerial::LoadLabel() const {
     return load_label_;
 }
+bool BringUpSerial::RequestBttExport(uint32_t now,const std::filesystem::path& root) {
+    if(!BttExportSupported() || !device_facts_valid_ ||
+        !MidiRecoveryStopped() || TransportPending() || !FileIdle() || FilePending() || PatternListBusy() ||
+        UserActionsBlocked() || exit_requested_ || export_request_==UINT32_MAX)return false;
+    return export_receiver_.Begin(root,++export_request_,*device_facts_.boot?device_facts_.boot:"unavailable",now);
+}
 bool BringUpSerial::FileIdle() const {
     return connected_ && !PublicationBusy() && !TransportPending() &&
         !pattern_assembler_.Active() && (!preview_.Supported() || !preview_.TransferBusy());
 }
 bool BringUpSerial::RequestFile(FileAction action,std::uint32_t now,bool wait_for_storage,const EditCursor* view) {
     diagnostic_now_=now;
+    if(btt_mismatch_ || (btt_working_.Ready() && (action==FileAction::PatternSave || action==FileAction::Save))){std::strcpy(file_status_,"Host BTT retained/unsaved; upload/Save or mismatch reconciliation unavailable");return false;}
     if(SdStatus()==SdAvailability::Unavailable)return false;
     const bool early_test=action==FileAction::Test && !attempted_;
     if(!early_test && UserActionsBlocked())return false;
@@ -71,11 +79,12 @@ bool BringUpSerial::RequestFile(FileAction action,std::uint32_t now,bool wait_fo
     Log("File action:",file_status_);return true;
 }
 bool BringUpSerial::RequestPatternList(std::uint32_t offset,std::uint32_t now,bool wav) {
-    if(UserActionsBlocked() || !MidiRecoveryStopped() || !(wav?wav_supported_:list_supported_) || PatternListBusy() || FilePending()) {
+    if((UserActionsBlocked() && !(btt_mismatch_ && !BttLoading() && !wav)) || !MidiRecoveryStopped() || !(wav?wav_supported_:list_supported_) || PatternListBusy() || FilePending()) {
         std::strcpy(list_status_,wav?"WAV list unavailable: stopped, synchronized WAVCAP firmware required":"Pattern list unavailable: stopped, synchronized LISTCAP firmware required");return false;
     }
     if(list_id_==UINT32_MAX){std::strcpy(list_status_,"Reconnect to refresh pattern listing");return false;}
     list_browser_=false;list_wav_=wav;
+    list_version_=!wav && btt_cap_?2:1;
     ++list_id_;list_offset_=offset;list_started_=now;list_queued_=true;list_ready_=false;list_staging_={};
     std::strcpy(list_status_,wav?"Reading WAV files...":"Reading pattern files...");return true;
 }
@@ -88,6 +97,22 @@ bool BringUpSerial::RequestWavDirectory(const std::string& path,std::uint32_t of
     wav_error_=BroTracker::WavDirectoryResult::ReadError;return true;
 }
 bool BringUpSerial::RequestPatternLoad(std::string_view name,std::uint32_t now) {
+    if(BroTracker::BttFilename(name)) {
+        if(!btt_cap_ || !download_cap_ || !device_facts_valid_ || !AudioTransportReady() || !MidiDelayReady() || !MidiRecoveryStopped() || !FileIdle() || FilePending() || PatternListBusy() || BttLoading() || tx_offset_!=tx_size_ || pending_!=Command::None || (tempo_.Supported()&&!tempo_.Synchronized()))return false;
+        btt_digest_request_={};
+        if(btt_digest_cap_) {
+            try {
+                std::random_device random;
+                btt_digest_request_={uint32_t(random()),uint32_t(random())};
+            } catch(const std::exception&) { return false; }
+            if(!btt_digest_request_)return false;
+        }
+        btt_restore_offered_=true;btt_restore_pending_=false;
+        btt_pending_path_=std::string(BroTracker::kDevelopmentDirectory+1)+std::string(name);
+        btt_load_=BttLoad::Waiting;btt_at_=now;btt_poll_=now-250;btt_submitted_=btt_status_pending_=false;btt_private_pending_=true;
+        pattern_load_state_=PatternLoadState::Pending;preview_.Suspend(true);
+        std::strcpy(file_status_,"BTT LOAD: waiting for settled private/session recovery");return true;
+    }
     if(FilePending() || PatternLoadResult()==PatternLoadState::Pending || !BroTracker::CompatiblePatternName(name) || !MidiRecoveryStopped() || PatternListBusy() || !file_pattern_.Assign(name))return false;
     if(!RequestFile(FileAction::Pattern,now))return false;
     pattern_load_state_=PatternLoadState::Pending;return true;
@@ -134,6 +159,14 @@ void BringUpSerial::ServiceExit(std::uint32_t now) {
     if(exit_phase_==ExitPhase::Readiness) {
         if(SdStatus()==SdAvailability::Unavailable){FailExit("Teensy SD is unavailable; SAVE was not sent.");return;}
         if(session_save_uncertain_){FailExit("Previous session SAVE outcome is uncertain; reconnect and verify before retrying.");return;}
+        if(btt_restore_pending_ || btt_editor_install_){
+            if(now-exit_stage_at_>=kBttRestoreExitWaitMs){
+                if(btt_restore_pending_){bulk_->CancelDownload();FailBttLoad("Current BTT restoration did not finish before exit",true);}
+                FailExit("Current BTT restoration did not finish; session SAVE was not performed.");
+            }else exit_status_="Restoring complete current BTT before session SAVE (bounded wait)";
+            return;
+        }
+        if(btt_restore_hold_){FailExit(std::string("Current BTT restoration failed; session SAVE was not performed: ")+file_status_);return;}
         if(UserActionsBlocked()){FailExit("Device/session recovery is required before latest edits can be saved.");return;}
         if(!editor_seen_ || !StartupPatternReady()){FailExit("The working Pattern is not synchronized with Teensy.");return;}
         if(!storage_supported_ || !working_storage_supported_ || !storage_ready_supported_){FailExit("Firmware does not support confirmed working-session storage readiness.");return;}
@@ -174,6 +207,13 @@ void BringUpSerial::MarkDefinitionUnconfirmed()
 
 void BringUpSerial::Disconnect(const char* reason)
 {
+    if(BttLoading())FailBttLoad("Disconnected during BTT LOAD; prior host draft retained",btt_submitted_);
+    if(btt_working_.Ready())btt_mismatch_=true;
+    btt_restore_survived_=editor_seen_ || btt_working_.Ready();
+    btt_context_cap_=btt_restore_pending_=btt_restore_offered_=btt_restore_hold_=false;
+    btt_restoring_=false;btt_restore_readiness_=false;btt_private_pending_=true;btt_restore_dirty_=false;btt_restore_snapshot_.Clear();
+    btt_cap_=download_cap_=btt_digest_cap_=btt_boot_cap_=btt_current_cap_=false;btt_digest_request_={};btt_boot_request_={};
+    export_receiver_.Disconnect();export_supported_=false;
     waveform_.Disconnect();
     waveform_supported_=false;
     wall_clock_.Disconnect();clock_submission_=false;
@@ -237,7 +277,7 @@ void BringUpSerial::Disconnect(const char* reason)
     replace_supported_=relink_supported_=false;
     path_supported_=false;
     audition_live_supported_=audition_supported_=audition_queued_=audition_cancel_=false;audition_path_.clear();audition_error_.clear();
-    define_supported_=define_pending_=define_queued_=define_success_=false;live_type_supported_=live_edit_supported_=false;visit_ready_=false;define_error_="Disconnected; definition outcome unconfirmed";
+    define_supported_=define_pending_=define_queued_=define_success_=false;live_type_supported_=live_edit_supported_=false;if(visit_id_ && visit_established_)visit_begin_queued_=true;visit_ready_=false;visit_error_.clear();define_error_="Disconnected; definition outcome unconfirmed";
     collection_supported_=collection_request_=collection_ready_=false;collection_count_=0;
     identity_supported_=identity_ready_=identity_extended_=identity_facts_ready_=snapshot_metadata_supported_=false;identity_resource_[0]=0;
     midi_instrument_channel_supported_=false;identity_midi_channel_=0;
@@ -262,6 +302,22 @@ void BringUpSerial::Disconnect(const char* reason)
 void BringUpSerial::SyncEditor(LocalPatternEditor& editor, std::uint32_t now)
 {
     diagnostic_now_=now;
+    if(!connected_ && btt_restore_survived_ && editor.Ready() && editor.Dirty())btt_restore_dirty_=true;
+    if(btt_restore_pending_ && btt_restore_survived_ &&
+       (BttModelDirty() || (editor.Ready() && editor.Dirty()))) {
+        btt_restore_pending_=false;btt_restore_hold_=btt_mismatch_=true;
+        std::strcpy(file_status_,"Current BTT differs or host draft is dirty; host work retained for explicit reconciliation");
+    }
+    if(btt_editor_install_){
+        editor.ResetContext(btt_restore_install_);editor_seen_=false;btt_editor_install_=false;
+        if(btt_restore_install_) {
+            editor.Sync(PlaybackView(now));
+            if(const auto* working=btt_restore_snapshot_.Snapshot())(void)editor.RecoverDraft(working->pattern);
+            btt_restore_install_=false;
+        }
+    }
+    if(btt_restore_pending_ || btt_restore_hold_ || BttLoading() || btt_mismatch_) {editor.SetLocked(true);preview_.Suspend(true);return;}
+    if(btt_working_.Ready() && editor.Ready() && !ModelEdits(editor)) {editor.SetLocked(true);preview_.Suspend(true);return;}
     editor.SetInstrumentCollection(InstrumentCollectionSupported(),InstrumentCollectionKnown(),collection_count_);
     if(SdStatus()==SdAvailability::Unavailable) {editor.SetLocked(true);preview_.Suspend(true);return;}
     if(continuity_pending_) {
@@ -425,6 +481,7 @@ void BringUpSerial::SyncEditor(LocalPatternEditor& editor, std::uint32_t now)
 }
 
 const char* BringUpSerial::PublicationUnavailable(const LocalPatternEditor& editor) const {
+    if(btt_mismatch_ || BttLoading())return "BTT device/host mismatch or LOAD active; prior draft publication blocked";
     if(!StartupPatternReady()) return snapshot_failed_ ?
         "Device/session readback unconfirmed; available host work retained" : "Wait for device/session synchronization";
     if(!connected_) return "Connect Teensy to publish";
@@ -462,6 +519,7 @@ bool BringUpSerial::RestoreReconnectDraft(LocalPatternEditor& editor, std::uint3
 
 bool BringUpSerial::Publish(LocalPatternEditor& editor, std::uint32_t now)
 {
+    if(btt_mismatch_ || BttLoading())return false;
     if(SdStatus()==SdAvailability::Unavailable)return false;
     // Explicit recovery may resolve an uncertain outcome with GET, never resend publication.
     if(publication_.Phase()==BroTracker::HostPublicationPhase::Uncertain) {
@@ -621,7 +679,7 @@ void BringUpSerial::Send(Command command, std::uint32_t now)
     if(command==Command::List) {
         if(list_browser_){char path[BroTracker::kPathProtocolCapacity];if(wav_list_version_>=4)BroTracker::EncodePathToken(wav_request_path_.c_str(),path,sizeof(path));else std::strcpy(path,wav_request_path_.c_str());
             tx_size_=std::snprintf(tx_,sizeof(tx_),"BTSTORE1 WAVOPEN %u %" PRIu32 " %" PRIu32 " %u %s\n",wav_list_version_,list_id_,list_offset_,unsigned(wav_fallback_),path);}
-        else tx_size_=std::snprintf(tx_,sizeof(tx_),"BTSTORE1 %s 1 %" PRIu32 " %" PRIu32 "\n",list_wav_?"WAVLIST":"LIST",list_id_,list_offset_);
+        else tx_size_=std::snprintf(tx_,sizeof(tx_),"BTSTORE1 %s %u %" PRIu32 " %" PRIu32 "\n",list_wav_?"WAVLIST":"LIST",list_version_,list_id_,list_offset_);
         list_queued_=false;list_pending_=true;
     }
     if(command==Command::Storage) {
@@ -694,6 +752,12 @@ std::optional<LivePlaybackView> BringUpSerial::PlaybackView(std::uint32_t now) c
 
 void BringUpSerial::OnLine(std::uint32_t now)
 {
+    if(BttLine(now))return;
+    if(btt_cap_ && pending_==Command::File && file_action_==FileAction::Session && !std::strcmp(line_,"BTBTT1 ERROR retained-tune-or-load-busy") && now-file_requested_at_<14000){
+        pending_=Command::None;session_retry_at_=now+100;std::strcpy(file_status_,"Session checkpoint Busy; waiting for selected cleanup");return;
+    }
+    if(!std::strcmp(line_,"BTBTT1 EXPORTCAP 1 64")){export_supported_=true;return;}
+    if(export_receiver_.Response({line_,used_},now)){Log("BTT export:",export_receiver_.Status().c_str());return;}
     if(!std::strncmp(line_,"BTCLOCK1 ",9)) {
         if(connected_) {
             if(!std::strcmp(line_,BroTracker::kWallClockCapability))wall_clock_.Advertise();
@@ -762,22 +826,22 @@ void BringUpSerial::OnLine(std::uint32_t now)
         }
     }
     if(list_pending_ && !list_browser_) {
-        char prefix[64];std::snprintf(prefix,sizeof(prefix),"BTSTORE1 %s 1 %" PRIu32 " ",list_wav_?"WAVFILE":"FILE",list_id_);
+        char prefix[64];std::snprintf(prefix,sizeof(prefix),"BTSTORE1 %s %u %" PRIu32 " ",list_wav_?"WAVFILE":"FILE",list_version_,list_id_);
         if(!std::strncmp(line_,prefix,std::strlen(prefix))) {
             const auto* name=line_+std::strlen(prefix);
-            if(list_staging_.count>=BroTracker::kPatternListPageSize || !(list_wav_?BroTracker::CompatibleWavName(name):BroTracker::CompatiblePatternName(name))) {
+            if(list_staging_.count>=BroTracker::kPatternListPageSize || !(list_wav_?BroTracker::CompatibleWavName(name):(BroTracker::CompatiblePatternName(name)||(list_version_==2 && BroTracker::BttFilename(name))))) {
                 list_pending_=false;pending_=Command::None;std::strcpy(list_status_,"Invalid pattern list response");return;
             }
             std::strcpy(list_staging_.names[list_staging_.count++],name);return;
         }
         std::uint32_t fields[4]{};
-        if(BroTracker::SnapshotFields(line_,used_,list_wav_?"BTSTORE1 WAVEND ":"BTSTORE1 LISTEND ",fields,4) && fields[0]==1 && fields[1]==list_id_) {
+        if(BroTracker::SnapshotFields(line_,used_,list_wav_?"BTSTORE1 WAVEND ":"BTSTORE1 LISTEND ",fields,4) && fields[0]==list_version_ && fields[1]==list_id_) {
             list_pending_=false;pending_=Command::None;
             if(fields[3]>1 || fields[2]%32 || (!fields[3] && fields[2]<=list_offset_)) {std::strcpy(list_status_,"Invalid pattern page cursor");return;}
             list_staging_.next=fields[2];list_staging_.done=fields[3];list_page_=list_staging_;list_ready_=true;
             std::strcpy(list_status_,list_page_.count?"Select a pattern file":"No compatible files on this page");return;
         }
-        std::snprintf(prefix,sizeof(prefix),"BTSTORE1 %s 1 %" PRIu32 " ",list_wav_?"WAVERROR":"LISTERROR",list_id_);
+        std::snprintf(prefix,sizeof(prefix),"BTSTORE1 %s %u %" PRIu32 " ",list_wav_?"WAVERROR":"LISTERROR",list_version_,list_id_);
         if(!std::strncmp(line_,prefix,std::strlen(prefix))) {
             list_pending_=false;pending_=Command::None;std::snprintf(list_status_,sizeof(list_status_),"%s list: %.70s",list_wav_?"WAV":"Pattern",line_+std::strlen(prefix));return;
         }
@@ -805,6 +869,10 @@ void BringUpSerial::OnLine(std::uint32_t now)
         if(draft_result && draft_deferred_)std::strcpy(file_status_,"Tune Save pending in device RAM; will write after Pause/Stop (not yet saved)");
         Log("File result:",file_status_);
         if(command_reply) {
+            if(session_result && !std::strncmp(result,"busy ",5) && now-file_requested_at_<14000) {
+                pending_=Command::None;session_retry_at_=now+100;
+                std::strcpy(file_status_,"Session checkpoint Busy: waiting for selected recovery cleanup");return;
+            }
             if(pattern_save_result)pattern_save_succeeded_=!std::strncmp(result,"ok ",3);
             if(session_result)session_save_succeeded_=!std::strncmp(result,"ok ",3);
             pending_=Command::None;file_action_=FileAction::None;
@@ -868,8 +936,15 @@ void BringUpSerial::OnLine(std::uint32_t now)
         }
     }
     {std::uint32_t v[2]{};
-        if(BroTracker::SnapshotFields(line_,used_,"BTINS1 VISIT READY ",v,2) && v[0]==1 && v[1]==visit_id_){visit_ready_=true;visit_begin_queued_=false;return;}
-        if(BroTracker::SnapshotFields(line_,used_,"BTINS1 VISIT ENDED ",v,2) && v[0]==1 && v[1]==visit_id_){visit_id_=0;visit_ready_=visit_ending_=visit_end_queued_=false;return;}
+        if(BroTracker::SnapshotFields(line_,used_,"BTINS1 VISIT BUSY ",v,2) && v[0]==1 && v[1]==visit_id_){
+            visit_error_=visit_established_ || visit_ending_?"Instrument visit unresolved; retaining rollback ownership until device acknowledgement":"Instrument visit rejected by device; return to Pattern or retry entry";
+            // No definition can be sent before READY. A rejected BEGIN acquired
+            // no rollback ownership; an END rejection must retain that ownership.
+            if(!visit_established_ && !visit_ready_ && !visit_ending_){visit_id_=0;visit_begin_queued_=false;}
+            return;
+        }
+        if(BroTracker::SnapshotFields(line_,used_,"BTINS1 VISIT READY ",v,2) && v[0]==1 && v[1]==visit_id_){visit_established_=visit_ready_=true;visit_begin_queued_=false;return;}
+        if(BroTracker::SnapshotFields(line_,used_,"BTINS1 VISIT ENDED ",v,2) && v[0]==1 && v[1]==visit_id_){visit_id_=0;visit_established_=visit_ready_=visit_ending_=visit_end_queued_=false;return;}
     }
     {
         std::uint32_t fields[4]{};
@@ -1146,6 +1221,11 @@ void BringUpSerial::OnLine(std::uint32_t now)
         !std::strncmp(line_, "BTPATTERN1 END", 13) ||
         !std::strncmp(line_, "BTPATTERN1 SNAPERR", 17))
     {
+        // Old transfer tails cannot satisfy or reject a fresh LOAD readback.
+        if(BttPatternReadback()){
+            unsigned version=0,id=0;char kind[16]{};
+            if(btt_readback_retry_pending_ || (std::sscanf(line_,"BTPATTERN1 %15s %u %u",kind,&version,&id)==3 && id!=btt_readback_id_))return;
+        }
         const auto result = pattern_assembler_.Accept(line_, used_, now);
         if (result == BroTracker::SnapshotAssemblyStatus::Rejected ||
             result == BroTracker::SnapshotAssemblyStatus::Timeout) SnapshotFailed(now);
@@ -1248,7 +1328,11 @@ void BringUpSerial::Tick(std::uint32_t now)
     // keep a commit pending or confirm an automatic assignment. Keep the cached
     // count ready so only Disconnect + fresh collection readback clears the guard.
     if(visit_id_ && connected_ && live_edit_supported_ && now-visit_sent_at_>=1000) {
-        if(!visit_ready_)visit_begin_queued_=true;else if(visit_ending_)visit_end_queued_=true;
+        if(visit_ending_)visit_end_queued_=true;
+        else if(!visit_ready_ && !visit_established_ && now-visit_sent_at_>=3000) {
+            visit_error_="Instrument entry unconfirmed; ending visit before return";
+            EndInstrumentVisit(); // Idempotent END reconciles even a lost READY.
+        }
     }
     if(define_pending_ && now-define_started_>=(define_edit_?30000u:6000u)) {
         if(define_edit_){cancel_live_id_=define_id_;cancel_live_queued_=true;}define_result_=8;
@@ -1267,6 +1351,7 @@ void BringUpSerial::Tick(std::uint32_t now)
 
 void BringUpSerial::SnapshotFailed(std::uint32_t now)
 {
+    if(BttPatternReadback()){BttReadbackFailed(now);return;}
     snapshot_failed_=true;
     // Read-only initial/reconnect recovery. Never retry an uncertain file load
     // or publication, or replace the retained editor/draft as a side effect.
@@ -1284,6 +1369,9 @@ void BringUpSerial::SnapshotFailed(std::uint32_t now)
 
 void BringUpSerial::ServiceSerial(std::uint32_t now)
 {
+    bulk_->Poll(now);
+    if(export_receiver_.Tick(now))
+        BroTracker::HostLog(log_,BroTracker::HostLogLevel::Basic,"BTT export",export_receiver_.Status().c_str());
     waveform_.Tick(now,Playing());
     tempo_.Tick(now);
     mute_.Tick(now);
@@ -1318,7 +1406,7 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
     if(tx_gains_ && tx_offset_==0 && !tx_write_attempted_ && TransportPending()) { tx_size_=0; tx_gains_=false; }
     if(clock_submission_) {
         clock_submission_=false;
-        if(tx_offset_==tx_size_ && pending_==Command::None && !TransportPending() && !exit_requested_) {
+        if(tx_offset_==tx_size_ && pending_==Command::None && !TransportPending() && !exit_requested_ && !export_receiver_.Active()) {
             if(const auto size=wall_clock_.Command(tx_,sizeof(tx_),now,BroTracker::ReadOsClock)) {
                 tx_size_=size;tx_offset_=0;
             }
@@ -1375,12 +1463,13 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
                 // preserve malformed snapshot/preview handling for every other line.
                 if(used_>=256) {
                     if(std::strncmp(line_,"BTWAVE1 ",8) && (used_>=BroTracker::kPathProtocolCapacity ||
-                        (std::strncmp(line_,"BTSTORE1 WAVITEM ",16) && std::strncmp(line_,"BTSTORE1 WAVDIR ",15) &&
+                        (std::strncmp(line_,"BTBTT1 CONTEXT 1 ",17) && std::strncmp(line_,"BTSTORE1 WAVITEM ",16) && std::strncmp(line_,"BTSTORE1 WAVDIR ",15) &&
                         std::strncmp(line_,"BTINS1 STATE 3 ",15))))overflow_=true;
                 }
                 if (overflow_)
                 {
                     Log("RX error: overlong line discarded");
+                    if(!std::strncmp(line_,"BTBTT1 EXPORT",13))export_receiver_.Cancel();
                     // Conservatively cancel staging, but never touch applied transport,
                     // position or a previously committed snapshot.
                     if(std::strncmp(line_,"BTGAIN1",7) && std::strncmp(line_,"BTWAVE1 ",8)) {
@@ -1399,7 +1488,15 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
         }
     }
     waveform_.Tick(now,Playing()); // Apply new transport acknowledgements before granting a credit.
+    ServiceBttRestoreDeadline(now);
     ServiceExit(now);
+    if(BttLoading()){
+        // Priority STOP must not wait behind restoration/download control traffic.
+        if(stop_queued_ && pending_==Command::Status && tx_offset_==tx_size_)pending_=Command::None;
+        if(stop_queued_ && pending_==Command::None && tx_offset_==tx_size_){Send(Command::Stop,now);stop_queued_=false;}
+        else ServiceBttLoad(now);
+        return;
+    }
     // Transport outranks informational STATUS. Finish its line, but do not wait
     // for its reply. STATE received during transport is ignored above; ACKs differ.
     if (pending_ == Command::Status && (transport_queued_ != Command::None || stop_queued_ || start_queued_) && tx_offset_ == tx_size_)
@@ -1446,6 +1543,19 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
     midi_delay_.Tick(now);
     if (pending_ != Command::None && pending_!=Command::List && pending_!=Command::File && pending_!=Command::Storage && pending_!=Command::StorageReady && now - sent_at_ >= 6000)
     { Disconnect("command/handshake timeout; execution unconfirmed"); return; }
+    if(export_receiver_.Active() && pending_==Command::None && tx_offset_==tx_size_) {
+        if(stop_queued_){Send(Command::Stop,now);stop_queued_=false;}
+        else if(const auto n=export_receiver_.Command(tx_,sizeof(tx_),now)){tx_size_=n;tx_offset_=0;}
+        return;
+    }
+    if(btt_mismatch_ && !btt_restore_pending_ && AudioTransportReady() && MidiDelayReady()) {
+        if(pending_==Command::None && tx_offset_==tx_size_) {
+            if(stop_queued_){Send(Command::Stop,now);stop_queued_=false;}
+            else if(list_queued_ && FileIdle())Send(Command::List,now);
+            else if(next_refresh_ || now-sent_at_>=1000)Send(Command::Status,now);
+        }
+        return; // No old preview, BPM, lineage, file or definition writes.
+    }
     if (pending_ == Command::None && tx_offset_ == tx_size_)
     {
         if(std::strcmp(logged_midi_delay_,MidiDelayStatus())) {
@@ -1470,6 +1580,16 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
             midi_delay_.Begin(now,audio_confirmed_ || (!midi_delay_.Supported() && AudioTransportReady()),!std::strcmp(audio_active_,"bridge")?BroTracker::AudioOutputChoice::Bridge:BroTracker::AudioOutputChoice::Default,MidiRecoveryStopped())) {
             std::size_t size=0;if(midi_delay_.FormatLine(tx_,sizeof(tx_),size)){tx_size_=size;tx_offset_=0;}
         }
+        else if(btt_restore_pending_ && !stop_queued_ && transport_queued_==Command::None && btt_context_cap_ && download_cap_ && device_facts_valid_ && AudioTransportReady() && MidiDelayReady()) {
+            if(MidiRecoveryStopped() && !pattern_assembler_.Active()){
+                if(!btt_restore_readiness_ || btt_private_pending_){
+                    if(now-btt_poll_>=1000){
+                        tx_size_=std::snprintf(tx_,sizeof(tx_),"BTBTT1 STATUS\n");
+                        tx_offset_=0;tx_write_attempted_=false;btt_poll_=now;btt_status_pending_=true;
+                    }
+                }else if(!FilePending() && !PatternListBusy() && (!preview_.Supported() || !preview_.TransferBusy()))StartBttRestore(now);
+            }else if(now-sent_at_>=1000)Send(Command::Status,now);
+        }
         else if(connected_ && MidiDelayReady() && startup_selection_enabled_ && !startup_attempted_ && !startup_failed_) {
             if((startup_fallback_ && startup_pattern_.IsNone() && !new_pattern_supported_) || !storage_supported_ || !storage_ready_supported_ || !audio_confirmed_ || snapshot_version_!=2) {
                 startup_failed_=true;Log("SD startup pattern ERROR: readiness-capable storage, setup and stopped v2 firmware required");
@@ -1487,7 +1607,7 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
             // pending through the existing bounded READY negotiation, then save
             // the synchronized current work; unsolicited autosave is not its ACK.
             if(file_action_==FileAction::Session && session_ready_required_ && !session_storage_ready_)Send(Command::StorageReady,now);
-            else Send(Command::File,now);
+            else if(int32_t(now-session_retry_at_)>=0)Send(Command::File,now);
         }
         else if(list_queued_ && FileIdle()) {Send(Command::List,now);}
         else if (start_queued_)
@@ -1534,13 +1654,13 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
                 tx_offset_ = 0; // Independent request: never replaces a BTTEST1 ACK wait.
             }
         }
-        else if(connected_ && visit_begin_queued_ && !pattern_assembler_.Active()) {
+        else if(connected_ && visit_begin_queued_ && !visit_ending_ && !pattern_assembler_.Active()) {
             tx_size_=std::snprintf(tx_,sizeof(tx_),"BTINS1 VISIT BEGIN 1 %lu\n",(unsigned long)visit_id_);tx_offset_=0;visit_begin_queued_=false;visit_sent_at_=now;
         }
         else if(connected_ && cancel_live_queued_ && !pattern_assembler_.Active()) {
             tx_size_=std::snprintf(tx_,sizeof(tx_),"BTINS1 CANCEL 1 %lu\n",(unsigned long)cancel_live_id_);tx_offset_=0;cancel_live_queued_=false;
         }
-        else if(connected_ && visit_end_queued_ && visit_ready_ && !pattern_assembler_.Active()) {
+        else if(connected_ && visit_end_queued_ && !pattern_assembler_.Active()) {
             tx_size_=std::snprintf(tx_,sizeof(tx_),"BTINS1 VISIT END 1 %lu\n",(unsigned long)visit_id_);tx_offset_=0;visit_end_queued_=false;visit_sent_at_=now;
         }
         else if(connected_ && define_queued_ && !pattern_assembler_.Active()) {

@@ -22,8 +22,15 @@ endif()
 
 # Shared temporary host protocol and controls; platform transport linked separately.
 find_package(Threads REQUIRED)
-add_library(BroTrackerBringUp STATIC src/ui/bringup_serial.cpp src/ui/bringup_controls.cpp src/ui/host_config.cpp src/ui/host_logging.cpp src/ui/sample_waveform.cpp src/ui/waveform_disk_cache.cpp)
-target_link_libraries(BroTrackerBringUp PUBLIC Threads::Threads)
+add_library(BroTrackerBringUp STATIC src/ui/bringup_serial.cpp src/ui/bringup_controls.cpp src/ui/host_config.cpp src/ui/host_logging.cpp src/ui/sample_waveform.cpp src/ui/waveform_disk_cache.cpp src/ui/btt_candidate.cpp tools/btt/foundation.cpp)
+target_sources(BroTrackerBringUp PRIVATE src/ui/btt_working_tune.cpp)
+target_sources(BroTrackerBringUp PRIVATE src/ui/btt_bulk_transport.cpp)
+target_sources(BroTrackerBringUp PRIVATE src/ui/btt_load_workflow.cpp)
+
+# Isolated, device-suitable native codec/pump. No production serial linkage.
+add_library(BroTrackerBulk STATIC src/bulk/bulk.cpp)
+target_include_directories(BroTrackerBulk PUBLIC src)
+target_link_libraries(BroTrackerBringUp PUBLIC Threads::Threads BroTrackerBulk)
 target_include_directories(BroTrackerBringUp PUBLIC src libraries/scheduler/src)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(BROTRACKER_SERIAL_TRANSPORT ui/arkos/serial_transport.cpp)
@@ -138,6 +145,36 @@ if(BROTRACKER_BUILD_WINDOWS_TERMINAL)
 endif()
 
 enable_testing()
+add_executable(BroTrackerBulkTests tests/test_bulk.cpp)
+target_include_directories(BroTrackerBulkTests PRIVATE tests)
+target_link_libraries(BroTrackerBulkTests PRIVATE BroTrackerBulk)
+add_test(NAME BroTrackerBulkTests COMMAND BroTrackerBulkTests)
+set(BROTRACKER_BTT_TEST_ARTIFACT_ROOT "${CMAKE_CURRENT_BINARY_DIR}/artifacts" CACHE PATH
+    "Output root for BTT fixture/measurement tests (defaults inside this binary directory)")
+add_executable(BroTrackerBttWorkingTuneTests tests/test_btt_working_tune.cpp)
+target_include_directories(BroTrackerBttWorkingTuneTests PRIVATE tests)
+target_link_libraries(BroTrackerBttWorkingTuneTests PRIVATE BroTrackerBringUp)
+add_test(NAME BroTrackerBttWorkingTuneTests COMMAND BroTrackerBttWorkingTuneTests
+    ${BROTRACKER_BTT_TEST_ARTIFACT_ROOT}/btx-working-tune)
+add_executable(BroTrackerBttDeviceFixtureTests tests/test_main.cpp tests/test_btt_device_fixture.cpp tools/btt/foundation.cpp)
+target_include_directories(BroTrackerBttDeviceFixtureTests PRIVATE tests tools/btt src)
+add_test(NAME BroTrackerBttDeviceFixtureTests COMMAND BroTrackerBttDeviceFixtureTests)
+add_executable(BroTrackerBttResourceTests tests/test_btt_resource_admission.cpp tools/btt/resource_admission.cpp tools/btt/foundation.cpp)
+target_include_directories(BroTrackerBttResourceTests PRIVATE tests tools/btt src)
+add_test(NAME BroTrackerBttResourceTests COMMAND BroTrackerBttResourceTests
+    ${BROTRACKER_BTT_TEST_ARTIFACT_ROOT}/btt-resource-admission)
+add_executable(BroTrackerBttBackingTests tests/test_btt_backing.cpp tools/btt/foundation.cpp)
+target_include_directories(BroTrackerBttBackingTests PRIVATE tests tools/btt)
+add_test(NAME BroTrackerBttBackingTests COMMAND BroTrackerBttBackingTests
+    ${BROTRACKER_BTT_TEST_ARTIFACT_ROOT}/btt-backing-prototype)
+add_executable(BroTrackerBttFoundationTests tests/test_btt_foundation.cpp tools/btt/foundation.cpp)
+target_include_directories(BroTrackerBttFoundationTests PRIVATE tests tools/btt)
+add_test(NAME BroTrackerBttFoundationTests COMMAND BroTrackerBttFoundationTests
+    ${BROTRACKER_BTT_TEST_ARTIFACT_ROOT}/btt-foundation)
+add_executable(BroTrackerBttPatternLayoutTests tests/test_btt_pattern_layout.cpp)
+target_include_directories(BroTrackerBttPatternLayoutTests PRIVATE tests src libraries/scheduler/src)
+add_test(NAME BroTrackerBttPatternLayoutTests COMMAND BroTrackerBttPatternLayoutTests
+    ${BROTRACKER_BTT_TEST_ARTIFACT_ROOT}/btt-pattern-layout)
 # Exercise exactly the compile-time player/control selection used by the opt-in
 # firmware, without Arduino/SD or building/uploading a board image.
 add_executable(BroTrackerVariableRateBringUpTests
@@ -333,6 +370,39 @@ target_include_directories(BroTrackerSdWavTests PRIVATE tests/stubs/sd src tests
 add_test(NAME BroTrackerSdWavTests COMMAND BroTrackerSdWavTests)
 target_link_libraries(BroTrackerSdWavTests PRIVATE BroTrackerBringUp)
 
+# Developer-only BTT bridge against the real producer and singleton path pool.
+add_executable(BroTrackerBttSdSourceTests tests/test_btt_sd_source.cpp
+    tools/btt/sd_source_service.cpp tools/btt/resource_admission.cpp tools/btt/foundation.cpp
+    libraries/sd_access/src/sd_access.cpp)
+target_include_directories(BroTrackerBttSdSourceTests PRIVATE tests/stubs/sd src tests tools/btt
+    libraries/sd_access/src libraries/scheduler/src ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME BroTrackerBttSdSourceTests COMMAND BroTrackerBttSdSourceTests
+    ${BROTRACKER_BTT_TEST_ARTIFACT_ROOT}/btt-source-adapter/adapter-allocations.csv)
+
+add_executable(BroTrackerBttDeviceFlowTests tests/test_btt_device_flow.cpp
+    tools/btt/foundation.cpp tools/btt/resource_admission.cpp tools/btt/sd_source_service.cpp
+    libraries/sd_access/src/sd_access.cpp)
+target_include_directories(BroTrackerBttDeviceFlowTests PRIVATE tests/stubs/btt_device tests/stubs/sd
+    src tests tools/btt libraries/sd_access/src libraries/scheduler/src ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(BroTrackerBttDeviceFlowTests PRIVATE BROTRACKER_BTT_DEVICE_DIAGNOSTIC
+    BROTRACKER_BTT_DIAGNOSTIC_HOST_TEST BTT_DIAG_GIT_HEAD="host-simulation" BTT_DIAG_SOURCE_SHA="host-simulation"
+    BTT_BACKING_DIRECTORY="/BroTracker/.btt-prototype/iofix-host")
+foreach(scenario success collision write_failure quarantine rewrite_failure backing_quarantine)
+    add_test(NAME BroTrackerBttDeviceFlow_${scenario} COMMAND BroTrackerBttDeviceFlowTests ${scenario})
+endforeach()
+
+add_executable(BroTrackerBttFsBackendTests tests/test_main.cpp tests/test_btt_fs_backend.cpp
+    libraries/sd_access/src/sd_access.cpp)
+target_include_directories(BroTrackerBttFsBackendTests PRIVATE tests/stubs/btt_device tests/stubs/sd
+    tests tools/btt src libraries/sd_access/src)
+add_test(NAME BroTrackerBttFsBackendTests COMMAND BroTrackerBttFsBackendTests)
+
+add_executable(BroTrackerBttFsSaveTests tests/test_main.cpp tests/test_btt_fs_save.cpp
+    tools/btt/fs_save.cpp tools/btt/foundation.cpp libraries/sd_access/src/sd_access.cpp)
+target_include_directories(BroTrackerBttFsSaveTests PRIVATE tests/stubs/btt_device tests/stubs/sd
+    tests tools/btt src libraries/sd_access/src)
+add_test(NAME BroTrackerBttFsSaveTests COMMAND BroTrackerBttFsSaveTests)
+
 add_executable(BroTrackerStartupStorageTests tests/test_main.cpp tests/test_startup_storage.cpp
     libraries/scheduler/src/musical_tick_cursor.cpp libraries/scheduler/src/musical_timing.cpp
     libraries/scheduler/src/pattern_position.cpp
@@ -356,7 +426,7 @@ add_test(NAME BroTrackerProductionAudioTests COMMAND BroTrackerProductionAudioTe
 
 add_executable(BroTrackerDeviceFactsTests tests/test_main.cpp tests/test_device_facts.cpp
     tests/test_production_audio_output.cpp firmware/teensy/BroTracker/production_audio_output.cpp)
-target_include_directories(BroTrackerDeviceFactsTests PRIVATE tests/stubs/production_audio tests src ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(BroTrackerDeviceFactsTests PRIVATE tests/stubs/production_audio tests src libraries/scheduler/src ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(BroTrackerDeviceFactsTests PRIVATE AUDIO_INTERFACE)
 add_test(NAME BroTrackerDeviceFactsTests COMMAND BroTrackerDeviceFactsTests)
 
@@ -397,6 +467,75 @@ if(BROTRACKER_BUILD_ARKOS_UI OR BROTRACKER_BUILD_WINDOWS_TERMINAL OR BROTRACKER_
 endif()
 
 # Foreground Teensy TX byte ring and slow-reader/backpressure invariants.
+add_executable(BroTrackerBttStoppedLoadTests tests/test_main.cpp tests/test_btt_stopped_load.cpp
+    tools/btt/stopped_load.cpp tools/btt/sd_session.cpp tools/btt/export.cpp tools/btt/fs_save.cpp tools/btt/foundation.cpp tools/btt/resource_admission.cpp tools/btt/sd_source_service.cpp
+    libraries/sd_access/src/sd_access.cpp libraries/scheduler/src/musical_timing.cpp
+    libraries/scheduler/src/musical_tick_cursor.cpp libraries/scheduler/src/pattern_position.cpp)
+target_include_directories(BroTrackerBttStoppedLoadTests PRIVATE tests/stubs/btt_device tests/stubs/sd
+    src tests tools/btt libraries/sd_access/src libraries/scheduler/src ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(BroTrackerBttStoppedLoadTests PRIVATE BROTRACKER_PATTERN_VARIABLE_RATE
+    BTT_BACKING_DIRECTORY="/BroTracker/.btt-load")
+target_sources(BroTrackerBttStoppedLoadTests PRIVATE src/ui/serial_unavailable.cpp)
+target_link_libraries(BroTrackerBttStoppedLoadTests PRIVATE BroTrackerBringUp BroTrackerCore BroTrackerBulk)
+add_test(NAME BroTrackerBttStoppedLoadTests COMMAND BroTrackerBttStoppedLoadTests)
+
+add_executable(BroTrackerBttSerialPolicyTests tests/test_main.cpp tests/test_btt_serial_policy.cpp
+    src/ui/serial_unavailable.cpp libraries/scheduler/src/musical_timing.cpp
+    libraries/scheduler/src/musical_tick_cursor.cpp libraries/scheduler/src/pattern_position.cpp)
+target_link_libraries(BroTrackerBttSerialPolicyTests PRIVATE BroTrackerBringUp BroTrackerCore)
+target_compile_definitions(BroTrackerBttSerialPolicyTests PRIVATE BROTRACKER_PATTERN_VARIABLE_RATE)
+add_test(NAME BroTrackerBttSerialPolicyTests COMMAND BroTrackerBttSerialPolicyTests)
+
 add_executable(BroTrackerSerialTxQueueTests tests/test_main.cpp tests/test_serial_tx_queue.cpp)
 target_include_directories(BroTrackerSerialTxQueueTests PRIVATE tests src)
 add_test(NAME BroTrackerSerialTxQueueTests COMMAND BroTrackerSerialTxQueueTests)
+
+# Explicit developer-only generated-data CDC client; no storage or UI routing.
+option(BROTRACKER_BUILD_BULK_USB_DIAGNOSTIC "Build isolated CDC bulk diagnostic" OFF)
+if(BROTRACKER_BUILD_BULK_USB_DIAGNOSTIC)
+    if(WIN32)
+        set(BULK_DIAG_SERIAL ui/windows/serial_transport.cpp)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(BULK_DIAG_SERIAL ui/arkos/serial_transport.cpp)
+    else()
+        message(FATAL_ERROR "CDC diagnostic requires Windows or Linux")
+    endif()
+    add_executable(BroTrackerBulkUsbDiagnostic tools/bulk_usb/client.cpp ${BULK_DIAG_SERIAL}
+        src/ui/host_logging.cpp src/ui/host_config.cpp)
+    target_include_directories(BroTrackerBulkUsbDiagnostic PRIVATE src libraries/scheduler/src ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(BroTrackerBulkUsbDiagnostic PRIVATE BroTrackerBulk Threads::Threads)
+    if(WIN32)
+        target_link_libraries(BroTrackerBulkUsbDiagnostic PRIVATE setupapi advapi32)
+    endif()
+    add_executable(BroTrackerBulkUsbAdapterTests tests/test_main.cpp tests/test_bulk_usb.cpp)
+    target_include_directories(BroTrackerBulkUsbAdapterTests PRIVATE tests src libraries/scheduler/src ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(BroTrackerBulkUsbAdapterTests PRIVATE BroTrackerBulk)
+    add_test(NAME BroTrackerBulkUsbAdapterTests COMMAND BroTrackerBulkUsbAdapterTests)
+    # Only the affected legacy publication fixture, not the full core sweep.
+    add_executable(BroTrackerBulkUsbLegacyTests tests/test_main.cpp tests/test_host_pattern_publication.cpp
+        src/ui/font.cpp src/ui/text_renderer.cpp src/ui/pattern_screen.cpp src/renderer/framebuffer.cpp
+        src/ui/serial_unavailable.cpp)
+    target_include_directories(BroTrackerBulkUsbLegacyTests PRIVATE tests)
+    target_link_libraries(BroTrackerBulkUsbLegacyTests PRIVATE BroTrackerBringUp BroTrackerCore)
+    add_test(NAME BroTrackerBulkUsbLegacyTests COMMAND BroTrackerBulkUsbLegacyTests)
+    set_tests_properties(BroTrackerBulkUsbLegacyTests PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(BroTrackerBulkUsbPtyTests tests/bulk_usb_pty.cpp)
+        target_include_directories(BroTrackerBulkUsbPtyTests PRIVATE src ${CMAKE_CURRENT_SOURCE_DIR})
+        target_link_libraries(BroTrackerBulkUsbPtyTests PRIVATE BroTrackerBulk Threads::Threads)
+        add_test(NAME BroTrackerBulkUsbPtyTests COMMAND BroTrackerBulkUsbPtyTests
+            $<TARGET_FILE:BroTrackerBulkUsbDiagnostic> ${CMAKE_CURRENT_BINARY_DIR}/pty-generated.csv)
+        set_tests_properties(BroTrackerBulkUsbPtyTests PROPERTIES TIMEOUT 190)
+    endif()
+
+endif()
+
+# Actual production link owner with bounded fake CDC; no SD/device globals.
+add_executable(BroTrackerProductionBulkLinkTests tests/test_main.cpp tests/test_production_bulk_link.cpp)
+target_include_directories(BroTrackerProductionBulkLinkTests PRIVATE tests)
+target_link_libraries(BroTrackerProductionBulkLinkTests PRIVATE BroTrackerBulk)
+add_test(NAME BroTrackerProductionBulkLinkTests COMMAND BroTrackerProductionBulkLinkTests)
+
+# Developer-only complete BTT receiver validation, no delivery/editor routing.
+add_executable(BroTrackerBulkBttValidate tools/bulk_usb/validate_btt.cpp tools/btt/foundation.cpp)
+target_include_directories(BroTrackerBulkBttValidate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

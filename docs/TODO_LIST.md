@@ -1,6 +1,380 @@
 # TODO List
 
+## Current task: BTX-managed working tune and bounded Teensy playback
+
+* [x] Document the owner's approved 2026-11-29 ownership split: BTX working model,
+  editing, order planning and musical/UI session composition; Teensy realtime
+  playback and checked storage; BTT and exactly one current session on Teensy SD.
+  Supersedes full Teensy editor/session-model ownership. Documentation only.
+* [x] Implement the host-only shared BTX complete BTT working-model API: explicit
+  validated export-candidate adoption into independent RAM, stable-ID read access,
+  local note/assignment/OFF timing edits to multiple existing patterns and BPM,
+  immutable validated complete snapshots and separate working/snapshot revisions.
+  Preserve FX/opaque content; no live-editor/reconnect rerouting or durability claim.
+  Focused preservation/failure/lifetime tests and host memory/platform evidence:
+  `build/btx-working-tune/REPORT.md`.
+* [ ] During BTX working-model integration, inventory the then-current pattern
+  copies and remove superseded Teensy editor/session/snapshot storage. The previous
+  audit found **14 pattern-bearing structures**, approximately **21.5 kB** payload
+  (21,532 bytes), **not 14 complete BTT files**. Retain only justified bounded
+  realtime/prefetch state and report measured RAM reclaimed. Do not assume all
+  copies can be removed; no migration is implemented by the boot-identity task.
+  Reuse `build/btt-streaming-memory-review/REPORT.md`.
+* [x] Connect native Windows/ArkOS BTT LOAD controls to actual device LOAD, reviewed
+  binary current download, full validation and transactional host RAM adoption.
+  Stable selected-pattern/BPM edits update the complete model; failures preserve
+  drafts and block stale publication on mismatch. No new disk transfer candidates
+  or Teensy buffers. Evidence: `build/btx-btt-load/REPORT.md`.
+* [x] Rehydrate complete current accepted BTT on fresh host/clean reconnect through
+  validated binary download plus revision/selection/destination context. Preserve
+  dirty host authority, session cursor/view/mute and STOP priority; bounded retries
+  on revision change. No named-file reload, new Teensy tune buffers or Save/As.
+  Automated/build/physical qualification: `build/btx-btt-context-restore/REPORT.md`.
+* [x] Correct retained-BTT startup readiness discovery using explicit BTBTT1 STATUS,
+  production-faithful native discovery replies, bounded pre-admission/exit waits
+  and rejected initial readback recovery. Host-only; no new Teensy storage/RAM.
+  Physical qualification of the correction remains pending a new launch approval;
+  preserve the failed run in `build/btx-btt-context-restore/physical/`.
+* [x] Add an unchanged session-derived audit BTT regression (4472 bytes, golden
+  SHA-256 pinned in tests/fixtures) through explicit native GUI-controls LOAD,
+  stopped-device admission, MAP, binary download, full host adoption and checkpoint.
+  Compare all cells/sections, stable IDs, MIDI channels and Sample path/tuning.
+  Invalid/source-I/O failures preserve prior host/document. Current native path
+  exposed a physical post-download readback gap; host-only bounded fresh-ID
+  retries and explicit exhaustion failure now cover that gap. Repaired-delivery
+  GUI qualification on2026-12-04 exhausted both retries: end-to-end LOAD remains
+  failed on that delivery. A later host-only receive-worker fix removes the forced
+  sleep between queued batches; unchanged4KiB storage, deterministic byte-pressure
+  regression and same-client raw hardware comparison pass. Headless complete audit
+  adoption and approved GUI LOAD/controls/STOP/exit SAVE now pass (505ms,zero
+  retries). Note reversal passed60->59->60 under configured PgUp direction;
+  an ascending increment was not exercised. Post-exit bytes match golden.
+  All failed physical runs are preserved; lower USB/driver discard site unobserved.
+  Original-card exFAT validation/I/O discrepancy remains unresolved. Evidence:
+  `build/btt-audit-load-fix/REPORT.md`.
+* [ ] Original-card BTT device validation/I/O repair remains unresolved. Bounded
+  traces localize corruption to interleaved named reads/private snapshot writes:
+  source-only CRC matches golden, but source sector reads after writes repeat
+  the first 512 bytes. The blocking-stop data-inhibit recovery candidate clears
+  CDIHB on hardware but does not restore correct bytes; candidate and temporary
+  tracing were removed. Normal firmware restored; no GUI qualification or
+  filesystem/hardware-cause claim. Evidence: `build/btt-original-card-io-fix/REPORT.md`.
+* [ ] Remaining integration: extend the BTX working-model ownership beyond selected-pattern edits
+  and bounded Teensy playback/storage boundary, reusing the existing memory audit,
+  validated codecs/export, SD transaction/recovery and audio engine.
+  Do not further extend the Teensy editor model or implement the audit's proposed
+  duplicate-overlay refactor as the next task.
+* [x] Specify one proposed bidirectional complete-snapshot bulk transport:
+  negotiated binary CDC framing, 512-byte payloads, four-frame windows, separate
+  verification/commit/application and bounded RAM/recovery. Priority is realtime
+  audio/MIDI/refill, then Teensy RAM/work reduction, then useful throughput.
+  Existing 64-byte hex export remains compatibility-only. Design evidence:
+  `build/btt-bulk-transfer-design/REPORT.md` and
+  [protocol proposal](FILE_FORMATS.md#proposed-bidirectional-bulk-snapshot-transfer-2026-11-29).
+* [x] Implement the isolated native framed codec/link/credit pump with fake
+  transports/sources/sinks: 512-byte/four-frame bounds, partial/zero IO, independent
+  STOP/CANCEL with partial TEXT, Busy isolation, delimiter recovery and rollover.
+  Fixed buffer/state guards, no-pump-heap checks, focused Debug/optimized Release
+  tests and Windows/ArkOS compilation: `build/btt-bulk-codec/REPORT.md`.
+  Production storage capability, real SD verification/commit, durable receipts,
+  session migration, editor routing and physical timing/throughput remain pending;
+  the proposal's remaining qualification gates are unchanged.
+* [x] Add isolated generated-data CDC diagnostic firmware and Windows/ArkOS client
+  with real link negotiation, bounded admission/host batching and focused adapter/
+  legacy checks. No SD or production dispatch. Evidence and memory inventory:
+  `build/btt-bulk-usb-diagnostic/REPORT.md`.
+* [x] Physically verify isolated Windows CDC upload/download at 4 KiB, 64 KiB and
+  1 MiB with exact integrity, stalls/full windows, priority controls and reconnect.
+  Owner waived unsaved-state restoration; current normal firmware was prebuilt,
+  restored and identity/IDLE verified with serial closed. Diagnostic entropy startup
+  corrected without changing production identity or pump buffers. Measured host
+  polling trial reverted for no consistent benefit. `build/btt-bulk-usb-diagnostic/REPORT.md`.
+* [ ] Repeat physical CDC measurements on reachable ArkOS with a suitable USB path;
+  separately qualify production audio/MIDI scheduling and sample-refill health.
+  Isolated high-speed/silent-audio results do not close those gates.
+* [x] Correct production boot-identity readiness with once-only TRNG initialization
+  after blocking boot work and bounded low-priority foreground polling. Reuse the
+  diagnostic source/policy without caches/buffers; verify stable reconnect and new
+  identity on controlled restart, leaving normal firmware IDLE and serial closed.
+  `build/production-boot-identity/REPORT.md`. No production bulk integration.
+* [x] Integrate link-only binary CDC ownership in normal firmware: guarded explicit
+  negotiation with cached valid boot identity, framed existing-parser TEXT and real
+  STOP, nonblocking single-writer output, unsupported OPEN without storage work,
+  fresh reconnect without replay. Reuse 640-byte command workspace; measured target
+  RAM1 +480 and RAM2 +3,200 bytes, unchanged ITCM bank allocation. Focused native
+  and stopped Windows physical evidence: `build/production-bulk-link/REPORT.md`.
+  Production bulk storage/session/editor integration, physical ArkOS and loaded
+  audio/MIDI/refill qualification remain separate gates.
+* [x] Add stopped-only binary current-retained-BTT download over the production CDC
+  owner: separate object/selector discovery, existing immutable export lease,
+  frozen generation/length/CRCs, bounded <=512-byte source steps and checked host
+  validation. Preserve single-operation Busy, priority STOP/cancel and no replay;
+  upload/session/editor integration remain unimplemented. Target RAM1 +32 bytes,
+  RAM2 unchanged, fixed pump buffers/window unchanged. Windows physical bytes
+  match legacy export and verified private fixture; SD read measured up to 138 us,
+  so filled slots survive polling-budget yields. `build/production-bulk-download/REPORT.md`.
+  Dirty acquisition timing, physical ArkOS and loaded realtime qualification remain
+  separate gates. Retain the 14-pattern-structure migration follow-up above.
+* [ ] Resolve prefetch depth/deadlines and safe prepared-data exhaustion/BTX
+  disconnect behavior; do not select a policy implicitly. Complete prepared
+  patterns include all three FX lanes; no host-timed individual-note delivery.
+* [ ] Design reconnect reconciliation among BTX working state, bounded device
+  playback and SD-durable generations; no automatic START/CONTINUE or cache
+  overwrite. Another terminal needs no previous-terminal files.
+* [ ] Design bounded instrument preparation; implement the proposed complete
+  snapshot upload and checked SD completion only after its framing slice. Preserve
+  playback priority, stopped Load/Save, settled-edit/readiness and successful
+  session-save activation barriers.
+* [ ] Move full editing/arrangement and portable UI composition to BTX, with
+  verified complete BTT/session snapshots on Teensy SD. Host RAM/cache and unsent
+  or uncheckpointed edits are unsaved. BTT is music only; session adds portable UI;
+  undo persistence remains deferred.
+* [ ] Review removal/reduction candidates after replacement: Teensy full-document
+  editor coordination, retained edit/projection copies, legacy session buffers
+  and duplicated foreground scratch. Prove transfer/audio/rollback lifetimes;
+  do not promise recovery of the whole 38,720-byte coordinator reservation.
+
+### Current implementation record (older Teensy model)
+
+* [x] Complete accepted-BTT export to a validated BTX-owned candidate. Preserve this
+  independent transfer capability and its fault/cancellation reporting; it does
+  not establish session persistence. Evidence: `build/btt-export/REPORT.md`.
+* [x] Add BTSC v1 complete accepted-BTT payload to the existing SD session
+  transaction and boot reader, preserving cursor/mute/lineage and legacy readers.
+  Pin/stream/validate/compare complete bytes, retain prior recovery on failure,
+  separate blocked runtime admission and preserve the original BTT Save destination.
+  Debug/optimized Release tests, normal firmware memory and dedicated-card fresh
+  boot/export/Save verification: `build/sd-session-complete-btt/REPORT.md`.
+  This covers explicit stopped session SAVE, not automatic retained-document
+  autosave, ordinary edit overlays or broad portable UI.
+* [x] Retained BTT selected-pattern note, instrument-assignment and NOTE OFF timing
+  edits within existing geometry, plus BPM, through shared BTX preview/publication.
+  Keep accepted working intent, published playback and session/BTT durability
+  separate. Merge through stable-ID mapping into verified streamed complete
+  snapshots for stopped checkpoint/export/BTT Save; preserve FX, unrelated music,
+  definitions/paths and optional unknown data. Evidence:
+  `build/btt-pattern-edit-persistence/REPORT.md`.
+These completed slices record the current implementation; they do not establish
+the new BTX working-model boundary. Broader editing/arrangement must be designed
+in BTX rather than by extending device overlays. Portable UI, autosave, protected
+replacement, legacy conversion and exit failure UX still need integration with
+complete checked SD checkpoints. Preserve prior recovery bytes, stopped boot,
+confirmed-IDLE/acknowledged STOP, readiness and separate session/BTT durability.
+
+Authoritative scope: [ownership and open design](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
+Audit reused: `build/btt-streaming-memory-review/REPORT.md`. Undo persistence,
+project directories, sample collection and cache packaging remain deferred.
+
+## BTT Foundation implementation record and remaining work
+
+* [x] BTT Foundation ownership documentation draft: define tune ownership, external
+  references and lossless preservation of unavailable resources/settings; align
+  BTP sample collection and project waveform cache boundaries. This is a draft,
+  not implemented persistence. [File formats](FILE_FORMATS.md#btt--brotracker-tune)
+  [D0032](ARCHITECTURE_DECISIONS.md#d0032---brotracker-file-and-container-formats)
+* [ ] BTT v1 format proposal — awaiting review: stable tune/pattern/instrument
+  identity, order list, addressable binary envelope, lossless saved fields,
+  reference bases, bounded loading and recoverable saves. Review proposed limits,
+  sequencing choices and memory/backing ownership before implementation.
+  [Proposal](FILE_FORMATS.md#btt-v1-proposal--awaiting-review)
+* [x] Measure bounded pattern access in a native host-only experiment: fixed and
+  independently decodable sparse layouts, 8/16-bit numeric FX IDs with three
+  slots, repeated order IDs, FX-only/zero/unknown data, direct file access and
+  malformed/capacity cases. No application, firmware or FX execution integration.
+  [Measurements](FILE_FORMATS.md#host-only-pattern-measurements)
+* [ ] Review fixed16 as the pattern baseline and optional smaller sparse16, ID
+  namespace/presence rules, bounded seekable section interfaces and current/next
+  buffering. Keep every profile limit provisional; validate device admission,
+  refill-first scheduling, jump invalidation, dirty-pattern ownership, separate
+  FX runtime state, prefetch deadlines and failure policy before integration.
+  [Buffering design](FILE_FORMATS.md#proposed-currentnext-pattern-buffering-and-deferred-validation)
+* [x] Implement the provisional host-only bounded envelope/TLV
+  validator and rewriter: byte-identical no-edit roundtrip with explicit defaults,
+  then a BPM edit retaining unknown optional data, unresolved references and
+  explicit unsupported values. Separately verify insertion of absent Sample
+  C-3/00 tuning defaults, corruption rejection and fake-store write failure.
+  All proposed profile limits still await review. Keep UI Load/Save integration
+  separate. Preserve all three FX slots and numeric unknown effects on rewrite;
+  use bounded file-backed access without a whole-file allocation.
+  Caller-owned candidates, owned immutable backing contracts, sequential block
+  reads, direct stable-ID materialization, capacity/short-I/O failures and fake
+  reopen/compare/promotion checks are covered. Fixed16 remains the baseline;
+  decoded pattern storage uses naturally aligned arrays with a size-budget
+  regression check: 7,684 bytes per buffer and 15,368 for two on the measured
+  host ABI. Codec assignments and device admission remain provisional.
+  [Validated host subset](FILE_FORMATS.md#host-only-envelopeschema-foundation)
+* [x] Assess Teensy 4.1 without PSRAM using the production teensy41_dev build,
+  target layout probes, identical-layout diagnostic map/stack build and isolated
+  reservation link. Two compact patterns remain 15,368 bytes. A proposed 64 KiB
+  RAM2 BTT arena has static capacity room; reliable runtime admission is still
+  unproven. Preserve the existing sample/session/publication/rollback state.
+  [Target assessment](FILE_FORMATS.md#teensy-41-without-psram-compilelink-memory-assessment)
+* [x] Implement the isolated fixed-capacity FsFile immutable backing/arena
+  prototype and actual four-call uint32_t/std::min portability fix. Three fixed
+  slots, generation-file mutation exclusion, checked arena lifetimes, zero counted
+  bounded-path ownership allocations, host fault tests and real ARM compile/link
+  verification are complete. No production handler or playback integration.
+  [Prototype](FILE_FORMATS.md#isolated-bounded-backingarena-prototype)
+* [x] Isolate candidate resource admission: real singleton path refs, saved stable
+  IDs/values and backing spans, initial-pattern-only source requirements, fallible
+  ownership, rollback/cancellation and simulated stopped handoff. Host fault and
+  real path/source regression tests plus target compile/layout evidence are saved.
+  No second path pool or PCM caches, and no production integration.
+  [Resource prototype](FILE_FORMATS.md#isolated-candidate-resource-admission)
+* [x] Expose a narrow generation-checked candidate source pin API in the existing
+  streaming producer, preserving the separate rollback mask and binding/voice
+  protections. Real fake-SD tests cover reclaim/discard, failed/cancelled jobs,
+  stale reuse, capacity, reset, exhaustion and repeated path/source ownership.
+  [API and adapter boundary](SD_SAMPLE_STREAMING.md#candidate-source-pins-2026-11-27)
+* [x] Implement the developer-only real SdSampleStreaming SourceService adapter:
+  checked pins, asynchronous Pending/Ready admission, owned job tickets,
+  refill-first service, scoped cancellation and checked close/quarantine retry.
+  Real fake-SD/path tests and measured ARM adapter/lifecycle budgets are saved.
+  [Adapter contract](SD_SAMPLE_STREAMING.md#developer-btt-sourceservice-adapter-2026-11-27)
+* [x] Place selected cold BTT validation/rewrite/backing mutations in Teensy flash
+  with a host-neutral abstraction. Identical-root/object/reservation comparisons
+  reduce isolated ITCM by 8,288 bytes, return nine banks to eight and restore
+  32,768 DTCM bytes; production hot paths and code/data sections are unchanged.
+  Shared materialization/read helpers and asynchronous admission/adapter work
+  remain in ITCM. Cache/SD timing and stack/heap peaks remain unqualified.
+  [Placement evidence](FILE_FORMATS.md#cold-btt-code-placement-2026-11-27)
+* [x] Prepare the opt-in stopped-only `teensy41_btt_diagnostic` image: explicit
+  serial RUN, exclusive private files, native deterministic fixtures, real
+  FsFile rewrite/reopen validation and cooperative candidate prepare/cancel
+  cycles, checked cleanup and scoped duration/memory/ownership observations.
+  Compile/host evidence is saved. The first physical run failed during rewrite;
+  its logs and untouched on-card artifacts remain evidence.
+  [Owner commands and limits](../tools/btt/DEVICE_DIAGNOSTIC.md)
+* [x] Diagnose the first physical failure: real SdFat rejects beyond-EOF seek,
+  unlike the original fake. Reproduce the rewrite failure, implement bounded
+  EOF growth, and separate sticky I/O history from current cleanup resources.
+  Preserve genuine quarantine and first-failure evidence. Host regressions pass;
+  corrected stopped-only physical run passed both cases, 16 async cycles and
+  final cleanup; normal firmware restored/identity checked. [Findings](../tools/btt/DEVICE_DIAGNOSTIC.md#first-physical-failure-and-software-correction)
+* [x] Run corrected physical BTT/SD diagnostic once in fresh private directory
+  `iofix-261127-b-8d351f`: both cases, 16 async cycles and final cleanup passed;
+  complete serial/upload identity evidence saved under `build/btt-device-io-fix/`.
+  Existing evidence retained; normal `teensy41_dev` restored and HELLO identity checked.
+* [ ] Independently record card/filesystem and off-card output hashes; validate
+  physical collision/failure evidence on private artifacts. Stopped-only success
+  does not establish production stack/heap/IRQ admission, concurrent playback
+  deadlines, media/source policy or FAT power-loss recovery.
+* [x] Implement the first stopped-only production BTT load transaction behind
+  `BTBTT1 LOAD <stable-pattern-ID> <SD-path>` in `teensy41_dev`: private sealed
+  snapshot, Candidate/source admission, stable-ID projection, coherent existing
+  audio handoff/ACK, legacy completion acknowledgement and full saved ownership.
+  The initial projection refuses FX and unavailable required behavior. Legacy
+  session writes/editing were blocked in this initial slice; BTSC now permits
+  explicit stopped session SAVE while editing remains blocked. Real
+  coordinator/producer fake-SD tests, target build/maps/lifecycle figures and
+  read-only device status are under `build/btt-stopped-load/`.
+  [Contract and limitations](FILE_FORMATS.md#stopped-only-developer-btt-load-2026-11-27)
+* [x] Verify stopped-only production LOAD on an owner-authorized dedicated test
+  card (2026-11-28): native sine/no-FX fixture staged/reopened/hash-verified on
+  identified FAT32 K:, safe eject, then owner-confirmed Teensy installation.
+  Real publication ACK/Complete-ok, pattern 503/BPM 137.50/notes/runtime-slot facts,
+  stopped reconnect/ephemeral lineage and invalid-FX rejection with unchanged
+  accepted tune passed. Final corrected normal firmware identity/IDLE/Empty was
+  verified. Evidence: `build/btt-production-load-verification/card-20261128-b0c00c11a2/`.
+  Reset and dedicated-card isolation replaced the original exact-state restoration
+  prerequisite; the original card was untouched. Historical 2026-11-27 blocked
+  preflight remains preserved in the parent directory. No listening, runtime
+  stack/heap/IRQ admission or power-loss recovery claim; test SD evidence retained.
+  Owner confirmed powered-off reinstallation of the original card after serial
+  closure; no further device commands were issued.
+* [x] Correct stopped-load member destruction order after fresh unoptimized host
+  tests exposed Candidate leases calling an already-destroyed SdSourceService.
+  Keep the service alive through candidate destruction; existing Debug and
+  Release stopped-load tests pass. Dedicated-card protocol LOAD subsequently
+  passed; original-state restoration was not tested.
+* [x] Implement bounded FsFile-backed BTT Save storage transaction, without a
+  serial command/UI or production integration: full saved-document/backing pin,
+  Rewrite/Save exact comparison, exclusive candidate, checked sync/close/reopen,
+  validated canonical/previous promotion, rollback and explicit recovery cleanup.
+  Debug/Release actual-adapter fault/regression tests, repeated ownership and
+  allocation counts, Teensy compile/link/layout/stack evidence are under
+  `build/btt-save-backend/`. Isolated incremental reservation is 8,256 RAM2 bytes;
+  normal production reserves nothing for this unintegrated backend.
+  [Contract](FILE_FORMATS.md#bounded-fsfile-save-backend-2026-11-28)
+* [x] Integrate ordinary BTT Save to the successful active LOAD's original path:
+  `BTBTT1 SAVE/SAVEGET/RECOVER` v1, monotonic boot-lifetime request ledgers,
+  full immutable saved data through FsSave, stopped/settled dispatch, explicit
+  owned recovery and unchanged active playback/resources/ephemeral lineage.
+  Reuse LOAD scratch; measured increments are 1,248 RAM2 / 1,024 RAM1 data /
+  3,808 ITCM bytes, with eight banks unchanged. Debug/Release coordinator,
+  backend and shared-policy regressions and actual-HEAD map builds are saved
+  under `build/btt-stopped-save/`. No BTX UI, Save As or tune editing.
+  [Protocol and lifetimes](FILE_FORMATS.md#stopped-only-production-ordinary-btt-save-2026-11-28)
+* [x] Physically verify the new ordinary Save protocol/output on the dedicated
+  FAT32 SanDisk after rejecting an initial nonmatching card without writes and
+  the owner's powered-off card swap. CID-checked fresh fixture, production
+  LOAD/Save/repeated Save/reload/readback, duplicate and Playing/Paused rejection,
+  failed-LOAD destination and ephemeral reconnect passed. Independent read-only
+  export exactly matches 7,714 native expected bytes and host CRC checks; no
+  recovery siblings or legacy session files appeared. Same current normal image,
+  initialized IDLE, empty loader and matching media verified; serial closed.
+  This is separate-helper file export, not direct card-reader byte inspection.
+  Evidence (including failed preflights): `build/btt-stopped-save/`. Save As/copy
+  identity and product UI/edit lifecycle remain separate, undecided work; runtime
+  resource admission and interrupted-write/power-loss qualification remain open.
+* [x] Fix production loader reuse of an existing backing directory after real
+  SdFat rejected repeated mkdir. Validate/open/checked-close the namespace with
+  persistent quarantine ownership; never overwrite a regular file. The corrected
+  fake reproduces the old failure; 15 stopped-load cases and 14 affected CTest
+  entries pass, including foreign-file preservation and directory-close faults.
+  Corrected hardware LOAD/reconnect/invalid-FX cleanup passed. Successful snapshots
+  remain test evidence; checked in-process retirement of the final active owner
+  and post-run off-card inventory remain outside this verification.
+* [x] Bound private disposable snapshot acquisition across retained filename
+  collisions (2026-12-01). LOAD uses one positive occupancy probe/exclusive-create
+  attempt per foreground turn, at most 256 names; boot/edit snapshots share the
+  allocator. Unknown I/O remains fail-closed, distinct from name-window exhaustion,
+  slot capacity and live writer ownership. Immutable pins, generations, checked cleanup/quarantine and previous
+  tune/Save destination remain owned. See `build/btt-load-snapshot-collision/`
+  for native reproduction, Debug/Release injection tests, normal target memory
+  and separately qualified physical protocol/file evidence. Finite namespace
+  windows, synchronous boot/edit work, media exclusivity and power-loss/loaded
+  realtime/listening qualification remain limits.
+* [x] Apply the owner's private SD retention policy: current working BTT plus at
+  most one selected backup of the same document, with temporary transaction
+  candidates counted. Retire superseded edit/LOAD owners after handoff and pins;
+  after validated session selection/recovery, remove obsolete generated private
+  files from prior boots with a bounded resumable sweep. Preserve named tunes,
+  Samples, instruments, unrelated paths and the independent current session.
+  Checked I/O failures remain explicitly pending; status/retry never hide
+  quarantine. Evidence: `build/btt-private-file-retirement/`. This does not reclaim
+  or close the separate TODO for superseded Teensy RAM pattern copies during
+  BTX ownership migration. Power-loss and loaded realtime/listening remain open.
+* [ ] Complete a production scheduler and lossless Tune Load/Save lifecycle,
+  including dirty ownership/recovery and stronger source-change enforcement.
+  Physical SD timing and production namespace/media policy remain separate. Validate
+  actual stack/IRQ and heap peaks before device admission; 32 KiB stack and
+  64 KiB heap remain provisional allowances. SD deadlines, FAT/power-loss recovery,
+  playback prefetch, FX execution, UI and transport remain separate work.
+* [ ] Extend LOAD/SAVE entry coordination to require STOP/acknowledgement from
+  other states that are not confirmed stopped; failed or timed-out STOP keeps
+  entry blocked. Confirmed device IDLE with no pending transport command already
+  satisfies the stopped precondition and needs no fresh STOP exchange. Review
+  the retained-work recovery route separately so its presentation never bypasses
+  file-operation guards. Existing Playing/Paused/Done entry already waits for
+  STOP and session Save. Add stopped-only guards to every
+  future Tune/Project/Module Load/Save entry point, including device handlers;
+  Paused and deferred working-session Save are not exceptions for those formats.
+  [Transport review](FILE_FORMATS.md#transport-boundaries-requirements-and-current-guards)
+* [ ] Reconcile D0030 and general screen-entry wording with the stopped-only
+  Tune/Project/Module scope and existing live Instrument exception. Defer seamless
+  Tune loading analysis until PSRAM is available, as a prerequisite; then assess
+  candidate-state memory, source preparation, safe handoff and playback continuity.
+* [ ] Keep guarded Sample/instrument loading available during playback. Make
+  future Sample Save unavailable while Playing; leave instrument-file Save during
+  playback open for processing, consistent-snapshot and SD I/O cost analysis.
+
 ## Instrument and Sample
+
+* [ ] Review the [native instrument-file foundation](INSTRUMENT_FILE_FOUNDATION.md):
+  shared BTT/preset schema, engine-scoped parameters, preservation, resource context
+  and acknowledged Load/Save integration. Extension/layout/IDs and instrument
+  Save-during-playback policy remain open; no codec or plugin loader added.
 
 * [ ] Add Instrument-screen A audition of the acknowledged Sample at default pitch.
   Keep A on Load WAV opening the Sample Browser. [Controls](BTX_CONTROLS.md#instrument)
@@ -31,6 +405,17 @@
 
 ## Controls and tracker workflow
 
+* [ ] Implement shared text entry for Tune Name, Save As and future instrument
+  names: physical-keyboard input on desktop/handheld and during the controller
+  overlay, draft/OK/whole-edit Cancel, orange key focus separate from insertion
+  position. Accepted initial on-screen repertoire: ABC/abc, digits 0–9, Space,
+  `- _ . ( ) ! & + = @ # $ %`. Accepted bindings: D-pad navigation, A activation,
+  Y Backspace and B whole-edit Cancel. Keep physical-keyboard character acceptance,
+  per-field length limits, overlay layout, insertion controls and filename edge
+  cases open; keep
+  title and editable filename separate with filename validation and automatic
+  `.btt` handling. This separate task does not block the host-only BTT validator.
+  [Text-entry proposal](UI_SCREEN_MAP.md#shared-text-entry-proposal)
 * [ ] Move handheld L1+D-pad actions to an ergonomic R1-based layout. Resolve
   collisions with R1+Up/Down beat navigation and R1+Left/Right BPM before changing
   bindings. [Pattern controls](BTX_CONTROLS.md#pattern)
@@ -60,10 +445,19 @@
 
 ## Storage, recovery and terminal runtime
 
-* [ ] Add Pattern Save As and filename entry. Design Tune and Project Load/Save
-  and self-contained Sample storage. Establish durable lineage at the project
-  transition boundary. [File formats](FILE_FORMATS.md)
+* [ ] Follow BTT Foundation with BTT Load/Save, preserving tune-owned instrument
+  parameters and unresolved references/settings through loading, playback and
+  ordinary saves. [File formats](FILE_FORMATS.md#btt--brotracker-tune)
+* [ ] Add unavailable-reference display and explicit relinking for missing/invalid
+  samples and unavailable external instruments. Show original paths and saved
+  values, failures/unsupported settings, and any effective fallback distinctly.
+  [BTT preservation contract](FILE_FORMATS.md#btt--brotracker-tune)
+* [ ] Follow BTT Foundation with BTP sample collection, project-relative sample
+  references and separate rebuildable project waveform caching. Design Project
+  Load/Save and establish durable lineage at the project transition boundary.
+  [Project format](FILE_FORMATS.md#btp--brotracker-project)
   [Cache policy](INSTRUMENT_FOUNDATION.md#persistent-terminal-waveform-cache)
+* [ ] Add Pattern Save As and filename entry. [File formats](FILE_FORMATS.md)
 * [ ] Qualify session recovery with physical interrupted writes and card failures.
   Test separately powered USB removal during playback for continuity and retained
   edits. Verify detection/recovery if the device reboots without an observed
@@ -108,6 +502,16 @@
   pitch, longer mixed loads and injected physical I/O failure. Investigate the
   recorded SD initialization fault and the separate CDC startup receive overflow.
   [Streaming checks](SD_SAMPLE_STREAMING.md#remaining-checks)
+* [x] Run one isolated comparison on the dedicated owner-supplied SanDisk 32 GB
+  FAT32 card (2026-11-28): native deterministic fixture preparation/reopened hashes,
+  diagnostic baseline, 8 KiB-ring/4 KiB-read low_ram retriggers and full-file EOF,
+  safe storage correctness probe, and original 4 KiB/ten-loop DrumLoop benchmark
+  passed. Preserve the larger 22.563 ms observed read tail despite lower p99/duty;
+  no stale discard was observed. Write throughput remains unmeasured. Normal
+  firmware restored and IDLE verified. No production parameter or original-card
+  change; full-capacity authenticity, listening and power-loss recovery remain open.
+  [Comparison](REFERENCE_SD_CARD.md#dedicated-32-gb-card-comparison-2026-11-28)
+  Evidence: `build/sd-card-comparison/sandisk-20261128-e42d943a6c/`.
 * [ ] Measure physical transport and event timing, including Pause/Continue,
   restart at zero, simultaneous triggers and deferred NOTE OFF. Stress rapid
   cross-channel working edits, backpressure and stale recovery; distinguish

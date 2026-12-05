@@ -1,0 +1,193 @@
+#include "btt_working_tune.h"
+#include <algorithm>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+
+namespace BroTracker {
+namespace {
+constexpr uint32_t kMaxBytes=1048576;
+uint32_t Le(const uint8_t* p,unsigned n) {
+    uint32_t value=0;for(unsigned i=0;i<n;++i)value|=uint32_t(p[i])<<(8*i);return value;
+}
+class RamReader final:public btt::Reader {
+    const std::vector<uint8_t> bytes_;
+public:
+    explicit RamReader(std::vector<uint8_t> bytes):bytes_(std::move(bytes)){}
+    uint32_t size() const override {return uint32_t(bytes_.size());}
+    const void* identity() const override {return this;}
+    unsigned read(uint32_t at,void* out,unsigned n) const override {
+        if(at>bytes_.size() || n>bytes_.size()-at)return 0;
+        if(n)std::memcpy(out,bytes_.data()+at,n);
+        return n;
+    }
+    const std::vector<uint8_t>& Bytes() const {return bytes_;}
+};
+class RamWriter final:public btt::Writer {
+    uint32_t limit_;
+public:
+    std::vector<uint8_t> bytes;
+    bool capacity_failed=false;
+    explicit RamWriter(uint32_t limit):limit_(std::min(limit,kMaxBytes)){}
+    const void* identity() const override {return this;}
+    bool resize(uint32_t n) override {
+        if(n>limit_){capacity_failed=true;return false;}
+        bytes.resize(n);return true;
+    }
+    unsigned write(uint32_t at,const void* p,unsigned n) override {
+        if(at>limit_ || n>limit_-at){capacity_failed=true;return 0;}
+        if(at+n>bytes.size())bytes.resize(at+n);
+        if(n)std::memcpy(bytes.data()+at,p,n);
+        return n;
+    }
+};
+// The shared validator has already checked TLV bounds, duplicates and encodings.
+// These host accessors do not define another validation/schema implementation.
+bool Field(const std::vector<uint8_t>& bytes,unsigned tag,size_t& at,size_t& length) {
+    for(size_t p=0;p+8<=bytes.size();) {
+        const auto n=Le(bytes.data()+p+4,4);
+        if(n>bytes.size()-p-8)return false;
+        if(Le(bytes.data()+p,2)==tag){at=p+8;length=n;return true;}
+        p+=8+n;
+    }
+    return false;
+}
+btt::Result Section(const btt::Document& d,const char* type,uint32_t id,std::vector<uint8_t>& out) {
+    if(!d.accepted || !d.backing)return btt::Result::Backing;
+    if(!type || std::strlen(type)!=4)return btt::Result::Invalid;
+    const auto* e=btt::Find(d,type,id);if(!e)return btt::Result::Invalid;
+    std::vector<uint8_t> bytes(e->length);
+    for(uint32_t at=0;at<e->length;) {
+        const auto n=std::min<uint32_t>(512,e->length-at);
+        if(d.backing->read(e->offset+at,bytes.data()+at,n)!=n)return btt::Result::Io;
+        at+=n;
+    }
+    out=std::move(bytes);return btt::Result::Ok;
+}
+}
+struct BttWorkingTune::State {
+    btt::Document document;
+    BttTuneSettings settings;
+    std::vector<uint32_t> patterns,instruments,order;
+    struct Edited {uint32_t id; btt::Pattern pattern;};
+    std::vector<Edited> edits;
+};
+BttWorkingTune::BttWorkingTune()=default;
+BttWorkingTune::~BttWorkingTune()=default;
+
+btt::Result BttWorkingTune::AdoptCandidate(const btt::ReaderOwner& source) {
+    if(!source)return btt::Result::Backing;
+    if(source->size()<32)return btt::Result::Invalid;
+    if(source->size()>kMaxBytes || revision_==UINT64_MAX)return btt::Result::Capacity;
+    try {
+        std::vector<uint8_t> bytes(source->size());
+        for(uint32_t at=0;at<bytes.size();) {
+            const auto n=std::min<uint32_t>(512,uint32_t(bytes.size()-at));
+            if(source->read(at,bytes.data()+at,n)!=n)return btt::Result::Io;
+            at+=n;
+        }
+        auto candidate=std::make_unique<State>();btt::Workspace work;
+        auto result=btt::Validate(std::make_shared<RamReader>(std::move(bytes)),candidate->document,work);
+        if(result!=btt::Result::Ok)return result;
+        const auto& d=candidate->document;
+        auto& settings=candidate->settings;
+        settings.bpm=d.bpm;settings.channels=d.channels;settings.next_instrument=d.next_instrument;
+        settings.next_pattern=d.next_pattern;settings.status=d.status;
+        std::vector<uint8_t> section;size_t at=0,n=0;
+        if(Section(d,"TUNE",0,section)!=btt::Result::Ok || !Field(section,1,at,n) || n!=16)return btt::Result::Invalid;
+        std::copy_n(section.data()+at,16,settings.identity.begin());
+        if(!Field(section,2,at,n))return btt::Result::Invalid;
+        settings.name.assign(reinterpret_cast<const char*>(section.data()+at),n);
+        if(Section(d,"ORDR",0,section)!=btt::Result::Ok || !Field(section,1,at,n))return btt::Result::Invalid;
+        candidate->order.reserve(n/4);
+        for(size_t i=0;i<n;i+=4)candidate->order.push_back(Le(section.data()+at+i,4));
+        for(unsigned i=0;i<d.count;++i) {
+            const auto& e=d.entries[i];
+            if(!std::memcmp(e.type,"PATT",4))candidate->patterns.push_back(e.id);
+            if(!std::memcmp(e.type,"INST",4))candidate->instruments.push_back(e.id);
+        }
+        state_.swap(candidate);++revision_;snapshot_revision_=0;
+        return btt::Result::Ok;
+    } catch(const std::bad_alloc&) {return btt::Result::Capacity;}
+      catch(const std::length_error&) {return btt::Result::Capacity;}
+}
+uint32_t BttWorkingTune::Bpm() const noexcept {return state_?state_->settings.bpm:0;}
+btt::Result BttWorkingTune::Settings(BttTuneSettings& out) const {
+    if(!state_)return btt::Result::Backing;
+    out=state_->settings;return btt::Result::Ok;
+}
+std::vector<uint32_t> BttWorkingTune::PatternIds() const {return state_?state_->patterns:std::vector<uint32_t>{};}
+std::vector<uint32_t> BttWorkingTune::InstrumentIds() const {return state_?state_->instruments:std::vector<uint32_t>{};}
+std::vector<uint32_t> BttWorkingTune::Order() const {return state_?state_->order:std::vector<uint32_t>{};}
+btt::Result BttWorkingTune::ReadPattern(uint32_t id,btt::Pattern& out) const {
+    if(!state_)return btt::Result::Backing;
+    for(const auto& edit:state_->edits)if(edit.id==id){out=edit.pattern;return btt::Result::Ok;}
+    btt::Pattern candidate;btt::Workspace work;
+    const auto result=btt::Materialize(state_->document,id,candidate,work);
+    if(result==btt::Result::Ok)out=candidate;
+    return result;
+}
+btt::Result BttWorkingTune::ReadInstrument(uint32_t id,btt::SavedInstrument& out) const {
+    if(!state_)return btt::Result::Backing;
+    btt::Workspace work;return btt::InspectInstrument(state_->document,id,out,work);
+}
+btt::Result BttWorkingTune::OriginalSection(const char* type,uint32_t id,std::vector<uint8_t>& out) const {
+    if(!state_)return btt::Result::Backing;
+    try {return Section(state_->document,type,id,out);}
+    catch(const std::bad_alloc&) {return btt::Result::Capacity;}
+}
+btt::Result BttWorkingTune::EditCell(uint32_t id,unsigned row,unsigned channel,uint8_t note,uint32_t instrument,uint8_t timing) {
+    if(!state_)return btt::Result::Backing;
+    if(!((note>=24 && note<=127)||note>=254) || timing>1)return btt::Result::Invalid;
+    btt::Pattern pattern;auto result=ReadPattern(id,pattern);if(result!=btt::Result::Ok)return result;
+    if(row>=pattern.rows || channel>=pattern.channels)return btt::Result::Invalid;
+    const auto at=row*pattern.channels+channel;auto cell=pattern.At(at);
+    if(instrument && instrument!=cell.instrument && !btt::Find(state_->document,"INST",instrument))return btt::Result::Invalid;
+    if(cell.note==note && cell.instrument==instrument && cell.timing==timing)return btt::Result::Ok;
+    if(revision_==UINT64_MAX)return btt::Result::Capacity;
+    cell.note=note;cell.instrument=instrument;cell.timing=timing;pattern.Put(at,cell);
+    for(auto& edit:state_->edits)if(edit.id==id){edit.pattern=pattern;++revision_;return btt::Result::Ok;}
+    try {state_->edits.push_back({id,pattern});++revision_;return btt::Result::Ok;}
+    catch(const std::bad_alloc&) {return btt::Result::Capacity;}
+}
+btt::Result BttWorkingTune::EditBpm(uint32_t bpm) {
+    if(!state_)return btt::Result::Backing;
+    if(bpm<3200 || bpm>30000)return btt::Result::Invalid;
+    if(state_->settings.bpm==bpm)return btt::Result::Ok;
+    if(revision_==UINT64_MAX)return btt::Result::Capacity;
+    state_->settings.bpm=bpm;++revision_;return btt::Result::Ok;
+}
+btt::Result BttWorkingTune::Snapshot(BttWorkingSnapshot& out,uint32_t max_bytes) {
+    if(!state_)return btt::Result::Backing;
+    try {
+        btt::Document current=state_->document;btt::Workspace work;
+        // One full rewrite per edited definition; repeated order entries never
+        // create extra definitions. Validate each intermediate before reuse.
+        const size_t passes=std::max<size_t>(1,state_->edits.size());
+        for(size_t i=0;i<passes;++i) {
+            RamWriter writer(max_bytes);
+            const auto* edit=state_->edits.empty()?nullptr:&state_->edits[i];
+            auto result=btt::Rewrite(current,writer,work,state_->settings.bpm,
+                                     edit?edit->id:0,edit?&edit->pattern:nullptr);
+            if(result!=btt::Result::Ok)return writer.capacity_failed?btt::Result::Capacity:result;
+            btt::Document checked;
+            result=btt::Validate(std::make_shared<RamReader>(std::move(writer.bytes)),checked,work);
+            if(result!=btt::Result::Ok)return result;
+            current=std::move(checked);
+        }
+        BttWorkingSnapshot snapshot;snapshot.document_=std::move(current);snapshot.revision_=revision_;
+        out=std::move(snapshot);snapshot_revision_=revision_;return btt::Result::Ok;
+    } catch(const std::bad_alloc&) {return btt::Result::Capacity;}
+      catch(const std::length_error&) {return btt::Result::Capacity;}
+}
+BttWorkingTune::MemoryUsage BttWorkingTune::Memory() const noexcept {
+    MemoryUsage usage;usage.object_bytes=sizeof(*this);
+    if(!state_)return usage;
+    usage.object_bytes+=sizeof(State)+sizeof(RamReader);
+    const auto& bytes=static_cast<const RamReader&>(*state_->document.backing).Bytes();
+    usage.source_bytes=bytes.size();usage.source_capacity=bytes.capacity();
+    usage.edit_count=state_->edits.size();usage.edit_capacity_bytes=state_->edits.capacity()*sizeof(State::Edited);
+    usage.metadata_capacity_bytes=(state_->patterns.capacity()+state_->instruments.capacity()+state_->order.capacity())*sizeof(uint32_t)+state_->settings.name.capacity()+1;
+    return usage;
+}
+}

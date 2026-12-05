@@ -70,3 +70,14 @@ After a separate user flash, physically unplug/replug and verify:
    device and Rockchip playback. Discovery coverage alone is not hardware proof.
 
 These post-flash hardware checks have not been performed for this rename.
+
+## Proposed bulk snapshot transport (2026-11-29)
+
+Retain this identity, six interfaces and current endpoints for the first bulk
+transfer implementation. CDC already has bulk OUT/IN on endpoint 3; negotiated
+binary framing and bounded windows can replace hex/per-block round trips without
+a descriptor change or a new USB driver dependency. Audio/MIDI still share the
+controller and host link. A separate vendor interface would need descriptor/core
+changes, host driver binding/access and packaging review; it would not provide
+an independent bus or realtime isolation. This is design only. See
+[constraints, framing, RAM and qualification](FILE_FORMATS.md#proposed-bidirectional-bulk-snapshot-transfer-2026-11-29).

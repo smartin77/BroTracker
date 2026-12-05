@@ -16,6 +16,9 @@ public:
     // Retry the same outstanding bytes until completion; never replace them with
     // another command. Positive completion belongs to that request, <=size.
     virtual int Write(const char* data, unsigned size) = 0;
+    // Opt-in diagnostic batching/log suppression. Call only with no pending write.
+    // Default transports already accept bounded binary byte spans.
+    virtual void BinaryMode(bool) {}
     virtual const char* Error() const = 0;
 };
 std::unique_ptr<SerialTransport> MakeSerialTransport();

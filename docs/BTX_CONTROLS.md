@@ -90,6 +90,9 @@ original source assignment and every touched existing definition/binding. Return
 waits for definition, working-Pattern and visit-end acknowledgements as applicable;
 disconnection/recovery can keep it pending. Both restore the captured cursor.
 Browser cancellation only leaves the picker, preserving previous Instrument work.
+A rejected Instrument visit is shown explicitly and does not retry entry. Escape
+or Backspace can leave that visit. A pending entry is ended before return;
+acknowledged edits still require the existing exact rollback acknowledgements.
 Acknowledged Sample tuning edits affect subsequent triggers during playback.
 Keep retains both values for normal session saving and Cancel restores both
 entry values. The pitch of an already sounding voice stays at its trigger setting.
@@ -229,8 +232,54 @@ synchronizes the latest edits, and closes only after session SAVE acknowledgemen
 If STOP or session SAVE fails, BTX logs the specific failure and closes automatically.
 Pattern Save remains a manual action.
 
+The preceding exit behavior uses device session SAVE. Retained accepted BTT now
+checkpoints through BTSC v1 on Teensy SD; ordinary pattern editing uses legacy BTM.
+Both retain the current four-byte view; broader UI remains incomplete. Retained
+BTTs now support the existing selected-pattern note, instrument-assignment, NOTE
+OFF timing and BPM controls within existing geometry. Preview acceptance, playback
+application/publication and SD durability remain separate: edits while Playing
+stay in bounded RAM until an acknowledged stopped session SAVE. Complete export
+and explicit BTT Save use the same coherent edited music; export alone is not a
+save. Rejected/uncertain edits keep the existing readback/reconnect hold and never
+authorize replay of a cached draft. Instrument definitions, pattern resizing and
+arrangement remain locked; mute/gain policy is unchanged. Details:
+[retained edits](FILE_FORMATS.md#retained-selected-pattern-and-bpm-edits-2026-11-29).
+Required target: the one Teensy SD current session retains complete working music
+plus portable screen/cursor/focus/selection/scroll/waveform context. BTX may cache
+it, but recovery and terminal switching cannot depend on host files. LOAD/SAVE
+continues to save that SD session before activation: confirmed IDLE needs no new
+STOP; otherwise require acknowledged STOP, followed by settled edits/readiness and
+successful SAVE. Failure/uncertainty retains the caller and prior recoverable work.
+Explicit BTT Save is independent, music-only on Teensy SD, without UI or undo.
+New Project means New Tune and replaces the one session; persistent undo is deferred.
+Failed-exit keep-open/retry versus explicit unsaved-exit UX remains proposed.
+See [ownership and transaction contract](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
+
 Details: [Instrument editing](INSTRUMENT_FOUNDATION.md),
 [session and file rules](FILE_FORMATS.md), [reconnect recovery](RECONNECT_CONTINUITY.md),
 [tempo](LIVE_TEMPO_CONTROL.md), [mute](CHANNEL_MUTE.md),
 [handheld mapping](../tools/arkos/README.md) and
 [technical verification records](TEENSY_PATTERN_BRINGUP.md).
+
+### BTT in the existing LOAD screen (2026-12-01)
+
+TUNE uses one shared Windows/ArkOS title resolver: active project name when a
+project context is supplied, otherwise the accepted BTT filename including its
+extension and without directories, otherwise exact `new tune`. The present native
+application has no active project context; the dummy JSON title is not a project.
+BTT title changes only on validated adoption and remains across navigation,
+failed/cancelled LOAD and reconnect with the retained model. Private/candidate
+names and highlighted browser entries never supply the title. Full identity is
+retained; only proportional glyph rendering is clipped before BPM/PAT/POS.
+No BTP persistence or Load/Save layout change is implied.
+
+Open Pattern Load/Save with Ctrl+Left / Select+D-pad Left, choose Load, select a
+`.btt` entry and confirm replacement using the existing Enter / A controls.
+STOP/session checkpoint entry remains required; recovery Busy is deferred. BTT
+LOAD finishes only after complete validated binary download, RAM adoption and
+selected-pattern readback. The editor header shows the stable pattern ID. Existing
+note/instrument/OFF and BPM controls update the complete host model; edits show
+unsaved and rejected playback remains explicit. BTT Save/upload is unavailable.
+Cancel uses the existing browser cancel control; an admitted LOAD can leave a
+visible device/host mismatch with the prior draft locked. Explicit confirmed Load
+can replace it after validation. Reconnect does not replace dirty RAM automatically.

@@ -17,6 +17,7 @@
 #include "local_pattern_editor.h"
 #include "file_list.h"
 #include "warning_text.h"
+#include "document_title.h"
 
 namespace BroTracker { class SampleWaveformCache; }
 
@@ -48,6 +49,8 @@ struct HostPanelInformation
     FileListView pattern_browser_list{};
     const BroTracker::SampleWaveformCache* sample_waveform = nullptr;
     bool waveform_deferred = false;
+    uint32_t btt_pattern_id=0;
+    std::string_view project_name{},btt_destination{};
 };
 
 void RenderMainScreen(

@@ -15,7 +15,15 @@ midi_original,midi_patched=prepare_midi(framework,env.subst("$BUILD_DIR"))
 
 usb_original,usb_patched=prepare_lifecycle(framework,env.subst("$BUILD_DIR"),trace)
 
+production_link=any((d[0] if isinstance(d,(tuple,list)) else d)=="BROTRACKER_BTT_STOPPED_LOAD" for d in defines)
+serial_original=serial_patched=None
+if production_link:
+    from serial_core import prepare_serial
+    serial_original,serial_patched=prepare_serial(framework,env.subst("$BUILD_DIR"))
+
 def replace_core(node):
+    if serial_original and Path(node.srcnode().get_abspath()).resolve()==serial_original:
+        return env.File(str(serial_patched))
     if Path(node.srcnode().get_abspath()).resolve() == usb_original:
         return env.File(str(usb_patched))
     if Path(node.srcnode().get_abspath()).resolve() == midi_original:

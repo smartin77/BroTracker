@@ -28,6 +28,10 @@ void DrawText(
     const std::string& text,
     Color color);
 
+// Same proportional glyphs/advance as DrawText; clip pixels to [x,x+width).
+void DrawClippedText(Framebuffer& framebuffer,int x,int y,int width,
+    const std::string& text,Color color);
+
 // Draws text using a fixed six-pixel character cell per glyph.
 void DrawFixedText(
     Framebuffer& framebuffer,

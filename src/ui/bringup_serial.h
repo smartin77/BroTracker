@@ -1,4 +1,5 @@
 #pragma once
+#include "bringup/btt_runtime_digest.h"
 #include "bringup/session_lineage.h"
 #include "host_wall_clock.h"
 
@@ -23,6 +24,9 @@
 #include "midi_health.h"
 #include "sample_waveform.h"
 #include "waveform_disk_cache.h"
+#include "btt_candidate.h"
+#include "btt_working_tune.h"
+#include "btt_bulk_transport.h"
 
 // Temporary BTTEST1 hardware-test exchange, NOT BroTracker's final protocol.
 // Shared command ordering, parser and timeouts; platform transport owns I/O.
@@ -30,11 +34,17 @@ class BringUpSerial
 {
 public:
     explicit BringUpSerial(FILE* log, const char* test_device = nullptr);
-    BringUpSerial(FILE* log, std::unique_ptr<SerialTransport> transport);
+    BringUpSerial(FILE* log, std::unique_ptr<SerialTransport> transport, std::shared_ptr<BttCandidateIo> candidate_io={});
     ~BringUpSerial();
     BringUpSerial(const BringUpSerial&) = delete;
     BringUpSerial& operator=(const BringUpSerial&) = delete;
     void Tick(std::uint32_t now);
+    bool BttExportSupported()const {return connected_ && export_supported_;}
+    bool RequestBttExport(std::uint32_t now,const std::filesystem::path& root=BttCandidateReceiver::UserPath());
+    void CancelBttExport(){export_receiver_.Cancel();}
+    bool BttExportActive()const{return export_receiver_.Active();}
+    const std::string& BttExportStatus()const{return export_receiver_.Status();}
+    const btt::ReaderOwner& BttCandidate()const{return export_receiver_.Candidate();}
     void EnableWaveformDiskCache(std::uint64_t budget) {
         waveform_.EnableDiskCache(BroTracker::WaveformDiskCache::UserCachePath(),budget,log_);
     }
@@ -142,12 +152,13 @@ public:
     bool LiveEditSupported()const{return connected_ && live_edit_supported_;}
     bool InstrumentVisitReady()const{return LiveEditSupported() && visit_id_ && visit_ready_;}
     bool InstrumentVisitActive()const{return visit_id_!=0;}
+    const std::string& InstrumentVisitError()const{return visit_error_;}
     bool BeginInstrumentVisit(std::uint32_t now) {
         if(!LiveEditSupported() || UserActionsBlocked())return false;
         if(visit_id_)return true;
         if(visit_sequence_==UINT32_MAX)return false;
-        visit_source_changed_.fill(false);
-        visit_id_=++visit_sequence_;visit_ready_=false;visit_begin_queued_=true;visit_end_queued_=visit_ending_=false;visit_sent_at_=now;return true;
+        visit_source_changed_.fill(false);visit_error_.clear();
+        visit_id_=++visit_sequence_;visit_established_=visit_ready_=false;visit_begin_queued_=true;visit_end_queued_=visit_ending_=false;visit_sent_at_=now;return true;
     }
     void EndInstrumentVisit(){if(visit_id_){visit_ending_=true;visit_end_queued_=true;}}
     void CancelLiveDefinition(){if(define_pending_ && define_edit_){cancel_live_id_=define_id_;cancel_live_queued_=true;}}
@@ -192,6 +203,12 @@ public:
     // Internal compatibility helper restores the retained local published baseline, without device writes.
     bool RestoreReconnectDraft(LocalPatternEditor& editor, std::uint32_t now);
     const char* PublicationStatus() const {
+        if(btt_restore_pending_)return Playing() || Paused()?"Current BTT restoration deferred until STOP; playback unchanged":"Restoring complete current BTT; editing/checkpoint paused";
+        if(btt_restore_hold_)return file_status_;
+        if(btt_mismatch_)return "Device/host mismatch: prior host draft retained; publication blocked; explicitly reload to reconcile";
+        if(btt_working_.Ready() && BttModelDirty() && !BttLoading()) {
+            std::snprintf(btt_status_,sizeof(btt_status_),"BTT unsaved | %.120s",btt_working_.Bpm()!=tempo_.State().tempo?"BPM differs from device; pending/rejected/unconfirmed":preview_.Status());return btt_status_;
+        }
         if(continuity_pending_) {
             if(publication_.Blocking() || publication_.Phase()==BroTracker::HostPublicationPhase::Rejected ||
                 publication_.Phase()==BroTracker::HostPublicationPhase::Mismatch) return publication_.Status();
@@ -225,10 +242,15 @@ public:
         std::snprintf(volume_status_,sizeof(volume_status_),"Vol %u%%",volume_.Percent());return volume_status_;
     }
     bool TempoAvailable() const { return !UserActionsBlocked() && tempo_.Available() && !PublicationBusy() && !TransportPending(); }
-    bool StepTempo(int amount) { return TempoAvailable() && tempo_.Step(amount); }
+    bool StepTempo(int amount) {
+        if(!TempoAvailable())return false;
+        const auto desired=BroTracker::StepTempo(tempo_.Desired(),amount);
+        if(btt_working_.Ready() && btt_working_.EditBpm(desired)!=btt::Result::Ok)return false;
+        return tempo_.Request(desired);
+    }
     bool RestoreTempo() {
         const auto* published=pattern_assembler_.Snapshot();
-        return TempoAvailable() && published && tempo_.Request(published->tempo_hundredths);
+        return TempoAvailable() && published && (!btt_working_.Ready() || btt_working_.EditBpm(published->tempo_hundredths)==btt::Result::Ok) && tempo_.Request(published->tempo_hundredths);
     }
     const BroTracker::HostTempo& Tempo() const { return tempo_; }
     bool ToggleChannelMute(unsigned channel) { return !UserActionsBlocked() && mute_.Toggle(channel); }
@@ -255,6 +277,13 @@ public:
     enum class FileAction { None, Save, Load, Test, Session, Pattern, PatternSave };
     enum class PatternLoadState { Idle, Pending, Succeeded, Failed };
     bool RequestPatternLoad(std::string_view name,std::uint32_t now);
+    const BroTracker::BttWorkingTune& WorkingTune()const{return btt_working_;}
+    bool BttModelDirty()const{return btt_working_.Ready() && btt_working_.Revision()!=btt_adopted_revision_;}
+    bool BttMismatch()const{return btt_mismatch_;}
+    bool BttLoadInProgress()const{return BttLoading();}
+    uint32_t BttPatternId()const{return btt_pattern_;}
+    const std::string& BttDestination()const{return btt_destination_;}
+    void CancelBttLoad();
     PatternLoadState PatternLoadResult()const {return pattern_load_state_==PatternLoadState::Pending && startup_failed_?PatternLoadState::Failed:pattern_load_state_;}
     bool RequestPatternList(std::uint32_t offset,std::uint32_t now,bool wav=false);
     bool RequestWavAudition(const std::string& path) {
@@ -300,7 +329,7 @@ public:
     void CancelQueuedScreenSave() {if(file_action_==FileAction::Session && pending_!=Command::File && pending_!=Command::StorageReady) {file_action_=FileAction::None;session_save_succeeded_=false;}}
     bool FilePending() const {return file_action_!=FileAction::None;}
     const char* PatternSource()const{return pattern_source_.c_str();}
-    bool PatternSaveAvailable()const{return pattern_save_supported_ && !pattern_source_.empty();}
+    bool PatternSaveAvailable()const{return !btt_working_.Ready() && pattern_save_supported_ && !pattern_source_.empty();}
     bool PatternSaveSucceeded()const{return pattern_save_succeeded_;}
     bool SessionSnapshotAvailable() const {return connected_ && snapshot_metadata_supported_;}
     bool SessionSaveSucceeded() const {return session_save_succeeded_;}
@@ -357,7 +386,7 @@ public:
     SdAvailability SdStatus() const {return connected_ ? sd_status_ : SdAvailability::Unknown;}
     // Unknown/legacy status is never converted into a card failure.
     bool UserActionsBlocked() const {
-        return !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
+        return btt_restore_pending_ || btt_restore_hold_ || btt_mismatch_ || BttLoading() || export_receiver_.Active() || !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
             (!startup_selection_enabled_ && !initial_sync_ready_) || !pattern_assembler_.Snapshot() || continuity_pending_;
     }
     bool StopAvailable() const {return connected_ && SdStatus()!=SdAvailability::Unavailable;}
@@ -391,6 +420,53 @@ public:
     std::optional<LivePlaybackView> PlaybackView(std::uint32_t now) const;
 
 private:
+    enum class BttLoad {Idle,Waiting,Device,Map,Download,Digest,BootDigest,Readback,Context,RestoreBaseline,RestoreCheck};
+    BttLoad btt_load_=BttLoad::Idle;
+    bool BttLoading()const{return btt_load_!=BttLoad::Idle;}
+    bool btt_cap_=false,download_cap_=false,btt_mismatch_=false,btt_submitted_=false,btt_status_pending_=false,btt_editor_install_=false;
+    mutable char btt_status_[160]{};
+    bool btt_private_pending_=true,btt_restore_readiness_=false;
+    bool btt_context_cap_=false,btt_restore_pending_=false,btt_restore_offered_=false;
+    bool btt_restoring_=false,btt_restore_hold_=false,btt_restore_survived_=false,btt_restore_dirty_=false;
+    bool btt_restore_verified_=false,btt_restore_install_=false;
+    unsigned btt_restore_retries_=0;
+    uint32_t btt_restore_read_id_=0;bool btt_restore_label_=false;
+    std::string btt_context_path_;
+    BroTracker::PatternSnapshotAssembler btt_restore_snapshot_; // Host-only working readback.
+    static constexpr uint32_t kBttRestoreTimeoutMs=60000,kBttRestoreExitWaitMs=15000;
+    uint32_t btt_restore_elapsed_=0,btt_restore_tick_=0;
+    void ServiceBttRestoreDeadline(uint32_t);
+    void StartBttRestore(uint32_t);
+
+    uint32_t btt_at_=0,btt_poll_=0,btt_pattern_=0,btt_generation_=0,btt_map_offset_=0;
+    std::array<uint32_t,99> btt_map_{};
+    std::string btt_pending_path_,btt_destination_;
+    BroTracker::BttWorkingTune btt_working_;
+    uint64_t btt_adopted_revision_=0;
+    btt::ReaderOwner btt_received_;
+    BttBulkTransport* bulk_=nullptr;
+    bool btt_digest_cap_=false;
+    BroTracker::BttLoadIdentity btt_digest_request_{};
+    unsigned btt_digest_polls_=0;
+    bool btt_boot_cap_=false,btt_boot_matched_=false,btt_current_cap_=false,btt_current_check_=false;
+    std::array<uint32_t,4> btt_current_state_{}; // published ID, working ID, published BPM, working BPM
+    std::array<char,33> btt_restore_boot_{};
+    BroTracker::BttLoadIdentity btt_boot_request_{};
+    void ConfirmBttDigest(std::string_view reply,bool boot);
+    void VerifyBttDigest(uint32_t value,bool boot);
+    void AdoptBtt(const btt::Document& document);
+    unsigned btt_readback_retries_=0;
+    uint32_t btt_readback_id_=0,btt_readback_retry_at_=0;
+    bool btt_readback_retry_pending_=false;
+    bool BttPatternReadback()const;
+    void BttReadbackFailed(uint32_t);
+    void RequestBttReadback(uint32_t);
+    void ServiceBttLoad(uint32_t);
+    bool BttLine(uint32_t);
+    void FailBttLoad(const char*,bool mismatch);
+    bool ModelEdits(const LocalPatternEditor&);
+    BttCandidateReceiver export_receiver_;
+    bool export_supported_=false;uint32_t export_request_=0;
     bool midi_instrument_channel_supported_=false;
     unsigned identity_midi_channel_=0,define_midi_channel_=0,define_applied_channel_=0;
     bool sample_tuning_supported_=false;
@@ -427,12 +503,14 @@ private:
     bool session_lineage_claim_sent_=false;
     BroTracker::SampleWaveformTransfer waveform_;
     bool list_supported_=false,list_queued_=false,list_pending_=false,list_ready_=false;
+    unsigned list_version_=1;
     std::uint32_t list_id_=0,list_offset_=0,list_started_=0;
     char list_status_[96]{};
     FileAction file_action_=FileAction::None;
     std::string pattern_source_;
     bool pattern_save_supported_=false,pattern_save_succeeded_=false;
     bool session_save_succeeded_=false,session_storage_ready_=false,session_ready_required_=false;
+    uint32_t session_retry_at_=0;
     char file_status_[160]{};
     enum class ExitPhase { Idle, Stopping, Readiness, Synchronizing, Saving, Saved, Failed };
     void ServiceExit(std::uint32_t now);
@@ -527,7 +605,8 @@ private:
     bool live_type_supported_=false;
     bool live_edit_supported_=false,define_edit_=false,define_restore_=false,define_cancelled_=false,cancel_live_queued_=false;
     unsigned define_result_=8;
-    bool visit_ready_=false,visit_begin_queued_=false,visit_end_queued_=false,visit_ending_=false;
+    bool visit_established_=false,visit_ready_=false,visit_begin_queued_=false,visit_end_queued_=false,visit_ending_=false;
+    std::string visit_error_;
     std::uint32_t visit_id_=0,visit_sequence_=0,visit_sent_at_=0,cancel_live_id_=0;
     bool define_reconcile_required_=false; // Cleared only by a fresh count after disconnect.
     bool define_preserves_source_=false,define_source_unconfirmed_=false;
