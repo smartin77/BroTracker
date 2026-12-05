@@ -122,6 +122,8 @@ namespace BroTracker
         }
         void Cancel() noexcept { active_ = begun_ = false; next_cell_ = 0; }
         void Clear() noexcept { Cancel(); available_ = false; committed_ = {}; }
+        void InstallConfirmed(const DevicePatternSnapshot& snapshot) noexcept
+        { Cancel(); committed_=snapshot;available_=true; }
         bool Active() const noexcept { return active_; }
         const DevicePatternSnapshot* Snapshot() const noexcept { return available_ ? &committed_ : nullptr; }
         SnapshotAssemblyStatus Tick(std::uint32_t now) noexcept

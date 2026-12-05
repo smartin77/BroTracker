@@ -1683,6 +1683,12 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     bool missing_private=false,state_only_private=false,reject_private=false,late_state=false,missing_context=false;unsigned private_queries=0,busy_private=0,rejected_reads=0;
     unsigned context_queries=0,acquires=0;std::vector<std::string> discovery_replies;
     unsigned gap_reads=0,missing_ends=0;std::vector<unsigned> audit_read_ids;
+    bool boot_cap=false,startup_gaps=false;
+    enum class BootFault { None, Stale, Missing, ExplicitReceipt, StaleRecheck, BadDigest };
+    BootFault boot_fault=BootFault::None;
+    unsigned boot_queries=0,framed_baseline_reads=0;
+    bool digest_cap=false,wrong_digest=false,wrong_identity=false,change_digest_tempo=false;
+    unsigned digest_queries=0,lost_digest_receipts=0;bool drop_apply_notice=false;
     std::string list_name="ordinary.btt";
     bool reject_mute=false,reject_visit=false,hold_visit=false;unsigned live_visit=0;
     explicit BtxLoadPeer(Fixture& fixture):f(fixture),ascii(fixture){ascii.EnableEditing();}
@@ -1738,6 +1744,8 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         if(hello)ascii.rx+="BTDEVICE1 CAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTBTT1 CONTEXTCAP 1\nBTBTT1 LOADCAP 1\n";
         ascii.rx+=std::string("BTDEVICE1 FACTS 1 17681760 ")+export_boot+" initialized bridge\n";
         if(hello)ascii.rx+="BTMUTE1 CAP 1\nBTINS1 LIVEEDITCAP 1\n";
+        if(hello && digest_cap)Reply("BTBTT1 DIGESTCAP 1\n");
+        if(hello && boot_cap)Reply("BTBTT1 BOOTCAP 1\n");
         MuteState();
         ascii.rx+="BTPATTERN1 POS 2 "+std::to_string(force_playing?1:force_paused?2:0)+" 0 0 0 0 "+std::to_string(f.load->projection().active_rows)+" "+std::to_string(f.load->projection().active_channels)+"\n";
         if(hello){
@@ -1801,6 +1809,45 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
             if(busy_private){--busy_private;Status(false);Reply("BTBTT1 PRIVATE 1 0 1 1\n");}
             else Status();return;
         }
+        BttLoadIdentity digest_id;std::string_view digest_path;
+        if(ParseBttDigestLoad(line,digest_id,digest_path)){
+            CHECK(owner.Framed());ascii.commands.push_back(line);
+            loading=f.load->Begin(digest_path.data(),0,true,digest_id);
+            if(!loading)Reply("BTBTT1 ERROR digest-load-not-settled\n");
+            return;
+        }
+        uint32_t query[5]{};
+        if(SnapshotFields(line.data(),line.size(),kBttBootQueryPrefix,query,5)){
+            CHECK(owner.Framed());ascii.commands.push_back(line);++boot_queries;
+            if(boot_fault==BootFault::Missing)return;
+            uint32_t digest=0;
+            const auto status=f.control.Snapshot();
+            const auto proof=f.load->BootContextDigest(query[3],query[4],f.readback,
+                ascii.metadata.working,status.published_tempo,status,digest);
+            const bool stale=boot_fault==BootFault::Stale ||
+                (boot_fault==BootFault::StaleRecheck && boot_queries==2);
+            const auto fields=std::string(export_boot)+" "+std::to_string(query[1])+
+                " "+std::to_string(query[2]-unsigned(stale))+" "+std::to_string(query[3])+" "+std::to_string(query[4]);
+            if(boot_fault==BootFault::ExplicitReceipt)
+                ascii.rx+="BTBTT1 DIGESTED 1 "+fields+" "+std::to_string(digest)+"\n";
+            else ascii.rx+="BTBTT1 BOOTCHECKED 1 "+fields+" "+std::to_string(uint32_t(proof))+
+                " "+std::to_string(digest^unsigned(boot_fault==BootFault::BadDigest))+"\n";
+            return;
+        }
+        if(SnapshotFields(line.data(),line.size(),"BTBTT1 DIGEST ",query,5)){
+            CHECK(owner.Framed());ascii.commands.push_back(line);++digest_queries;
+            if(change_digest_tempo)f.load->AcceptTempo(15600);
+            uint32_t digest=0;
+            if(!f.load->RuntimeDigest({query[1],query[2]},query[3],query[4],f.control.Snapshot(),digest)){
+                Reply("BTBTT1 ERROR digest-not-current\n");return;
+            }
+            if(lost_digest_receipts){--lost_digest_receipts;return;}
+            ascii.rx+=std::string("BTBTT1 DIGESTED 1 ")+export_boot+
+                " "+std::to_string(query[1])+" "+std::to_string(query[2]+unsigned(wrong_identity))+
+                " "+std::to_string(query[3])+" "+std::to_string(query[4])+
+                " "+std::to_string(digest^unsigned(wrong_digest))+"\n";
+            return;
+        }
         if(line.rfind("BTBTT1 LOAD 0 ",0)==0){ascii.commands.push_back(line);loading=f.load->Begin(line.c_str()+14,0,true);if(!loading)Reply("BTBTT1 ERROR idle-required-or-busy-or-invalid\n");return;}
         if(line.rfind("BTBTT1 MAP 1 ",0)==0){const unsigned offset=std::strtoul(line.c_str()+12,nullptr,10);ascii.rx+="BTBTT1 MAP 1 "+std::to_string(f.load->MusicalGeneration())+" "+std::to_string(f.load->AcceptedPattern())+" "+std::to_string(offset);
             for(unsigned i=offset;i<std::min(99u,offset+8);++i)ascii.rx+=" "+std::to_string(f.load->StableId(i));ascii.rx+='\n';return;}
@@ -1812,11 +1859,14 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         if(ParseSnapshotRequest(line.data(),line.size(),snapshot_id,version) && f.load->projection().active_rows==32){
             audit_read_ids.push_back(snapshot_id);
             auto reply=ascii.rx.substr(reply_start);ascii.rx.resize(reply_start);
-            if(gap_reads || missing_ends){
+            if(owner.Framed())++framed_baseline_reads;
+            const bool startup_gap=startup_gaps && owner.Framed();
+            const unsigned last_gap=startup_gap && framed_baseline_reads==1?252:246;
+            if(gap_reads || missing_ends || startup_gap){
                 std::istringstream lines(reply);std::string row;reply.clear();
                 while(std::getline(lines,row)){
                     unsigned v,id,index;
-                    if(gap_reads && std::sscanf(row.c_str(),"BTPATTERN1 CELL %u %u %u",&v,&id,&index)==3 && index>=233 && index<=246)continue;
+                    if((gap_reads || startup_gap) && std::sscanf(row.c_str(),"BTPATTERN1 CELL %u %u %u",&v,&id,&index)==3 && index>=233 && index<=last_gap)continue;
                     if(missing_ends && row.rfind("BTPATTERN1 END ",0)==0)continue;
                     reply+=row+'\n';
                 }
@@ -1840,7 +1890,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     }
     int Read(char* p,unsigned n)override{
         if(stall)return 0;
-        f.Turn();if(loading){if(f.load->phase()==LoadPhase::Ready){f.Commit();ascii.EnableEditing();loading=false;Status();}else if(f.load->phase()==LoadPhase::Failed){loading=false;Status();}}
+        f.Turn();if(loading){if(f.load->phase()==LoadPhase::Ready){f.Commit();ascii.EnableEditing();loading=false;if(!drop_apply_notice)Status();drop_apply_notice=false;}else if(f.load->phase()==LoadPhase::Failed){loading=false;Status();}}
         owner.Service(*this,*this,now);
         if(!ascii.rx.empty()){const auto count=owner.Output(*this,reinterpret_cast<const uint8_t*>(ascii.rx.data()),std::min<unsigned>(512,ascii.rx.size()));ascii.rx.erase(0,count);}
         n=std::min<unsigned>({n,37,unsigned(out.size())});if(n)std::memcpy(p,out.data(),n);out.erase(out.begin(),out.begin()+n);return int(n);
@@ -1849,9 +1899,9 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
 struct BtxApplication {
     Fixture device;BtxLoadPeer* peer;std::unique_ptr<BringUpSerial> serial;
     LocalPatternEditor editor;std::unique_ptr<BringUpControls> controls;uint32_t now=1;
-    explicit BtxApplication(bool production_context=false){CHECK(device.Begin());device.Ready();device.Commit();DrainPrivate(device);
+    explicit BtxApplication(bool production_context=false,bool digest=false){CHECK(device.Begin());device.Ready();device.Commit();DrainPrivate(device);
         DeviceSd::files["/BroTracker/development/ordinary.btt"].bytes=Tune(false,false,15000);
-        auto p=std::make_unique<BtxLoadPeer>(device);peer=p.get();peer->context_cap=production_context;serial=std::make_unique<BringUpSerial>(nullptr,std::move(p));controls=std::make_unique<BringUpControls>(*serial,nullptr);controls->ObserveEditor(editor);Pump(production_context?3000:150);CHECK(editor.Ready());}
+        auto p=std::make_unique<BtxLoadPeer>(device);peer=p.get();peer->context_cap=production_context || digest;peer->digest_cap=digest;serial=std::make_unique<BringUpSerial>(nullptr,std::move(p));controls=std::make_unique<BringUpControls>(*serial,nullptr);controls->ObserveEditor(editor);Pump(production_context?3000:150);CHECK(editor.Ready());}
     void Pump(unsigned n){while(n--){peer->now=now;serial->Tick(now);serial->SyncEditor(editor,now);controls->Tick(now);now+=2;}}
     bool Load(){controls->Request(BringUpAction::ScreenLeft,"test native entry",now);Pump(150);CHECK(controls->LoadSaveScreen());
         controls->Request(BringUpAction::BrowserConfirm,"Load menu",now);Pump(60);CHECK_EQ(controls->BrowserList().names.size(),1u);
@@ -2266,4 +2316,143 @@ TEST_CASE(BtxBtt_audit_readback_exhaustion_fails_bounded_without_unsafe_save) {
     app.controls->Request(BringUpAction::Exit,"failed adoption exit",app.now);app.Pump(9000);
     CHECK(app.controls->Quit());CHECK(app.serial->ExitStatus().find("recovery is required")!=std::string::npos);
     CHECK_EQ(std::count_if(app.peer->ascii.commands.begin(),app.peer->ascii.commands.end(),[](const auto& c){return c.rfind("BTSTORE1 SAVE ",0)==0;}),before);
+}
+
+TEST_CASE(BtxBtt_digest_golden_confirms_actual_apply_without_baseline_GET) {
+    for(unsigned lost:{0u,1u}){
+        BtxApplication app(true,true);
+        const auto mark=app.peer->ascii.commands.size();
+        AuditResources();const auto bytes=AuditGolden();
+        DeviceSd::files["/BroTracker/development/audit-current-session.btt"].bytes=bytes;
+        app.peer->list_name="audit-current-session.btt";app.peer->lost_digest_receipts=lost;app.peer->drop_apply_notice=lost!=0;
+        CHECK(app.Load());app.Pump(400);CompareAudit(*app.serial,app.device,bytes);
+        CHECK_EQ(app.peer->digest_queries,1u+lost);
+        unsigned named_loads=0;
+        for(auto i=mark;i<app.peer->ascii.commands.size();++i){
+            const auto& command=app.peer->ascii.commands[i];
+            named_loads+=command.rfind("BTBTT1 LOAD2 1 ",0)==0;
+            CHECK(command.rfind("BTPATTERN1 GET ",0)!=0);
+        }
+        CHECK_EQ(named_loads,1u);
+        CHECK(app.editor.Ready());if(!app.editor.Ready())continue;
+        CHECK_EQ(app.editor.Draft()->active_rows,32u);
+        CHECK(app.editor.Apply(EditorAction::SetValue,62));app.Pump(300);
+        btt::Pattern edited;CHECK_EQ(app.serial->WorkingTune().ReadPattern(1,edited),btt::Result::Ok);CHECK_EQ(edited.At(0).note,62u);
+        CHECK(app.editor.Apply(EditorAction::SetValue,60));app.Pump(300);
+        const auto exit_mark=app.peer->ascii.commands.size();
+        app.controls->Request(BringUpAction::Exit,"digest checkpoint",app.now);app.Pump(1800);
+        CHECK(app.serial->SessionSaveSucceeded());CHECK(app.controls->Quit());
+        CHECK_EQ(std::count_if(app.peer->ascii.commands.begin()+exit_mark,app.peer->ascii.commands.end(),
+            [](const auto& c){return c.rfind("BTSTORE1 SAVE ",0)==0;}),1);
+    }
+}
+
+TEST_CASE(BtxBtt_digest_rejects_mismatch_stale_receipt_changed_tempo_and_total_loss) {
+    for(unsigned fault=0;fault<4;++fault){
+        BtxApplication app(true,true);
+        CHECK(app.serial->WorkingTune().Ready());
+        const auto revision=app.serial->WorkingTune().Revision();
+        const auto destination=app.serial->BttDestination();
+        AuditResources();const auto bytes=AuditGolden();
+        DeviceSd::files["/BroTracker/development/audit-current-session.btt"].bytes=bytes;
+        app.peer->list_name="audit-current-session.btt";
+        app.peer->wrong_digest=fault==0;app.peer->wrong_identity=fault==1;
+        app.peer->change_digest_tempo=fault==2;app.peer->lost_digest_receipts=fault==3?3:0;
+        const auto mark=app.peer->ascii.commands.size();
+        CHECK(!app.Load());CHECK(app.serial->BttMismatch());
+        CHECK_EQ(app.serial->WorkingTune().Revision(),revision);
+        CHECK_EQ(app.serial->BttDestination(),destination);
+        CHECK_EQ(app.device.load->AcceptedPattern(),1u);
+        CHECK_EQ(app.peer->digest_queries,fault==3?3u:1u);
+        unsigned named_loads=0;
+        for(auto i=mark;i<app.peer->ascii.commands.size();++i){
+            const auto& command=app.peer->ascii.commands[i];
+            named_loads+=command.rfind("BTBTT1 LOAD2 1 ",0)==0;
+            CHECK(command.rfind("BTPATTERN1 GET ",0)!=0);
+        }
+        CHECK_EQ(named_loads,1u);
+        const auto exit_mark=app.peer->ascii.commands.size();
+        app.controls->Request(BringUpAction::Exit,"digest failed",app.now);app.Pump(4000);
+        CHECK(app.controls->Quit());CHECK(app.serial->ExitStatus().find("recovery is required")!=std::string::npos);
+        for(auto i=exit_mark;i<app.peer->ascii.commands.size();++i)
+            CHECK(app.peer->ascii.commands[i].rfind("BTSTORE1 SAVE ",0)!=0);
+    }
+}
+
+namespace {
+void BootAuditSession(Fixture& f) {
+    AuditResources();
+    DeviceSd::files["/Tunes/test.btt"].bytes=AuditGolden();
+    CHECK(f.Begin(1));f.Ready();f.Commit();DrainPrivate(f);
+    auto session=SessionMetadata();
+    CHECK_EQ(f.load->Checkpoint(session,true),PatternFileResult::Ok);DrainPrivate(f);
+    RestartSessionDevice(f);
+    CHECK_EQ(RestoreEither(f,session),PatternFileResult::Ok);DrainPrivate(f);
+    f.control.~SelectedPatternBringUpControl();
+    new (&f.control) SelectedPatternBringUpControl;
+    f.readback=f.load->projection();
+    CHECK_EQ(f.control.InitializeAudio(f.load->tempo(),44100,f.readback,f.load->bindings(),f.load->tempo()),
+             PatternPlayerStatus::Success);
+}
+unsigned BootCommands(const FreshContext& host,std::string_view prefix) {
+    return unsigned(std::count_if(host.peer->ascii.commands.begin(),host.peer->ascii.commands.end(),
+        [prefix](const auto& command){return command.rfind(prefix,0)==0;}));
+}
+}
+
+TEST_CASE(BtxBtt_boot_receipt_bypasses_reproduced_startup_baseline_gaps) {
+    for(bool capable:{false,true}){
+        Fixture f;BootAuditSession(f);
+        FreshContext host(f);host.peer->boot_cap=capable;host.peer->startup_gaps=true;
+        host.Pump(5000);
+        CHECK_EQ(host.peer->framed_baseline_reads,capable?0u:3u);
+        CHECK_EQ(BootCommands(host,"BTPREVIEW1 GET "),0u);
+        CHECK_EQ(host.peer->boot_queries,capable?2u:0u);
+        CHECK_EQ(host.serial->WorkingTune().Ready(),capable);
+        if(capable){
+            CHECK(host.editor.Ready());
+            if(host.editor.Ready()){
+                CHECK(SamePattern(host.editor.Baseline()->pattern,f.readback));
+                CHECK(SamePattern(*host.editor.Draft(),f.readback));
+            }
+            CHECK(!host.serial->UserActionsBlocked());
+            CHECK_EQ(host.serial->BttPatternId(),1u);
+            host.controls->Request(BringUpAction::Exit,"verified boot",host.now);host.Pump(1800);
+            CHECK(host.controls->Quit());CHECK(host.serial->SessionSaveSucceeded());
+            CHECK_EQ(BootCommands(host,"BTSTORE1 SAVE "),1u);
+        }else CHECK(host.serial->UserActionsBlocked());
+    }
+}
+
+TEST_CASE(BtxBtt_boot_receipt_refuses_uncertain_proof_without_text_fallback_or_SAVE) {
+    using Fault=BtxLoadPeer::BootFault;
+    for(const auto fault:{Fault::None,Fault::Stale,Fault::Missing,Fault::ExplicitReceipt,Fault::StaleRecheck,Fault::BadDigest}){
+        Fixture f;BootAuditSession(f);
+        if(fault==Fault::None)
+            CHECK(f.control.InitializeAudio(0,44100,f.readback,f.load->bindings())!=PatternPlayerStatus::Success);
+        FreshContext host(f);host.peer->boot_cap=true;host.peer->boot_fault=fault;
+        host.Pump(fault==Fault::Missing || fault==Fault::ExplicitReceipt?32000:5000);
+        CHECK_EQ(host.peer->boot_queries,fault==Fault::StaleRecheck?2u:1u);
+        CHECK(!host.serial->WorkingTune().Ready());CHECK(host.serial->UserActionsBlocked());
+        CHECK_EQ(host.peer->framed_baseline_reads,0u);
+        CHECK_EQ(BootCommands(host,"BTPREVIEW1 GET "),0u);
+        host.controls->Request(BringUpAction::Exit,"unverified boot",host.now);host.Pump(9000);
+        CHECK(host.controls->Quit());CHECK(!host.serial->SessionSaveSucceeded());
+        CHECK_EQ(BootCommands(host,"BTSTORE1 SAVE "),0u);
+    }
+}
+
+TEST_CASE(BtxBtt_boot_receipt_confirmed_divergence_reads_two_distinct_states) {
+    Fixture f;BootAuditSession(f);
+    auto working=f.readback;working.cells[0][0].note=74;
+    CHECK(f.load->AcceptEdits(working));
+    FreshContext host(f);host.peer->boot_cap=true;host.peer->ascii.metadata.working=working;
+    host.Pump(5000);
+    CHECK_EQ(host.peer->boot_queries,1u);CHECK_EQ(host.peer->framed_baseline_reads,1u);
+    CHECK(BootCommands(host,"BTPREVIEW1 GET ")>=1u);
+    CHECK(host.serial->WorkingTune().Ready());CHECK(host.editor.Ready());
+    if(host.editor.Ready()){
+        CHECK(SamePattern(host.editor.Baseline()->pattern,f.readback));
+        CHECK(SamePattern(*host.editor.Draft(),working));
+    }
 }

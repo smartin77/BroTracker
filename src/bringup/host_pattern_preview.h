@@ -97,6 +97,11 @@ public:
         verified_=pending_verified_=true; phase_=HostPreviewPhase::Synchronized;
         next_fresh_=false; retain_local_=false; Set("Working pattern synchronized; published baseline");
     }
+    void ConfirmBootWorking(const DevicePatternSnapshot& baseline) noexcept {
+        SetBaseline(baseline);
+        published_id_=0;
+        Published(baseline.pattern);
+    }
     void Suspend(bool value) noexcept { suspended_=value; }
     bool TryBegin(const DevicePatternSnapshot& baseline,std::uint32_t now) noexcept {
         if(supported_ && !suspended_ && !Recovering() && !TransferBusy() && latest_valid_ &&

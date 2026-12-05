@@ -1,4 +1,5 @@
 #include "stopped_load.h"
+#include "bringup/host_pattern_publication.h"
 #include <cstring>
 
 namespace btt::production {
@@ -14,11 +15,11 @@ bool StoppedLoad::CanEdit(const RealtimePattern& p) const noexcept {
 }
 bool StoppedLoad::AcceptEdits(const RealtimePattern& p) noexcept {
     if(!CanEdit(p))return false;
-    edit_pattern_=p;edit_dirty_=true;++accepted_generation_;return true;
+    edit_pattern_=p;edit_dirty_=true;digest_generation_=0;++accepted_generation_;return true;
 }
 void StoppedLoad::AcceptTempo(uint32_t bpm) noexcept {
     if(!RetainsTune() || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || PlaybackBlocked() || !ValidInteractiveTempo(bpm) || bpm==edit_tempo_)return;
-    edit_tempo_=bpm;edit_dirty_=true;
+    edit_tempo_=bpm;edit_dirty_=true;digest_generation_=0;
     if(accepted_generation_!=UINT32_MAX)++accepted_generation_;
 }
 bool StoppedLoad::SnapshotEdits() noexcept {
@@ -233,7 +234,7 @@ PatternFileResult StoppedLoad::RestoreSession(const char* path,WorkingSession& m
             for(unsigned i=0;i<8192 && (state==Admission::Progress || state==Admission::Scanned);++i) {
                 (void)sources_.Service();state=owners_[0].Step(sources_,scratch_);
             }
-            if(state==Admission::Ready && Project()) {playback_blocked_=false;reason_="session-restored";}
+            if(state==Admission::Ready && Project()) {playback_blocked_=false;boot_projection_=true;reason_="session-restored";}
             else reason_="session-resources-unavailable";
         } else reason_="session-effects-or-geometry-unsupported";
     }
@@ -281,7 +282,7 @@ bool StoppedLoad::CloseInput() noexcept {
     LoadWriteScope lease;
     return lease && input_.close();
 }
-bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready) noexcept {
+bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready,BttLoadIdentity request) noexcept {
     if(!ready || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || accepted_generation_==UINT32_MAX || SaveRecoveryPending() || !path || !ValidSamplePath(path))return false;
     // The reserved registry namespace is never an arbitrary input domain.
     // FAT names are case-insensitive; rejecting only literal spelling could
@@ -294,6 +295,7 @@ bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready) no
     staging_=active_==0?1:0;
     if(token_live_[staging_] || !owners_[staging_].CanDestroy() || input_.isOpen())return false;
     definitions_.Reset(false);bindings_={};ReleaseDocument();sealed_.reset();UsePattern();
+    digest_request_=request;digest_generation_=0;boot_projection_=false;
     bytes_=offset_=publication_=omitted_=0;pattern_id_=initial_pattern;tempo_=0;
     fresh_attempts_=0;
     std::strcpy(path_,path);committed_cleanup_=false;reason_="pending";phase_=LoadPhase::Open;return true;
@@ -486,6 +488,48 @@ bool StoppedLoad::Submit(SelectedPatternBringUpControl& control,PatternPublicati
     }
     publication_=publication.Identity();phase_=LoadPhase::Submitted;return true;
 }
+uint32_t StoppedLoad::ComputeRuntimeDigest(uint32_t bpm) const noexcept {
+    // StageStoredPattern copies these exact triples and SubmitStoppedTune uses
+    // these same bindings. Neither candidate changes before the matching ACK.
+    BttRuntimeDigest digest(projection_.active_rows,projection_.active_channels,bpm);
+    for(unsigned r=0;r<projection_.active_rows;++r)for(unsigned c=0;c<projection_.active_channels;++c) {
+        const auto cell=projection_.cells[r][c];
+        digest.Cell(cell.note,cell.instrument,unsigned(projection_.note_off_timing[r][c]));
+    }
+    digest.SlotCount(definitions_.Count());
+    unsigned next=0;
+    for(unsigned slot=0;slot<definitions_.Count();++slot) {
+        const auto& definition=*definitions_.At(slot);
+        const auto* binding=next<bindings_.count && bindings_.bindings[next].instrument==slot ?
+            &bindings_.bindings[next++] : nullptr;
+        const auto type=InstrumentTypeCode(binding?binding->type:definition.type);
+        digest.Slot(maps_[staging_].ids[slot],type,binding!=nullptr,
+            type==2?(binding?binding->midi_channel:definition.midi_channel):0,
+            type==1?(binding?binding->reference_note:definition.tuning.root):0,
+            type==1?(binding?binding->fine_tune_cents:definition.tuning.cents):0,
+            type==1 && binding?binding->sample_level_percent:0,
+            type==1?std::string_view(definition.resource):std::string_view{});
+    }
+    return digest.Value();
+}
+StoppedLoad::BootProof StoppedLoad::BootContextDigest(uint32_t generation,uint32_t pattern,
+    const RealtimePattern& published,const RealtimePattern& working,uint32_t published_tempo,
+    const PatternBringUpStatus& status,uint32_t& digest) const noexcept {
+    if(!status.boot_configured || status.fault!=PatternFault::None ||
+       status.transport!=PatternTransportState::Stopped || status.pending_preview_id || status.pending_tempo_id ||
+       !RetainsTune() || Busy() || PlaybackBlocked() || generation!=accepted_generation_ ||
+       pattern!=accepted_pattern_)return BootProof::Unavailable;
+    // A settled replacement/edit is explicitly outside the boot lifetime even
+    // if the two mirrors happen to contain equal cells again.
+    if(generation!=1 || status.published_id || status.working_id ||
+       !SamePattern(published,working) || published_tempo!=status.tempo)return BootProof::Diverged;
+    if(!boot_projection_ ||
+       published_tempo!=tempo_ || published_tempo!=edit_tempo_ || published_tempo!=status.published_tempo ||
+       status.active_rows!=projection_.active_rows || status.active_channels!=projection_.active_channels ||
+       !SamePattern(published,projection_) || !SamePattern(working,edit_pattern_))return BootProof::Unavailable;
+    digest=ComputeRuntimeDigest(published_tempo);
+    return BootProof::Matched;
+}
 bool StoppedLoad::Complete(const PatternAppliedRequest& applied,InstrumentDefinitions& definitions,
     VariableRateSampleBindings& bindings,InstrumentAvailability* availability) noexcept {
     if(phase_!=LoadPhase::Submitted || applied.request!=PatternRequest::Replace || applied.publication_id!=publication_)return false;
@@ -499,6 +543,7 @@ bool StoppedLoad::Complete(const PatternAppliedRequest& applied,InstrumentDefini
         availability[slot]=d->type==InstrumentType::Sample?InstrumentAvailability::NotPrepared:InstrumentAvailability::Ready;
         for(unsigned i=0;i<bindings.count;++i)if(bindings.bindings[i].instrument==slot)availability[slot]=InstrumentAvailability::Ready;
     }
+    if(digest_request_)runtime_digest_=ComputeRuntimeDigest(applied.tempo);
     const int previous=active_;active_=staging_;
     if(edited_) {
         edited_.reset();
@@ -508,6 +553,7 @@ bool StoppedLoad::Complete(const PatternAppliedRequest& applied,InstrumentDefini
     edit_pattern_=projection_;edit_tempo_=tempo_;edit_dirty_=false;
     accepted_pattern_=pattern_id_;
     ++accepted_generation_; // Only successful real ACK establishes a new lifetime.
+    if(digest_request_)digest_generation_=accepted_generation_;
     session_generation_=0;btt_generation_=0;
     std::strcpy(active_path_,path_); // Only a successfully acknowledged tune owns this destination.
     definitions_.Reset(false);bindings_={};

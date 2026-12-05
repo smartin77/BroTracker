@@ -35,7 +35,7 @@ namespace BroTracker
         unsigned mute_mask=0; std::uint32_t applied_mute_id=0,next_mute_id=1;
         std::uint32_t applied_gain_id = 0, next_gain_id = 1;
         std::uint32_t tempo=0,published_tempo=0,settled_tempo_id=0,applied_tempo_id=0,pending_tempo_id=0,next_tempo_id=1;
-        bool running = false;
+        bool running = false, boot_configured = false;
         PatternTransportState transport = PatternTransportState::Stopped;
         std::uint64_t next_sample = 0;
         ConsumedPatternPosition position;
@@ -184,7 +184,8 @@ namespace BroTracker
             volume_.Configure(rate);
             const auto result = player_.Configure(tempo_hundredths, rate, pattern, bindings);
             if (result != PatternPlayerStatus::Success) Fail(PatternFault::Configuration, result);
-            if(result==PatternPlayerStatus::Success) {status_.applied_gain_id=0; status_.published_tempo=published_tempo?published_tempo:tempo_hundredths;}
+            status_.boot_configured=result==PatternPlayerStatus::Success;
+            if(status_.boot_configured) {status_.applied_gain_id=0; status_.published_tempo=published_tempo?published_tempo:tempo_hundredths;}
             Publish();
             return result;
         }

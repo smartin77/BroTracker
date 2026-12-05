@@ -462,7 +462,9 @@ namespace
         }
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
         if(advertise_snapshot) {static const char capability[] PROGMEM="BTBTT1 CONTEXTCAP 1\n";(void)QueueLine(capability);}
-        if(advertise_snapshot) (void)QueueLine("BTBTT1 SAVECAP 1\nBTBTT1 EXPORTCAP 1 64\nBTBTT1 LOADCAP 1\n");
+        static constexpr char btt_caps[] BTT_DIGEST_LITERAL=
+            "BTBTT1 SAVECAP 1\nBTBTT1 EXPORTCAP 1 64\nBTBTT1 LOADCAP 1\nBTBTT1 DIGESTCAP 1\nBTBTT1 BOOTCAP 1\n";
+        if(advertise_snapshot) (void)QueueLine(btt_caps);
 #endif
         QueueDeviceFacts();
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
@@ -674,7 +676,59 @@ namespace
         else std::strcpy(reply+n,"-");
         std::strcat(reply,"\n");(void)QueueLine(reply);
     }
+    FLASHMEM bool BttDigestCommand(const char* line) {
+        uint32_t f[5]{},digest=0;
+        if(SnapshotFields(line,std::strlen(line),kBttDigestQueryPrefix,f,5) && f[0]==1) {
+            const auto& facts=g_identity.Facts();
+            if(g_link.Framed() && facts.boot[0] && BulkSettled() && BttIdle() &&
+               g_btt_load.RuntimeDigest({f[1],f[2]},f[3],f[4],Snapshot(),digest)) {
+                char reply[128];
+                static constexpr char format[] BTT_DIGEST_LITERAL=
+                    "BTBTT1 DIGESTED 1 %s %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 "\n";
+                std::snprintf(reply,sizeof(reply),format,
+                    facts.boot,f[1],f[2],f[3],f[4],digest);
+                (void)QueueLine(reply);
+            } else {
+                static constexpr char not_current[] BTT_DIGEST_LITERAL="BTBTT1 ERROR digest-not-current\n";
+                (void)QueueLine(not_current);
+            }
+            return true;
+        }
+        BttLoadIdentity request;std::string_view path;
+        if(!ParseBttDigestLoad(line,request,path))return false;
+        if(g_link.Framed() && g_btt_load.Begin(path.data(),0,BttIdle(),request))BttReply();
+        else {
+            static constexpr char not_settled[] BTT_DIGEST_LITERAL="BTBTT1 ERROR digest-load-not-settled\n";
+            (void)QueueLine(not_settled);
+        }
+        return true;
+    }
+    FLASHMEM bool BttBootCommand(const char* line) {
+        uint32_t f[5]{},digest=0;
+        if(!SnapshotFields(line,std::strlen(line),kBttBootQueryPrefix,f,5) || f[0]!=1 ||
+           !(f[1] || f[2]) || !f[3] || !f[4])return false;
+        const auto& facts=g_identity.Facts();
+        auto proof=btt::production::StoppedLoad::BootProof::Unavailable;
+        const auto status=Snapshot();
+        if(g_link.Framed() && facts.boot[0] && BulkSettled() && BttIdle() &&
+           !g_working.pending_id && g_working.published_id==status.published_id &&
+           g_working.working_id==status.working_id)
+            proof=g_btt_load.BootContextDigest(f[3],f[4],g_active_pattern,g_working.working,
+                                               g_published_tempo,status,digest);
+        if(proof==btt::production::StoppedLoad::BootProof::Matched && !BulkSettled()) {
+            proof=btt::production::StoppedLoad::BootProof::Unavailable;
+            digest=0;
+        }
+        char reply[144];
+        static constexpr char format[] BTT_DIGEST_LITERAL=
+            "BTBTT1 BOOTCHECKED 1 %s %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 "\n";
+        std::snprintf(reply,sizeof(reply),format,facts.boot,f[1],f[2],f[3],f[4],uint32_t(proof),digest);
+        (void)QueueLine(reply);
+        return true;
+    }
     void BttCommand(const char* line) {
+        if(BttBootCommand(line))return;
+        if(BttDigestCommand(line))return;
         if(!std::strcmp(line,"BTBTT1 CONTEXT 1")){BttContextReply();return;}
         if(BttExportCommand(line))return;
         uint32_t map[2]{};

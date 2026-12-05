@@ -2,6 +2,7 @@
 // Production foreground transaction. SD/media exclusivity is a caller contract;
 // arbitrary input files are copied into sealed, registry-owned private backing.
 #include "fs_backend.h"
+#include "bringup/btt_runtime_digest.h"
 #include "fs_save.h"
 #include "export.h"
 #include "sd_session.h"
@@ -74,13 +75,17 @@ class StoppedLoad {
     VariableRateSampleBindings bindings_;
     struct RuntimeMap {uint32_t ids[99]{};unsigned count=0;uint32_t whole_crc=0;} maps_[2];
     uint32_t bytes_=0,offset_=0,pattern_id_=0,tempo_=0,publication_=0;
+    // A tagged request owns this receipt until another LOAD starts or runtime changes.
+    BttLoadIdentity digest_request_{};
+    uint32_t digest_generation_=0, runtime_digest_=0;
+    BTT_FLASHMEM("runtime_digest") uint32_t ComputeRuntimeDigest(uint32_t bpm) const noexcept;
     unsigned omitted_=0;
     uint16_t fresh_attempts_=0;
     char path_[kSamplePathMaximum+1]{};
     char active_path_[kSamplePathMaximum+1]{};
     LoadPhase phase_=LoadPhase::Empty;
     const char* reason_="none";
-    bool committed_cleanup_=false;
+    bool committed_cleanup_=false, boot_projection_=false;
     bool private_pending_=false,private_scanning_=false,private_restart_=false;
     bool canonical_invalid_=false,canonical_missing_=false;
     Code private_code_=Code::Ok;
@@ -102,9 +107,22 @@ public:
     StoppedLoad& operator=(const StoppedLoad&)=delete;
     // ready must come from control.StorageReady() under interrupt exclusion,
     // plus platform storage/audition/legacy-operation exclusion.
-    BTT_FLASHMEM("load_begin") bool Begin(const char* path,uint32_t initial_pattern,bool ready) noexcept;
+    BTT_FLASHMEM("load_begin") bool Begin(const char* path,uint32_t initial_pattern,bool ready,BttLoadIdentity request={}) noexcept;
+    bool RuntimeDigest(BttLoadIdentity request,uint32_t generation,uint32_t pattern,
+                       const PatternBringUpStatus& status,uint32_t& digest) const noexcept {
+        if(!request || !(request==digest_request_) || Busy() || PlaybackBlocked() ||
+           generation!=digest_generation_ || generation!=accepted_generation_ ||
+           pattern!=accepted_pattern_ || status.transport!=PatternTransportState::Stopped ||
+           status.published_id!=publication_ || status.working_id || status.pending_preview_id ||
+           status.tempo!=tempo_)return false;
+        digest=runtime_digest_;return true;
+    }
     BTT_FLASHMEM("load_step") void Step(bool ready) noexcept;
     BTT_FLASHMEM("load_cancel") bool Cancel() noexcept;
+    enum class BootProof : uint32_t { Unavailable, Diverged, Matched };
+    BTT_FLASHMEM("boot_proof") BootProof BootContextDigest(uint32_t generation,uint32_t pattern,
+        const RealtimePattern& published,const RealtimePattern& working,uint32_t published_tempo,
+        const PatternBringUpStatus& status,uint32_t& digest) const noexcept;
     bool Busy() const noexcept {return phase_>=LoadPhase::Open && phase_<=LoadPhase::Cleanup;}
     bool ExportActive() const noexcept {return export_.Active();}
     bool PrivateCleanupPending()const noexcept{return private_pending_ || SaveRecoveryPending() || session_.RecoveryPending() || backings_.RetirementPending();}

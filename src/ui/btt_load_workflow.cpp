@@ -1,6 +1,8 @@
 #include "bringup_serial.h"
 #include <sstream>
 #include <algorithm>
+#include <charconv>
+#include <random>
 
 bool BringUpSerial::BttPatternReadback()const{
     return btt_load_==BttLoad::RestoreBaseline || (btt_load_==BttLoad::Readback && !btt_restoring_);
@@ -46,11 +48,22 @@ void BringUpSerial::ServiceBttRestoreDeadline(uint32_t now){
     if(!BttLoading() && (Playing() || Paused()))return;
     if(elapsed>=kBttRestoreTimeoutMs-btt_restore_elapsed_){
         bulk_->CancelDownload();
-        FailBttLoad("Current BTT restoration timed out, including discovery; session SAVE not performed",true);
+        FailBttLoad(btt_load_==BttLoad::BootDigest ?
+            "Boot context confirmation timed out; session SAVE not performed" :
+            "Current BTT restoration timed out, including discovery; session SAVE not performed",true);
     }else btt_restore_elapsed_+=elapsed;
 }
 void BringUpSerial::StartBttRestore(uint32_t now){
     btt_restoring_=true;btt_restore_verified_=false;btt_restore_retries_=0;
+    btt_boot_matched_=false;btt_boot_request_={};
+    if(btt_boot_cap_) {
+        try {
+            std::random_device random;
+            btt_boot_request_={uint32_t(random())|1u,uint32_t(random())};
+        } catch(const std::exception&) {
+            FailBttLoad("Boot context challenge unavailable; prior host draft retained",true);return;
+        }
+    }
     btt_at_=now;btt_poll_=now;btt_status_pending_=false;btt_submitted_=false;
     btt_restore_snapshot_.Clear();btt_load_=BttLoad::Context;
     preview_.Suspend(true);
@@ -85,13 +98,30 @@ bool BringUpSerial::BttLine(uint32_t now){
         }
         btt_status_pending_=false;
         if(btt_load_==BttLoad::RestoreCheck){
-            if(revision==btt_generation_ && pattern==btt_pattern_ && btt_context_path_==path){btt_restore_verified_=true;btt_load_=BttLoad::Readback;return true;}
+            if(revision==btt_generation_ && pattern==btt_pattern_ && btt_context_path_==path){
+                btt_restore_verified_=true;
+                btt_load_=btt_boot_matched_?BttLoad::BootDigest:BttLoad::Readback;
+                return true;
+            }
+            if(btt_boot_matched_){
+                FailBttLoad("Boot context changed before adoption; prior host draft retained",true);return true;
+            }
             if(++btt_restore_retries_>2){FailBttLoad("Current BTT changed repeatedly; restoration rejected",true);return true;}
             btt_received_.reset();btt_restore_snapshot_.Clear();
             Log("Current BTT changed during restoration; bounded retry");
         }
         btt_generation_=revision;btt_pattern_=pattern;btt_context_path_=path;
         btt_map_.fill(0);btt_map_offset_=0;btt_load_=BttLoad::Map;
+        return true;
+    }
+    if(line==BroTracker::kBttBootCapability){btt_boot_cap_=connected_;return true;}
+    if(line.rfind("BTBTT1 BOOTCHECKED ",0)==0){
+        if(btt_load_==BttLoad::BootDigest && btt_status_pending_)ConfirmBttDigest(line,true);
+        return true;
+    }
+    if(line==BroTracker::kBttDigestCapability){btt_digest_cap_=connected_;return true;}
+    if(line.rfind("BTBTT1 DIGESTED ",0)==0){
+        if(btt_load_==BttLoad::Digest && btt_status_pending_)ConfirmBttDigest(line,false);
         return true;
     }
     if(line=="BTBTT1 LOADCAP 1"){btt_cap_=connected_;return true;}
@@ -157,7 +187,13 @@ bool BringUpSerial::BttLine(uint32_t now){
         }else if(btt_status_pending_)FailBttLoad("Current BTT readiness discovery rejected; session SAVE not performed",true);
         return true;
     }
-    if(BttLoading() && line.rfind("BTBTT1 ERROR ",0)==0){FailBttLoad("Device BTT LOAD/map rejected; prior host draft retained",btt_load_!=BttLoad::Device);return true;}
+    if(BttLoading() && line.rfind("BTBTT1 ERROR ",0)==0){
+        if(btt_load_==BttLoad::Digest || btt_load_==BttLoad::BootDigest)
+            FailBttLoad("Device rejected BTT runtime confirmation; prior host draft retained",true);
+        else
+            FailBttLoad("Device BTT LOAD/map rejected; prior host draft retained",btt_load_!=BttLoad::Device);
+        return true;
+    }
     return false;
 }
 void BringUpSerial::ServiceBttLoad(uint32_t now){
@@ -179,7 +215,15 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
         btt_load_=BttLoad::Readback;
     }else if(btt_load_==BttLoad::Waiting){
         if(!btt_private_pending_){
-            tx_size_=std::snprintf(tx_,sizeof(tx_),"BTBTT1 LOAD 0 %s\n",btt_pending_path_.c_str());tx_offset_=0;tx_write_attempted_=false;
+            if(btt_digest_request_ && !bulk_->Framed()){
+                if(!bulk_->Negotiate(device_facts_.boot,now))FailBttLoad("BTT digest link negotiation failed",false);
+                return;
+            }
+            if(btt_digest_request_)
+                tx_size_=std::snprintf(tx_,sizeof(tx_),"BTBTT1 LOAD2 1 %" PRIu32 " %" PRIu32 " %s\n",
+                    btt_digest_request_.high,btt_digest_request_.low,btt_pending_path_.c_str());
+            else tx_size_=std::snprintf(tx_,sizeof(tx_),"BTBTT1 LOAD 0 %s\n",btt_pending_path_.c_str());
+            tx_offset_=0;tx_write_attempted_=false;
             btt_load_=BttLoad::Device;btt_submitted_=true;btt_poll_=now;
         }else if(!btt_status_pending_ || now-btt_poll_>=1000){queue("BTBTT1 STATUS");btt_status_pending_=true;}
     }else if(btt_load_==BttLoad::Device && now-btt_poll_>=1000)queue("BTBTT1 STATUS");
@@ -195,8 +239,26 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
             if(btt_restoring_)btt_load_=BttLoad::RestoreBaseline;
             else {preview_.FileLoaded();preview_.Suspend(true);}
             btt_readback_retries_=0;
-            RequestBttReadback(now);
+            if(!btt_restoring_ && btt_digest_request_){
+                btt_load_=BttLoad::Digest;btt_digest_polls_=0;btt_status_pending_=false;
+            }else if(btt_restoring_ && btt_boot_request_){
+                btt_load_=BttLoad::BootDigest;btt_status_pending_=false;
+            }else RequestBttReadback(now);
         }
+    }else if(btt_load_==BttLoad::BootDigest){
+        if(btt_status_pending_)return;
+        ++btt_boot_request_.low;
+        char command[96];
+        std::snprintf(command,sizeof(command),"BTBTT1 BOOTCHECK 1 %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32,
+            btt_boot_request_.high,btt_boot_request_.low,btt_generation_,btt_pattern_);
+        queue(command);btt_status_pending_=true;
+    }else if(btt_load_==BttLoad::Digest){
+        if(btt_status_pending_ && now-btt_poll_<1000)return;
+        if(btt_digest_polls_==3){FailBttLoad("BTT runtime confirmation timed out; prior host draft retained",true);return;}
+        char command[96];
+        std::snprintf(command,sizeof(command),"BTBTT1 DIGEST 1 %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32,
+            btt_digest_request_.high,btt_digest_request_.low,btt_generation_,btt_pattern_);
+        queue(command);btt_status_pending_=true;++btt_digest_polls_;
     }else if(btt_load_==BttLoad::Readback){
         const auto* snapshot=btt_restoring_?btt_restore_snapshot_.Snapshot():pattern_assembler_.Snapshot();if(!snapshot)return;
         btt::Document document;btt::Workspace work;btt::Pattern pattern;
@@ -210,25 +272,134 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
             if(cell.note!=got.note || cell.instrument!=stable || cell.timing!=uint8_t(snapshot->pattern.note_off_timing[r][c])){FailBttLoad("BTT stable cell/readback mismatch; prior host draft retained",true);return;}
         }
         if(btt_restoring_ && !btt_restore_verified_){btt_load_=BttLoad::RestoreCheck;btt_status_pending_=false;return;}
-        if(btt_working_.AdoptCandidate(btt_received_)!=btt::Result::Ok){FailBttLoad("Host BTT adoption failed; prior host draft retained",true);return;}
-        const auto bytes=document.saved_bytes,crc=document.whole_crc;
-        const bool restored=btt_restoring_;
-        btt_received_.reset();btt_adopted_revision_=btt_working_.Revision();btt_destination_=btt_restoring_?btt_context_path_:btt_pending_path_;
-        btt_load_=BttLoad::Idle;btt_mismatch_=btt_restore_hold_=false;btt_editor_install_=true;pattern_load_state_=PatternLoadState::Succeeded;
-        continuity_pending_=continuity_ready_=continuity_auto_=false;
-        pattern_source_=btt_destination_;
-        if(btt_restoring_){
-            btt_restore_pending_=btt_restore_hold_=btt_restoring_=false;btt_restore_install_=true;
-            startup_decided_=true;initial_sync_ready_=true;
-            // Drop old preview readbacks only after validated complete adoption.
-            // This does not reset session-owned cursor/view or mute.
-            preview_.FileLoaded();
-        }else {preview_session_=false;preview_.FileLoaded();}
-        preview_.Suspend(false);
-        snapshot_requested_=true;snapshot_failed_=false;tempo_.Refresh();next_refresh_=true;collection_request_=true;collection_ready_=false;
-        std::snprintf(file_status_,sizeof(file_status_),"BTT %s | pattern %u | host RAM | Save/upload unavailable",restored?"restored":"loaded",btt_pattern_);
-        char evidence[180];std::snprintf(evidence,sizeof(evidence),"bytes=%u raw_crc=%u embedded_crc=%u generation=%u pattern=%u patterns=%u instruments=%u",bytes,bulk_->VerifiedRawCrc(),crc,btt_generation_,btt_pattern_,unsigned(btt_working_.PatternIds().size()),unsigned(btt_working_.InstrumentIds().size()));Log(restored?"BTT current context restored:":"BTT host adoption validated:",evidence);
+        AdoptBtt(document);
     }
+}
+void BringUpSerial::ConfirmBttDigest(std::string_view reply,bool boot){
+    const std::string_view prefix=boot?"BTBTT1 BOOTCHECKED 1 ":"BTBTT1 DIGESTED 1 ";
+    const auto rejected=[&](){FailBttLoad("BTT runtime confirmation mismatch; prior host draft retained",true);};
+    if(reply.substr(0,prefix.size())!=prefix){rejected();return;}
+    reply.remove_prefix(prefix.size());
+    if(reply.size()<34 || reply.substr(0,32)!=device_facts_.boot || reply[32]!=' '){
+        rejected();return;
+    }
+    reply.remove_prefix(33);
+    uint32_t fields[6]{};
+    const unsigned last=boot?5:4;
+    for(unsigned i=0;i<=last;++i){
+        const auto split=reply.find(' ');
+        if((i==last)!=(split==reply.npos)){rejected();return;}
+        const auto field=reply.substr(0,split);
+        const auto parsed=std::from_chars(field.data(),field.data()+field.size(),fields[i]);
+        if(parsed.ec!=std::errc{} || parsed.ptr!=field.data()+field.size()){rejected();return;}
+        if(i<last)reply.remove_prefix(split+1);
+    }
+    const auto request=boot?btt_boot_request_:btt_digest_request_;
+    if(!device_facts_valid_ || !(request==BroTracker::BttLoadIdentity{fields[0],fields[1]}) ||
+       fields[2]!=btt_generation_ || fields[3]!=btt_pattern_){rejected();return;}
+    if(boot && fields[4]==1 && fields[5]==0 && !btt_boot_matched_){
+        btt_load_=BttLoad::RestoreBaseline;RequestBttReadback(diagnostic_now_);return;
+    }
+    if(boot && fields[4]!=2){rejected();return;}
+    VerifyBttDigest(fields[last],boot);
+}
+void BringUpSerial::VerifyBttDigest(uint32_t value,bool boot){
+    const auto rejected=[&](){FailBttLoad("BTT runtime confirmation mismatch; prior host draft retained",true);};
+    btt::Document document;btt::Workspace work;btt::Pattern pattern;
+    if(btt::Validate(btt_received_,document,work)!=btt::Result::Ok ||
+       btt::Materialize(document,btt_pattern_,pattern,work)!=btt::Result::Ok ||
+       !pattern.rows || pattern.rows>BroTracker::kRealtimePatternRowCapacity ||
+       !pattern.channels || pattern.channels>BroTracker::kRealtimePatternChannelCapacity ||
+       !BroTracker::ValidInteractiveTempo(document.bpm)){rejected();return;}
+    unsigned slots=0;
+    while(slots<btt_map_.size() && btt_map_[slots]){
+        const auto stable=btt_map_[slots];
+        if(std::find(btt_map_.begin(),btt_map_.begin()+slots,stable)!=btt_map_.begin()+slots){
+            rejected();return;
+        }
+        ++slots;
+    }
+    if(std::any_of(btt_map_.begin()+slots,btt_map_.end(),[](uint32_t id){return id!=0;})){
+        rejected();return;
+    }
+    BroTracker::DevicePatternSnapshot baseline;
+    baseline.version=2;baseline.transfer_id=btt_generation_;baseline.tempo_hundredths=document.bpm;
+    baseline.pattern.active_rows=pattern.rows;baseline.pattern.active_channels=pattern.channels;
+    BroTracker::BttRuntimeDigest digest(pattern.rows,pattern.channels,document.bpm);
+    std::array<bool,99> used{};
+    for(unsigned r=0;r<pattern.rows;++r)for(unsigned c=0;c<pattern.channels;++c){
+        const auto cell=pattern.At(r*pattern.channels+c);
+        if(cell.fx[0] || cell.fx[1] || cell.fx[2]){rejected();return;}
+        unsigned slot=BroTracker::kNoInstrumentUpdate;
+        if(cell.instrument){
+            const auto mapped=std::find(btt_map_.begin(),btt_map_.begin()+slots,cell.instrument);
+            if(mapped==btt_map_.begin()+slots){rejected();return;}
+            slot=unsigned(mapped-btt_map_.begin());used[slot]=true;
+        }
+        baseline.pattern.cells[r][c]={cell.note,static_cast<uint8_t>(slot)};
+        baseline.pattern.note_off_timing[r][c]=static_cast<BroTracker::NoteOffTiming>(cell.timing);
+        digest.Cell(cell.note,slot,cell.timing);
+    }
+    digest.SlotCount(slots);
+    for(unsigned slot=0;slot<slots;++slot){
+        btt::SavedInstrument saved;
+        const auto stable=btt_map_[slot];
+        if(btt::InspectInstrument(document,stable,saved,work)!=btt::Result::Ok ||
+           saved.type<1 || saved.type>3 || saved.present!=saved.understood ||
+           (saved.type!=1 && ((saved.present&3) || saved.resource_present)) ||
+           (saved.type!=2 && (saved.present&4))){rejected();return;}
+        const auto midi=saved.type==2?(saved.present&4?saved.midi:1):0;
+        const auto root=saved.type==1?(saved.present&1?saved.root:60):0;
+        const auto fine=saved.type==1 && (saved.present&2)?saved.fine:0;
+        std::string_view path;
+        if(saved.type==1){
+            auto& block=work.block;
+            if(!saved.resource_present || saved.resource_encoding!=6 ||
+               saved.resource_length<2 || saved.resource_length>BroTracker::kSamplePathMaximum+1 ||
+               document.backing->read(saved.resource_offset,block.data(),saved.resource_length)!=saved.resource_length ||
+               block[0]){rejected();return;}
+            path={reinterpret_cast<const char*>(block.data()+1),saved.resource_length-1};
+            if(!BroTracker::ValidSamplePath(path) || root<24 || root>127 || fine>99){rejected();return;}
+        }
+        if(saved.type==2 && (midi<1 || midi>16)){rejected();return;}
+        digest.Slot(stable,saved.type,saved.type!=1 || used[slot],midi,root,fine,
+                    saved.type==1 && used[slot]?80:0,path);
+    }
+    if(digest.Value()!=value){rejected();return;}
+    if(boot && !btt_boot_matched_){
+        btt_boot_matched_=true;btt_status_pending_=false;btt_load_=BttLoad::RestoreCheck;
+        return;
+    }
+    AdoptBtt(document);
+    if(pattern_load_state_==PatternLoadState::Succeeded){
+        pattern_assembler_.InstallConfirmed(baseline);
+        if(boot){
+            btt_restore_snapshot_.InstallConfirmed(baseline);
+            preview_.ConfirmBootWorking(baseline);
+        }
+        Log(boot?"BTT boot context confirmed; published and working baselines agree":
+                 "BTT runtime confirmation validated; no baseline GET");
+    }
+}
+void BringUpSerial::AdoptBtt(const btt::Document& document){
+    if(btt_working_.AdoptCandidate(btt_received_)!=btt::Result::Ok){FailBttLoad("Host BTT adoption failed; prior host draft retained",true);return;}
+    const auto bytes=document.saved_bytes,crc=document.whole_crc;
+    const bool restored=btt_restoring_;
+    btt_received_.reset();btt_adopted_revision_=btt_working_.Revision();btt_destination_=btt_restoring_?btt_context_path_:btt_pending_path_;
+    btt_load_=BttLoad::Idle;btt_mismatch_=btt_restore_hold_=false;btt_editor_install_=true;pattern_load_state_=PatternLoadState::Succeeded;
+    continuity_pending_=continuity_ready_=continuity_auto_=false;
+    pattern_source_=btt_destination_;
+    if(btt_restoring_){
+        btt_restore_pending_=btt_restore_hold_=btt_restoring_=false;btt_restore_install_=true;
+        startup_decided_=true;initial_sync_ready_=true;
+        // Drop old preview readbacks only after validated complete adoption.
+        // This does not reset session-owned cursor/view or mute.
+        preview_.FileLoaded();
+    }else {preview_session_=false;preview_.FileLoaded();}
+    preview_.Suspend(false);
+    snapshot_requested_=true;snapshot_failed_=false;tempo_.Refresh();next_refresh_=true;collection_request_=true;collection_ready_=false;
+    std::snprintf(file_status_,sizeof(file_status_),"BTT %s | pattern %u | host RAM | Save/upload unavailable",restored?"restored":"loaded",btt_pattern_);
+    char evidence[180];std::snprintf(evidence,sizeof(evidence),"bytes=%u raw_crc=%u embedded_crc=%u generation=%u pattern=%u patterns=%u instruments=%u",bytes,bulk_->VerifiedRawCrc(),crc,btt_generation_,btt_pattern_,unsigned(btt_working_.PatternIds().size()),unsigned(btt_working_.InstrumentIds().size()));Log(restored?"BTT current context restored:":"BTT host adoption validated:",evidence);
 }
 bool BringUpSerial::ModelEdits(const LocalPatternEditor& editor){
     const auto* draft=editor.Draft();if(!draft)return true;

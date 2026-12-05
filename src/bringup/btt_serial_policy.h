@@ -1,4 +1,5 @@
 #pragma once
+#include "btt_runtime_digest.h"
 #include "audio_output_selection.h"
 #include "instrument_identity.h"
 #include "midi_note_delay_protocol.h"
@@ -21,6 +22,13 @@ enum class BttSerialDisposition { Dispatch, Reject, EphemeralLineage };
 inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept {
     using C=BttSerialCommand;
     if(line=="BTBTT1 CONTEXT 1")return C::Query;
+    uint32_t digest[5]{};
+    if(SnapshotFields(line.data(),line.size(),kBttBootQueryPrefix,digest,5) && digest[0]==1 &&
+       (digest[1] || digest[2]) && digest[3] && digest[4])return C::Query;
+    if(SnapshotFields(line.data(),line.size(),kBttDigestQueryPrefix,digest,5) && digest[0]==1 &&
+       (digest[1] || digest[2]) && digest[3] && digest[4])return C::Query;
+    BttLoadIdentity load_identity;std::string_view digest_path;
+    if(ParseBttDigestLoad(line,load_identity,digest_path))return C::Load;
     if(line=="BTBTT1 STATUS")return C::LoadStatus;
     if(line=="BTBTT1 CANCEL")return C::Cancel;
     if(line=="BTBTT1 CLEANUP 1")return C::Recover;

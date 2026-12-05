@@ -1,4 +1,5 @@
 #pragma once
+#include "bringup/btt_runtime_digest.h"
 #include "bringup/session_lineage.h"
 #include "host_wall_clock.h"
 
@@ -419,7 +420,7 @@ public:
     std::optional<LivePlaybackView> PlaybackView(std::uint32_t now) const;
 
 private:
-    enum class BttLoad {Idle,Waiting,Device,Map,Download,Readback,Context,RestoreBaseline,RestoreCheck};
+    enum class BttLoad {Idle,Waiting,Device,Map,Download,Digest,BootDigest,Readback,Context,RestoreBaseline,RestoreCheck};
     BttLoad btt_load_=BttLoad::Idle;
     bool BttLoading()const{return btt_load_!=BttLoad::Idle;}
     bool btt_cap_=false,download_cap_=false,btt_mismatch_=false,btt_submitted_=false,btt_status_pending_=false,btt_editor_install_=false;
@@ -444,6 +445,14 @@ private:
     uint64_t btt_adopted_revision_=0;
     btt::ReaderOwner btt_received_;
     BttBulkTransport* bulk_=nullptr;
+    bool btt_digest_cap_=false;
+    BroTracker::BttLoadIdentity btt_digest_request_{};
+    unsigned btt_digest_polls_=0;
+    bool btt_boot_cap_=false,btt_boot_matched_=false;
+    BroTracker::BttLoadIdentity btt_boot_request_{};
+    void ConfirmBttDigest(std::string_view reply,bool boot);
+    void VerifyBttDigest(uint32_t value,bool boot);
+    void AdoptBtt(const btt::Document& document);
     unsigned btt_readback_retries_=0;
     uint32_t btt_readback_id_=0,btt_readback_retry_at_=0;
     bool btt_readback_retry_pending_=false;

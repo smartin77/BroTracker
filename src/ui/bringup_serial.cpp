@@ -99,6 +99,14 @@ bool BringUpSerial::RequestWavDirectory(const std::string& path,std::uint32_t of
 bool BringUpSerial::RequestPatternLoad(std::string_view name,std::uint32_t now) {
     if(BroTracker::BttFilename(name)) {
         if(!btt_cap_ || !download_cap_ || !device_facts_valid_ || !AudioTransportReady() || !MidiDelayReady() || !MidiRecoveryStopped() || !FileIdle() || FilePending() || PatternListBusy() || BttLoading() || tx_offset_!=tx_size_ || pending_!=Command::None || (tempo_.Supported()&&!tempo_.Synchronized()))return false;
+        btt_digest_request_={};
+        if(btt_digest_cap_) {
+            try {
+                std::random_device random;
+                btt_digest_request_={uint32_t(random()),uint32_t(random())};
+            } catch(const std::exception&) { return false; }
+            if(!btt_digest_request_)return false;
+        }
         btt_restore_offered_=true;btt_restore_pending_=false;
         btt_pending_path_=std::string(BroTracker::kDevelopmentDirectory+1)+std::string(name);
         btt_load_=BttLoad::Waiting;btt_at_=now;btt_poll_=now-250;btt_submitted_=btt_status_pending_=false;btt_private_pending_=true;
@@ -204,7 +212,7 @@ void BringUpSerial::Disconnect(const char* reason)
     btt_restore_survived_=editor_seen_ || btt_working_.Ready();
     btt_context_cap_=btt_restore_pending_=btt_restore_offered_=btt_restore_hold_=false;
     btt_restoring_=false;btt_restore_readiness_=false;btt_private_pending_=true;btt_restore_dirty_=false;btt_restore_snapshot_.Clear();
-    btt_cap_=download_cap_=false;
+    btt_cap_=download_cap_=btt_digest_cap_=btt_boot_cap_=false;btt_digest_request_={};btt_boot_request_={};
     export_receiver_.Disconnect();export_supported_=false;
     waveform_.Disconnect();
     waveform_supported_=false;

@@ -52,6 +52,13 @@
   All failed physical runs are preserved; lower USB/driver discard site unobserved.
   Original-card exFAT validation/I/O discrepancy remains unresolved. Evidence:
   `build/btt-audit-load-fix/REPORT.md`.
+* [ ] Original-card BTT device validation/I/O repair remains unresolved. Bounded
+  traces localize corruption to interleaved named reads/private snapshot writes:
+  source-only CRC matches golden, but source sector reads after writes repeat
+  the first 512 bytes. The blocking-stop data-inhibit recovery candidate clears
+  CDIHB on hardware but does not restore correct bytes; candidate and temporary
+  tracing were removed. Normal firmware restored; no GUI qualification or
+  filesystem/hardware-cause claim. Evidence: `build/btt-original-card-io-fix/REPORT.md`.
 * [ ] Remaining integration: extend the BTX working-model ownership beyond selected-pattern edits
   and bounded Teensy playback/storage boundary, reusing the existing memory audit,
   validated codecs/export, SD transaction/recovery and audio engine.
