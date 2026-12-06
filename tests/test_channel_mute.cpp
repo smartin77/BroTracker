@@ -1,4 +1,6 @@
 #include "test_framework.h"
+#include "pattern_render_reference.h"
+#include "ui/svg_image.h"
 #include "bringup/host_channel_mute.h"
 #include "bringup/midi_output.h"
 #include "bringup/pattern_control.h"
@@ -124,33 +126,34 @@ TEST_CASE(MuteAudioBoundaryPrecedesTransportAndPersistsThroughPublicationAndCore
     CHECK_EQ(c.SubmitMute(0,2),PatternRequestStatus::InvalidRequest);
     c.AudioBlock(nullptr,128,false);CHECK_EQ(c.Snapshot().fault,PatternFault::Allocation);CHECK_EQ(c.Snapshot().mute_mask,5);
 }
-TEST_CASE(HeaderMuteCrossUsesGlyphCoverageAndPreservesOrangeAndOuterBorders) {
+TEST_CASE(HeaderMutePngIsNativeCenteredAndPreservesSelectionSeparatorAndMeters) {
+    using namespace PatternRenderReference;
     CHECK(LoadUiFont("assets/fonts/brotracker.btf"));auto live=MuteView();LocalPatternEditor editor;editor.Sync(live);CHECK(editor.SelectHeader(0));
+    live.channel_meter_levels.fill(.75f);
     Tune tune;Pattern pattern;Framebuffer base(640,480),muted(640,480);
     RenderMainScreen(base,tune,pattern,live,&editor);live.mute_mask=255;RenderMainScreen(muted,tune,pattern,live,&editor);
-    unsigned cuts=0;
+    PngImage icon;CHECK(icon.Load("assets/icons/disable-cross-1.png"));
+    CHECK(icon.Width()>0&&icon.Width()<=49);CHECK(icon.Height()>0&&icon.Height()<=26);
+    Framebuffer expected=base;
     for(unsigned ch=0;ch<8;++ch) {
-        const int left=30+53*ch,cx=left+26,cy=42;
-        unsigned points=0,arms[4]{};
-        for(int y=30;y<=54;++y) for(int x=left;x<=left+52;++x) {
-            const auto& a=base.PixelData()[y*640+x];const auto& b=muted.PixelData()[y*640+x];
-            const int dx=x-cx,dy=y-cy;
-            const bool cross=std::abs(dx)==std::abs(dy) && std::abs(dx)<=6;
-            if(cross) {
-                ++points;
-                if(dx) ++arms[(dx>0?0:2)+(dy>0?0:1)];
-                const bool glyph=DoubleFixedGlyphCovers(char('1'+ch),x-left-21,y-33);
-                CHECK_EQ(b.r,glyph?16:76);CHECK_EQ(b.g,glyph?16:195);CHECK_EQ(b.b,glyph?16:201);
-                if(glyph && a.r!=16) ++cuts;
-                // Four pixels or more from the selected frame and outer borders.
-                CHECK(x>=left+6 && x<=left+46 && y>=35 && y<=48);
-            } else CHECK(std::memcmp(&a,&b,sizeof(Color))==0);
+        const int left=30+53*ch,x=left+(53-icon.Width())/2,y=29+(26-icon.Height())/2;
+        CHECK(std::abs((x-left)-(left+53-x-icon.Width()))<=1);
+        CHECK(std::abs((y-29)-(55-y-icon.Height()))<=1);
+        CHECK(icon.Draw(expected,x,y)); // Native cached RGBA, source-over on the actual number.
+        expected.FilledRectangle(left,55,53,2,{12,30,12});
+        for(int row:{55,56}) {
+            CHECK(Is(base.PixelData()[row*640+left],Color{0,96,0}));
+            for(int col=left;col<left+53;++col)CHECK(Is(muted.PixelData()[row*640+col],Color{12,30,12}));
         }
-        CHECK_EQ(points,25);for(auto arm:arms) CHECK_EQ(arm,6);
+        for(int col=left;col<left+53;++col) {
+            CHECK(Is(base.PixelData()[54*640+col],Color{64,64,64}));
+            CHECK(Is(muted.PixelData()[54*640+col],Color{64,64,64}));
+        }
     }
-    CHECK(cuts>0);
-    const auto& frame=muted.PixelData()[31*640+32];CHECK_EQ(frame.r,255);CHECK_EQ(frame.g,160);
-    for(unsigned x=0;x<454;++x) CHECK(std::memcmp(base.PixelData()+54*640+x,muted.PixelData()+54*640+x,sizeof(Color))==0);
+    expected.Rectangle(32,31,49,22,{255,160,64}); // Selection remains above artwork.
+    CHECK(!SameRect(base,muted,30,30,424,24)); // Missing artwork cannot silently pass.
+    CHECK(SameRect(expected,muted,0,0,640,480)); // Includes glyph alpha, borders and all untouched pixels.
+    CHECK(Is(muted.PixelData()[31*640+32],Color{255,160,64}));
 }
 
 TEST_CASE(MuteCancelsDeferredOffAndRetainsExactReleaseTargetsAcrossPartitions) {
@@ -205,23 +208,20 @@ TEST_CASE(MuteRejectedFrozenRequestPreservesIndependentLaterChannelToggles) {
     CHECK(h.FormatLine(line,sizeof(line),n));CHECK_EQ(std::string(line),"BTMUTE1 SET 1 2 2\n");
 }
 
-TEST_CASE(ChannelNumbersAreExactlyDoubleBitmapScaleAndCenteredWithSelectionClearance) {
+TEST_CASE(ChannelNumbersUseNativeTerminusBoldAndPreserveSelectionClearance) {
+    using namespace PatternRenderReference;
     CHECK(LoadUiFont("assets/fonts/brotracker.btf"));auto live=MuteView();LocalPatternEditor editor;editor.Sync(live);editor.SelectHeader(6);
-    Tune tune;Pattern pattern;Framebuffer image(640,480);RenderMainScreen(image,tune,pattern,live,&editor);
+    Tune tune;Pattern pattern;Framebuffer image(640,480),expected(640,480);expected.Clear(background);
+    RenderMainScreen(image,tune,pattern,live,&editor);
     for(unsigned channel=0;channel<8;++channel) {
-        const int left=30+53*channel;
-        unsigned pixels=0,source=0;
-        for(int sy=1;sy<=7;++sy) for(int sx=0;sx<5;++sx) if(FixedGlyphCovers(char('1'+channel),sx,sy)) ++source;
-        for(int y=34;y<=49;++y) for(int x=left+19;x<=left+32;++x) {
-            const auto& p=image.PixelData()[y*640+x];
-            const int dx=x-(left+21),dy=y-33;
-            const bool expected=dx>=0 && dy>=0 && FixedGlyphCovers(char('1'+channel),dx/2,dy/2);
-            CHECK_EQ(p.r,expected?130:16);CHECK_EQ(p.g,expected?130:16);CHECK_EQ(p.b,expected?196:16);
-            if(expected) ++pixels;
-        }
-        CHECK_EQ(pixels,4*source);
-        CHECK_EQ(21, (53-10)/2);CHECK_EQ(35,29+(26-14)/2);
+        ChannelNumber(expected,channel);
+        const int left=30+53*channel;unsigned ink=0;
+        CHECK(SameRect(image,expected,left+18,34,17,17));
+        for(int y=34;y<51;++y)for(int x=left+18;x<left+35;++x)ink+=Is(expected.PixelData()[y*640+x],purple);
+        CHECK(ink>0);
+        CHECK_EQ((53-ChannelFace().cell)/2,22);CHECK_EQ(29+(26-ChannelFace().line)/2,35);
     }
+    CHECK(Is(image.PixelData()[31*640+30+6*53+2],Color{255,160,64}));
 }
 TEST_CASE(ConfiguredRowModesUseSharedRowPathAndLeavePatternAndSelectionPixelsUnchanged) {
     CHECK(LoadUiFont("assets/fonts/brotracker.btf"));auto live=MuteView();LocalPatternEditor editor;editor.Sync(live);editor.SelectHeader(6);
@@ -229,12 +229,12 @@ TEST_CASE(ConfiguredRowModesUseSharedRowPathAndLeavePatternAndSelectionPixelsUnc
     for(auto mode:{RowNumbering::D1,RowNumbering::D0,RowNumbering::H1,RowNumbering::H0}) {
         HostPanelInformation host;host.row_numbering=mode;Framebuffer actual(640,480);RenderMainScreen(actual,tune,pattern,live,&editor,host);
         Framebuffer expected(640,480);expected.Clear({16,16,16});
-        DrawCenteredFixedText(expected,0,29,38,RowNumberingName(mode),{76,195,201});
+        PatternRenderReference::Counter(expected,RowNumberingName(mode));
         for(unsigned row=0;row<32;++row) {
             const Color color=PatternGrid::IsBeatRow(row)?Color{130,130,196}:Color{78,78,118};
             DrawCenteredFixedText(expected,0,29,64+13*row,FormatRowNumber(row,mode),color);
         }
-        for(int y=38;y<=46;++y) for(int x=2;x<28;++x) CHECK(std::memcmp(actual.PixelData()+y*640+x,expected.PixelData()+y*640+x,sizeof(Color))==0);
+        for(int y=30;y<=53;++y) for(int x=2;x<28;++x) CHECK(std::memcmp(actual.PixelData()+y*640+x,expected.PixelData()+y*640+x,sizeof(Color))==0);
         for(int y=64;y<477;++y) for(int x=2;x<28;++x) CHECK(std::memcmp(actual.PixelData()+y*640+x,expected.PixelData()+y*640+x,sizeof(Color))==0);
         for(int y=29;y<478;++y) for(int x=30;x<454;++x) CHECK(std::memcmp(actual.PixelData()+y*640+x,baseline.PixelData()+y*640+x,sizeof(Color))==0);
     }

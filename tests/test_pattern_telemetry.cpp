@@ -1,4 +1,5 @@
 #include "test_framework.h"
+#include "pattern_render_reference.h"
 #include "ui/bringup_serial.h"
 #include "ui/pattern_screen.h"
 #include "ui/text_renderer.h"
@@ -333,20 +334,27 @@ TEST_CASE(MainApplicationMissingConnectionNeverUsesMockup) {
     CHECK(std::memcmp(disconnected.data(),fb.PixelData(),disconnected.size()*sizeof(Color))==0);
 }
 
-TEST_CASE(CallbackPeakDisplayUsesMeasuredSteadyBudgetNotFakeCpu) {
+TEST_CASE(CallbackPerformanceStillParsesAndExpiresButNeverPaintsPattern) {
+    using namespace PatternRenderReference;
     CHECK(LoadUiFont("assets/fonts/brotracker.btf"));
-    Tune tune; Pattern pattern; Framebuffer unavailable(640,480), measured(640,480);
-    std::optional<LivePlaybackView> live=LivePlaybackView{};
-    RenderMainScreen(unavailable,tune,pattern,live);
-    live->callback_performance=BroTracker::PatternPerformance{100,99,999999,55901,0,1741496};
-    RenderMainScreen(measured,tune,pattern,live);
-    CHECK(std::memcmp(unavailable.PixelData(),measured.PixelData(),640*26*sizeof(Color))!=0);
-    // Initialization never contributes to the steady callback percentage.
-    const std::vector<Color> steady(measured.PixelData(),measured.PixelData()+640*480);
-    live->callback_performance->initialization_cycles=1;
-    RenderMainScreen(measured,tune,pattern,live);
-    CHECK(std::memcmp(steady.data(),measured.PixelData(),steady.size()*sizeof(Color))==0);
-    live->callback_performance->steady_callbacks=0;
-    RenderMainScreen(measured,tune,pattern,live);
-    CHECK(std::memcmp(unavailable.PixelData(),measured.PixelData(),640*480*sizeof(Color))==0);
+    Session session;session.Connect();
+    session.Receive("BTPATTERN1 PERF 1 100 99 999999 55901 0 1741496\n");
+    const auto received_at=session.now-1;
+    auto received=session.serial.PlaybackView(session.now);CHECK(received&&received->callback_performance);
+    CHECK_EQ(received->callback_performance->maximum_cycles,55901u);
+    CHECK_EQ(received->callback_performance->initialization_cycles,999999u);
+    CHECK_EQ(received->callback_performance->budget_cycles,1741496u);
+    session.Receive("BTPATTERN1 PERF 1 100 101 0 55901 0 1741496\n"); // Invalid steady count.
+    CHECK_EQ(session.View().callback_performance->maximum_cycles,55901u);
+    CHECK(session.serial.PlaybackView(received_at+2999)->callback_performance);
+    CHECK(!session.serial.PlaybackView(received_at+3000)->callback_performance);
+    Tune tune;Pattern pattern;Framebuffer unavailable(640,480),measured(640,480),header(640,480);
+    std::optional<LivePlaybackView> live=LivePlaybackView{};RenderMainScreen(unavailable,tune,pattern,live);
+    Header(header,"new tune","130.00");CHECK(SameRect(unavailable,header,0,0,640,26));
+    for(const auto report:{*received->callback_performance,PatternPerformance{2,1,1,1234,0,100},PatternPerformance{2,1,0,0,0,100},PatternPerformance{1,0,1,0,0,100}}) {
+        live->callback_performance=report;RenderMainScreen(measured,tune,pattern,live);
+        CHECK(SameRect(unavailable,measured,0,0,640,480)); // No CBpk or sidebar readout, even valid/wide/zero.
+    }
+    live->callback_performance.reset();RenderMainScreen(measured,tune,pattern,live);
+    CHECK(SameRect(unavailable,measured,0,0,640,480));
 }

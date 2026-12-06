@@ -1,4 +1,5 @@
 #include "test_framework.h"
+#include "pattern_render_reference.h"
 #include "ui/local_pattern_editor.h"
 #include "ui/editor_repeat.h"
 #include "ui/editor_step_input.h"
@@ -52,12 +53,13 @@ TEST_CASE(TuneHeaderClipsLongIdentityOnlyAtRenderingAndKeepsBpmPatPosPixels) {
     Framebuffer normal(640,480),long_name(640,480);auto live=ConnectedDraft();
     RenderMainScreen(long_name,tune,pattern,live,nullptr,host);
     host.project_name={};RenderMainScreen(normal,tune,pattern,live,nullptr,host);
-    for(unsigned y=0;y<26;++y)for(unsigned x=238;x<640;++x){const auto i=y*640+x;
+    for(unsigned y=0;y<26;++y)for(unsigned x=485;x<640;++x){const auto i=y*640+x;
         CHECK(!std::memcmp(&normal.PixelData()[i],&long_name.PixelData()[i],sizeof(Color)));}
+    CHECK(!PatternRenderReference::SameRect(normal,long_name,43,9,485-43,8));
     CHECK_EQ(BroTracker::ResolveTuneTitle(full,"Tunes/a.btt"),full);
     const std::string destination="Tunes/"+std::string(500,'W')+".btt";
     host.btt_destination=destination;RenderMainScreen(long_name,tune,pattern,live,nullptr,host);
-    for(unsigned y=0;y<26;++y)for(unsigned x=238;x<640;++x){const auto i=y*640+x;
+    for(unsigned y=0;y<26;++y)for(unsigned x=485;x<640;++x){const auto i=y*640+x;
         CHECK(!std::memcmp(&normal.PixelData()[i],&long_name.PixelData()[i],sizeof(Color)));}
     CHECK_EQ(BroTracker::ResolveTuneTitle({},destination),destination.substr(6));
     Framebuffer expected=normal;DrawText(expected,43,9,"new tune",Color{255,255,255});
@@ -66,6 +68,14 @@ TEST_CASE(TuneHeaderClipsLongIdentityOnlyAtRenderingAndKeepsBpmPatPosPixels) {
     for(unsigned y=10;y<17;++y)for(unsigned x=43;x<85;++x)
         if(expected.PixelData()[y*640+x].r==255){++glyph_pixels;CHECK_EQ(normal.PixelData()[y*640+x].r,255);}
     CHECK(glyph_pixels>0);
+    Framebuffer header(640,480);PatternRenderReference::Header(header,"new tune","127.53");
+    CHECK(PatternRenderReference::SameRect(normal,header,0,0,640,26));
+    // Wide fields consume their real text widths; title never overlaps the group.
+    host.btt_pattern_id=1234;live->tempo_hundredths=100005;host.btt_destination={};
+    host.project_name=full;RenderMainScreen(long_name,tune,pattern,live,nullptr,host);
+    host.project_name={};RenderMainScreen(normal,tune,pattern,live,nullptr,host);
+    CHECK(PatternRenderReference::SameRect(normal,long_name,467,0,640-467,26));
+    CHECK(!PatternRenderReference::SameRect(normal,long_name,43,9,467-43,8));
 }
 
 namespace {
@@ -86,12 +96,12 @@ TEST_CASE(BpmPendingIndicationChangesOnlyNumberColorAndClearsWithExistingState) 
     CHECK(LoadUiFont("assets/fonts/brotracker.btf"));
     Framebuffer fb(640, 480); Tune tune; Pattern preview;
     auto live = ConnectedDraft();
-    live->tempo_hundredths = 12505; // Keep hidden hundredths and nearest-tenth formatting.
+    live->tempo_hundredths = 12505; // Intermediate hundredths remain visible, without changing tempo state.
     RenderMainScreen(fb, tune, preview, live);
     const Framebuffer white = fb;
     Framebuffer expected = white;
-    // Existing fixed-cell centering: label at 242, five-character number at 266.
-    DrawFixedText(expected, 266, 9, "125.1", Color{255, 160, 64});
+    // BPM label at489; its reserved six-cell value starts513. Only the value changes color.
+    DrawFixedText(expected, 513, 9, "125.05", Color{255, 160, 64});
     CHECK(std::memcmp(white.PixelData(), expected.PixelData(), 640 * 26 * sizeof(Color)) != 0);
 
     for (int indication = 0; indication < 2; ++indication) {
@@ -672,7 +682,7 @@ TEST_CASE(EditorHistoryFullCapacityTransaction) {
     CHECK_EQ(sizeof(PatternEditHistory::Change),8u);
 }
 
-TEST_CASE(SharedGainPresentationContainedAndNeverPaintsMuteOrPattern) {
+TEST_CASE(PatternOmitsGainReadoutsWhileLoadSaveRetainsDiagnostics) {
     CHECK(LoadUiFont("assets/fonts/brotracker.btf"));
     Framebuffer fb(640,480); Tune tune; Pattern preview; auto live=ConnectedDraft();
     LocalPatternEditor editor; editor.Sync(live);
@@ -684,12 +694,14 @@ TEST_CASE(SharedGainPresentationContainedAndNeverPaintsMuteOrPattern) {
     BroTracker::Pcm16ChannelGains desired; desired.channels[2]=12345; live->desired_gains=desired;
     for(auto status:{"Channel gains pending","Channel gains submitted; awaiting application","Channel gains rejected"}) {
         live->gain_status=status; RenderMainScreen(fb,tune,preview,live,&editor,panel);
-        unsigned changed=0;
-        for(unsigned y=0;y<480;++y) for(unsigned x=0;x<640;++x) {
-            if(!std::memcmp(&before[y*640+x],&fb.PixelData()[y*640+x],sizeof(Color))) continue;
-            CHECK(x>=466 && x<631); CHECK(y>=38 && y<442); ++changed;
-        }
-        CHECK(changed>0); CHECK(!editor.Dirty());
+        CHECK(!std::memcmp(before.data(),fb.PixelData(),before.size()*sizeof(Color)));
+        CHECK(!editor.Dirty());
+        panel.load_save_screen=true;RenderMainScreen(fb,tune,preview,live,&editor,panel);
+        const Framebuffer diagnostics=fb;
+        live->gain_status="Other gain diagnostics";RenderMainScreen(fb,tune,preview,live,&editor,panel);
+        CHECK(!PatternRenderReference::SameRect(diagnostics,fb,466,38,165,404));
+        CHECK(PatternRenderReference::SameRect(diagnostics,fb,0,0,454,480));
+        panel.load_save_screen=false;
     }
     live->channel_gains.reset(); live->desired_gains.reset(); live->gain_status="Channel gains awaiting state";
     RenderMainScreen(fb,tune,preview,live,&editor,panel); CHECK(!editor.CanUndo());
