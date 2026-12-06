@@ -213,6 +213,7 @@ void BringUpSerial::MarkDefinitionUnconfirmed()
 
 void BringUpSerial::Disconnect(const char* reason)
 {
+    channel_meters_.Clear();
     if(BttLoading())FailBttLoad("Disconnected during BTT LOAD; prior host draft retained",btt_submitted_);
     if(btt_working_.Ready())btt_mismatch_=true;
     btt_restore_survived_=editor_seen_ || btt_working_.Ready();
@@ -732,6 +733,7 @@ std::optional<LivePlaybackView> BringUpSerial::PlaybackView(std::uint32_t now) c
     }
     if (!connected_) return std::nullopt;
     auto view = live_;
+    view.channel_meter_levels=channel_meters_.Levels(now);
     if(now-performance_at_>=kCallbackPerformanceStaleMs) view.callback_performance.reset();
     if (const auto* snapshot = pattern_assembler_.Snapshot()) view.device_pattern = *snapshot;
     view.preview_supported=preview_.Supported();
@@ -758,6 +760,10 @@ std::optional<LivePlaybackView> BringUpSerial::PlaybackView(std::uint32_t now) c
 
 void BringUpSerial::OnLine(std::uint32_t now)
 {
+    if(!std::strncmp(line_,"BTMETER1 ",9)) {
+        if(connected_)(void)channel_meters_.Response(line_,used_,now);
+        return;
+    }
     if(BttLine(now))return;
     if(btt_cap_ && pending_==Command::File && file_action_==FileAction::Session && !std::strcmp(line_,"BTBTT1 ERROR retained-tune-or-load-busy") && now-file_requested_at_<14000){
         pending_=Command::None;session_retry_at_=now+100;std::strcpy(file_status_,"Session checkpoint Busy; waiting for selected cleanup");return;
@@ -1306,6 +1312,7 @@ void BringUpSerial::OnLine(std::uint32_t now)
     }
     else if (std::strcmp(line_, "BTTEST1 STOPPED") == 0)
     {
+        channel_meters_.Clear();
         midi_delay_.StopAcknowledged(now);
         ClearPosition();
         std::strcpy(state_, "IDLE");

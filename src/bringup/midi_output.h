@@ -68,6 +68,7 @@ public:
     bool Faulted() const noexcept { return fault_; }
     bool PendingCleanup() const noexcept { return cleanup_; }
     unsigned Queued() const noexcept { return count_; }
+    unsigned TakeNoteOnActivity() noexcept {const auto result=note_on_activity_;note_on_activity_=0;return result;}
     // Quarantined uncertainty is not active I/O. Keep the pitch ledger/fault,
     // but allow stopped/paused storage once cancellation has completed and no
     // DMA or queued event can still run. Explicit Reset re-arms cleanup and
@@ -79,7 +80,7 @@ public:
 
     // Cancel unsent work, release only notes this adapter has submitted.
     // Submission is never an assertion of host/external delivery.
-    void Reset() noexcept { head_=count_=cancel_mask_=0; cleanup_=true; cleanup_cursor_=0; cleanup_all_submitted_=false; cleanup_sent_=false; cleanup_blocked_=false; abort_=true; }
+    void Reset() noexcept { note_on_activity_=0; head_=count_=cancel_mask_=0; cleanup_=true; cleanup_cursor_=0; cleanup_all_submitted_=false; cleanup_sent_=false; cleanup_blocked_=false; abort_=true; }
     // Successful render handoff only. Compact once, retaining peer order, then
     // release submitted ownership through the immediate (undelayed) service path.
     void CancelChannels(unsigned mask) noexcept {
@@ -175,7 +176,7 @@ public:
             for(unsigned c=0;c<8;++c)notes_[c]=tentative[c];
             cancel_mask_=0;return; // At most one transfer and eight urgent OFFs.
         }
-        unsigned consumed=0;
+        unsigned consumed=0,activity=0;
         while(consumed<count_ && consumed<ServiceBudget) {
             const auto& e=queue_[(head_+consumed)%Capacity];
             const auto lateness=static_cast<std::int32_t>(now-e.release_us);
@@ -186,13 +187,14 @@ public:
             if(old>=0 && !Contains(tentative,old)) words[n++]=PackOwned(false,old);
             if(e.on) {
                 const unsigned owned=(unsigned(e.midi_channel?e.midi_channel:1u)-1)*128u+e.note;
-                if(!Contains(tentative,owned)) words[n++]=PackOwned(true,owned);
+                if(!Contains(tentative,owned)) {words[n++]=PackOwned(true,owned);activity|=1u<<e.tracker;}
                 tentative[e.tracker]=owned;
             }
             ++consumed;
         }
         if(!consumed) return;
         if(n && !try_submit(words,n)) { Increment(counters.busy); return; }
+        note_on_activity_|=activity;
         if(n) Increment(counters.transfers);
         // Include OFFs until the backend confirms completion: a failed final
         // OFF must remain recoverable after its logical owner has gone away.
@@ -238,6 +240,7 @@ private:
     unsigned cleanup_cursor_=0;
     bool cleanup_all_submitted_=false,cleanup_sent_=false;
     unsigned head_=0,count_=0;
+    unsigned note_on_activity_=0;
     bool connected_=false,cleanup_=false,fault_=false,abort_=false,cleanup_blocked_=false;
     Fault reason_=Fault::None;
     std::uint32_t generation_=0;

@@ -1164,6 +1164,27 @@ static void RenderPatternScreen(
         framebuffer,
         pattern, display, editor, live && live->mute_mask?*live->mute_mask:0,host.row_numbering);
 
+    if(!host.load_save_screen) {
+        constexpr int meter_width=layout.channel_width,meter_y=layout.pattern_y+layout.pattern_header_height;
+        for(unsigned channel=0;channel<8;++channel) {
+            const int x=layout.channel_start_x+channel*layout.channel_width;
+            framebuffer.FilledRectangle(x,meter_y,meter_width,2,Color{12,30,12});
+            const bool muted=live && live->mute_mask && (*live->mute_mask&(1u<<channel));
+            const auto level=live && !muted?live->channel_meter_levels[channel]:0.f;
+            const int filled=static_cast<int>(std::clamp(level,0.f,1.f)*meter_width+.5f);
+            for(int pixel=0;pixel<filled;++pixel) {
+                const float db=-48.f+48.f*pixel/(meter_width-1);
+                Color ink{0,96,0};
+                if(db>=-1.f)ink=Color{224,32,24};
+                else if(db>=-6.f)ink=Color{224,200,0};
+                else {
+                    const auto blend=(db+48.f)/42.f;
+                    ink=Color{static_cast<std::uint8_t>(224*blend),static_cast<std::uint8_t>(96+104*blend),0};
+                }
+                framebuffer.VerticalLine(x+pixel,meter_y,meter_y+1,ink);
+            }
+        }
+    }
     if (!display.device_mode) DrawCurrentEventEdit(framebuffer);
 
     if (host.load_save_screen) DrawRightMenu(framebuffer);

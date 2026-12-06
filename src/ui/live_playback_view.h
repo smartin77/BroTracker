@@ -3,6 +3,7 @@
 #include "bringup/pattern_snapshot.h"
 #include "bringup/pattern_performance.h"
 #include <optional>
+#include <array>
 #include "bringup/host_channel_gains.h"
 #include <string>
 
@@ -24,6 +25,7 @@ struct LivePlaybackView
     std::string gain_status;
     std::optional<BroTracker::PatternPerformance> callback_performance;
     std::uint32_t tempo_hundredths=0,desired_tempo=0; bool tempo_pending=false;
+    std::array<float,8> channel_meter_levels{};
 };
 constexpr std::uint32_t kLivePositionStaleMs = 500;
 constexpr std::uint32_t kCallbackPerformanceStaleMs = 3000;

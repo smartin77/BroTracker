@@ -1,4 +1,5 @@
 #pragma once
+#include "channel_meters.h"
 #include "bringup/btt_runtime_digest.h"
 #include "bringup/session_lineage.h"
 #include "host_wall_clock.h"
@@ -552,6 +553,7 @@ private:
     std::uint32_t snapshot_retry_at_=0;
     std::uint32_t next_snapshot_id_ = 1; // Never reused/wrapped within this host instance.
     LivePlaybackView live_;
+    HostChannelMeters channel_meters_;
     bool position_received_ = false;
     std::uint32_t position_at_ = 0;
     std::uint32_t performance_at_ = 0;

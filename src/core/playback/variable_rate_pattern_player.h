@@ -122,6 +122,7 @@ namespace BroTracker
             mute_mask_=mask; return VariableRatePatternPlayerStatus::Success;
         }
         std::uint32_t GetTempo() const noexcept { return tempo_hundredths_; }
+        void TakeChannelPeaks(std::uint16_t* output) noexcept {renderer_.TakePeaks(output);}
         bool HasPendingTempo() const noexcept { return pending_tempo_!=0; }
         [[nodiscard]] VariableRatePatternPlayerStatus RequestTempo(std::uint32_t value) noexcept {
             if(!configured_) return VariableRatePatternPlayerStatus::NotConfigured;
