@@ -1146,7 +1146,7 @@ static void RenderPatternScreen(
 
     if (host.load_save_screen) DrawRightMenu(framebuffer);
     DrawRightWorkspace(framebuffer);
-    if (display.device_mode || !host.connection_status.empty() || !host.transport_hints.empty() || !host.publication_status.empty())
+    if (!host.load_save_screen || display.device_mode || !host.connection_status.empty() || !host.transport_hints.empty() || !host.publication_status.empty())
     {
         // Derive the padded content interior from the same workspace bounds.
         const int x = layout.right_section_x + 1 + layout.content_padding;
@@ -1157,8 +1157,20 @@ static void RenderPatternScreen(
         const auto info = [&](const std::string& text, Color color) {
             y += DrawWrappedFixedText(framebuffer, x, y, width, bottom - y, text, color) + 8;
         };
+        if(!host.load_save_screen) {
+            constexpr int line_height=13;
+            constexpr int text_inset=4;
+            constexpr int text_y=(line_height-7)/2-1;
+            const char* lines[]={"POS  PAT","01   01","02   01","03   02","04   02","05   03"};
+            for(unsigned row=0;row<6;++row) {
+                if(row==1)framebuffer.FilledRectangle(x,y,width,line_height,row_header_bright);
+                DrawFixedText(framebuffer,x+text_inset,y+text_y,lines[row],row==1?Color{0,0,0}:header_value);
+                y+=line_height;
+            }
+            y+=8;
+        }
         // Connection/errors and pending transport stay visible even before HELLO.
-        if(!host.volume_status.empty())info(host.volume_status,header_value);
+        if(host.load_save_screen && !host.volume_status.empty())info(host.volume_status,header_value);
         if (!host.connection_status.empty()) info(host.connection_status, header_value);
         if (!host.midi_route_status.empty()) info(host.midi_route_status, header_value);
         if (!host.midi_usb_status.empty()) info(host.midi_usb_status, header_value);
@@ -1166,38 +1178,41 @@ static void RenderPatternScreen(
         if (!host.transport_hints.empty()) info(host.transport_hints, header_value);
         if (!host.publication_status.empty()) info(host.publication_status, header_value);
         if (!host.diagnostic_status.empty()) info(host.diagnostic_status, header_value);
-        if(live && !live->mute_status.empty()) info(live->mute_status,header_value);
+        if(live && !live->mute_status.empty() && (host.load_save_screen || live->mute_status!="Mute synchronized")) info(live->mute_status,header_value);
         if (display.device_mode)
         {
-            if(live->callback_performance && live->callback_performance->steady_callbacks && live->callback_performance->budget_cycles) {
-                const auto& perf=*live->callback_performance;
-                const auto hundredths=std::uint64_t(perf.maximum_cycles)*10000/perf.budget_cycles;
-                info("Callback peak/budget " + std::to_string(hundredths/100) + "." +
-                    (hundredths%100<10 ? "0" : "") + std::to_string(hundredths%100) +
-                    "% (steady, cumulative)",header_value);
-            } else info("Callback peak/budget unavailable",header_name);
-            // Shared read-only presentation: zero is a gain, never a tracker mute.
-            if (!live->gains_supported) info("Channel gains unavailable", header_name);
-            else {
-                info(live->gain_status.empty() ? "Channel gains awaiting state" : live->gain_status, header_name);
-                const auto values = [&](const BroTracker::Pcm16ChannelGains& gains) {
-                    std::string text;
-                    for (unsigned c=0;c<8;++c) {
-                        if(c) text += " ";
-                        text += std::to_string(c+1) + ":" + std::to_string(gains.channels[c]);
-                    }
-                    return text;
-                };
-                if(live->channel_gains) info("Applied Q16 ID " + std::to_string(live->channel_gains->applied_id) +
-                    " " + values(live->channel_gains->gains), header_value);
-                else info("Applied gains unavailable", header_value);
-                if(live->desired_gains) info("Desired Q16 " + values(*live->desired_gains), header_value);
-            }
+            if(host.load_save_screen) {
+                if(live->callback_performance && live->callback_performance->steady_callbacks && live->callback_performance->budget_cycles) {
+                    const auto& perf=*live->callback_performance;
+                    const auto hundredths=std::uint64_t(perf.maximum_cycles)*10000/perf.budget_cycles;
+                    info("Callback peak/budget " + std::to_string(hundredths/100) + "." +
+                        (hundredths%100<10 ? "0" : "") + std::to_string(hundredths%100) +
+                        "% (steady, cumulative)",header_value);
+                } else info("Callback peak/budget unavailable",header_name);
+                // Shared read-only presentation: zero is a gain, never a tracker mute.
+                if (!live->gains_supported) info("Channel gains unavailable", header_name);
+                else {
+                    info(live->gain_status.empty() ? "Channel gains awaiting state" : live->gain_status, header_name);
+                    const auto values = [&](const BroTracker::Pcm16ChannelGains& gains) {
+                        std::string text;
+                        for (unsigned c=0;c<8;++c) {
+                            if(c) text += " ";
+                            text += std::to_string(c+1) + ":" + std::to_string(gains.channels[c]);
+                        }
+                        return text;
+                    };
+                    if(live->channel_gains) info("Applied Q16 ID " + std::to_string(live->channel_gains->applied_id) +
+                        " " + values(live->channel_gains->gains), header_value);
+                    else info("Applied gains unavailable", header_value);
+                    if(live->desired_gains) info("Desired Q16 " + values(*live->desired_gains), header_value);
+                }
+                }
             info(!live->telemetry_available ? "Position telemetry unavailable (legacy / waiting)" :
                 !live->fresh ? "Position unavailable / stale; no extrapolation" :
                 live->position.paused ? "Device PAUSED (reported logical position)" :
                 live->position.running ? "Device playing (reported logical position)" : "Device stopped",
                 header_value);
+            if(host.load_save_screen || !display.device_pattern || !editor || !editor->Ready() || !live->preview_supported || editor->Dirty())
             info(display.device_pattern ? (editor && editor->Ready() ?
                     (live->preview_supported ?
                         (editor->Dirty() ? "WORKING DRAFT * - UNPUBLISHED" : "WORKING DRAFT - PUBLISHED BASELINE") :
