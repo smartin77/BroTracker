@@ -555,12 +555,7 @@ bool StoppedLoad::Complete(const PatternAppliedRequest& applied,InstrumentDefini
     // Candidate path refs keep assignment fallible allocation out of the handoff;
     // all matching strings already exist in the singleton pool.
     definitions=definitions_;bindings=bindings_;
-    if(availability)for(unsigned slot=0;slot<99;++slot) {
-        availability[slot]=InstrumentAvailability::Undefined;
-        const auto* d=definitions.At(slot);if(!d)continue;
-        availability[slot]=d->type==InstrumentType::Sample?InstrumentAvailability::NotPrepared:InstrumentAvailability::Ready;
-        for(unsigned i=0;i<bindings.count;++i)if(bindings.bindings[i].instrument==slot)availability[slot]=InstrumentAvailability::Ready;
-    }
+    RefreshInstrumentAvailability(definitions,bindings,availability);
     // These candidate values match the frozen replacement acknowledged by audio.
     if(digest_request_)runtime_digest_=ComputeRuntimeDigest(projection_,applied.tempo,definitions_,bindings_,maps_[staging_]);
     const int previous=active_;active_=staging_;

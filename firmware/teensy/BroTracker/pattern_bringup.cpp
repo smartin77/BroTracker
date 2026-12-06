@@ -2089,6 +2089,7 @@ namespace
                     if(validator.Configure(g_boot_tempo,44100,g_btt_load.projection(),g_btt_load.bindings())==PatternPlayerStatus::Success) {
                         g_active_pattern=g_btt_load.projection();g_working.working=g_active_pattern;
                         g_selected_bindings=g_btt_load.bindings();g_instrument_definitions=g_btt_load.definitions();
+                        RefreshInstrumentAvailability(g_instrument_definitions,g_selected_bindings,g_sample_availability);
                     } else g_btt_load.BlockPlayback("session-player-configuration-blocked");
                 }
                 g_session.view=ValidatedSessionView(g_session.view,g_active_pattern);

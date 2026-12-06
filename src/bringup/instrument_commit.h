@@ -2,6 +2,19 @@
 #include "instrument_identity.h"
 #include "core/playback/variable_rate_sample_commands.h"
 namespace BroTracker {
+// Rebuild slot facts after installing an authoritative definition/binding pair.
+// A prepared Sample stays available even if its tracker channel is muted/stopped.
+inline void RefreshInstrumentAvailability(const InstrumentDefinitions& definitions,
+    const VariableRateSampleBindings& bindings,InstrumentAvailability* availability) noexcept {
+    if(!availability)return;
+    for(unsigned slot=0;slot<99;++slot) {
+        availability[slot]=InstrumentAvailability::Undefined;
+        const auto* d=definitions.At(slot);if(!d)continue;
+        availability[slot]=d->type==InstrumentType::Sample?InstrumentAvailability::NotPrepared:InstrumentAvailability::Ready;
+        for(unsigned i=0;i<bindings.count;++i)
+            if(bindings.bindings[i].instrument==slot)availability[slot]=InstrumentAvailability::Ready;
+    }
+}
 // Caller excludes audio. Updating the trigger binding never replaces its PCM
 // or releases a voice. An unavailable Sample still retains editable metadata.
 template<class Install>
