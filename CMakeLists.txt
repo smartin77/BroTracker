@@ -69,7 +69,7 @@ add_executable(BroTrackerUIPreview
     src/renderer/framebuffer.cpp
 )
 
-target_link_libraries(BroTrackerUIPreview PRIVATE BroTrackerCore)
+target_link_libraries(BroTrackerUIPreview PRIVATE BroTrackerCore BroTrackerHostSvg)
 target_include_directories(BroTrackerUIPreview PRIVATE src)
 
 if(BROTRACKER_BUILD_ARKOS_UI OR BROTRACKER_BUILD_WINDOWS_TERMINAL)
@@ -94,11 +94,9 @@ if(BROTRACKER_BUILD_ARKOS_UI OR BROTRACKER_BUILD_WINDOWS_TERMINAL)
 endif()
 
 option(BROTRACKER_BUILD_FONT_PREVIEW "Build offline native-bitmap preview generator" OFF)
-if(BROTRACKER_BUILD_ARKOS_UI OR BROTRACKER_BUILD_WINDOWS_TERMINAL OR BROTRACKER_BUILD_FONT_PREVIEW)
-    # CPU SVG parsing/rasterization belongs exclusively to the terminal/host preview.
-    add_library(BroTrackerHostSvg STATIC src/ui/svg_image.cpp)
-    target_include_directories(BroTrackerHostSvg PUBLIC src PRIVATE third_party/nanosvg)
-endif()
+# Host artwork shared by terminal, static previews, and framebuffer tests.
+add_library(BroTrackerHostSvg STATIC src/ui/svg_image.cpp)
+target_include_directories(BroTrackerHostSvg PUBLIC src PRIVATE third_party/nanosvg)
 if(BROTRACKER_BUILD_FONT_PREVIEW)
     add_executable(BroTrackerFontPreview tools/font_preview/main.cpp
         src/ui/font.cpp src/ui/text_renderer.cpp src/ui/pattern_screen.cpp src/renderer/framebuffer.cpp)
@@ -268,7 +266,7 @@ add_executable(BroTrackerTests
     libraries/scheduler/src/pattern_position.cpp
 )
 
-target_link_libraries(BroTrackerTests PRIVATE BroTrackerCore BroTrackerBringUp)
+target_link_libraries(BroTrackerTests PRIVATE BroTrackerCore BroTrackerBringUp BroTrackerHostSvg)
 target_include_directories(BroTrackerTests PRIVATE src tests libraries/scheduler/src)
 
 add_test(
@@ -516,7 +514,7 @@ if(BROTRACKER_BUILD_BULK_USB_DIAGNOSTIC)
         src/ui/font.cpp src/ui/text_renderer.cpp src/ui/pattern_screen.cpp src/renderer/framebuffer.cpp
         src/ui/serial_unavailable.cpp)
     target_include_directories(BroTrackerBulkUsbLegacyTests PRIVATE tests)
-    target_link_libraries(BroTrackerBulkUsbLegacyTests PRIVATE BroTrackerBringUp BroTrackerCore)
+    target_link_libraries(BroTrackerBulkUsbLegacyTests PRIVATE BroTrackerBringUp BroTrackerCore BroTrackerHostSvg)
     add_test(NAME BroTrackerBulkUsbLegacyTests COMMAND BroTrackerBulkUsbLegacyTests)
     set_tests_properties(BroTrackerBulkUsbLegacyTests PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

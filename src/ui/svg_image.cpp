@@ -6,6 +6,11 @@
 #include <cstdint>
 #include <fstream>
 #include <vector>
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
+#define STBI_MAX_DIMENSIONS 4096
+#include "../../third_party/stb/stb_image.h"
 #define NANOSVG_IMPLEMENTATION
 #include "nanosvg.h"
 #define NANOSVGRAST_IMPLEMENTATION
@@ -74,4 +79,37 @@ bool SvgImage::Draw(Framebuffer& target,int x,int y,int width,int height) const 
         }
         return true;
     }catch(...) {return false;}
+}
+
+bool PngImage::Load(const std::filesystem::path& path) noexcept {
+    width_=height_=0;rgba_.clear();
+    try {
+        std::ifstream input(path,std::ios::binary|std::ios::ate);
+        if(!input)return false;
+        const auto size=input.tellg();
+        if(size<=0 || size>1024*1024)return false;
+        std::vector<unsigned char> source(static_cast<std::size_t>(size));
+        input.seekg(0);
+        if(!input.read(reinterpret_cast<char*>(source.data()),size))return false;
+        int w=0,h=0,channels=0;
+        std::unique_ptr<unsigned char,decltype(&stbi_image_free)> pixels(
+            stbi_load_from_memory(source.data(),int(source.size()),&w,&h,&channels,4),stbi_image_free);
+        if(!pixels)return false;
+        rgba_.assign(pixels.get(),pixels.get()+std::size_t(w)*h*4);
+        width_=w;height_=h;return true;
+    }catch(...) {return false;}
+}
+bool PngImage::Draw(Framebuffer& target,int x,int y) const noexcept {
+    if(rgba_.empty())return false;
+    for(int row=std::max(0,-y);row<std::min(height_,int(target.Height())-y);++row)
+        for(int col=std::max(0,-x);col<std::min(width_,int(target.Width())-x);++col) {
+            const auto* src=&rgba_[(std::size_t(row)*width_+col)*4];
+            const unsigned alpha=src[3];if(!alpha)continue;
+            const auto dst=target.PixelData()[std::size_t(y+row)*target.Width()+x+col];
+            auto blend=[&](unsigned source,unsigned background) {
+                return std::uint8_t((source*alpha+background*(255-alpha)+127)/255);
+            };
+            target.SetPixel(x+col,y+row,{blend(src[0],dst.r),blend(src[1],dst.g),blend(src[2],dst.b)});
+        }
+    return true;
 }

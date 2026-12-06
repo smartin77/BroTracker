@@ -24,6 +24,7 @@
 #include "text_renderer.h"
 #include "instrument_formatter.h"
 #include "sample_waveform.h"
+#include "svg_image.h"
 
 namespace
 {
@@ -340,17 +341,14 @@ namespace
         return face;
     }
 
-    bool ChannelHeaderGlyphCovers(unsigned channel,int x,int y)
+    const PngImage& ChannelMuteIcon()
     {
-        const auto& face=ChannelHeaderFace();
-        const auto* glyph=face.Find('1'+channel);
-        if(!glyph)return false;
-        const int left=layout.channel_start_x+channel*layout.channel_width+
-            (layout.channel_width-face.cell)/2;
-        const int baseline=layout.pattern_y+(layout.pattern_header_height-face.line)/2+face.ascent;
-        const int column=x-left-glyph->left,row=y-baseline-glyph->top;
-        return column>=0 && column<glyph->width && row>=0 && row<glyph->height &&
-            glyph->pixels[row*glyph->width+column]>=128;
+        static const auto icon=[] {
+            PngImage image;
+            (void)image.Load("assets/icons/disable-cross-1.png");
+            return image;
+        }();
+        return icon;
     }
 
     void DrawRowHeader(
@@ -687,16 +685,9 @@ namespace
             pattern, display, editor);
         for(unsigned channel=0;channel<display.channels;++channel) if(mute_mask & (1u<<channel)) {
             const int left=layout.channel_start_x+channel*layout.channel_width;
-            // Square diagonals: equal X/Y steps, centered on the digit bitmap.
-            constexpr int half_length=PatternGrid::header_cross_half, center_y=PatternGrid::header_cross_y;
-            const int center_x=left+PatternGrid::header_cross_x;
-            for(int step=-half_length;step<=half_length;++step) {
-                for(int direction:{-1,1}) {
-                    const int x=center_x+step,y=center_y+direction*step;
-                    const bool glyph=ChannelHeaderGlyphCovers(channel,x,y);
-                    framebuffer.SetPixel(x,y,glyph?background:row_header_bright);
-                }
-            }
+            const auto& icon=ChannelMuteIcon();
+            icon.Draw(framebuffer,left+(layout.channel_width-icon.Width())/2,
+                layout.pattern_y+(layout.pattern_header_height-icon.Height())/2);
         }
         if (display.device_pattern && editor && editor->Ready())
         {
