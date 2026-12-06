@@ -113,10 +113,15 @@ namespace
         const auto tenth=BroTracker::TempoTenths(hundredths);
         tempo_stream << tenth/10 << '.' << tenth%10;
 
+        const auto pattern_hundredths = display.device_mode && !display.device_pattern
+            ? (live && live->tempo_hundredths ? live->tempo_hundredths
+                : host.btt_tempo_hundredths ? host.btt_tempo_hundredths : 13000u)
+            : hundredths;
         std::ostringstream pattern_tempo_stream;
-        pattern_tempo_stream << hundredths / 100 << '.' << std::setfill('0') << std::setw(2) << hundredths % 100;
-        const std::string tempo = display.device_mode && !display.device_pattern ? "--"
-            : host.load_save_screen ? tempo_stream.str() : pattern_tempo_stream.str();
+        pattern_tempo_stream << pattern_hundredths / 100 << '.' << std::setfill('0') << std::setw(2) << pattern_hundredths % 100;
+        const std::string tempo = host.load_save_screen
+            ? (display.device_mode && !display.device_pattern ? "--" : tempo_stream.str())
+            : pattern_tempo_stream.str();
         const Color tempo_color = live && live->tempo_pending ? editing_frame : header_value;
         const std::string performance_label = display.device_mode ? "CBpk:" : "CPU:";
         const std::string performance = display.device_mode

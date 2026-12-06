@@ -201,7 +201,7 @@ int main(int argc, char* argv[]) try {
             serial.SupportsPatternTransport() ? "Space: START/PAUSE/CONTINUE | Enter: STOP | Ctrl+X: EXIT | KP +/-: BPM | Ctrl+Left: Load/Save" :
             "Space: START/RESTART | Enter: STOP | Ctrl+X: EXIT | KP +/-: BPM | Ctrl+Left: Load/Save", serial.PublicationStatus(), diagnostic_gains.Status(), serial.MidiStatus()};
         if(controls.Exiting())panel.publication_status=controls.ExitStatus();
-        if(serial.WorkingTune().Ready())panel.btt_pattern_id=serial.BttPatternId();
+        if(serial.WorkingTune().Ready()) {panel.btt_pattern_id=serial.BttPatternId();panel.btt_tempo_hundredths=serial.WorkingTune().Bpm();}
         panel.btt_destination=serial.BttDestination();
         panel.midi_status+=std::string(" | ")+serial.MidiDelayStatus();
         panel.text=warning_text;
@@ -240,7 +240,7 @@ int main(int argc, char* argv[]) try {
         panel.volume_status=serial.VolumeStatus();
         panel.row_numbering=host_config.config.row_numbering;
         RenderMainScreen(framebuffer, tune, tune.patterns.front(), serial.PlaybackView(SDL_GetTicks()), &editor, panel);
-        DrawHostWarning(framebuffer,serial,warning_renderer,warning_text,warning_presentation,SDL_GetTicks());
+        DrawHostWarning(framebuffer,serial,warning_renderer,warning_text,warning_presentation,SDL_GetTicks(),controls.Exiting());
         if (!controls.Quit() && !display_failed && !display.Present(framebuffer)) {
             WindowsDiagnostic(log_file, "Terminal error", SDL_GetError()); display_failed = true;
             controls.Request(BringUpAction::Exit, "display error", SDL_GetTicks());
