@@ -334,16 +334,34 @@ namespace
 
     }
 
+    const HostBitmap::Face& ChannelHeaderFace()
+    {
+        static const auto face=HostBitmap::Bdf("assets/fonts/terminus/ter-u14b.bdf");
+        return face;
+    }
+
+    bool ChannelHeaderGlyphCovers(unsigned channel,int x,int y)
+    {
+        const auto& face=ChannelHeaderFace();
+        const auto* glyph=face.Find('1'+channel);
+        if(!glyph)return false;
+        const int left=layout.channel_start_x+channel*layout.channel_width+
+            (layout.channel_width-face.cell)/2;
+        const int baseline=layout.pattern_y+(layout.pattern_header_height-face.line)/2+face.ascent;
+        const int column=x-left-glyph->left,row=y-baseline-glyph->top;
+        return column>=0 && column<glyph->width && row>=0 && row<glyph->height &&
+            glyph->pixels[row*glyph->width+column]>=128;
+    }
+
     void DrawRowHeader(
         Framebuffer& framebuffer, BroTracker::RowNumbering numbering, int channels = layout.channel_count)
     {
-        DrawCenteredFixedText(
-            framebuffer,
-            0,
-            layout.row_number_width,
-            38,
-            BroTracker::RowNumberingName(numbering),
-            row_header_bright);
+        static const auto counter_face=HostBitmap::Bdf("assets/fonts/terminus/ter-u12n.bdf");
+        const std::string counter_label=BroTracker::RowNumberingName(numbering);
+        HostBitmap::Text(framebuffer,counter_face,
+            (layout.row_number_width-HostBitmap::Measure(counter_face,counter_label).width)/2,
+            layout.pattern_y+(layout.pattern_header_height-counter_face.line)/2+counter_face.ascent,
+            counter_label,row_header_bright);
 
         // d1 header: right and bottom frame
         framebuffer.VerticalLine(
@@ -368,9 +386,13 @@ namespace
                 layout.channel_start_x +
                 channel * layout.channel_width;
 
-            if(channel < channels) DrawDoubleFixedGlyph(framebuffer,
-                cell_x+PatternGrid::header_glyph_x,PatternGrid::header_glyph_y,
-                char('1'+channel),channel_number);
+            if(channel < channels) {
+                const auto& face=ChannelHeaderFace();
+                HostBitmap::Text(framebuffer,face,
+                    cell_x+(layout.channel_width-face.cell)/2,
+                    layout.pattern_y+(layout.pattern_header_height-face.line)/2+face.ascent,
+                    std::to_string(channel+1),channel_number);
+            }
             else DrawCenteredFixedText(framebuffer,cell_x,layout.channel_width,38,"--",channel_number);
         }
     }
@@ -671,7 +693,7 @@ namespace
             for(int step=-half_length;step<=half_length;++step) {
                 for(int direction:{-1,1}) {
                     const int x=center_x+step,y=center_y+direction*step;
-                    const bool glyph=DoubleFixedGlyphCovers(char('1'+channel),x-(left+PatternGrid::header_glyph_x),y-PatternGrid::header_glyph_y);
+                    const bool glyph=ChannelHeaderGlyphCovers(channel,x,y);
                     framebuffer.SetPixel(x,y,glyph?background:row_header_bright);
                 }
             }
