@@ -159,8 +159,7 @@ namespace
             const std::string tempo_label = "BPM:";
             const std::string position_text = FormatHeaderNumber(position);
             const std::string pattern_text = FormatHeaderNumber(pattern_id);
-            const int performance_x = width - right_inset - text_width(performance_label) - text_width(performance);
-            const int pat_x = performance_x - cell_width - text_width("PAT:") - text_width(pattern_text);
+            const int pat_x = width - right_inset - text_width("PAT:") - text_width(pattern_text);
             const int pos_x = pat_x - cell_width - text_width("POS:") - text_width(position_text);
             const int tempo_value_width = std::max(6 * cell_width, text_width(tempo));
             const int tempo_x = pos_x - cell_width - text_width(tempo_label) - tempo_value_width;
@@ -169,7 +168,6 @@ namespace
             draw_field(tempo_x, tempo_label, tempo, tempo_color);
             draw_field(pos_x, "POS:", position_text, header_value);
             draw_field(pat_x, "PAT:", pattern_text, header_value);
-            draw_field(performance_x, performance_label, performance, header_value);
             return;
         }
 
