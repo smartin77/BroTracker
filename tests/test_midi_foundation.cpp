@@ -278,3 +278,20 @@ TEST_CASE(MidiOutputOwnsIdenticalNotesSeparatelyAcrossInstrumentChannels) {
     h.output.Reset();h.Service(0);
     CHECK_EQ(h.words.size(),4u);CHECK_EQ(h.words.back(),0x00458f08u);
 }
+
+TEST_CASE(MidiActivityRequiresAcceptedNoteOnAndExplicitResetClearsAfterFault) {
+    MidiHarness h;h.complete=false;h.busy=true;
+    CHECK(h.output.Enqueue(Command(3,60),0,100));
+    CHECK_EQ(h.output.TakeNoteOnActivity(),0u); // Queued is not submitted.
+    h.Service(100);CHECK_EQ(h.output.TakeNoteOnActivity(),0u); // Rejected submit.
+    h.busy=false;h.Service(101); // Submission accepted, no completion confirmation.
+    h.output.TransportFailure(true);CHECK_EQ(h.output.TakeNoteOnActivity(),8u);
+    CHECK_EQ(h.output.TakeNoteOnActivity(),0u);
+    MidiHarness stop;stop.complete=false;stop.Send(3,60);
+    stop.output.TransportFailure(true);stop.output.Reset();
+    CHECK_EQ(stop.output.TakeNoteOnActivity(),0u); // STOP still clears an unread pulse.
+    MidiHarness deadline;deadline.busy=true;
+    CHECK(deadline.output.Enqueue(Command(3,60),0,100));
+    deadline.Service(100+MidiOutput::DeadlineUs+1);
+    CHECK(deadline.output.Faulted());CHECK_EQ(deadline.output.TakeNoteOnActivity(),0u);
+}

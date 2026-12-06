@@ -104,9 +104,13 @@ namespace BroTracker
             return VariableRateBlockStatus::Success;
         }
         void Reset() noexcept {
+            std::fill_n(peaks_,8,0);
             for (auto& voice : voices_) voice.Reset();
             for (auto& synth : synths_) synth.Reset();
             for (auto& channel : channels_) channel = {};
+        }
+        void TakePeaks(std::uint16_t* output) noexcept {
+            std::copy_n(peaks_,8,output);std::fill_n(peaks_,8,0);
         }
         // Read-only snapshot; nullptr for out-of-range channels. No mutable access.
         const VariableRateSampleVoice* GetVoice(std::uint32_t channel) const noexcept
@@ -285,12 +289,14 @@ namespace BroTracker
                     else
 #endif
                     RenderChannel<true,false>(channel,scratch.left,scratch.right,count);
+                    CollectPeak(channel,scratch.left,scratch.right,count,gain);
                     for(std::size_t i=0;i<count;++i) {
                         scratch.left_sum[i]+=std::int64_t(scratch.left[i])*gain;
                         scratch.right_minus_left[i]+=std::int64_t(scratch.right[i]-scratch.left[i])*gain;
                     }
                 } else {
                     RenderChannel<false,false>(channel,scratch.left,nullptr,count);
+                    CollectPeak(channel,scratch.left,nullptr,count,gain);
                     for(std::size_t i=0;i<count;++i) scratch.left_sum[i]+=std::int64_t(scratch.left[i])*gain;
                 }
             }
@@ -307,6 +313,16 @@ namespace BroTracker
                 const auto value=std::int32_t(pcm[i])*percent;
                 pcm[i]=static_cast<std::int16_t>((value+(value>=0?50:-50))/100);
             }
+        }
+        void CollectPeak(unsigned channel,const std::int16_t* left,const std::int16_t* right,
+            std::size_t count,std::uint32_t gain) noexcept {
+            std::uint32_t peak=0;
+            for(std::size_t i=0;i<count;++i) {
+                peak=std::max(peak,static_cast<std::uint32_t>(std::abs(std::int32_t(left[i]))));
+                if(right)peak=std::max(peak,static_cast<std::uint32_t>(std::abs(std::int32_t(right[i]))));
+            }
+            const auto contribution=static_cast<std::uint16_t>((std::uint64_t(peak)*gain+32768)/65536);
+            peaks_[channel]=std::max(peaks_[channel],contribution);
         }
         template<bool Stereo,bool Diagnostic>
         void RenderChannel(std::size_t channel,std::int16_t* left,std::int16_t* right,std::size_t count) noexcept {
@@ -384,5 +400,6 @@ namespace BroTracker
         SineSynthVoice synths_[kRealtimePatternChannelCapacity]{};
         VariableRateSampleVoice voices_[kRealtimePatternChannelCapacity]{};
         std::uint32_t sample_rate_hz_ = 0;
+        std::uint16_t peaks_[8]{};
     };
 }

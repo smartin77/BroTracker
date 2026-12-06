@@ -1354,6 +1354,12 @@ namespace
 #endif
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
                     g_audition.Cancel();
+                    {
+                        InterruptGuard guard;
+                        std::uint16_t discarded[8]{};
+                        g_control.OutputPlayer().MidiPlayer().TakeChannelPeaks(discarded);
+                        (void)g_midi.TakeNoteOnActivity();
+                    }
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
                     g_waveform={};
 #endif
@@ -1963,6 +1969,24 @@ namespace
         g_link.Service(g_cdc,g_link_clock,millis());
 #endif
         FlushSerial();
+#ifdef BROTRACKER_PATTERN_VARIABLE_RATE
+        static std::uint32_t last_meter_ms=0;
+        if(g_protocol_connected && now-last_meter_ms>=40 && !g_tx.Count() &&
+            !g_telemetry.Partial() && !g_pattern_transfer.HasData()) {
+            std::uint16_t peaks[8]{};unsigned activity=0;
+            {
+                InterruptGuard guard;
+                g_control.OutputPlayer().MidiPlayer().TakeChannelPeaks(peaks);
+                activity=g_midi.TakeNoteOnActivity();
+            }
+            char meter[96];
+            std::snprintf(meter,sizeof(meter),"BTMETER1 1 %u %u %u %u %u %u %u %u %u\n",
+                unsigned(peaks[0]),unsigned(peaks[1]),unsigned(peaks[2]),unsigned(peaks[3]),
+                unsigned(peaks[4]),unsigned(peaks[5]),unsigned(peaks[6]),unsigned(peaks[7]),activity);
+            (void)QueueLine(meter);
+            last_meter_ms=now;
+        }
+#endif
 #ifdef BROTRACKER_PATTERN_PERF
         static std::uint32_t last_performance_ms=0;
         if(g_protocol_connected && now-last_performance_ms>=1000) {
@@ -2065,6 +2089,7 @@ namespace
                     if(validator.Configure(g_boot_tempo,44100,g_btt_load.projection(),g_btt_load.bindings())==PatternPlayerStatus::Success) {
                         g_active_pattern=g_btt_load.projection();g_working.working=g_active_pattern;
                         g_selected_bindings=g_btt_load.bindings();g_instrument_definitions=g_btt_load.definitions();
+                        RefreshInstrumentAvailability(g_instrument_definitions,g_selected_bindings,g_sample_availability);
                     } else g_btt_load.BlockPlayback("session-player-configuration-blocked");
                 }
                 g_session.view=ValidatedSessionView(g_session.view,g_active_pattern);

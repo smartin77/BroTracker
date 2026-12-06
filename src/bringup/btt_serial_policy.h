@@ -129,6 +129,8 @@ inline BttSerialDisposition BttSerialPolicy(std::string_view line,bool busy,bool
 // Keep unknown/mutation rejections generic; never manufacture a success reply.
 inline unsigned FormatBttSerialRejection(std::string_view line,char* out,unsigned capacity) noexcept {
     uint32_t f[2]{};const auto command=ClassifyBttSerialCommand(line);
+    if(command==BttSerialCommand::StorageReady)
+        return std::snprintf(out,capacity,"BTSTORE1 NOTREADY 1 busy\n");
     if(command==BttSerialCommand::Mute && SnapshotFields(line.data(),line.size(),"BTMUTE1 SET 1 ",f,2))
         return std::snprintf(out,capacity,"BTMUTE1 REJECTED 1 %lu\n",(unsigned long)f[0]);
     if(command==BttSerialCommand::Visit) {

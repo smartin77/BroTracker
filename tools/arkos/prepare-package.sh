@@ -21,8 +21,8 @@ files=(BroTrackerTerminal BroTrackerAlsaBridge launch.sh config/config.ini.examp
        assets/fonts/terminus/OFL-bitmap.txt
        assets/fonts/terminus/SOURCES.md
        assets/translations/en_US.ini
-       assets/icons/font-preview-warning.svg
-       licenses/NanoSVG.txt)
+       assets/icons/disable-cross-1.png assets/icons/font-preview-warning.svg
+       licenses/stb_image.txt licenses/NanoSVG.txt)
 for file in "${files[@]}"; do
     [[ -f "$package/$file" && ! -L "$package/$file" ]] || { echo "Incomplete build package: $file" >&2; exit 1; }
 done

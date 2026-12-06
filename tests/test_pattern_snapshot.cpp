@@ -1,4 +1,5 @@
 #include "test_framework.h"
+#include "pattern_render_reference.h"
 #include "bringup/pattern_snapshot.h"
 #include "bringup/pattern_control.h"
 #include "ui/bringup_serial.h"
@@ -295,6 +296,7 @@ TEST_CASE(PatternSnapshot_DisplayActualDeviceCellsTempoAndDimensionGuard)
     Framebuffer fb(640, 480); Tune tune; Pattern preview;
     RenderMainScreen(fb, tune, preview, live);
     const std::vector<Color> unavailable(fb.PixelData(), fb.PixelData() + 640 * 480);
+    const Framebuffer unavailable_frame=fb;
     live->device_pattern = *a.Snapshot(); CHECK(ResolvePatternDisplay(live).device_pattern);
     RenderMainScreen(fb, tune, preview, live);
     const std::vector<Color> device(fb.PixelData(), fb.PixelData() + 640 * 480);
@@ -316,11 +318,19 @@ TEST_CASE(PatternSnapshot_DisplayActualDeviceCellsTempoAndDimensionGuard)
     live->device_pattern->pattern = pattern;
     live->device_pattern->tempo_hundredths = 12754;
     RenderMainScreen(fb, tune, preview, live);
-    CHECK(!differs(242, 0, 53, 26)); // Hundredths retained but one-decimal display.
+    CHECK(differs(513, 9, 36, 8)); // Hundredths are visible at the right-aligned BPM value.
+    Framebuffer header(640,480);PatternRenderReference::Header(header,"new tune","127.54");
+    CHECK(PatternRenderReference::SameRect(fb,header,0,0,640,26));
     live->device_pattern->tempo_hundredths = 12853;
     RenderMainScreen(fb, tune, preview, live);
-    CHECK(differs(242, 0, 53, 26));
+    CHECK(differs(513, 9, 36, 8));
+    PatternRenderReference::Header(header,"new tune","128.53");
+    CHECK(PatternRenderReference::SameRect(fb,header,0,0,640,26));
     live->position.rows = 4; CHECK(!ResolvePatternDisplay(live).device_pattern);
+    RenderMainScreen(fb,tune,preview,live);
+    PatternRenderReference::Header(header,"new tune","130.00");
+    CHECK(PatternRenderReference::SameRect(fb,header,0,0,640,26));
+    CHECK(PatternRenderReference::SameRect(unavailable_frame,fb,38,64,36,8));
     live->device_pattern->tempo_hundredths = 12753;
     CHECK_EQ(live->device_pattern->tempo_hundredths, 12753); // Display precision never alters metadata.
 }
@@ -392,9 +402,9 @@ TEST_CASE(DevicePatternDisplayPadsEightChannelsThirtyTwoRowsOnly) {
             CHECK(std::memcmp(&fb.PixelData()[yy*640+xx],&expected.PixelData()[yy*640+xx],sizeof(Color))==0);
     }
     // All headers and decimal one-based rows are present, even outside active data.
-    DrawDoubleFixedGlyph(expected,30+7*53+21,33,'8',Color{130,130,196});
+    PatternRenderReference::ChannelNumber(expected,7);
     DrawCenteredFixedText(expected,0,29,62+31*13+2,"32",Color{78,78,118});
-    for(int yy=35;yy<49;++yy) for(int xx=30+7*53+21;xx<30+7*53+31;++xx)
+    for(int yy=34;yy<51;++yy) for(int xx=30+7*53+18;xx<30+7*53+35;++xx)
         CHECK(std::memcmp(&fb.PixelData()[yy*640+xx],&expected.PixelData()[yy*640+xx],sizeof(Color))==0);
     for(int yy=467;yy<475;++yy) for(int xx=(29-12)/2;xx<(29-12)/2+12;++xx)
         CHECK(std::memcmp(&fb.PixelData()[yy*640+xx],&expected.PixelData()[yy*640+xx],sizeof(Color))==0);

@@ -45,6 +45,14 @@ try {
     throw "Cannot replace '$deployed'. If BroTrackerTerminal is running, close it and rerun the script. $($_.Exception.Message)"
 }
 
+# Refresh runtime artwork even when CMake has no source files to rebuild.
+foreach ($asset in @("assets/icons/disable-cross-1.png", "third_party/stb/LICENSE.txt")) {
+    $relative = if ($asset -eq "third_party/stb/LICENSE.txt") { "licenses/stb_image.txt" } else { $asset }
+    $destination = Join-Path (Split-Path -Parent $deployed) $relative
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+    [IO.File]::Copy((Join-Path $repo $asset), $destination, $true)
+}
+
 $builtHash = (Get-FileHash -LiteralPath $built -Algorithm SHA256).Hash
 $deployedHash = (Get-FileHash -LiteralPath $deployed -Algorithm SHA256).Hash
 if ($builtHash -ne $deployedHash) {

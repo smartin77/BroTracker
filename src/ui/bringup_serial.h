@@ -1,4 +1,5 @@
 #pragma once
+#include "channel_meters.h"
 #include "bringup/btt_runtime_digest.h"
 #include "bringup/session_lineage.h"
 #include "host_wall_clock.h"
@@ -335,6 +336,8 @@ public:
     bool SessionSaveSucceeded() const {return session_save_succeeded_;}
     void BeginExit(std::uint32_t now);
     bool ExitReady() const {return exit_done_;}
+    bool ExitWarningVisible(std::uint32_t now) const {return exit_requested_ && !exit_done_ && now-exit_requested_at_>=1000;}
+    bool ExitSaving() const {return exit_requested_ && !exit_done_ && exit_phase_==ExitPhase::Saving && pending_==Command::File && tx_offset_==tx_size_;}
     const std::string& ExitStatus()const{return exit_status_;}
     BroTracker::HostMidiHealth MidiHealth(std::uint32_t now) const {
         BroTracker::HostMidiHealth h;h.connected=connected_;h.supported=midi_supported_;
@@ -516,7 +519,7 @@ private:
     void ServiceExit(std::uint32_t now);
     void FailExit(const std::string& reason);
     ExitPhase exit_phase_=ExitPhase::Idle;std::string exit_status_;
-    std::uint32_t exit_stage_at_=0,exit_tempo_=0;bool exit_tempo_pending_=false,exit_tempo_uncertain_=false,session_save_uncertain_=false;
+    std::uint32_t exit_requested_at_=0,exit_stage_at_=0,exit_tempo_=0;bool exit_tempo_pending_=false,exit_tempo_uncertain_=false,session_save_uncertain_=false;
     bool exit_requested_=false,exit_done_=false;
     std::uint32_t file_requested_at_=0;
     bool FileIdle() const;
@@ -550,6 +553,7 @@ private:
     std::uint32_t snapshot_retry_at_=0;
     std::uint32_t next_snapshot_id_ = 1; // Never reused/wrapped within this host instance.
     LivePlaybackView live_;
+    HostChannelMeters channel_meters_;
     bool position_received_ = false;
     std::uint32_t position_at_ = 0;
     std::uint32_t performance_at_ = 0;

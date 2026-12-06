@@ -50,6 +50,7 @@ struct HostPanelInformation
     const BroTracker::SampleWaveformCache* sample_waveform = nullptr;
     bool waveform_deferred = false;
     uint32_t btt_pattern_id=0;
+    uint32_t btt_tempo_hundredths=0;
     std::string_view project_name{},btt_destination{};
 };
 

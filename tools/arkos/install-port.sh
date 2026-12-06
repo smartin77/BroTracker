@@ -29,8 +29,8 @@ files=(
     assets/fonts/terminus/OFL-bitmap.txt
     assets/fonts/terminus/SOURCES.md
     assets/translations/en_US.ini
-    assets/icons/font-preview-warning.svg
-    licenses/NanoSVG.txt
+    assets/icons/disable-cross-1.png assets/icons/font-preview-warning.svg
+    licenses/stb_image.txt licenses/NanoSVG.txt
 )
 
 fail() { echo "Error: $*" >&2; exit 1; }

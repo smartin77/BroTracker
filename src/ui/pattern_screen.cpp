@@ -24,6 +24,7 @@
 #include "text_renderer.h"
 #include "instrument_formatter.h"
 #include "sample_waveform.h"
+#include "svg_image.h"
 
 namespace
 {
@@ -95,6 +96,11 @@ namespace
 
     constexpr Layout layout{};
 
+    std::string FormatHeaderNumber(std::uint32_t number)
+    {
+        return (number < 10 ? "0" : "") + std::to_string(number);
+    }
+
     void DrawMainHeader(
         Framebuffer& framebuffer,
         const Tune& tune,
@@ -107,6 +113,63 @@ namespace
             display.device_pattern?display.device_pattern->tempo_hundredths:tune.tempo_hundredths;
         const auto tenth=BroTracker::TempoTenths(hundredths);
         tempo_stream << tenth/10 << '.' << tenth%10;
+
+        const auto pattern_hundredths = display.device_mode && !display.device_pattern
+            ? (live && live->tempo_hundredths ? live->tempo_hundredths
+                : host.btt_tempo_hundredths ? host.btt_tempo_hundredths : 13000u)
+            : hundredths;
+        std::ostringstream pattern_tempo_stream;
+        pattern_tempo_stream << pattern_hundredths / 100 << '.' << std::setfill('0') << std::setw(2) << pattern_hundredths % 100;
+        const std::string tempo = host.load_save_screen
+            ? (display.device_mode && !display.device_pattern ? "--" : tempo_stream.str())
+            : pattern_tempo_stream.str();
+        const Color tempo_color = live && live->tempo_pending ? editing_frame : header_value;
+        const std::string performance_label = display.device_mode ? "CBpk:" : "CPU:";
+        const std::string performance = display.device_mode
+            ? (live && live->callback_performance && live->callback_performance->steady_callbacks && live->callback_performance->budget_cycles
+                ? std::to_string((std::uint64_t(live->callback_performance->maximum_cycles)*100 +
+                    live->callback_performance->budget_cycles/2)/live->callback_performance->budget_cycles) + "%"
+                : "--")
+            : "03%";
+        const std::string title(BroTracker::ResolveTuneTitle(host.project_name,host.btt_destination));
+
+        if (!host.load_save_screen)
+        {
+            constexpr int y = 9;
+            constexpr int cell_width = 6;
+            constexpr int title_x = 43;
+            constexpr int title_gap = 4;
+            constexpr int right_inset = 7;
+
+            const int width = static_cast<int>(framebuffer.Width());
+            framebuffer.Rectangle(layout.pattern_x, 0, width - layout.pattern_x, layout.header_height, border);
+
+            const auto text_width = [](const std::string& text) {
+                return static_cast<int>(text.size()) * cell_width;
+            };
+            const auto draw_field = [&](int x, const std::string& label, const std::string& value, Color color) {
+                DrawFixedText(framebuffer, x, y, label, header_name);
+                DrawFixedText(framebuffer, x + text_width(label), y, value, color);
+            };
+
+            // Current telemetry reports rows within a pattern, not tune-order position.
+            const auto position = 1u;
+            const auto pattern_id = host.btt_pattern_id ? host.btt_pattern_id
+                : !display.device_mode && pattern.number ? pattern.number : 1;
+            const std::string tempo_label = "BPM:";
+            const std::string position_text = FormatHeaderNumber(position);
+            const std::string pattern_text = FormatHeaderNumber(pattern_id);
+            const int pat_x = width - right_inset - text_width("PAT:") - text_width(pattern_text);
+            const int pos_x = pat_x - cell_width - text_width("POS:") - text_width(position_text);
+            const int tempo_value_width = std::max(6 * cell_width, text_width(tempo));
+            const int tempo_x = pos_x - cell_width - text_width(tempo_label) - tempo_value_width;
+            DrawText(framebuffer, 7, y, "TUNE:", header_name);
+            DrawClippedText(framebuffer, title_x, y, tempo_x - title_gap - title_x, title, header_value);
+            draw_field(tempo_x, tempo_label, tempo, tempo_color);
+            draw_field(pos_x, "POS:", position_text, header_value);
+            draw_field(pat_x, "PAT:", pattern_text, header_value);
+            return;
+        }
 
         framebuffer.Rectangle(
             layout.pattern_x,
@@ -127,7 +190,7 @@ namespace
             43,
             9,
             layout.channel_start_x + 4 * layout.channel_width - 43 - 4,
-            std::string(BroTracker::ResolveTuneTitle(host.project_name,host.btt_destination)),
+            title,
             header_value);
 
         const std::string header_labels[] =
@@ -135,13 +198,13 @@ namespace
             "BPM:",
             "PAT:",
             "POS:",
-            display.device_mode ? "CBpk:" : "CPU:"
+            performance_label
         };
 
         const std::string header_values[] =
         {
-            display.device_mode && !display.device_pattern ? "--" : tempo_stream.str(),
-            
+            tempo,
+
             host.btt_pattern_id ? std::to_string(host.btt_pattern_id) : display.device_mode ? "--" : pattern.number < 10
                 ? "0" + std::to_string(pattern.number)
                 : std::to_string(pattern.number),
@@ -149,9 +212,7 @@ namespace
             display.device_mode ? (display.playback_highlight ?
                 (display.row < 9 ? "0" : "") + std::to_string(display.row + 1) : "--") : "16",
 
-            display.device_mode ? (live && live->callback_performance && live->callback_performance->steady_callbacks && live->callback_performance->budget_cycles ?
-                std::to_string((std::uint64_t(live->callback_performance->maximum_cycles)*100 +
-                    live->callback_performance->budget_cycles/2)/live->callback_performance->budget_cycles) + "%" : "--") : "03%"
+            performance
         };
 
         const int header_item_count =
@@ -195,7 +256,7 @@ namespace
                         header_labels[index].length()) * 6,
                 9,
                 header_values[index],
-                index == 0 && live && live->tempo_pending ? editing_frame : header_value);
+                index == 0 ? tempo_color : header_value);
         }
     }
 
@@ -272,16 +333,31 @@ namespace
 
     }
 
+    const HostBitmap::Face& ChannelHeaderFace()
+    {
+        static const auto face=HostBitmap::Bdf("assets/fonts/terminus/ter-u14b.bdf");
+        return face;
+    }
+
+    const PngImage& ChannelMuteIcon()
+    {
+        static const auto icon=[] {
+            PngImage image;
+            (void)image.Load("assets/icons/disable-cross-1.png");
+            return image;
+        }();
+        return icon;
+    }
+
     void DrawRowHeader(
         Framebuffer& framebuffer, BroTracker::RowNumbering numbering, int channels = layout.channel_count)
     {
-        DrawCenteredFixedText(
-            framebuffer,
-            0,
-            layout.row_number_width,
-            38,
-            BroTracker::RowNumberingName(numbering),
-            row_header_bright);
+        static const auto counter_face=HostBitmap::Bdf("assets/fonts/terminus/ter-u12n.bdf");
+        const std::string counter_label=BroTracker::RowNumberingName(numbering);
+        HostBitmap::Text(framebuffer,counter_face,
+            (layout.row_number_width-HostBitmap::Measure(counter_face,counter_label).width)/2,
+            layout.pattern_y+(layout.pattern_header_height-counter_face.line)/2+counter_face.ascent,
+            counter_label,row_header_bright);
 
         // d1 header: right and bottom frame
         framebuffer.VerticalLine(
@@ -306,9 +382,13 @@ namespace
                 layout.channel_start_x +
                 channel * layout.channel_width;
 
-            if(channel < channels) DrawDoubleFixedGlyph(framebuffer,
-                cell_x+PatternGrid::header_glyph_x,PatternGrid::header_glyph_y,
-                char('1'+channel),channel_number);
+            if(channel < channels) {
+                const auto& face=ChannelHeaderFace();
+                HostBitmap::Text(framebuffer,face,
+                    cell_x+(layout.channel_width-face.cell)/2,
+                    layout.pattern_y+(layout.pattern_header_height-face.line)/2+face.ascent,
+                    std::to_string(channel+1),channel_number);
+            }
             else DrawCenteredFixedText(framebuffer,cell_x,layout.channel_width,38,"--",channel_number);
         }
     }
@@ -603,16 +683,9 @@ namespace
             pattern, display, editor);
         for(unsigned channel=0;channel<display.channels;++channel) if(mute_mask & (1u<<channel)) {
             const int left=layout.channel_start_x+channel*layout.channel_width;
-            // Square diagonals: equal X/Y steps, centered on the digit bitmap.
-            constexpr int half_length=PatternGrid::header_cross_half, center_y=PatternGrid::header_cross_y;
-            const int center_x=left+PatternGrid::header_cross_x;
-            for(int step=-half_length;step<=half_length;++step) {
-                for(int direction:{-1,1}) {
-                    const int x=center_x+step,y=center_y+direction*step;
-                    const bool glyph=DoubleFixedGlyphCovers(char('1'+channel),x-(left+PatternGrid::header_glyph_x),y-PatternGrid::header_glyph_y);
-                    framebuffer.SetPixel(x,y,glyph?background:row_header_bright);
-                }
-            }
+            const auto& icon=ChannelMuteIcon();
+            icon.Draw(framebuffer,left+(layout.channel_width-icon.Width())/2,
+                layout.pattern_y+(layout.pattern_header_height-icon.Height())/2);
         }
         if (display.device_pattern && editor && editor->Ready())
         {
@@ -1080,11 +1153,32 @@ static void RenderPatternScreen(
         framebuffer,
         pattern, display, editor, live && live->mute_mask?*live->mute_mask:0,host.row_numbering);
 
+    if(!host.load_save_screen) {
+        constexpr int meter_width=layout.channel_width,meter_y=layout.pattern_y+layout.pattern_header_height;
+        for(unsigned channel=0;channel<8;++channel) {
+            const int x=layout.channel_start_x+channel*layout.channel_width;
+            framebuffer.FilledRectangle(x,meter_y,meter_width,2,Color{12,30,12});
+            const bool muted=live && live->mute_mask && (*live->mute_mask&(1u<<channel));
+            const auto level=live && !muted?live->channel_meter_levels[channel]:0.f;
+            const int filled=static_cast<int>(std::clamp(level,0.f,1.f)*meter_width+.5f);
+            for(int pixel=0;pixel<filled;++pixel) {
+                const float db=-48.f+48.f*pixel/(meter_width-1);
+                Color ink{0,96,0};
+                if(db>=-1.f)ink=Color{224,32,24};
+                else if(db>=-6.f)ink=Color{224,200,0};
+                else {
+                    const auto blend=(db+48.f)/42.f;
+                    ink=Color{static_cast<std::uint8_t>(224*blend),static_cast<std::uint8_t>(96+104*blend),0};
+                }
+                framebuffer.VerticalLine(x+pixel,meter_y,meter_y+1,ink);
+            }
+        }
+    }
     if (!display.device_mode) DrawCurrentEventEdit(framebuffer);
 
-    DrawRightMenu(framebuffer);
+    if (host.load_save_screen) DrawRightMenu(framebuffer);
     DrawRightWorkspace(framebuffer);
-    if (display.device_mode || !host.connection_status.empty() || !host.transport_hints.empty() || !host.publication_status.empty())
+    if (!host.load_save_screen || display.device_mode || !host.connection_status.empty() || !host.transport_hints.empty() || !host.publication_status.empty())
     {
         // Derive the padded content interior from the same workspace bounds.
         const int x = layout.right_section_x + 1 + layout.content_padding;
@@ -1095,8 +1189,20 @@ static void RenderPatternScreen(
         const auto info = [&](const std::string& text, Color color) {
             y += DrawWrappedFixedText(framebuffer, x, y, width, bottom - y, text, color) + 8;
         };
+        if(!host.load_save_screen) {
+            constexpr int line_height=13;
+            constexpr int text_inset=4;
+            constexpr int text_y=(line_height-7)/2-1;
+            const char* lines[]={"POS  PAT","01   01","02   01","03   02","04   02","05   03"};
+            for(unsigned row=0;row<6;++row) {
+                if(row==1)framebuffer.FilledRectangle(x,y,width,line_height,row_header_bright);
+                DrawFixedText(framebuffer,x+text_inset,y+text_y,lines[row],row==1?Color{0,0,0}:header_value);
+                y+=line_height;
+            }
+            y+=8;
+        }
         // Connection/errors and pending transport stay visible even before HELLO.
-        if(!host.volume_status.empty())info(host.volume_status,header_value);
+        if(host.load_save_screen && !host.volume_status.empty())info(host.volume_status,header_value);
         if (!host.connection_status.empty()) info(host.connection_status, header_value);
         if (!host.midi_route_status.empty()) info(host.midi_route_status, header_value);
         if (!host.midi_usb_status.empty()) info(host.midi_usb_status, header_value);
@@ -1104,38 +1210,41 @@ static void RenderPatternScreen(
         if (!host.transport_hints.empty()) info(host.transport_hints, header_value);
         if (!host.publication_status.empty()) info(host.publication_status, header_value);
         if (!host.diagnostic_status.empty()) info(host.diagnostic_status, header_value);
-        if(live && !live->mute_status.empty()) info(live->mute_status,header_value);
+        if(live && !live->mute_status.empty() && (host.load_save_screen || live->mute_status!="Mute synchronized")) info(live->mute_status,header_value);
         if (display.device_mode)
         {
-            if(live->callback_performance && live->callback_performance->steady_callbacks && live->callback_performance->budget_cycles) {
-                const auto& perf=*live->callback_performance;
-                const auto hundredths=std::uint64_t(perf.maximum_cycles)*10000/perf.budget_cycles;
-                info("Callback peak/budget " + std::to_string(hundredths/100) + "." +
-                    (hundredths%100<10 ? "0" : "") + std::to_string(hundredths%100) +
-                    "% (steady, cumulative)",header_value);
-            } else info("Callback peak/budget unavailable",header_name);
-            // Shared read-only presentation: zero is a gain, never a tracker mute.
-            if (!live->gains_supported) info("Channel gains unavailable", header_name);
-            else {
-                info(live->gain_status.empty() ? "Channel gains awaiting state" : live->gain_status, header_name);
-                const auto values = [&](const BroTracker::Pcm16ChannelGains& gains) {
-                    std::string text;
-                    for (unsigned c=0;c<8;++c) {
-                        if(c) text += " ";
-                        text += std::to_string(c+1) + ":" + std::to_string(gains.channels[c]);
-                    }
-                    return text;
-                };
-                if(live->channel_gains) info("Applied Q16 ID " + std::to_string(live->channel_gains->applied_id) +
-                    " " + values(live->channel_gains->gains), header_value);
-                else info("Applied gains unavailable", header_value);
-                if(live->desired_gains) info("Desired Q16 " + values(*live->desired_gains), header_value);
-            }
+            if(host.load_save_screen) {
+                if(live->callback_performance && live->callback_performance->steady_callbacks && live->callback_performance->budget_cycles) {
+                    const auto& perf=*live->callback_performance;
+                    const auto hundredths=std::uint64_t(perf.maximum_cycles)*10000/perf.budget_cycles;
+                    info("Callback peak/budget " + std::to_string(hundredths/100) + "." +
+                        (hundredths%100<10 ? "0" : "") + std::to_string(hundredths%100) +
+                        "% (steady, cumulative)",header_value);
+                } else info("Callback peak/budget unavailable",header_name);
+                // Shared read-only presentation: zero is a gain, never a tracker mute.
+                if (!live->gains_supported) info("Channel gains unavailable", header_name);
+                else {
+                    info(live->gain_status.empty() ? "Channel gains awaiting state" : live->gain_status, header_name);
+                    const auto values = [&](const BroTracker::Pcm16ChannelGains& gains) {
+                        std::string text;
+                        for (unsigned c=0;c<8;++c) {
+                            if(c) text += " ";
+                            text += std::to_string(c+1) + ":" + std::to_string(gains.channels[c]);
+                        }
+                        return text;
+                    };
+                    if(live->channel_gains) info("Applied Q16 ID " + std::to_string(live->channel_gains->applied_id) +
+                        " " + values(live->channel_gains->gains), header_value);
+                    else info("Applied gains unavailable", header_value);
+                    if(live->desired_gains) info("Desired Q16 " + values(*live->desired_gains), header_value);
+                }
+                }
             info(!live->telemetry_available ? "Position telemetry unavailable (legacy / waiting)" :
                 !live->fresh ? "Position unavailable / stale; no extrapolation" :
                 live->position.paused ? "Device PAUSED (reported logical position)" :
                 live->position.running ? "Device playing (reported logical position)" : "Device stopped",
                 header_value);
+            if(host.load_save_screen || !display.device_pattern || !editor || !editor->Ready() || !live->preview_supported || editor->Dirty())
             info(display.device_pattern ? (editor && editor->Ready() ?
                     (live->preview_supported ?
                         (editor->Dirty() ? "WORKING DRAFT * - UNPUBLISHED" : "WORKING DRAFT - PUBLISHED BASELINE") :

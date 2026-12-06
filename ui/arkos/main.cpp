@@ -438,7 +438,7 @@ int main(int argc, char* argv[])
         midi_exchange.Tick(serial.MidiHealth(SDL_GetTicks()),serial.Playing()?"playing":serial.Paused()?"paused":serial.MidiRecoveryStopped()?"stopped":"unknown",BroTracker::MidiStatusExchange::Now());
         panel.midi_route_status=midi_exchange.route;panel.midi_usb_status=midi_exchange.usb;
         panel.midi_status+=std::string(" | ")+serial.MidiDelayStatus();
-        if(serial.WorkingTune().Ready())panel.btt_pattern_id=serial.BttPatternId();
+        if(serial.WorkingTune().Ready()) {panel.btt_pattern_id=serial.BttPatternId();panel.btt_tempo_hundredths=serial.WorkingTune().Bpm();}
         panel.btt_destination=serial.BttDestination();
         panel.text=warning_text;
         panel.instrument_original_number=controls.OriginalInstrumentNumber();
@@ -477,7 +477,7 @@ int main(int argc, char* argv[])
         if(serial.VolumeAvailable() && !volume_input.Captured())panel.volume_status+=" (OS keys)";
         panel.row_numbering=host_config.config.row_numbering;
         RenderMainScreen(framebuffer, tune, tune.patterns.front(), serial.PlaybackView(SDL_GetTicks()), &editor, panel);
-        DrawHostWarning(framebuffer,serial,warning_renderer,warning_text,warning_presentation,SDL_GetTicks());
+        DrawHostWarning(framebuffer,serial,warning_renderer,warning_text,warning_presentation,SDL_GetTicks(),controls.Exiting());
 
         if(diagnostic_status) DrawDiagnosticStatus(framebuffer,diagnostic_status);
         if (!controls.Quit() && !display.Present(framebuffer))

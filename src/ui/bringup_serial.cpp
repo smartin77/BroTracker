@@ -125,7 +125,7 @@ void BringUpSerial::FailExit(const std::string& reason) {
 }
 void BringUpSerial::BeginExit(std::uint32_t now) {
     if(exit_requested_)return;
-    exit_requested_=true;exit_done_=false;exit_stage_at_=now;
+    exit_requested_=true;exit_done_=false;exit_requested_at_=now;exit_stage_at_=now;
     if(file_action_==FileAction::PatternSave) {
         // A zero Write result may already own bytes in the Windows worker.
         // Cancel only before the first write attempt, never an uncertain prefix.
@@ -142,6 +142,7 @@ void BringUpSerial::BeginExit(std::uint32_t now) {
     exit_phase_=ExitPhase::Stopping;exit_status_="Stopping Teensy before saving latest edits...";
     if(!connected_){FailExit("Teensy is disconnected; latest edits cannot be saved.");return;}
     if(!MidiRecoveryStopped() && !stop_queued_ && pending_!=Command::Stop && !Stop())FailExit("STOP is unavailable; latest edits cannot be saved.");
+    else if(MidiRecoveryStopped() && tempo_.Supported())tempo_.Refresh();
 }
 void BringUpSerial::ServiceExit(std::uint32_t now) {
     if(!exit_requested_ || exit_done_)return;
@@ -170,6 +171,11 @@ void BringUpSerial::ServiceExit(std::uint32_t now) {
         if(UserActionsBlocked()){FailExit("Device/session recovery is required before latest edits can be saved.");return;}
         if(!editor_seen_ || !StartupPatternReady()){FailExit("The working Pattern is not synchronized with Teensy.");return;}
         if(!storage_supported_ || !working_storage_supported_ || !storage_ready_supported_){FailExit("Firmware does not support confirmed working-session storage readiness.");return;}
+        if(exit_tempo_uncertain_){FailExit("Tempo outcome is uncertain; session SAVE was not sent.");return;}
+        if(exit_tempo_pending_ && tempo_.Available() && tempo_.Synchronized()) {
+            exit_tempo_pending_=false;
+            if(exit_tempo_ && exit_tempo_!=tempo_.State().tempo)(void)tempo_.Request(exit_tempo_);
+        }
         if(file_action_==FileAction::None) {
             if(!RequestFile(FileAction::Session,now,true)){FailExit(file_status_);return;}
         }
@@ -207,6 +213,7 @@ void BringUpSerial::MarkDefinitionUnconfirmed()
 
 void BringUpSerial::Disconnect(const char* reason)
 {
+    channel_meters_.Clear();
     if(BttLoading())FailBttLoad("Disconnected during BTT LOAD; prior host draft retained",btt_submitted_);
     if(btt_working_.Ready())btt_mismatch_=true;
     btt_restore_survived_=editor_seen_ || btt_working_.Ready();
@@ -726,6 +733,7 @@ std::optional<LivePlaybackView> BringUpSerial::PlaybackView(std::uint32_t now) c
     }
     if (!connected_) return std::nullopt;
     auto view = live_;
+    view.channel_meter_levels=channel_meters_.Levels(now);
     if(now-performance_at_>=kCallbackPerformanceStaleMs) view.callback_performance.reset();
     if (const auto* snapshot = pattern_assembler_.Snapshot()) view.device_pattern = *snapshot;
     view.preview_supported=preview_.Supported();
@@ -752,6 +760,10 @@ std::optional<LivePlaybackView> BringUpSerial::PlaybackView(std::uint32_t now) c
 
 void BringUpSerial::OnLine(std::uint32_t now)
 {
+    if(!std::strncmp(line_,"BTMETER1 ",9)) {
+        if(connected_)(void)channel_meters_.Response(line_,used_,now);
+        return;
+    }
     if(BttLine(now))return;
     if(btt_cap_ && pending_==Command::File && file_action_==FileAction::Session && !std::strcmp(line_,"BTBTT1 ERROR retained-tune-or-load-busy") && now-file_requested_at_<14000){
         pending_=Command::None;session_retry_at_=now+100;std::strcpy(file_status_,"Session checkpoint Busy; waiting for selected cleanup");return;
@@ -1069,6 +1081,11 @@ void BringUpSerial::OnLine(std::uint32_t now)
         if(file_action_==FileAction::Session)session_storage_ready_=true;else startup_storage_ready_=true;pending_=Command::None;return;
     }
     if(pending_==Command::StorageReady && !std::strncmp(line_,"BTSTORE1 NOTREADY 1 ",19)) {
+        if(exit_requested_ && exit_phase_==ExitPhase::Readiness &&
+            file_action_==FileAction::Session && !std::strcmp(line_,"BTSTORE1 NOTREADY 1 busy")) {
+            pending_=Command::None;session_retry_at_=now+100;
+            Log("Session storage readiness busy; retry queued");return;
+        }
         if(file_action_==FileAction::Session) {
             std::snprintf(file_status_,sizeof(file_status_),"Session save readiness failed: %.105s",line_+19);
             pending_=Command::None;file_action_=FileAction::None;if(exit_requested_)FailExit(file_status_);return;
@@ -1295,6 +1312,7 @@ void BringUpSerial::OnLine(std::uint32_t now)
     }
     else if (std::strcmp(line_, "BTTEST1 STOPPED") == 0)
     {
+        channel_meters_.Clear();
         midi_delay_.StopAcknowledged(now);
         ClearPosition();
         std::strcpy(state_, "IDLE");
@@ -1506,7 +1524,9 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
         audio_confirmed_=false;audio_failed_=true;audio_failure_reason_="acknowledgment timeout; not retrying this connection";
         start_queued_=false;pending_=Command::None;Log("audio selection ERROR: acknowledgment timeout; not retrying this session");
     }
-    if((pending_==Command::Storage || pending_==Command::StorageReady) && now-sent_at_>=15000) {
+    if((pending_==Command::Storage || pending_==Command::StorageReady) &&
+        !(exit_requested_ && file_action_==FileAction::Session && pending_==Command::StorageReady) &&
+        now-sent_at_>=15000) {
         if(pending_==Command::StorageReady)load_rejected_=editor_seen_;
         if(exit_requested_)FailExit("Storage readiness timed out; SAVE was not sent.");
         else startup_failed_=true;
@@ -1517,6 +1537,8 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
         const char* reason="Save not sent: working edits/tempo could not be verified; current work retained";
         if(exit_requested_) {
             if(tempo_.Supported() && !tempo_.Synchronized())reason="SAVE not sent: latest tempo was not acknowledged.";
+            else if(exit_phase_==ExitPhase::Readiness && session_ready_required_ && !session_storage_ready_)
+                reason="Storage readiness timed out; SAVE was not sent.";
             else if(mute_.Supported() && !mute_.Synchronized())reason="SAVE not sent: channel mute state was not acknowledged.";
             else reason=preview_.Supported()?preview_.Status():"SAVE not sent: working Pattern could not be verified.";
         }
@@ -1598,7 +1620,7 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
             } else if(!startup_ready_sent_) Send(Command::StorageReady,now);
             else if(startup_storage_ready_) Send(Command::Storage,now);
         }
-        else if(exit_requested_ && exit_phase_==ExitPhase::Readiness && file_action_==FileAction::Session && session_ready_required_ && !session_storage_ready_ && FileIdle() && MidiRecoveryStopped())Send(Command::StorageReady,now);
+        else if(exit_requested_ && exit_phase_==ExitPhase::Readiness && file_action_==FileAction::Session && session_ready_required_ && !session_storage_ready_ && FileIdle() && MidiRecoveryStopped() && (!tempo_.Supported() || tempo_.Synchronized()) && int32_t(now-session_retry_at_)>=0)Send(Command::StorageReady,now);
         else if((file_action_==FileAction::Save || file_action_==FileAction::Session || file_action_==FileAction::PatternSave) && FileIdle() &&
             (!exit_requested_ || exit_phase_==ExitPhase::Synchronizing) && editor_seen_ && (!preview_.Supported() || (preview_.VerifiedWorking() &&
                 BroTracker::SamePattern(observed_editor_,*preview_.VerifiedWorking()))) &&
