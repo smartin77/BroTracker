@@ -151,7 +151,8 @@ namespace
                 DrawFixedText(framebuffer, x + text_width(label), y, value, color);
             };
 
-            const auto position = display.device_mode ? (display.playback_highlight ? display.row + 1 : 1) : 16;
+            // Current telemetry reports rows within a pattern, not tune-order position.
+            const auto position = 1u;
             const auto pattern_id = host.btt_pattern_id ? host.btt_pattern_id
                 : !display.device_mode && pattern.number ? pattern.number : 1;
             const std::string tempo_label = "BPM:";
