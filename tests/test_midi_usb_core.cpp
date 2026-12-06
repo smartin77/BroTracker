@@ -179,3 +179,23 @@ TEST_CASE(MidiQuarantinedCleanupAllowsStorageOnlyAfterActualDmaCancellation) {
     CHECK(midi.StorageReady(brotracker_midi_tx_idle()));CHECK(!midi.Recover(false));
     CHECK(midi.Recover(true));CHECK(!midi.Faulted());
 }
+
+TEST_CASE(MidiAcceptedActivitySurvivesActualBackendCompletionStallWithoutConsumer) {
+    using namespace BroTracker;
+    ResetBackend();MidiOutput midi;midi.Lifecycle(true,brotracker_midi_generation);
+    Pump(midi,0,false);
+    VariableRateVoiceCommandBatch batch{};batch.count=1;
+    batch.commands[0].action=VariableRateVoiceAction::TriggerMidi;
+    batch.commands[0].channel=3;batch.commands[0].synth_note=60;
+    CHECK(midi.Enqueue(batch,0,100));CHECK_EQ(midi.TakeNoteOnActivity(),0u);
+    Pump(midi,100,false); // Real core submit implementation, no host consumer.
+    CHECK_EQ(calls,1u);CHECK_EQ(last_size,4u);
+    std::uint32_t word=0;std::memcpy(&word,txbuffer,sizeof(word));
+    CHECK_EQ(word,midi.Pack(true,60));CHECK(!brotracker_midi_tx_idle());
+    Pump(midi,40101,false); // Fault before foreground reads the activity snapshot.
+    CHECK_EQ(midi.Reason(),MidiOutput::Fault::CompletionStall);
+    CHECK(midi.PendingCleanup());CHECK_EQ(midi.TakeNoteOnActivity(),8u);
+    CHECK_EQ(midi.TakeNoteOnActivity(),0u);
+    CHECK(!midi.Enqueue(batch,128,40200));CHECK_EQ(midi.TakeNoteOnActivity(),0u);
+    midi.Reset();CHECK_EQ(midi.TakeNoteOnActivity(),0u);
+}

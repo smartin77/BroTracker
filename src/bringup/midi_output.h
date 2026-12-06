@@ -229,7 +229,14 @@ private:
         }
     }
     bool HasNotes() const noexcept {return ownership_words_!=0;}
-    void Fail(Fault reason) noexcept { if(!fault_) reason_=reason; fault_=true; Reset(); }
+    void Fail(Fault reason) noexcept {
+        // A later transport fault cannot undo USB submission already accepted.
+        // Keep its activity until foreground takes it; explicit STOP/reset still clears.
+        const auto accepted_activity=note_on_activity_;
+        if(!fault_) reason_=reason;
+        fault_=true;Reset();
+        note_on_activity_=accepted_activity;
+    }
     struct Event { std::uint64_t sample=0; // Musical sample position, never shifted.
         std::uint32_t release_us=0; // Delivery deadline, including fixed delay.
         std::uint8_t tracker=0,note=0; bool on=false; std::uint8_t midi_channel=0; };
