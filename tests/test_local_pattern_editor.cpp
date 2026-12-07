@@ -682,7 +682,7 @@ TEST_CASE(EditorHistoryFullCapacityTransaction) {
     CHECK_EQ(sizeof(PatternEditHistory::Change),8u);
 }
 
-TEST_CASE(PatternOmitsGainReadoutsWhileLoadSaveRetainsDiagnostics) {
+TEST_CASE(PatternAndLoadSaveOmitGainReadouts) {
     CHECK(LoadUiFont("assets/fonts/brotracker.btf"));
     Framebuffer fb(640,480); Tune tune; Pattern preview; auto live=ConnectedDraft();
     LocalPatternEditor editor; editor.Sync(live);
@@ -699,7 +699,7 @@ TEST_CASE(PatternOmitsGainReadoutsWhileLoadSaveRetainsDiagnostics) {
         panel.load_save_screen=true;RenderMainScreen(fb,tune,preview,live,&editor,panel);
         const Framebuffer diagnostics=fb;
         live->gain_status="Other gain diagnostics";RenderMainScreen(fb,tune,preview,live,&editor,panel);
-        CHECK(!PatternRenderReference::SameRect(diagnostics,fb,466,38,165,404));
+        CHECK(PatternRenderReference::SameRect(diagnostics,fb,466,38,165,404));
         CHECK(PatternRenderReference::SameRect(diagnostics,fb,0,0,454,480));
         panel.load_save_screen=false;
     }

@@ -450,10 +450,15 @@ data. Accepted/restored document destination, where already available to BTX,
 remains authoritative across navigation/reconnect and unsuccessful replacement.
 The full name is preserved in context; glyphs are clipped to the existing title
 space without moving BPM/PAT/POS. Connection/mismatch stays in status areas.
-The Load/Save screen redesign remains deferred.
+The general Load / Save layout is implemented; see the current controls below.
 
-The established Pattern Load/Save screen now lists BTT files through its existing
-paged listing and confirmation controls on Windows/ArkOS. STOP/session checkpoint
+The general Load / Save screen shares the Instrument browser and full-width Pattern
+header on Windows/ArkOS. Its eight-action column shows unsupported Project/New Tune
+and BTT Save operations disabled. Save modes have a separate Name row. BTT Load
+uses the selected SD-relative path; legacy Pattern load/save remains limited to
+`/BroTracker/development`. The preferred initial directory is `/BoTracker`, distinct
+from the existing `/BroTracker` storage spelling. Missing-only fallback and retained
+BTX location follow the shared browser policy. STOP/session checkpoint
 entry precedes actual device LOAD, binary current download and complete RAM model
 adoption. The selected editor projection uses stable pattern/instrument identities;
 all other patterns/order/FX/settings/opaque data remain in the model. Supported

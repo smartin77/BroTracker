@@ -1755,7 +1755,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         MuteState();
         ascii.rx+="BTPATTERN1 POS 2 "+std::to_string(force_playing?1:force_paused?2:0)+" 0 0 0 0 "+std::to_string(f.load->projection().active_rows)+" "+std::to_string(f.load->projection().active_channels)+"\n";
         if(hello){
-            ascii.rx+="BTPATTERN1 SNAPCAP 2\nBTPATTERN1 TRANSPORTCAP 1\nBTPUBLISH1 CAP 1\nBTPREVIEW1 CAP 1\nBTPREVIEW1 DELTACAP 1\nBTSTORE1 CAP 1\nBTSTORE1 SESSIONCAP 2\nBTSESSION1 CAP 1\nBTSESSION1 VIEW 1 1 1 0 0\nBTSTORE1 READYCAP 1\nBTSTORE1 LISTCAP 1\n";
+            ascii.rx+="BTPATTERN1 SNAPCAP 2\nBTPATTERN1 TRANSPORTCAP 1\nBTPUBLISH1 CAP 1\nBTPREVIEW1 CAP 1\nBTPREVIEW1 DELTACAP 1\nBTSTORE1 CAP 1\nBTSTORE1 SESSIONCAP 2\nBTSESSION1 CAP 1\nBTSESSION1 VIEW 1 1 1 0 0\nBTSTORE1 READYCAP 1\nBTSTORE1 LISTCAP 1\nBTSTORE1 BROWSECAP 1\nBTPATH1 CAP 1 255 8192\n";
             if(!late_state)Status(false);
             ascii.rx+="BTTEMPO1 CAP 1\nBTPUBLISH1 TEMPOCAP 2\n";
         }
@@ -1882,6 +1882,15 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         if(line.rfind("BTBTT1 LOAD 0 ",0)==0){ascii.commands.push_back(line);loading=f.load->Begin(line.c_str()+14,0,true);if(!loading)Reply("BTBTT1 ERROR idle-required-or-busy-or-invalid\n");return;}
         if(line.rfind("BTBTT1 MAP 1 ",0)==0){const unsigned offset=std::strtoul(line.c_str()+12,nullptr,10);ascii.rx+="BTBTT1 MAP 1 "+std::to_string(f.load->MusicalGeneration())+" "+std::to_string(f.load->AcceptedPattern())+" "+std::to_string(offset);
             for(unsigned i=offset;i<std::min(99u,offset+8);++i)ascii.rx+=" "+std::to_string(f.load->StableId(i));ascii.rx+='\n';return;}
+        if(line.rfind("BTSTORE1 WAVOPEN ",0)==0) {
+            WavOpenRequest request;CHECK(ParseWavOpen(line.data(),line.size(),request));CHECK_EQ(request.version,9u);
+            const auto id=std::to_string(request.request),version=std::to_string(request.version);
+            const std::string directory=request.directory;
+            if(directory=="/BoTracker" || directory=="/Samples") {ascii.rx+="BTSTORE1 WAVERROR 9 "+id+" 1\n";return;}
+            char token[kPathProtocolCapacity];CHECK(EncodePathToken(directory.c_str(),token,sizeof(token)));
+            ascii.rx+="BTSTORE1 WAVDIR 9 "+id+" "+token+"\nBTSTORE1 WAVINFO 9 "+id+" 0\nBTSTORE1 WAVITEM 9 "+id+
+                (directory=="/BroTracker"?" D development\n":" F "+list_name+"\n")+"BTSTORE1 WAVEND 9 "+id+" 32 1 1\n";return;
+        }
         if(line.rfind("BTSTORE1 LIST 2 ",0)==0){unsigned id,offset;CHECK(std::sscanf(line.c_str(),"BTSTORE1 LIST 2 %u %u",&id,&offset)==2);ascii.rx+="BTSTORE1 FILE 2 "+std::to_string(id)+" "+list_name+"\nBTSTORE1 LISTEND 2 "+std::to_string(id)+" 32 1\n";return;}
         if(line=="BTSTORE1 READY 1"){Reply("BTSTORE1 READY 1\n");return;}
         if(line.rfind("BTSTORE1 SAVE ",0)==0){ascii.commands.push_back(line);auto metadata=SessionMetadata();const auto result=f.load->Checkpoint(metadata,true);ascii.rx+=std::string("BTSTORE1 RESULT 1 save ")+PatternFileResultName(result)+" 1\n";return;}
@@ -1920,7 +1929,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         if(line=="BTTEST1 STOP")force_playing=false;
         if(force_playing && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTTEST1 STATE PLAYING\n";
         if(line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"){ascii.rx+="BTMUTE1 CAP 1\nBTINS1 LIVEEDITCAP 1\n";MuteState();}
-        if(advertise && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTBTT1 LOADCAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTSTORE1 CAP 1\nBTSTORE1 SESSIONCAP 2\nBTSESSION1 CAP 1\nBTSTORE1 READYCAP 1\nBTSTORE1 LISTCAP 1\n";
+        if(advertise && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTBTT1 LOADCAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTSTORE1 CAP 1\nBTSTORE1 SESSIONCAP 2\nBTSESSION1 CAP 1\nBTSTORE1 READYCAP 1\nBTSTORE1 LISTCAP 1\nBTSTORE1 BROWSECAP 1\nBTPATH1 CAP 1 255 8192\n";
 
     }
     int Write(const char* p,unsigned n)override{
@@ -1945,7 +1954,12 @@ struct BtxApplication {
         auto p=std::make_unique<BtxLoadPeer>(device);peer=p.get();peer->context_cap=production_context || digest;peer->digest_cap=digest;serial=std::make_unique<BringUpSerial>(nullptr,std::move(p));controls=std::make_unique<BringUpControls>(*serial,nullptr);controls->ObserveEditor(editor);Pump(production_context?3000:150);CHECK(editor.Ready());}
     void Pump(unsigned n){while(n--){peer->now=now;serial->Tick(now);serial->SyncEditor(editor,now);controls->Tick(now);now+=2;}}
     bool Load(){controls->Request(BringUpAction::ScreenLeft,"test native entry",now);Pump(150);CHECK(controls->LoadSaveScreen());
-        controls->Request(BringUpAction::BrowserConfirm,"Load menu",now);Pump(60);CHECK_EQ(controls->BrowserList().names.size(),1u);
+        controls->Request(BringUpAction::BrowserConfirm,"Load menu",now);Pump(60);
+        if(controls->WavDirectory()=="/BroTracker") {
+            controls->Request(BringUpAction::BrowserDown,"development",now);controls->Request(BringUpAction::BrowserConfirm,"directory",now);Pump(100);
+        }
+        CHECK_EQ(controls->BrowserList().names.size(),2u);
+        if(controls->BrowserList().selected==0)controls->Request(BringUpAction::BrowserDown,"file",now);
         controls->Request(BringUpAction::BrowserConfirm,"select",now);controls->Request(BringUpAction::BrowserConfirm,"confirm",now);
         for(unsigned n=0;n<10000 && serial->PatternLoadResult()==BringUpSerial::PatternLoadState::Pending;++n)Pump(1);
         if(serial->PatternLoadResult()!=BringUpSerial::PatternLoadState::Succeeded)std::cerr<<"BTT app failed: "<<serial->PublicationStatus()<<" phase="<<unsigned(device.load->phase())<<" reason="<<device.load->reason()<<"\n";
@@ -2515,7 +2529,11 @@ struct SameBootCheckpoint {
         CHECK_EQ(host.peer->current_queries,0u);
         host.controls->Request(BringUpAction::ScreenLeft,"enter file screen",host.now);host.Pump(150);
         CHECK(host.controls->LoadSaveScreen());
-        host.controls->Request(BringUpAction::BrowserConfirm,"Load menu",host.now);host.Pump(60);
+        host.controls->Request(BringUpAction::BrowserConfirm,"Load menu",host.now);host.Pump(100);
+        if(host.controls->WavDirectory()=="/BroTracker") {
+            host.controls->Request(BringUpAction::BrowserDown,"development",host.now);host.controls->Request(BringUpAction::BrowserConfirm,"directory",host.now);host.Pump(100);
+        }
+        host.controls->Request(BringUpAction::BrowserDown,"file",host.now);
         host.controls->Request(BringUpAction::BrowserConfirm,"select",host.now);
         host.controls->Request(BringUpAction::BrowserConfirm,"confirm",host.now);host.Pump(1500);
         CHECK_EQ(host.serial->PatternLoadResult(),BringUpSerial::PatternLoadState::Succeeded);
@@ -2601,4 +2619,51 @@ TEST_CASE(BtxBtt_same_boot_uncertain_confirmation_fails_without_fallback_or_SAVE
         host.controls->Request(BringUpAction::Exit,"unverified reconnect",host.now);host.Pump(9000);
         CHECK(host.controls->Quit());CHECK_EQ(BootCommands(host,"BTSTORE1 SAVE "),0u);
     }
+}
+
+TEST_CASE(BtxBtt_SaveTunePrefillsAcceptedNameAndPatternSaveAlwaysStartsEmpty) {
+    BtxApplication app;CHECK(app.Load());if(!app.serial->WorkingTune().Ready())return;
+    app.controls->Request(BringUpAction::ScreenLeft,"save name",app.now);app.Pump(200);
+    app.controls->ChooseLoadSaveAction(5,app.now);CHECK_EQ(app.controls->SaveName(),"ordinary");
+    CHECK(app.controls->SaveNameVisible());CHECK(!app.controls->LoadSaveEnabled()[5]);
+    app.controls->ChooseLoadSaveAction(7,app.now);CHECK(app.controls->SaveName().empty());CHECK(!app.controls->LoadSaveEnabled()[7]);
+}
+
+TEST_CASE(BtxBtt_LoadRetainsFullBrowserPathOutsideDevelopmentIncludingSpaces) {
+    BtxApplication app;
+    DeviceSd::files["/BoTracker/My Tunes/ordinary.btt"].bytes=Tune(false,false,15000);
+    CHECK(app.serial->RequestPatternLoad("BoTracker/My Tunes/ordinary.btt",app.now));
+    for(unsigned n=0;n<10000 && app.serial->PatternLoadResult()==BringUpSerial::PatternLoadState::Pending;++n)app.Pump(1);
+    CHECK_EQ(app.serial->PatternLoadResult(),BringUpSerial::PatternLoadState::Succeeded);
+    CHECK_EQ(app.serial->BttDestination(),"BoTracker/My Tunes/ordinary.btt");CHECK(app.serial->WorkingTune().Ready());
+}
+
+TEST_CASE(BtxBtt_RootBrowserSelectionDoesNotAliasSameNamedLegacyDevelopmentFile) {
+    BtxApplication app;
+    const auto root=Tune(false,false,15000),development=Tune(false,false,16000);
+    CHECK(root!=development);
+    DeviceSd::files["/song.btt"].bytes=root;
+    DeviceSd::files["/BroTracker/development/song.btt"].bytes=development;
+    app.peer->list_name="song.btt";
+    app.controls->Request(BringUpAction::ScreenLeft,"root browser entry",app.now);app.Pump(200);
+    CHECK(app.controls->LoadSaveScreen());CHECK_EQ(app.controls->WavDirectory(),"/BroTracker");
+    app.controls->Request(BringUpAction::BrowserConfirm,"focus browser",app.now);
+    CHECK_EQ(app.controls->BrowserList().names[0],"..");
+    app.controls->Request(BringUpAction::BrowserConfirm,"open parent",app.now);app.Pump(150);
+    CHECK_EQ(app.controls->WavDirectory(),"/");CHECK_EQ(app.controls->BrowserList().names[0],"song.btt");
+    app.controls->Request(BringUpAction::BrowserConfirm,"select root song",app.now);
+    app.controls->Request(BringUpAction::BrowserConfirm,"confirm root load",app.now);
+    for(unsigned n=0;n<10000 && app.serial->PatternLoadResult()==BringUpSerial::PatternLoadState::Pending;++n)app.Pump(1);
+    CHECK_EQ(app.serial->PatternLoadResult(),BringUpSerial::PatternLoadState::Succeeded);
+    CHECK(!app.controls->LoadSaveScreen());CHECK_EQ(app.serial->BttDestination(),"song.btt");
+    CHECK_EQ(app.serial->WorkingTune().Bpm(),15000u);
+    CHECK_EQ(CandidateBytes(app.device.load->AcceptedBacking()),root);
+    app.Pump(200);
+    // Existing bare-filename callers retain development-directory resolution.
+    CHECK(app.serial->RequestPatternLoad("song.btt",app.now));
+    for(unsigned n=0;n<10000 && app.serial->PatternLoadResult()==BringUpSerial::PatternLoadState::Pending;++n)app.Pump(1);
+    CHECK_EQ(app.serial->PatternLoadResult(),BringUpSerial::PatternLoadState::Succeeded);
+    CHECK_EQ(app.serial->BttDestination(),"BroTracker/development/song.btt");
+    CHECK_EQ(app.serial->WorkingTune().Bpm(),16000u);
+    CHECK_EQ(CandidateBytes(app.device.load->AcceptedBacking()),development);
 }

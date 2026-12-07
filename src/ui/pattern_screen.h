@@ -43,6 +43,10 @@ struct HostPanelInformation
     bool instrument_tuning_editable=false;
     int instrument_focus=-1;std::string instrument_load_warning,instrument_candidate,instrument_status,instrument_transport;
     std::string browser_directory;
+    unsigned load_save_action=4;
+    std::array<bool,8> load_save_enabled{};
+    bool load_save_name_visible=false,load_save_name_focus=false;
+    std::string load_save_name;
     bool sample_browser_confirmation=false;
     bool load_save_screen=false,sample_picker=false,instrument_load_available=false;
     std::string pattern_browser_text{};

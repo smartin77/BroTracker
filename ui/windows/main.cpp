@@ -105,7 +105,7 @@ int main(int argc, char* argv[]) try {
     WindowsEditorInput editor_input(host_config.config.value_step_direction);
     BringUpControls controls(serial, log_file);
     controls.SetConfirmLoadReplace(host_config.config.confirm_load_replace);
-    BroTracker::HostLogf(log_file,BroTracker::HostLogLevel::Debug,"Controls", "Controls: Space START/PAUSE/CONTINUE when supported (legacy START/RESTART); Enter STOP/reset (stay); Ctrl+X/window close EXIT; Ctrl+Left/Right Pattern Load/Save; capability-gated automatic preview\n");
+    BroTracker::HostLogf(log_file,BroTracker::HostLogLevel::Debug,"Controls", "Controls: Space START/PAUSE/CONTINUE when supported (legacy START/RESTART); Enter STOP/reset (stay); Ctrl+X/window close EXIT; Ctrl+Left/Right Load / Save; capability-gated automatic preview\n");
     WindowsHeaderInput header_input;
     bool display_failed = false;
     while (!controls.Quit()) {
@@ -220,9 +220,13 @@ int main(int argc, char* argv[]) try {
         panel.load_save_screen=controls.LoadSaveScreen();
         panel.pattern_browser_text=controls.BrowserText();
         panel.pattern_browser_list=controls.BrowserList();
+        panel.load_save_action=controls.LoadSaveAction();panel.load_save_enabled=controls.LoadSaveEnabled();
+        panel.load_save_name_visible=controls.SaveNameVisible();panel.load_save_name_focus=controls.SaveNameFocused();
+        panel.load_save_name=controls.SaveName();
+        if(controls.RecoveryScreen())panel.sample_browser_confirmation=true;
         panel.transport_hints=controls.LoadSaveScreen()?std::string("Up/Down: select | Enter: Select/Confirm | ")+
             (controls.BrowserConfirming()?"Backspace / Ctrl+Left: Cancel | Esc: Cancel":"Backspace / Ctrl+Left: Back | Esc: Cancel")+" | Ctrl+Right: Pattern | Ctrl+X: EXIT":
-            "Ctrl+Left: Pattern Load/Save | "+panel.transport_hints;
+            "Ctrl+Left: Load / Save | "+panel.transport_hints;
         panel.sample_waveform=&serial.SelectWaveform(panel.instrument_identity=="Sample"?panel.instrument_number:0,
             panel.instrument_number?controls.AcknowledgedSamplePath():std::string_view{});
         panel.waveform_deferred=serial.WaveformDeferred();

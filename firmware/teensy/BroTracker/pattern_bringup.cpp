@@ -489,7 +489,7 @@ namespace
             (void)QueueLine("BTPREVIEW1 DELTACAP 1\n"); }
         if (advertise_snapshot) (void)QueueLine("BTGAIN1 CAP 1\n");
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
-        if (advertise_snapshot) { (void)QueueLine("BTSTORE1 NEWCAP 1\n"); (void)QueueLine("BTSTORE1 PATTERNSAVECAP 1\n"); (void)QueueLine("BTSTORE1 LISTCAP 1\n"); (void)QueueLine("BTSTORE1 CAP 1\n"); (void)QueueLine("BTSTORE1 SESSIONCAP 2\n"); (void)QueueLine("BTSESSION1 CAP 1\n");
+        if (advertise_snapshot) { (void)QueueLine("BTSTORE1 NEWCAP 1\n"); (void)QueueLine("BTSTORE1 PATTERNSAVECAP 1\n"); (void)QueueLine("BTSTORE1 LISTCAP 1\nBTSTORE1 BROWSECAP 1\n"); (void)QueueLine("BTSTORE1 CAP 1\n"); (void)QueueLine("BTSTORE1 SESSIONCAP 2\n"); (void)QueueLine("BTSESSION1 CAP 1\n");
             char view[80];std::snprintf(view,sizeof(view),"BTSESSION1 VIEW 1 %u %u %u %u\n",g_session.view.row,g_session.view.channel,g_session.view.field,g_session.view.header);(void)QueueLine(view); (void)QueueLine("BTSTORE1 READYCAP 1\n");
             (void)QueueLine("BTSTORE1 SDCAP 1\n");
             (void)QueueLine(g_storage_backend.ready ? "BTSTORE1 SD 1 available\n" : "BTSTORE1 SD 1 unavailable\n");
@@ -1124,7 +1124,7 @@ namespace
                 std::snprintf(line,sizeof(line),"BTSTORE1 WAVDIR %u %lu %s\n",request.version,(unsigned long)request.request,DirectoryToken(request,page));(void)QueueLine(line);
                 std::snprintf(line,sizeof(line),"BTSTORE1 WAVINFO %u %lu %u\n",request.version,(unsigned long)request.request,page.fallback);(void)QueueLine(line);
                 for(unsigned i=0;i<page.count;++i){const auto& entry=page.entries[i];std::snprintf(line,sizeof(line),"BTSTORE1 WAVITEM %u %lu %c %s\n",request.version,(unsigned long)request.request,entry.kind==WavEntryKind::Directory?'D':'F',entry.name);(void)QueueLine(line);
-                    if(request.version>=3 && entry.kind==WavEntryKind::File){const auto& f=entry.facts;std::snprintf(line,sizeof(line),"BTSTORE1 WAVMETA %u %lu %u %u %u %u %u %lu\n",request.version,(unsigned long)request.request,i,unsigned(f.status),f.format,f.channels,f.bits,(unsigned long)f.sample_rate);(void)QueueLine(line);}}
+                    if(request.version>=3 && request.version!=9 && entry.kind==WavEntryKind::File){const auto& f=entry.facts;std::snprintf(line,sizeof(line),"BTSTORE1 WAVMETA %u %lu %u %u %u %u %u %lu\n",request.version,(unsigned long)request.request,i,unsigned(f.status),f.format,f.channels,f.bits,(unsigned long)f.sample_rate);(void)QueueLine(line);}}
                 std::snprintf(line,sizeof(line),"BTSTORE1 WAVEND %u %lu %lu %u %u\n",request.version,(unsigned long)request.request,(unsigned long)page.next,unsigned(page.done),page.scanned);(void)QueueLine(line);
             }
             g_live_browser.Consumed();
@@ -1153,7 +1153,7 @@ namespace
             for(unsigned i=0;i<page.count;++i) {
                 const auto& entry=page.entries[i];
                 std::snprintf(reply,sizeof(reply),"BTSTORE1 WAVITEM %u %" PRIu32 " %c %s\n",version,request.request,entry.kind==WavEntryKind::Directory?'D':'F',entry.name);(void)QueueLine(reply);
-                if(version>=3 && entry.kind==WavEntryKind::File) {
+                if(version>=3 && version!=9 && entry.kind==WavEntryKind::File) {
                     const auto& f=entry.facts;
                     std::snprintf(reply,sizeof(reply),"BTSTORE1 WAVMETA %u %" PRIu32 " %u %u %u %u %u %" PRIu32 "\n",request.version,request.request,i,unsigned(f.status),unsigned(f.format),unsigned(f.channels),unsigned(f.bits),f.sample_rate);(void)QueueLine(reply);
                 }

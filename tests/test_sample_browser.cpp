@@ -1,6 +1,7 @@
 #include "test_framework.h"
 #include "ui/wav_browser.h"
 #include "ui/pattern_screen.h"
+#include "ui/text_renderer.h"
 #include "firmware/teensy/BroTracker/sd_pattern_storage.h"
 #include <array>
 #include <limits>
@@ -254,4 +255,42 @@ TEST_CASE(SampleBrowserEndKeepsItsScrolledSelectionWhenBatchesAppend) {
     CHECK(!area.EntryAt(browser.View(),area.left,area.top+area.rows*area.row_height));
     browser.Move(std::numeric_limits<std::int64_t>::max());
     CHECK_EQ(browser.View().selected,5*kPatternListPageSize);
+}
+
+TEST_CASE(GeneralFileBrowserUsesSharedParentNavigationAndReadsNoFileContents) {
+    SdPatternFiles backend;Begin(backend);
+    FakePatternSd::files["/Samples/tune.btt"].bytes={1,2,3};
+    FakePatternSd::files["/Samples/pattern.btdev"].bytes={4,5,6};
+    FakePatternSd::files["/Samples/readme.txt"].bytes={7};
+    FileBrowser browser;browser.Reset(FileBrowser::Content::Files);browser.Begin("/Samples",9);
+    WavOpenRequest request;request.version=9;request.request=1;std::strcpy(request.directory,"/Samples");
+    WavBrowsePage page;CHECK_EQ(ReadWavBrowsePage(backend,request,page),WavDirectoryResult::Ok);CHECK(page.done);
+    CHECK(browser.Accept(page));CHECK(FakePatternSd::reads.empty());CHECK_EQ(browser.View().names[0],"..");
+    Highlight(browser,"tune.btt");std::string path;CHECK_EQ(browser.Select(path),2u);CHECK_EQ(path,"Samples/tune.btt");
+    browser.Move(-100);CHECK_EQ(browser.Select(path),1u);CHECK_EQ(path,"/");
+    browser.Begin("/missing",9);browser.Fail(WavDirectoryResult::Missing);CHECK_EQ(browser.Directory(),"/Samples");
+    CHECK_EQ(browser.View().names.size(),5u);
+    browser.Begin("/",9);std::strcpy(request.directory,"/");CHECK_EQ(ReadWavBrowsePage(backend,request,page),WavDirectoryResult::Ok);
+    CHECK(browser.Accept(page));CHECK(std::find(browser.View().names.begin(),browser.View().names.end(),"..")==browser.View().names.end());
+}
+TEST_CASE(LoadSaveUsesIdenticalPatternHeaderAndSharedBrowserPixelsWithoutDiagnostics) {
+    CHECK(LoadUiFont("assets/fonts/brotracker.btf"));
+    HostPanelInformation host;host.btt_destination="BoTracker/audit-current-session.btt";host.btt_pattern_id=1;
+    Tune tune;Pattern pattern;Framebuffer pattern_frame(640,480),load(640,480),save(640,480),clean(640,480);
+    RenderMainScreen(pattern_frame,tune,pattern,std::nullopt,nullptr,host);
+    host.load_save_screen=true;host.browser_directory="/BoTracker";host.pattern_browser_list.names={"..","Projects/","Tunes/","audit-current-session.btt"};
+    host.pattern_browser_text="4 files read";host.load_save_action=4;host.load_save_enabled[4]=true;host.load_save_enabled[6]=true;
+    RenderMainScreen(load,tune,pattern,std::nullopt,nullptr,host);
+    CHECK_EQ(std::memcmp(pattern_frame.PixelData(),load.PixelData(),640*26*sizeof(Color)),0);
+    host.diagnostic_status="MUST NOT APPEAR";host.connection_status="MUST NOT APPEAR";host.transport_hints="MUST NOT APPEAR";
+    RenderMainScreen(clean,tune,pattern,std::nullopt,nullptr,host);CHECK_EQ(std::memcmp(load.PixelData(),clean.PixelData(),640*480*sizeof(Color)),0);
+    const auto area=FileBrowserListArea(host.browser_directory,LoadSaveBrowserBounds(false));
+    const auto pixel=load.PixelData()[(area.top+1)*640+620];CHECK_EQ(pixel.r,153u);CHECK_EQ(pixel.g,153u);CHECK_EQ(pixel.b,153u);
+    host.load_save_name_visible=true;host.load_save_name_focus=true;host.load_save_action=7;host.load_save_enabled[7]=true;
+    RenderMainScreen(save,tune,pattern,std::nullopt,nullptr,host);
+    CHECK_EQ(std::memcmp(load.PixelData(),save.PixelData(),640*26*sizeof(Color)),0);
+    CHECK(FileBrowserListArea(host.browser_directory,LoadSaveBrowserBounds(true)).top>area.top);
+    std::filesystem::create_directories(BROTRACKER_BROWSER_SCREENSHOTS);
+    CHECK(load.SaveBMP(std::filesystem::path(BROTRACKER_BROWSER_SCREENSHOTS)/"general-load.bmp"));
+    CHECK(save.SaveBMP(std::filesystem::path(BROTRACKER_BROWSER_SCREENSHOTS)/"general-save.bmp"));
 }

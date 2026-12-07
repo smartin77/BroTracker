@@ -5,7 +5,7 @@
 #include "instrument_navigation.h"
 #include <array>
 // Temporary host test controls; no engine or final-protocol responsibilities.
-enum class BringUpAction { None, Start, Stop, StopExit, Exit, PatternToggle, ResetStop, ScreenLeft, ScreenRight, ScreenUp, ScreenDown, BrowserUp, BrowserDown, BrowserAudition, BrowserConfirm, BrowserCancel, BrowserBack, InstrumentCancel, InstrumentSample, InstrumentMidi, InstrumentSynth, InstrumentTypeNext, InstrumentPreviousField, InstrumentNextField, InstrumentIncrease, InstrumentDecrease, InstrumentActivate };
+enum class BringUpAction { None, Start, Stop, StopExit, Exit, PatternToggle, ResetStop, ScreenLeft, ScreenRight, ScreenUp, ScreenDown, BrowserUp, BrowserDown, BrowserAudition, BrowserConfirm, BrowserCancel, BrowserBack, BrowserFocus, InstrumentCancel, InstrumentSample, InstrumentMidi, InstrumentSynth, InstrumentTypeNext, InstrumentPreviousField, InstrumentNextField, InstrumentIncrease, InstrumentDecrease, InstrumentActivate };
 class BringUpControls {
 public:
     BringUpControls(BringUpSerial& serial, FILE* log) : serial_(serial), log_(log) {}
@@ -47,7 +47,17 @@ public:
     unsigned InstrumentNumber()const{return instrument_number_;}
     void Tick(std::uint32_t now);
     void SetConfirmLoadReplace(bool value){confirm_load_replace_=value;}
-    std::string WavDirectory()const{return wav_browser_.Directory();}
+    std::string WavDirectory()const{return file_browser_.Directory();}
+    unsigned LoadSaveAction()const{return browser_action_;}
+    bool SaveNameVisible()const{return browser_action_==3 || browser_action_==5 || browser_action_==7;}
+    bool SaveNameFocused()const{return name_focus_;}
+    bool GeneralLoadSaveScreen()const{return load_save_screen_ && !recovery_screen_;}
+    const std::string& SaveName()const{return save_name_;}
+    std::array<bool,8> LoadSaveEnabled()const;
+    void ChooseLoadSaveAction(unsigned action,std::uint32_t now);
+    void CycleBrowserFocus();
+    void EditSaveName(std::string_view text,bool backspace=false);
+
     bool WavPicker()const{return wav_picker_;}
     bool InstrumentLoadAvailable()const;
     std::string InstrumentDraftResource()const{
@@ -80,17 +90,21 @@ private:
     bool CaptureLiveDefinition();
     bool StageLiveSample(const std::string& path,std::uint32_t now);
     void OpenSampleBrowser(std::uint32_t now);
-    void OpenWavDirectory(const std::string& path,std::uint32_t now);
-    WavBrowser wav_browser_;bool wav_collecting_=false;
+    void OpenBrowserDirectory(const std::string& path,std::uint32_t now);
+    FileBrowser file_browser_;bool wav_collecting_=false;
+    void OpenGeneralBrowser(std::uint32_t now);
+    std::string general_directory_,selected_load_path_,save_name_;
+    bool name_focus_=false;
+    std::string general_choice_;
+    bool general_browser_active_=false;
     std::string wav_visit_directory_;
     std::size_t wav_next_startup_root_=0;
     void LoadSelected(std::uint32_t now);
     bool confirm_load_replace_=true,browser_confirm_=false,browser_loading_=false,browser_initialized_=false;
-    FileListView browser_list_;
     bool recovery_screen_=false,recovery_confirm_=false;
     bool browser_menu_=true,browser_saving_=false;
-    unsigned browser_action_=0;
-    bool browser_collecting_=false,browser_ready_=false;
+    unsigned browser_action_=4;
+
     enum class ScreenPhase { Idle, Stop, Save };
     ScreenPhase screen_phase_=ScreenPhase::Idle;
     LocalPatternEditor* editor_=nullptr;

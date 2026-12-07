@@ -56,10 +56,10 @@ public:
             page_.next=next;++page_.scanned;const bool directory=entry_.isDirectory();
             finish_page_=page_.scanned>=64;
             if(!n || n>=sizeof(name)-1 || (request_.version<3 && std::strlen(name)>63) || !WavEntryName(name) ||
-                (!directory && !(request_.version>=3?WavFilename(name):CompatibleWavName(name)))){phase_=CloseEntry;return;}
+                (!directory && request_.version!=9 && !(request_.version>=3?WavFilename(name):CompatibleWavName(name)))){phase_=CloseEntry;return;}
             auto& e=page_.entries[page_.count++];std::strcpy(e.name,name);e.kind=directory?WavEntryKind::Directory:WavEntryKind::File;
             finish_page_|=page_.count>=kPatternListPageSize;
-            if(!directory && request_.version>=3){inspection_.Begin(request_.version>=5,request_.version>=6,request_.version>=7,request_.version>=8);phase_=Inspect;}
+            if(!directory && request_.version>=3 && request_.version!=9){inspection_.Begin(request_.version>=5,request_.version>=6,request_.version>=7,request_.version>=8);phase_=Inspect;}
             else phase_=CloseEntry;
             return;
         }

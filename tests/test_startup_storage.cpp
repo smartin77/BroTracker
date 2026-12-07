@@ -85,7 +85,7 @@ struct StoragePeer:SerialTransport {
     void CompleteEdit(){CHECK(edit_pending);edit_pending=false;ApplyEdit(pending_edit);}
     VariableRatePatternPlayer* definition_player=nullptr;
     std::map<std::string,unsigned> wav_directory_errors;std::vector<std::string> empty_wav_directories;
-    bool wav_cap=false,reject_wav=false,browser_stereo=false;
+    bool wav_cap=false,reject_wav=false,browser_stereo=false,preferred_directory=false;
     bool list_cap=false,hold_list=false;std::string list_reply;
     std::vector<std::string> files={"patern1.btdev","patern2.btdev","patern3.btdev","patern4.btdev","other.btdev"};
     std::string boot_sd,boot_session;unsigned configured_rows=0;bool recovery_publication=false;
@@ -125,7 +125,7 @@ struct StoragePeer:SerialTransport {
             if(line=="BTTEST1 HELLO" && relink_cap)rx+="BTINS1 RELINKCAP 1\n";
             if(line=="BTTEST1 HELLO" && path_cap)rx+="BTPATH1 CAP 1 255 8192\n";
             if(line=="BTTEST1 HELLO" && wav_cap)rx+="BTINS1 WAVCAP 1\nBTINS1 WAVBROWSECAP 2\n";
-            if(line=="BTTEST1 HELLO" && list_cap)rx+="BTSTORE1 LISTCAP 1\n";
+            if(line=="BTTEST1 HELLO" && list_cap)rx+="BTSTORE1 LISTCAP 1\nBTSTORE1 BROWSECAP 1\nBTPATH1 CAP 1 255 8192\n";
             if(line=="BTTEST1 HELLO" && !boot_sd.empty())rx+="BTSTORE1 SDCAP 1\nBTSTORE1 SD 1 "+boot_sd+"\n";
             if(mute_cap){if(line=="BTTEST1 HELLO")rx+="BTMUTE1 CAP 1\n";rx+="BTMUTE1 STATE 1 "+std::to_string(mute_id)+" "+std::to_string(mute_id+1)+" "+std::to_string(mute_mask)+"\n";}
             if(volume_cap) {if(line=="BTTEST1 HELLO")rx+="BTVOL1 CAP 1\n";rx+=VolumeState();}
@@ -150,6 +150,19 @@ struct StoragePeer:SerialTransport {
         else if(line.rfind("BTSTORE1 WAVOPEN ",0)==0) {
             WavOpenRequest request;CHECK(ParseWavOpen(line.data(),line.size(),request));const auto id=std::to_string(request.request);
             std::string reply="BTSTORE1 WAVDIR 3 "+id+" "+request.directory+"\nBTSTORE1 WAVINFO 3 "+id+" 0\nBTSTORE1 WAVITEM 3 "+id+" F selected.wav\nBTSTORE1 WAVMETA 3 "+id+" 0 0 1 1 16 44100\nBTSTORE1 WAVEND 3 "+id+" 32 1 1\n";
+            if(request.version==9) {
+                char token[kPathProtocolCapacity];CHECK(EncodePathToken(request.directory,token,sizeof(token)));
+                const auto header="BTSTORE1 WAVDIR 3 "+id+" "+request.directory+"\nBTSTORE1 WAVINFO 3 "+id+" 0\n";
+                if((std::string(request.directory)=="/BoTracker" && !preferred_directory) || std::string(request.directory)=="/Samples")reply="BTSTORE1 WAVERROR 3 "+id+" 1\n";
+                else if(std::string(request.directory)=="/" || std::string(request.directory)=="/BroTracker") {
+                    reply=header+"BTSTORE1 WAVITEM 3 "+id+" D "+(std::string(request.directory)=="/"?"BroTracker":"development")+"\nBTSTORE1 WAVEND 3 "+id+" 32 1 1\n";
+                } else {
+                    const auto first=request.offset/32;const auto end=std::min<std::size_t>(files.size(),first+kPatternListPageSize);
+                    reply=header;
+                    for(std::size_t i=first;i<end;++i)reply+="BTSTORE1 WAVITEM 3 "+id+" F "+files[i]+"\n";
+                    reply+="BTSTORE1 WAVEND 3 "+id+" "+std::to_string(end*32)+" "+(end==files.size()?"1":"0")+" "+std::to_string(end-first)+"\n";
+                }
+            }
             if(browser_stereo)reply="BTSTORE1 WAVDIR 3 "+id+" "+request.directory+"\nBTSTORE1 WAVINFO 3 "+id+" 0\nBTSTORE1 WAVITEM 3 "+id+" F selected.wav\nBTSTORE1 WAVMETA 3 "+id+" 0 0 1 1 16 44100\nBTSTORE1 WAVITEM 3 "+id+" F stereo.wav\nBTSTORE1 WAVMETA 3 "+id+" 1 10 1 2 16 44100\nBTSTORE1 WAVEND 3 "+id+" 64 1 2\n";
             if(const auto failure=wav_directory_errors.find(request.directory);failure!=wav_directory_errors.end())
                 reply="BTSTORE1 WAVERROR 3 "+id+" "+std::to_string(failure->second)+"\n";
@@ -1000,82 +1013,75 @@ TEST_CASE(PatternScreenEntryFailureNeverEntersOrRetriesAutomatically) {
     }
 }
 
-TEST_CASE(PatternBrowserLoadsAllFixturesOnlyAfterConfirmationAndReadback) {
+
+namespace {
+struct GeneralBrowserFixture {
+    StoragePeer* wire;
+    BringUpSerial serial;
+    LocalPatternEditor editor;
+    BringUpControls controls;
+    unsigned tick=0;
+    static std::unique_ptr<StoragePeer> Peer(StoragePeer*& wire) {
+        auto peer=std::make_unique<StoragePeer>();wire=peer.get();
+        wire->list_cap=wire->preview_cap=wire->pattern_save_cap=true;return peer;
+    }
+    GeneralBrowserFixture():serial(nullptr,Peer(wire)),controls(serial,nullptr) {
+        serial.SetStartupPattern("none");Drive(90);controls.ObserveEditor(editor);
+    }
+    void Drive(unsigned count=60) {
+        for(unsigned end=tick+count;tick<end;++tick){wire->now=tick*20;serial.SyncEditor(editor,tick*20);controls.Tick(tick*20);serial.SyncEditor(editor,tick*20);}
+    }
+    void Act(BringUpAction action){controls.Request(action,"test",tick*20);}
+    void Enter() {Act(BringUpAction::ScreenLeft);Drive();CHECK(controls.GeneralLoadSaveScreen());}
+    void Patterns() {
+        Enter();controls.ChooseLoadSaveAction(6,tick*20);Act(BringUpAction::BrowserConfirm);
+        // Missing /BoTracker and /Samples fall back to /BroTracker. Enter its development folder.
+        CHECK_EQ(controls.WavDirectory(),std::string("/BroTracker"));
+        Act(BringUpAction::BrowserDown);Act(BringUpAction::BrowserConfirm);Drive();
+        CHECK_EQ(controls.WavDirectory(),std::string("/BroTracker/development"));
+    }
+};
+}
+TEST_CASE(GeneralBrowserLoadsPatternOnlyAfterConfirmationAndReadback) {
     for(unsigned selected=0;selected<5;++selected) {
-        auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();wire->list_cap=true;wire->preview_cap=true;wire->working_note=75;
-        BringUpSerial serial(nullptr,std::move(peer));serial.SetStartupPattern("patern4");LocalPatternEditor editor;Pump(serial,0,90,&editor);
-        CHECK(editor.Ready());if(!editor.Ready())return;editor.RestoreCursor({19,5,EditField::Instrument,false});
-        CHECK(editor.Dirty());CHECK_EQ(editor.Draft()->cells[0][0].note,75u);
-        const auto original=*editor.Draft();BringUpControls controls(serial,nullptr);
-        auto drive=[&](unsigned first,unsigned last){for(unsigned i=first;i<last;++i){serial.SyncEditor(editor,i*20);controls.Tick(i*20);serial.SyncEditor(editor,i*20);}};
-        controls.Request(BringUpAction::ScreenLeft,"entry",1801);drive(91,110);controls.Request(BringUpAction::BrowserConfirm,"open Load",2201);drive(111,120);
-        CHECK(controls.LoadSaveScreen());CHECK(serial.PatternListReady());CHECK_EQ(serial.PatternFiles().count,5u);
-        for(unsigned i=0;i<selected;++i)controls.Request(BringUpAction::BrowserDown,"select",2401);
-        controls.Request(BringUpAction::BrowserConfirm,"prompt",2402);drive(121,125);
-        CHECK_EQ(wire->Loads(),0u);CHECK(controls.BrowserText().find("Replace")!=std::string::npos);
-        wire->hold_load=true;controls.Request(BringUpAction::BrowserConfirm,"confirm",2501);drive(126,150);
-        CHECK_EQ(wire->Loads(),1u);CHECK(controls.LoadSaveScreen());CHECK(SamePattern(original,*editor.Draft()));
-        const auto command="BTSTORE1 LOAD 1 "+controls.BrowserList().names[selected];
-        CHECK(std::find(wire->commands.begin(),wire->commands.end(),command)!=wire->commands.end());
-        wire->rx+="BTSTORE1 RESULT 1 load-stale.btdev missing 0\nBTSTORE1 LISTEND 1 999 0 1\n";drive(150,151);
-        CHECK(controls.BrowserLoading());CHECK(controls.LoadSaveScreen());
-        wire->hold_baseline=true;wire->hold_working=true;wire->rx+=wire->load_reply;wire->load_reply.clear();drive(151,175);
-        CHECK(controls.LoadSaveScreen());CHECK(controls.BrowserLoading());CHECK(!wire->baseline_reply.empty());
-        wire->hold_baseline=false;wire->rx+=wire->baseline_reply;wire->baseline_reply.clear();drive(176,200);
-        CHECK(controls.BrowserLoading());CHECK(controls.LoadSaveScreen());CHECK(!wire->working_reply.empty());
-        wire->hold_working=false;wire->rx+=wire->working_reply;wire->working_reply.clear();drive(201,260);
-        CHECK(!controls.LoadSaveScreen());CHECK(!controls.BrowserLoading());CHECK(editor.Ready());CHECK(!editor.Locked());
-        CHECK_EQ(editor.Cursor().row,0u);CHECK_EQ(editor.Cursor().channel,0u);CHECK(editor.Cursor().field==EditField::Note);CHECK(!editor.Cursor().header);
-        CHECK(serial.MidiRecoveryStopped());CHECK_EQ(wire->pattern,selected==0?5u:selected);
-        CHECK(std::find(wire->commands.begin(),wire->commands.end(),"BTTEST1 START")==wire->commands.end());
-        // Browser selection never retargets the retained F3 configuration.
-        CHECK(serial.RequestFile(BringUpSerial::FileAction::Test,5001));
+        GeneralBrowserFixture f;f.Patterns();CHECK_EQ(f.controls.BrowserList().names.size(),6u);
+        f.controls.NavigateFileList(selected+1);const auto name=f.controls.BrowserList().names[selected+1];
+        f.Act(BringUpAction::BrowserConfirm);CHECK(f.controls.BrowserConfirming());CHECK_EQ(f.wire->Loads(),0u);
+        f.wire->hold_load=true;f.Act(BringUpAction::BrowserConfirm);f.Drive();CHECK(f.controls.BrowserLoading());CHECK_EQ(f.wire->Loads(),1u);
+        f.wire->rx+="BTSTORE1 RESULT 1 load-stale.btdev missing 0\n";f.Drive(5);CHECK(f.controls.BrowserLoading());
+        f.wire->hold_load=false;f.wire->rx+=f.wire->load_reply;f.wire->load_reply.clear();f.Drive();
+        CHECK(!f.controls.LoadSaveScreen());CHECK_EQ(std::string(f.serial.PatternSource()),name);CHECK(f.serial.MidiRecoveryStopped());
+        CHECK_EQ(f.editor.Cursor().row,0u);CHECK_EQ(f.editor.Cursor().channel,0u);
     }
 }
-TEST_CASE(PatternBrowserCancelAndRejectedLoadRetainOriginalWorkAndCursor) {
+
+
+TEST_CASE(GeneralBrowserCancelAndRejectedLoadRetainWorkAndCursor) {
     for(const char* failure:{"cancel","invalid","missing","unsupported","io","application-rejected"}) {
-        auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();wire->list_cap=true;wire->preview_cap=true;wire->working_note=75;
-        BringUpSerial serial(nullptr,std::move(peer));serial.SetStartupPattern("none");LocalPatternEditor editor;Pump(serial,0,90,&editor);
-        CHECK(editor.Ready());if(!editor.Ready())return;editor.RestoreCursor({11,4,EditField::Instrument,false});
-        CHECK(editor.Dirty());CHECK_EQ(editor.Draft()->cells[0][0].note,75u);
-        const auto original=*editor.Draft();BringUpControls controls(serial,nullptr);
-        auto drive=[&](unsigned first,unsigned last){for(unsigned i=first;i<last;++i){serial.SyncEditor(editor,i*20);controls.Tick(i*20);serial.SyncEditor(editor,i*20);}};
-        controls.Request(BringUpAction::ScreenLeft,"entry",1801);drive(91,110);controls.Request(BringUpAction::BrowserConfirm,"open Load",2201);drive(111,120);
-        controls.Request(BringUpAction::BrowserDown,"select",2401);controls.Request(BringUpAction::BrowserConfirm,"prompt",2402);
-        if(!std::strcmp(failure,"cancel"))controls.Request(BringUpAction::BrowserCancel,"cancel",2403);
-        else {wire->result=failure;controls.Request(BringUpAction::BrowserConfirm,"confirm",2403);drive(121,220);}
-        CHECK_EQ(wire->Loads(),!std::strcmp(failure,"cancel")?0u:1u);
-        CHECK_EQ(wire->pattern,1u);CHECK(SamePattern(original,*editor.Draft()));CHECK_EQ(editor.Cursor().row,11u);CHECK_EQ(editor.Cursor().channel,4u);
-        CHECK(editor.Cursor().field==EditField::Instrument);CHECK(!editor.Locked());
-        controls.Request(BringUpAction::ScreenRight,"return",4401);CHECK(!controls.LoadSaveScreen());
+        GeneralBrowserFixture f;f.Patterns();f.editor.RestoreCursor({11,4,EditField::Instrument,false});const auto original=*f.editor.Draft();
+        f.controls.NavigateFileList(1);f.Act(BringUpAction::BrowserConfirm);CHECK(f.controls.BrowserConfirming());
+        if(std::string(failure)=="cancel")f.Act(BringUpAction::BrowserCancel);
+        else {f.wire->result=failure;f.Act(BringUpAction::BrowserConfirm);f.Drive();}
+        CHECK_EQ(f.wire->Loads(),std::string(failure)=="cancel"?0u:1u);CHECK(SamePattern(original,*f.editor.Draft()));
+        CHECK_EQ(f.editor.Cursor().row,11u);CHECK_EQ(f.editor.Cursor().channel,4u);CHECK(!f.editor.Locked());
+        f.Act(BringUpAction::ScreenRight);CHECK(!f.controls.LoadSaveScreen());
     }
 }
-TEST_CASE(PatternLoadConfigOptOutAndStoppedGateAndListTimeout) {
+
+
+TEST_CASE(GeneralBrowserLoadConfigOptOutAndStoppedGateAndListTimeout) {
     for(bool confirm:{false,true}) {
-        HostConfig config;CHECK(config.confirm_load_replace);
-        const std::string text="[btx]\nschema_version=1\nnew_pattern_length=32\n[pattern]\nconfirm_load_replace="+std::string(confirm?"true":"false")+"\n";
-        CHECK_EQ(ParseHostConfig(text,config),HostConfigStatus::Loaded);CHECK_EQ(config.confirm_load_replace,confirm);
-        auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();wire->list_cap=true;
-        BringUpSerial serial(nullptr,std::move(peer));serial.SetStartupPattern("none");LocalPatternEditor editor;Pump(serial,0,90,&editor);
-        BringUpControls controls(serial,nullptr);controls.SetConfirmLoadReplace(config.confirm_load_replace);
-        controls.Request(BringUpAction::ScreenLeft,"entry",1801);
-        for(unsigned i=91;i<110;++i){controls.Tick(i*20);serial.SyncEditor(editor,i*20);}
-        controls.Request(BringUpAction::BrowserConfirm,"open Load",2201);
-        for(unsigned i=111;i<120;++i){controls.Tick(i*20);serial.SyncEditor(editor,i*20);}
-        controls.Request(BringUpAction::BrowserDown,"skip parent",0);controls.Request(BringUpAction::BrowserConfirm,"select",2401);
-        for(unsigned i=121;i<170;++i){controls.Tick(i*20);serial.SyncEditor(editor,i*20);}
-        CHECK_EQ(wire->Loads(),confirm?0u:1u);
+        GeneralBrowserFixture f;f.controls.SetConfirmLoadReplace(confirm);f.Patterns();f.controls.NavigateFileList(1);
+        f.Act(BringUpAction::BrowserConfirm);f.Drive();CHECK_EQ(f.wire->Loads(),confirm?0u:1u);
     }
-    HostConfig config;CHECK_EQ(ParseHostConfig("[btx]\nschema_version=1\nnew_pattern_length=32\n[pattern]\nconfirm_load_replace=nope\n",config),HostConfigStatus::Invalid);CHECK(config.confirm_load_replace);
-    auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();wire->list_cap=true;wire->hold_list=true;
-    BringUpSerial serial(nullptr,std::move(peer));serial.SetStartupPattern("none");LocalPatternEditor editor;Pump(serial,0,90,&editor);
-    CHECK(!serial.RequestPatternLoad("../patern1.btdev",1800));CHECK(!serial.RequestPatternLoad("none",1800));
-    wire->rx+="BTTEST1 STATE PLAYING\n";Pump(serial,91,95,&editor);
-    CHECK(!serial.RequestPatternLoad("patern1.btdev",1901));CHECK(!serial.RequestPatternList(0,1901));
-    wire->state="IDLE";wire->rx+="BTTEST1 STATE IDLE\n";Pump(serial,96,100,&editor);
-    CHECK(serial.RequestPatternList(0,2001));Pump(serial,101,650,&editor);
-    CHECK(!serial.PatternListBusy());CHECK(!serial.PatternListReady());CHECK(std::strstr(serial.PatternListStatus(),"timed out"));
-    wire->hold_list=false;CHECK(serial.RequestPatternList(0,13001));Pump(serial,651,680,&editor);CHECK(serial.PatternListReady());
+    GeneralBrowserFixture f;
+    CHECK(!f.serial.RequestPatternLoad("../patern1.btdev",f.tick*20));CHECK(!f.serial.RequestPatternLoad("none",f.tick*20));
+    f.wire->state="PLAYING";f.wire->rx+="BTTEST1 STATE PLAYING\n";f.Drive(5);
+    CHECK(!f.serial.RequestWavDirectory("/",0,false,f.tick*20,true));
+    f.wire->state="IDLE";f.wire->rx+="BTTEST1 STATE IDLE\n";f.Drive(5);
+    f.wire->hold_list=true;CHECK(f.serial.RequestWavDirectory("/",0,false,f.tick*20,true));f.Drive(600);
+    CHECK(!f.serial.PatternListBusy());CHECK(!f.serial.PatternListReady());
+    f.wire->hold_list=false;CHECK(f.serial.RequestWavDirectory("/",0,false,f.tick*20,true));f.Drive();CHECK(f.serial.PatternListReady());
 }
 
 #ifdef BROTRACKER_TEST_HOST_INPUT_ROUTING
@@ -1099,101 +1105,43 @@ bool BrowserClick(BringUpControls& controls,FileListArea area,int row,unsigned c
 }
 #endif
 
-TEST_CASE(PatternBrowserSortsAllPagesAndMovesContinuousViewport) {
-    for(unsigned total:{16u,18u})for(bool backwards:{false,true}) {
-        auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();wire->list_cap=true;wire->hold_list=true;
-        wire->files.clear();for(unsigned i=total;i>0;--i)wire->files.push_back("file"+std::string(i<10?"0":"")+std::to_string(i)+".btdev");
-        BringUpSerial serial(nullptr,std::move(peer));serial.SetStartupPattern("none");LocalPatternEditor editor;Pump(serial,0,90,&editor);
-        BringUpControls controls(serial,nullptr);unsigned tick=91;
-        auto drive=[&](){for(unsigned end=tick+60;tick<end;++tick){serial.SyncEditor(editor,tick*20);controls.Tick(tick*20);serial.SyncEditor(editor,tick*20);}};
-        controls.Request(BringUpAction::ScreenLeft,"entry",1801);drive();controls.Request(BringUpAction::BrowserConfirm,"open Load",tick*20);drive();
-        CHECK(serial.PatternListBusy());controls.Request(BringUpAction::BrowserConfirm,"pending",tick*20);CHECK_EQ(wire->Loads(),0u);
-        CHECK(controls.BrowserList().names.empty());
-        wire->hold_list=false;wire->rx+=wire->list_reply;wire->list_reply.clear();drive();drive();
-        auto view=controls.BrowserList();CHECK_EQ(view.names.size(),total);CHECK(std::is_sorted(view.names.begin(),view.names.end()));
-        CHECK_EQ(view.names.front(),"file01.btdev");CHECK_EQ(view.selected,0u);
-        controls.Request(BringUpAction::BrowserUp,"first boundary",tick*20);CHECK_EQ(controls.BrowserList().selected,0u);
-        for(unsigned i=0;i<5;++i)controls.Request(BringUpAction::BrowserDown,"down",tick*20);
-        view=controls.BrowserList();CHECK_EQ(view.selected,5u);CHECK_EQ(view.first,0u);
-        controls.Request(BringUpAction::BrowserDown,"next block",tick*20);
-        view=controls.BrowserList();CHECK_EQ(view.selected,6u);CHECK_EQ(view.first,6u);CHECK_EQ(view.names[view.selected],"file07.btdev");
-        const auto bar=view.Indicator(108);CHECK_EQ(bar.offset,108u*6/total);CHECK_EQ(bar.length,108u*12/total-bar.offset);
-        if(backwards) {
-            controls.Request(BringUpAction::BrowserUp,"previous block",tick*20);
-            view=controls.BrowserList();CHECK_EQ(view.selected,5u);CHECK_EQ(view.first,0u);
-        } else {
-            for(unsigned i=0;i<total+2;++i)controls.Request(BringUpAction::BrowserDown,"last boundary",tick*20);
-            view=controls.BrowserList();CHECK_EQ(view.selected,total-1);CHECK_EQ(view.first,12u);
-            const auto last=view.Indicator(108);CHECK_EQ(last.offset+last.length,108u);
-        }
+
+TEST_CASE(GeneralBrowserPublishesProgressivelyAndRetainsLocationAndChoice) {
+    GeneralBrowserFixture f;f.wire->files.clear();
+    for(unsigned i=50;i>0;--i)f.wire->files.push_back("file"+std::to_string(i)+".btdev");
+    f.Patterns();auto view=f.controls.BrowserList();CHECK_EQ(view.names.size(),51u);CHECK_EQ(view.names[0],"..");CHECK_EQ(view.names[1],"file50.btdev");
+    f.controls.NavigateFileList(40);view=f.controls.BrowserList();CHECK(view.first>0);CHECK_EQ(view.selected,40u);
 #ifdef BROTRACKER_TEST_HOST_INPUT_ROUTING
-        const auto area=PatternLoadListArea();
-        CHECK(BrowserKey(controls,SDLK_HOME));CHECK_EQ(controls.BrowserList().first,0u);
-        CHECK(BrowserWheel(controls,-8));CHECK_EQ(controls.BrowserList().selected,8u);
-        CHECK(BrowserWheel(controls,-2,true));CHECK_EQ(controls.BrowserList().selected,6u);
-        CHECK(BrowserKey(controls,SDLK_END));
-        CHECK_EQ(controls.BrowserList().selected,total-1);CHECK_EQ(controls.BrowserList().first,12u);
-        CHECK(BrowserClick(controls,area,-1,2,tick*20));CHECK(!controls.BrowserConfirming());
-        CHECK(BrowserClick(controls,area,0,1,tick*20));CHECK_EQ(controls.BrowserList().selected,12u);
-        CHECK(!controls.BrowserConfirming());CHECK_EQ(wire->Loads(),0u);
-        const auto selected=controls.BrowserList().names[13];
-        CHECK(BrowserClick(controls,area,1,2,tick*20));CHECK(controls.BrowserConfirming());
-        CHECK(!BrowserClick(controls,area,1,2,tick*20));CHECK(controls.BrowserConfirming());
-#else
-        const auto selected=view.names[view.selected];
-        controls.Request(BringUpAction::BrowserConfirm,"prompt",tick*20);
+    CHECK(BrowserKey(f.controls,SDLK_HOME));CHECK_EQ(f.controls.BrowserList().selected,0u);
+    CHECK(BrowserWheel(f.controls,-40));CHECK_EQ(f.controls.BrowserList().selected,40u);
+    const auto area=FileBrowserListArea(f.controls.WavDirectory(),LoadSaveBrowserBounds(false));
+    CHECK(BrowserClick(f.controls,area,0,1,f.tick*20));
 #endif
-        CHECK(controls.BrowserText().find(selected)!=std::string::npos);
-        CHECK_EQ(wire->Loads(),0u);controls.Request(BringUpAction::BrowserConfirm,"load",tick*20);drive();drive();
-        CHECK(std::find(wire->commands.begin(),wire->commands.end(),"BTSTORE1 LOAD 1 "+selected)!=wire->commands.end());
-        CHECK(!controls.LoadSaveScreen());CHECK_EQ(editor.Cursor().row,0u);CHECK_EQ(editor.Cursor().channel,0u);
-    }
+    const auto selected=f.controls.BrowserList().selected;
+    const auto requests=std::count_if(f.wire->commands.begin(),f.wire->commands.end(),[](auto& c){return c.rfind("BTSTORE1 WAVOPEN",0)==0;});
+    f.Act(BringUpAction::BrowserBack);f.Act(BringUpAction::BrowserConfirm);CHECK_EQ(f.controls.BrowserList().selected,selected);
+    f.Act(BringUpAction::ScreenRight);f.Enter();CHECK_EQ(f.controls.WavDirectory(),"/BroTracker/development");CHECK_EQ(f.controls.BrowserList().selected,selected);
+    CHECK(requests<std::count_if(f.wire->commands.begin(),f.wire->commands.end(),[](auto& c){return c.rfind("BTSTORE1 WAVOPEN",0)==0;}));
 }
 
-TEST_CASE(PatternSaveRequiresSourceAndSavesUnpublishedEditsWithoutMovingCursor) {
+
+TEST_CASE(GeneralPatternSaveStartsEmptyAndSavesNamedDraftWithoutMovingCursor) {
     for(const char* result:{"ok","io","recovery-required"}) {
-        auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();wire->list_cap=wire->preview_cap=wire->pattern_save_cap=wire->simulate_working=true;
-        MakeStoredDevelopmentPattern(wire->simulated_working,1);
-        BringUpSerial serial(nullptr,std::move(peer));serial.SetStartupPattern("none");LocalPatternEditor editor;Pump(serial,0,90,&editor);
-        BringUpControls controls(serial,nullptr);unsigned tick=91;
-        auto drive=[&](){for(unsigned end=tick+90;tick<end;++tick){wire->now=tick*20;serial.SyncEditor(editor,tick*20);controls.Tick(tick*20);serial.SyncEditor(editor,tick*20);}};
-        controls.Request(BringUpAction::ScreenLeft,"entry",1801);drive();
-        CHECK(controls.BrowserText().find("no known source")!=std::string::npos);
-        controls.Request(BringUpAction::BrowserDown,"Save",tick*20);controls.Request(BringUpAction::BrowserConfirm,"unnamed",tick*20);drive();
-        CHECK(!serial.FilePending());CHECK(!serial.PatternSaveAvailable());CHECK(!wire->have_saved);
-        controls.Request(BringUpAction::BrowserUp,"Load",tick*20);controls.Request(BringUpAction::BrowserConfirm,"open",tick*20);drive();
-        controls.Request(BringUpAction::BrowserDown,"patern1",tick*20);
-        controls.Request(BringUpAction::BrowserConfirm,"prompt",tick*20);controls.Request(BringUpAction::BrowserConfirm,"load",tick*20);drive();
-        CHECK(!controls.LoadSaveScreen());CHECK_EQ(std::string(serial.PatternSource()),"patern1.btdev");
-        controls.Request(BringUpAction::ScreenLeft,"entry cancel",tick*20);drive();
-        controls.Request(BringUpAction::BrowserConfirm,"open Load",tick*20);drive();
-        controls.Request(BringUpAction::BrowserDown,"select",tick*20);controls.Request(BringUpAction::BrowserConfirm,"prompt",tick*20);
-        controls.Request(BringUpAction::BrowserCancel,"cancel",tick*20);
-        CHECK_EQ(std::string(serial.PatternSource()),"patern1.btdev");
-        controls.Request(BringUpAction::ScreenRight,"return",tick*20);
-        CHECK(editor.Apply(EditorAction::SetValue,75));drive();CHECK(editor.Dirty());CHECK_EQ(wire->simulated_working.cells[0][0].note,75u);
-        editor.RestoreCursor({9,3,EditField::Instrument,false});const auto original=*editor.Draft();
-        wire->pattern_save_result=result;wire->hold_pattern_save=true;
-        controls.Request(BringUpAction::ScreenLeft,"entry Save",tick*20);drive();
-        controls.Request(BringUpAction::BrowserDown,"Save",tick*20);controls.Request(BringUpAction::BrowserConfirm,"save",tick*20);drive();
-        CHECK(controls.LoadSaveScreen());CHECK(serial.FilePending());CHECK(!serial.PatternSaveSucceeded());
-        CHECK(std::string(controls.ScreenStatus()).find("Pattern saved:")==std::string::npos);
-        wire->rx+="BTSTORE1 RESULT 1 pattern-save-stale.btdev ok 0\n";drive();CHECK(serial.FilePending());
-        wire->hold_pattern_save=false;wire->rx+=wire->pattern_save_reply;wire->pattern_save_reply.clear();drive();
-        CHECK_EQ(std::string(controls.ScreenStatus()).find("Pattern saved:")!=std::string::npos,std::string(result)=="ok");
-        if(std::string(result)=="ok") {CHECK_EQ(std::string(controls.ScreenStatus()),"Pattern saved: patern1.btdev");drive();CHECK_EQ(std::string(controls.ScreenStatus()),"Pattern saved: patern1.btdev");}
-        CHECK_EQ(serial.PatternSaveSucceeded(),std::string(result)=="ok");CHECK_EQ(controls.LoadSaveScreen(),std::string(result)!="ok");
-        CHECK(SamePattern(original,*editor.Draft()));CHECK(!editor.Locked());CHECK_EQ(editor.Cursor().row,9u);CHECK_EQ(editor.Cursor().channel,3u);
-        CHECK(editor.Cursor().field==EditField::Instrument);CHECK_EQ(std::string(serial.PatternSource()),"patern1.btdev");
-        CHECK(std::find(wire->commands.begin(),wire->commands.end(),"BTSTORE1 PATTERNSAVE 1 patern1.btdev")!=wire->commands.end());
-        CHECK(std::none_of(wire->commands.begin(),wire->commands.end(),[](const auto& c){return c.rfind("BTPUBLISH1 BEGIN",0)==0 || c=="BTTEST1 START";}));
+        GeneralBrowserFixture f;f.Patterns();f.editor.RestoreCursor({9,3,EditField::Instrument,false});const auto original=*f.editor.Draft();
+        CHECK(!f.serial.PatternSaveAvailable());
+        f.controls.ChooseLoadSaveAction(7,f.tick*20);CHECK(f.controls.SaveNameVisible());CHECK(f.controls.SaveName().empty());
+        f.Act(BringUpAction::BrowserConfirm);CHECK(f.controls.SaveNameFocused());f.controls.EditSaveName("fresh-pattern");
+        f.wire->pattern_save_result=result;f.wire->hold_pattern_save=true;f.Act(BringUpAction::BrowserConfirm);f.Drive();
+        CHECK(f.serial.FilePending());CHECK(!f.serial.PatternSaveSucceeded());CHECK(std::string(f.serial.PatternSource()).empty());
+        f.wire->rx+="BTSTORE1 RESULT 1 pattern-save-stale.btdev ok 0\n";f.Drive(5);CHECK(f.serial.FilePending());
+        f.wire->hold_pattern_save=false;f.wire->rx+=f.wire->pattern_save_reply;f.wire->pattern_save_reply.clear();f.Drive();
+        CHECK_EQ(f.serial.PatternSaveSucceeded(),std::string(result)=="ok");CHECK_EQ(f.controls.LoadSaveScreen(),std::string(result)!="ok");
+        CHECK_EQ(std::string(f.serial.PatternSource()),std::string(result)=="ok"?"fresh-pattern.btdev":"");
+        CHECK(SamePattern(original,*f.editor.Draft()));CHECK_EQ(f.editor.Cursor().row,9u);CHECK_EQ(f.editor.Cursor().channel,3u);
+        CHECK(std::find(f.wire->commands.begin(),f.wire->commands.end(),"BTSTORE1 PATTERNSAVE 1 fresh-pattern.btdev")!=f.wire->commands.end());
         if(std::string(result)=="ok") {
-            CHECK(wire->have_saved);CHECK_EQ(wire->saved_pattern.cells[0][0].note,75u);
-            CHECK(serial.RequestPatternLoad("patern1.btdev",tick*20));drive();
-            CHECK_EQ(editor.Draft()->cells[0][0].note,75u);
-            // A rejected replacement must not retarget the original file.
-            wire->result="io";CHECK(serial.RequestPatternLoad("patern2.btdev",tick*20));drive();
-            CHECK_EQ(std::string(serial.PatternSource()),"patern1.btdev");CHECK(!editor.Locked());
+            f.Enter();CHECK(f.controls.SaveName().empty());
+            CHECK(f.serial.RequestPatternSaveAs("another.btdev",f.tick*20));f.Drive();CHECK_EQ(std::string(f.serial.PatternSource()),"another.btdev");
         }
     }
 }
@@ -1243,19 +1191,16 @@ TEST_CASE(InterruptedFirstReadbackCannotApplyStaleMissingSessionFallback) {
     Pump(serial,80,220,&editor);CHECK(editor.Ready());CHECK(serial.StartupPatternReady());CHECK_EQ(wire->Loads(),0u);
 }
 
-TEST_CASE(PatternBrowserBackKeepsSelectionAndEscapeStillReturnsToPattern) {
-    auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();wire->list_cap=true;
-    BringUpSerial serial(nullptr,std::move(peer));LocalPatternEditor editor;Pump(serial,0,90,&editor);
-    BringUpControls controls(serial,nullptr);unsigned tick=91;
-    auto drive=[&](){for(unsigned end=tick+50;tick<end;++tick){serial.SyncEditor(editor,tick*20);controls.Tick(tick*20);serial.SyncEditor(editor,tick*20);}};
-    controls.Request(BringUpAction::ScreenLeft,"entry",1801);drive();
-    controls.Request(BringUpAction::BrowserConfirm,"open Load",tick*20);drive();
-    controls.Request(BringUpAction::BrowserDown,"select",tick*20);const auto selected=controls.BrowserList().selected;
-    controls.Request(BringUpAction::BrowserConfirm,"prompt",tick*20);CHECK(controls.BrowserConfirming());
-    controls.Request(BringUpAction::BrowserBack,"Backspace/B",tick*20);CHECK(!controls.BrowserConfirming());CHECK_EQ(controls.BrowserList().selected,selected);
-    controls.Request(BringUpAction::ScreenLeft,"Ctrl+Left",tick*20);CHECK(controls.LoadSaveScreen());CHECK_EQ(controls.BrowserList().names.front(),"Load");
-    controls.Request(BringUpAction::BrowserConfirm,"reopen Load",tick*20);CHECK_EQ(controls.BrowserList().selected,selected);
-    controls.Request(BringUpAction::BrowserCancel,"Escape",tick*20);CHECK(!controls.LoadSaveScreen());CHECK_EQ(wire->Loads(),0u);
+
+TEST_CASE(GeneralBrowserDisabledOperationsAndBackKeepSelection) {
+    GeneralBrowserFixture f;f.Patterns();f.controls.NavigateFileList(2);const auto selected=f.controls.BrowserList().selected;
+    f.Act(BringUpAction::BrowserConfirm);CHECK(f.controls.BrowserConfirming());f.Act(BringUpAction::BrowserBack);CHECK(!f.controls.BrowserConfirming());
+    f.Act(BringUpAction::BrowserBack);CHECK_EQ(f.controls.BrowserList().selected,selected);
+    for(unsigned i:{0u,1u,2u,3u,5u}) {
+        f.controls.ChooseLoadSaveAction(i,f.tick*20);CHECK(!f.controls.LoadSaveEnabled()[i]);
+        CHECK_EQ(f.controls.SaveNameVisible(),i==3 || i==5);f.Act(BringUpAction::BrowserConfirm);CHECK(!f.serial.FilePending());
+    }
+    f.Act(BringUpAction::BrowserCancel);CHECK(!f.controls.LoadSaveScreen());CHECK_EQ(f.wire->Loads(),0u);
 }
 
 TEST_CASE(SingleScreenRequestWaitsForPostStopReadinessAndAutosaveThenCurrentSessionSave) {
@@ -3215,4 +3160,40 @@ TEST_CASE(SampleBrowserRemembersConfirmedDirectoryOnlyWithinTheInstrumentVisit) 
                 line=="BTTEST1 PAUSE" || line.rfind("BTSTORE1 SAVE",0)==0;
         }));
     }
+}
+
+TEST_CASE(GeneralBrowserPrefersExactOwnerDirectoryAndFallsBackOnlyOnMissing) {
+    for(unsigned scenario=0;scenario<3;++scenario) {
+        GeneralBrowserFixture f;f.wire->preferred_directory=scenario==0;
+        if(scenario==1)f.wire->wav_directory_errors["/BoTracker"]=2;
+        f.Enter();
+        std::vector<std::string> paths;
+        for(const auto& command:f.wire->commands)if(command.rfind("BTSTORE1 WAVOPEN",0)==0) {
+            WavOpenRequest request;CHECK(ParseWavOpen(command.data(),command.size(),request));CHECK_EQ(request.version,9u);CHECK(!request.fallback);paths.emplace_back(request.directory);
+        }
+        CHECK(!paths.empty());CHECK_EQ(paths.front(),"/BoTracker");
+        if(scenario==0){CHECK_EQ(f.controls.WavDirectory(),"/BoTracker");CHECK_EQ(paths.size(),1u);}
+        if(scenario==1){CHECK(f.controls.WavDirectory().empty());CHECK_EQ(paths.size(),1u);}
+        if(scenario==2){CHECK_EQ(f.controls.WavDirectory(),"/BroTracker");CHECK_EQ(paths,std::vector<std::string>({"/BoTracker","/Samples","/BroTracker"}));}
+    }
+}
+
+#ifdef BROTRACKER_TEST_HOST_INPUT_ROUTING
+TEST_CASE(GeneralSaveNameUsesTextEventsAndBackspaceWithoutLeavingTheScreen) {
+    GeneralBrowserFixture f;f.Patterns();f.controls.ChooseLoadSaveAction(7,f.tick*20);
+    CHECK(BrowserKey(f.controls,SDLK_TAB));CHECK(f.controls.SaveNameFocused());
+    SDL_Event event{};event.type=SDL_TEXTINPUT;std::strcpy(event.text.text,"new-take");
+    CHECK(HandleFileBrowserInput(event,f.controls,f.tick*20,[](int,int,int&,int&){return false;}));
+    CHECK_EQ(f.controls.SaveName(),"new-take");CHECK(BrowserKey(f.controls,SDLK_BACKSPACE));CHECK_EQ(f.controls.SaveName(),"new-tak");
+    CHECK(f.controls.LoadSaveScreen());CHECK(BrowserKey(f.controls,SDLK_TAB));CHECK(!f.controls.SaveNameFocused());
+    CHECK(f.controls.FileListNavigationAvailable());
+}
+#endif
+
+TEST_CASE(NamedPatternSaveAsFailureRetainsTheAcknowledgedOriginalDestination) {
+    GeneralBrowserFixture f;CHECK(f.serial.RequestPatternLoad("patern1.btdev",f.tick*20));f.Drive();
+    CHECK_EQ(std::string(f.serial.PatternSource()),"patern1.btdev");
+    f.wire->pattern_save_result="io";CHECK(f.serial.RequestPatternSaveAs("different.btdev",f.tick*20));
+    CHECK_EQ(std::string(f.serial.PatternSource()),"patern1.btdev");f.Drive();
+    CHECK(!f.serial.PatternSaveSucceeded());CHECK_EQ(std::string(f.serial.PatternSource()),"patern1.btdev");
 }

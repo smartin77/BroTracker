@@ -24,7 +24,7 @@ Release and press again after changing screens or losing focus.
 | Stop and reset | Enter / keypad Enter | B (also L1+B) |
 | Decrease / increase BPM | Keypad ? / + | R1+D-pad Left / Right |
 | Open Instrument for this cell's slot | Ctrl+Up | Select+D-pad Up |
-| Open Pattern Load/Save | Ctrl+Left | Select+D-pad Left |
+| Open Load / Save | Ctrl+Left | Select+D-pad Left |
 | Exit and save session | Ctrl+X or close window | L1+Start |
 
 Up/Down and field/channel/beat navigation repeat when held. Note, Instrument and
@@ -36,7 +36,7 @@ Instrument entry preserves Pattern playback with current live-edit firmware and
 captures the visit baseline in RAM. It opens the cell's explicit slot, otherwise
 the nearest preceding explicit slot in the same channel, otherwise 01. Select a
 trailing undefined reference on Pattern before entry; its default Type is Sample.
-Pattern Load/Save retains STOP and session-save entry coordination.
+Load / Save retains STOP and session-save entry coordination.
 
 ## Instrument
 
@@ -197,20 +197,52 @@ Ctrl+Down / Select+Down later keeps the whole visit; Escape / unmodified B in
 Instrument restores the visit baseline. Declining this prompt only keeps the current
 path and returns to Instrument.
 
-## Pattern Load/Save
+## Load / Save
+
+The full-width Pattern header is shared unchanged. An unframed action column
+contains New Project, New Tune, Load Project, Save Project, Load Tune, Save Tune,
+Load Pattern and Save Pattern in that order. Grey text marks unavailable actions.
+Action labels use the existing Terminus 6x12 asset (`ter-u12n.bdf`).
+The right side uses the same browser as Instrument, with the same highlight,
+progressive scan order, parent entry, Home/End, wheel and click controls. Save
+modes add a separate Name row; Load modes give that space to the browser.
 
 | Visible action | Windows | Handheld |
 |---|---|---|
-| Select Load, Save or a filename | Up / Down | D-pad Up / Down |
-| Activate action / confirm file replacement | Enter | A |
+| Move through actions / file entries | Up / Down | D-pad Up / Down |
+| Cycle focus: actions, Name when shown, browser | Tab / Right | D-pad Right |
+| Activate action / open directory / confirm load | Enter | A |
+| Enter save name | Keyboard text; Backspace deletes | External keyboard; virtual keyboard deferred |
+| Save named pattern | Enter on Name | A on Name |
 | Cancel replacement confirmation | Escape / Backspace | B |
-| Back from file list to action menu | Backspace / Ctrl+Left | B / Select+D-pad Left |
-| Return to Pattern | Escape / Ctrl+Right | B from action menu / Select+D-pad Right |
+| Return focus to actions | Backspace / Ctrl+Left | B / Select+D-pad Left |
+| Return to Pattern | Escape / Ctrl+Right | B from actions / Select+D-pad Right |
 
-Save writes the source of the last successful Pattern Load; it is unavailable
-without a known source. Load stays stopped and returns to Pattern after success.
-Load shows its sorted filenames once the scan completes. Home, End, wheel and
-click navigation apply to that file list.
+BTX first requests exactly `/BoTracker` (the owner's `./BoTracker/`). If missing,
+it reuses the Sample browser's missing-only chain `/Samples`, `/BroTracker`, `/`.
+Empty success stops fallback; read errors do not fall back. The existing repository
+storage spelling `/BroTracker` is distinct and has not been renamed. General
+browsing remembers its confirmed location and choice in BTX across screen visits;
+Instrument keeps its existing per-visit location policy. Browsing creates no SD
+folders. No project/tune subdirectory convention is imposed.
+
+Load Tune uses existing native BTT validation, selected-pattern admission and
+complete host adoption, retaining the selected SD-relative destination, including
+files at SD root. Explicit browser paths are distinct from legacy bare filenames,
+which retain their development-directory resolution. Load Pattern
+uses the existing `.btdev` operation, restricted to `/BroTracker/development`.
+Save Pattern starts with an empty name every screen visit or action change. In
+that same development directory it accepts a 1?24 character stem (letters, digits,
+underscore and hyphen) and writes `.btdev` through the existing atomic writer.
+No overwrite confirmation is added. Only a confirmed successful save changes the
+acknowledged destination; failed Save As retains the old destination and editor.
+
+Project actions, New Tune and BTT Save/Save As remain visibly disabled because the
+required operations are not implemented. Save Tune displays the accepted tune's
+name when known, or an empty name otherwise. Pattern export from a retained BTT
+is unavailable, preserving the existing storage boundary. The session checkpoint
+on screen entry remains separate from these file actions and still requires STOP
+acknowledgement and synchronization. Successful Load returns to Pattern stopped.
 
 ## Recovery, warnings and listening volume
 
@@ -271,9 +303,9 @@ BTT title changes only on validated adoption and remains across navigation,
 failed/cancelled LOAD and reconnect with the retained model. Private/candidate
 names and highlighted browser entries never supply the title. Full identity is
 retained; only proportional glyph rendering is clipped before BPM/PAT/POS.
-No BTP persistence or Load/Save layout change is implied.
+This title policy also applies to the general Load / Save screen; BTP persistence remains unavailable.
 
-Open Pattern Load/Save with Ctrl+Left / Select+D-pad Left, choose Load, select a
+Open Load / Save with Ctrl+Left / Select+D-pad Left, choose Load Tune, select a
 `.btt` entry and confirm replacement using the existing Enter / A controls.
 STOP/session checkpoint entry remains required; recovery Busy is deferred. BTT
 LOAD finishes only after complete validated binary download, RAM adoption and

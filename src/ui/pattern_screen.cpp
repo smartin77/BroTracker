@@ -107,33 +107,18 @@ namespace
         const Pattern& pattern,
         const PatternDisplayState& display, const std::optional<LivePlaybackView>& live, const HostPanelInformation& host)
     {
-        std::ostringstream tempo_stream;
-
         const auto hundredths=live && live->tempo_hundredths?live->tempo_hundredths:
             display.device_pattern?display.device_pattern->tempo_hundredths:tune.tempo_hundredths;
-        const auto tenth=BroTracker::TempoTenths(hundredths);
-        tempo_stream << tenth/10 << '.' << tenth%10;
-
         const auto pattern_hundredths = display.device_mode && !display.device_pattern
             ? (live && live->tempo_hundredths ? live->tempo_hundredths
                 : host.btt_tempo_hundredths ? host.btt_tempo_hundredths : 13000u)
             : hundredths;
         std::ostringstream pattern_tempo_stream;
         pattern_tempo_stream << pattern_hundredths / 100 << '.' << std::setfill('0') << std::setw(2) << pattern_hundredths % 100;
-        const std::string tempo = host.load_save_screen
-            ? (display.device_mode && !display.device_pattern ? "--" : tempo_stream.str())
-            : pattern_tempo_stream.str();
+        const std::string tempo = pattern_tempo_stream.str();
         const Color tempo_color = live && live->tempo_pending ? editing_frame : header_value;
-        const std::string performance_label = display.device_mode ? "CBpk:" : "CPU:";
-        const std::string performance = display.device_mode
-            ? (live && live->callback_performance && live->callback_performance->steady_callbacks && live->callback_performance->budget_cycles
-                ? std::to_string((std::uint64_t(live->callback_performance->maximum_cycles)*100 +
-                    live->callback_performance->budget_cycles/2)/live->callback_performance->budget_cycles) + "%"
-                : "--")
-            : "03%";
         const std::string title(BroTracker::ResolveTuneTitle(host.project_name,host.btt_destination));
 
-        if (!host.load_save_screen)
         {
             constexpr int y = 9;
             constexpr int cell_width = 6;
@@ -171,93 +156,6 @@ namespace
             return;
         }
 
-        framebuffer.Rectangle(
-            layout.pattern_x,
-            0,
-            layout.pattern_width,
-            layout.header_height,
-            border);
-
-        DrawText(
-            framebuffer,
-            7,
-            9,
-            "TUNE:",
-            header_name);
-
-        DrawClippedText(
-            framebuffer,
-            43,
-            9,
-            layout.channel_start_x + 4 * layout.channel_width - 43 - 4,
-            title,
-            header_value);
-
-        const std::string header_labels[] =
-        {
-            "BPM:",
-            "PAT:",
-            "POS:",
-            performance_label
-        };
-
-        const std::string header_values[] =
-        {
-            tempo,
-
-            host.btt_pattern_id ? std::to_string(host.btt_pattern_id) : display.device_mode ? "--" : pattern.number < 10
-                ? "0" + std::to_string(pattern.number)
-                : std::to_string(pattern.number),
-
-            display.device_mode ? (display.playback_highlight ?
-                (display.row < 9 ? "0" : "") + std::to_string(display.row + 1) : "--") : "16",
-
-            performance
-        };
-
-        const int header_item_count =
-            static_cast<int>(
-                sizeof(header_labels) /
-                sizeof(header_labels[0]));
-
-        for (int index = 0;
-            index < header_item_count;
-            ++index)
-        {
-            const int cell_x =
-                layout.channel_start_x +
-                (index + 4) *
-                    layout.channel_width;
-
-            const int group_cells =
-                static_cast<int>(
-                    header_labels[index].length() +
-                    header_values[index].length());
-
-            const int group_width =
-                group_cells * 6;
-
-            const int x =
-                cell_x +
-                (layout.channel_width -
-                group_width) / 2;
-
-            DrawFixedText(
-                framebuffer,
-                x,
-                9,
-                header_labels[index],
-                header_name);
-
-            DrawFixedText(
-                framebuffer,
-                x +
-                    static_cast<int>(
-                        header_labels[index].length()) * 6,
-                9,
-                header_values[index],
-                index == 0 ? tempo_color : header_value);
-        }
     }
 
     void DrawPatternFrame(
@@ -702,89 +600,6 @@ namespace
         }
     }
 
-    enum class RightMenuId
-    {
-        Options,
-        Instrument,
-        Mixer
-    };
-
-    struct RightMenuItem
-    {
-        const char* label;
-        RightMenuId id;
-    };
-
-    constexpr RightMenuItem RIGHT_MENU[] =
-    {
-        { "OPT", RightMenuId::Options },
-        { "INS", RightMenuId::Instrument },
-        { "MIX", RightMenuId::Mixer }
-    };
-
-    void DrawRightMenu(
-        Framebuffer& framebuffer)
-    {
-        constexpr int RIGHT_SECTION_X = layout.right_section_x;
-        constexpr int RIGHT_SECTION_WIDTH =
-            SCREEN_WIDTH - RIGHT_SECTION_X;
-        constexpr int RIGHT_MENU_HEIGHT =
-            layout.header_height;
-
-        const int item_count =
-            static_cast<int>(
-                sizeof(RIGHT_MENU) /
-                sizeof(RIGHT_MENU[0]));
-
-        const int item_width =
-            RIGHT_SECTION_WIDTH /
-            item_count;
-
-        // The menu is a completely independent frame.
-        // It mirrors the left main header in height and Y position.
-        framebuffer.Rectangle(
-            RIGHT_SECTION_X,
-            0,
-            RIGHT_SECTION_WIDTH,
-            RIGHT_MENU_HEIGHT,
-            border);
-
-        for (int index = 0;
-            index < item_count;
-            ++index)
-        {
-            const int x =
-                RIGHT_SECTION_X +
-                index * item_width;
-
-            DrawCenteredFixedText(
-                framebuffer,
-                x,
-                item_width,
-                9,
-                RIGHT_MENU[index].label,
-                channel_number);
-        }
-
-        // Solid separators between menu items.
-        // Leave one full pixel of background between each separator
-        // and both the top and bottom frame edges.
-        for (int index = 1;
-            index < item_count;
-            ++index)
-        {
-            const int x =
-                RIGHT_SECTION_X +
-                index * item_width;
-
-            framebuffer.VerticalLine(
-                x,
-                2,
-                RIGHT_MENU_HEIGHT - 3,
-                border);
-        }
-    }
-
     void DrawRightWorkspace(
         Framebuffer& framebuffer)
     {
@@ -1144,11 +959,27 @@ static void RenderPatternScreen(
         pattern, display, live, host);
 
     if(host.load_save_screen) {
-        static const auto heading=HostBitmap::Bdf("assets/fonts/terminus/ter-u14n.bdf");
-        static const auto filename=HostBitmap::Bdf("assets/fonts/terminus/ter-u12n.bdf");
-        DrawFileList(framebuffer,host.pattern_browser_list,heading,filename,"Pattern Load/Save");
-        DrawWrappedFixedText(framebuffer,layout.pattern_x+8,layout.pattern_y+164,
-            layout.pattern_width-16,static_cast<int>(::SCREEN_HEIGHT)-layout.pattern_y-172,host.pattern_browser_text,header_name);
+        static const auto face=HostBitmap::Bdf("assets/fonts/terminus/ter-u14n.bdf");
+        static const auto action_face=HostBitmap::Bdf("assets/fonts/terminus/ter-u12n.bdf");
+        constexpr Color turquoise{0,255,255},disabled{90,90,90};
+        HostBitmap::Text(framebuffer,face,8,40+face.ascent,"Load / Save",turquoise);
+        constexpr const char* labels[]={"New Project","New Tune","Load Project","Save Project","Load Tune","Save Tune","Load Pattern","Save Pattern"};
+        for(unsigned i=0;i<8;++i) {
+            const int y=kLoadSaveActionTop+i*kLoadSaveActionStep;
+            const bool selected=host.load_save_action==i;
+            if(selected)framebuffer.FilledRectangle(kLoadSaveActionLeft+1,y+1,kLoadSaveActionWidth-2,kLoadSaveActionHeight-2,Color{0,55,55});
+            framebuffer.Rectangle(kLoadSaveActionLeft,y,kLoadSaveActionWidth,kLoadSaveActionHeight,turquoise);
+            HostBitmap::Text(framebuffer,action_face,kLoadSaveActionLeft+6,y+(kLoadSaveActionHeight-action_face.line)/2+action_face.ascent,labels[i],host.load_save_enabled[i]?header_value:disabled);
+        }
+        if(host.load_save_name_visible) {
+            HostBitmap::Text(framebuffer,face,176,72+face.ascent,"Name",turquoise);
+            framebuffer.Rectangle(218,66,::SCREEN_WIDTH-226,26,host.load_save_name_focus?turquoise:border);
+            HostBitmap::Text(framebuffer,face,224,72+face.ascent,host.load_save_name.substr(0,49),header_value);
+        }
+        if(host.sample_browser_confirmation) {
+            DrawWrappedFixedText(framebuffer,176,104,::SCREEN_WIDTH-184,::SCREEN_HEIGHT-112,host.pattern_browser_text,header_value);
+        } else DrawFileBrowser(framebuffer,host.pattern_browser_list,host.browser_directory,host.pattern_browser_text,LoadSaveBrowserBounds(host.load_save_name_visible));
+        return;
     } else DrawPattern(
         framebuffer,
         pattern, display, editor, live && live->mute_mask?*live->mute_mask:0,host.row_numbering);
@@ -1176,7 +1007,6 @@ static void RenderPatternScreen(
     }
     if (!display.device_mode) DrawCurrentEventEdit(framebuffer);
 
-    if (host.load_save_screen) DrawRightMenu(framebuffer);
     DrawRightWorkspace(framebuffer);
     if (!host.load_save_screen || display.device_mode || !host.connection_status.empty() || !host.transport_hints.empty() || !host.publication_status.empty())
     {
@@ -1202,7 +1032,6 @@ static void RenderPatternScreen(
             y+=8;
         }
         // Connection/errors and pending transport stay visible even before HELLO.
-        if(host.load_save_screen && !host.volume_status.empty())info(host.volume_status,header_value);
         if (!host.connection_status.empty()) info(host.connection_status, header_value);
         if (!host.midi_route_status.empty()) info(host.midi_route_status, header_value);
         if (!host.midi_usb_status.empty()) info(host.midi_usb_status, header_value);
@@ -1213,32 +1042,6 @@ static void RenderPatternScreen(
         if(live && !live->mute_status.empty() && (host.load_save_screen || live->mute_status!="Mute synchronized")) info(live->mute_status,header_value);
         if (display.device_mode)
         {
-            if(host.load_save_screen) {
-                if(live->callback_performance && live->callback_performance->steady_callbacks && live->callback_performance->budget_cycles) {
-                    const auto& perf=*live->callback_performance;
-                    const auto hundredths=std::uint64_t(perf.maximum_cycles)*10000/perf.budget_cycles;
-                    info("Callback peak/budget " + std::to_string(hundredths/100) + "." +
-                        (hundredths%100<10 ? "0" : "") + std::to_string(hundredths%100) +
-                        "% (steady, cumulative)",header_value);
-                } else info("Callback peak/budget unavailable",header_name);
-                // Shared read-only presentation: zero is a gain, never a tracker mute.
-                if (!live->gains_supported) info("Channel gains unavailable", header_name);
-                else {
-                    info(live->gain_status.empty() ? "Channel gains awaiting state" : live->gain_status, header_name);
-                    const auto values = [&](const BroTracker::Pcm16ChannelGains& gains) {
-                        std::string text;
-                        for (unsigned c=0;c<8;++c) {
-                            if(c) text += " ";
-                            text += std::to_string(c+1) + ":" + std::to_string(gains.channels[c]);
-                        }
-                        return text;
-                    };
-                    if(live->channel_gains) info("Applied Q16 ID " + std::to_string(live->channel_gains->applied_id) +
-                        " " + values(live->channel_gains->gains), header_value);
-                    else info("Applied gains unavailable", header_value);
-                    if(live->desired_gains) info("Desired Q16 " + values(*live->desired_gains), header_value);
-                }
-                }
             info(!live->telemetry_available ? "Position telemetry unavailable (legacy / waiting)" :
                 !live->fresh ? "Position unavailable / stale; no extrapolation" :
                 live->position.paused ? "Device PAUSED (reported logical position)" :

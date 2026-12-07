@@ -277,7 +277,12 @@ public:
     bool StartupPatternReady() const {return startup_selection_enabled_ ? (startup_editor_ready_ || load_rejected_) : (!startup_configured_ || initial_sync_ready_);}
     enum class FileAction { None, Save, Load, Test, Session, Pattern, PatternSave };
     enum class PatternLoadState { Idle, Pending, Succeeded, Failed };
-    bool RequestPatternLoad(std::string_view name,std::uint32_t now);
+    enum class LoadPath { LegacyFilename, SdRelative };
+    bool RequestPatternLoad(std::string_view name,std::uint32_t now,LoadPath path=LoadPath::LegacyFilename);
+    bool RequestPatternSaveAs(std::string_view name,std::uint32_t now);
+    bool NamedPatternSaveAvailable()const{return connected_ && pattern_save_supported_ && !btt_working_.Ready();}
+    bool TuneLoadAvailable()const{return connected_ && btt_cap_ && download_cap_;}
+    bool FileBrowserAvailable()const{return connected_ && file_browser_supported_ && path_supported_;}
     const BroTracker::BttWorkingTune& WorkingTune()const{return btt_working_;}
     bool BttModelDirty()const{return btt_working_.Ready() && btt_working_.Revision()!=btt_adopted_revision_;}
     bool BttMismatch()const{return btt_mismatch_;}
@@ -318,14 +323,14 @@ public:
         // Keep any partial TX line intact. The next request uses a fresh ID;
         // old replies cannot populate its staging page.
     }
-    bool RequestWavDirectory(const std::string& path,std::uint32_t offset,bool fallback,std::uint32_t now);
+    bool RequestWavDirectory(const std::string& path,std::uint32_t offset,bool fallback,std::uint32_t now,bool files=false);
     const BroTracker::WavBrowsePage& WavDirectoryPage()const{return wav_page_;}
     BroTracker::WavDirectoryResult WavDirectoryError()const{return wav_error_;}
     bool PatternListBusy()const{return list_queued_ || list_pending_;}
     bool PatternListReady()const{return list_ready_;}
     const BroTracker::PatternDirectoryPage& PatternFiles()const{return list_page_;}
     const char* PatternListStatus()const{return list_status_;}
-    bool RequestFile(FileAction action, std::uint32_t now, bool wait_for_storage=false,const EditCursor* view=nullptr);
+    bool RequestFile(FileAction action, std::uint32_t now, bool wait_for_storage=false,const EditCursor* view=nullptr,std::string_view pattern_destination={});
     bool Done() const {return connected_ && !std::strcmp(state_,"DONE");}
     void CancelQueuedScreenSave() {if(file_action_==FileAction::Session && pending_!=Command::File && pending_!=Command::StorageReady) {file_action_=FileAction::None;session_save_succeeded_=false;}}
     bool FilePending() const {return file_action_!=FileAction::None;}
@@ -491,6 +496,8 @@ private:
     BroTracker::PatternDirectoryPage list_page_{},list_staging_{};
     bool path_supported_=false;
     unsigned wav_list_version_=3;
+    std::string pattern_save_destination_;
+    bool file_browser_supported_=false;
     bool wav_browser_supported_=false,wav_stereo_supported_=false,wav_rates_supported_=false,
         wav_pcm8_supported_=false,wav_lq_supported_=false,list_browser_=false;std::string wav_request_path_;
     bool wav_fallback_=false,wav_dir_received_=false,wav_info_received_=false;

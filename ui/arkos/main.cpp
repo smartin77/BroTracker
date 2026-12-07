@@ -456,9 +456,13 @@ int main(int argc, char* argv[])
         panel.load_save_screen=controls.LoadSaveScreen();
         panel.pattern_browser_text=controls.BrowserText();
         panel.pattern_browser_list=controls.BrowserList();
+        panel.load_save_action=controls.LoadSaveAction();panel.load_save_enabled=controls.LoadSaveEnabled();
+        panel.load_save_name_visible=controls.SaveNameVisible();panel.load_save_name_focus=controls.SaveNameFocused();
+        panel.load_save_name=controls.SaveName();
+        if(controls.RecoveryScreen())panel.sample_browser_confirmation=true;
         panel.transport_hints=controls.LoadSaveScreen()?std::string("Up/Down: select | A: Select/Confirm | ")+
             (controls.BrowserConfirming()?"B: Cancel":"B: Back")+" | Select+Right: Pattern | L1+Start: EXIT":
-            "Select+Left: Pattern Load/Save | "+panel.transport_hints;
+            "Select+Left: Load / Save | "+panel.transport_hints;
         panel.sample_waveform=&serial.SelectWaveform(panel.instrument_identity=="Sample"?panel.instrument_number:0,
             panel.instrument_number?controls.AcknowledgedSamplePath():std::string_view{});
         panel.waveform_deferred=serial.WaveformDeferred();

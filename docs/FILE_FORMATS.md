@@ -3649,3 +3649,25 @@ The host pairs this context with generation-checked MAP, validated binary curren
 bytes and selected working readback, then checks the exact context again before
 adoption. A final revision/selection/destination change permits at most two retries;
 other ambiguity fails closed. See [reconnect contract](RECONNECT_CONTINUITY.md#complete-retained-btt-context-recovery-2026-12-02).
+
+### Shared general browser (2026-12-07)
+
+`BTSTORE1 BROWSECAP 1` advertises `BTSTORE1 WAVOPEN 9`. Version 9 reuses the
+existing encoded directory token, correlated request identity, FAT cursor, missing/
+error rules and bounded progressive listing job. It lists directories and regular
+file names without WAV filtering or inspection. Replies retain the versioned
+WAVDIR/WAVINFO/WAVITEM/WAVEND/WAVERROR envelopes; version 9 sends no WAVMETA.
+One existing page buffer and cooperative SD job serve both callers; audio timing,
+refill priority and path bounds are unchanged. Older hosts retain versions 2?8.
+Older firmware leaves the general browser unavailable rather than substituting a
+second flat browser. Sample audition and metadata validation remain Sample-only.
+
+The general Load / Save screen uses existing BTT load and development Pattern
+load/save semantics. BTT load now accepts the browser's validated SD-relative path,
+not only a filename below `/BroTracker/development`. Browser callers explicitly
+identify SD-relative paths: root `song.btt` stays at root. Legacy bare-filename
+callers still resolve `song.btt` below `/BroTracker/development`. Named `.btdev` saves still use
+that development directory and the existing 24-character stem and atomic writer.
+Save As retains the acknowledged source until successful confirmation. No project
+format, New Tune lifecycle or BTT upload/save operation is introduced. See
+[controls and current limitations](BTX_CONTROLS.md#load--save).

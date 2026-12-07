@@ -45,29 +45,6 @@ struct FileListArea {
         return entry;
     }
 };
-constexpr int kPatternListHeaderHeight=26,kPatternListWidth=454-16,kPatternListLeft=8;
-constexpr FileListArea PatternLoadListArea() {
-    return {kPatternListLeft+1,PatternGrid::header_y+8+kPatternListHeaderHeight+1,
-        kPatternListWidth-8,18,FileListView::visible_rows};
-}
-inline void DrawFileList(Framebuffer& fb,const FileListView& view,
-    const HostBitmap::Face& heading,const HostBitmap::Face& filename,const std::string& title) {
-    constexpr Color border{130,130,196},text{225,225,225},highlight{153,153,153},ink{16,16,16};
-    const auto area=PatternLoadListArea();
-    const int x=area.left-1,y=area.top-1,width=kPatternListWidth,row_height=area.row_height;
-    HostBitmap::Text(fb,heading,x,y-kPatternListHeaderHeight+heading.ascent,title,text);
-    fb.Rectangle(x,y,width,FileListView::visible_rows*row_height+2,border);
-    const auto scroll=view.Indicator(FileListView::visible_rows*row_height);
-    fb.FilledRectangle(x+width-5,y+1+scroll.offset,2,scroll.length,Color{255,255,255});
-    for(unsigned row=0;row<FileListView::visible_rows && view.first+row<view.names.size();++row) {
-        const auto item=view.first+row;const int top=y+1+row*row_height;
-        const bool selected=item==view.selected;
-        if(selected)fb.FilledRectangle(x+1,top,width-8,row_height,highlight);
-        HostBitmap::Text(fb,filename,x+8,top+3+filename.ascent,
-            view.names[item].substr(0,(width-22)/filename.cell),selected?ink:text);
-    }
-}
-
 // Sample Browser owns the complete viewport: one directory line, list, one status line.
 constexpr unsigned kSampleBrowserLineHeight=18;
 constexpr unsigned SampleBrowserRows(unsigned height,unsigned header_lines=1) {
@@ -78,28 +55,37 @@ constexpr unsigned SampleBrowserColumns(int width) {
     constexpr int cell_width=8;
     return std::max(1,(width-8)/cell_width);
 }
-inline FileListArea SampleBrowserListArea(const std::string& directory,int width=SCREEN_WIDTH,int height=SCREEN_HEIGHT) {
-    const auto columns=SampleBrowserColumns(width);
+struct FileBrowserBounds {int x=0,y=0,width=SCREEN_WIDTH,height=SCREEN_HEIGHT;};
+inline FileListArea FileBrowserListArea(const std::string& directory,FileBrowserBounds bounds={}) {
+    const auto columns=SampleBrowserColumns(bounds.width);
     const auto lines=std::max<std::size_t>(1,(directory.size()+columns-1)/columns);
-    return {0,int(lines*kSampleBrowserLineHeight),width-6,kSampleBrowserLineHeight,SampleBrowserRows(height,lines)};
+    return {bounds.x,bounds.y+int(lines*kSampleBrowserLineHeight),bounds.width-6,kSampleBrowserLineHeight,SampleBrowserRows(bounds.height,lines)};
 }
-inline void DrawSampleBrowser(Framebuffer& fb,FileListView view,const std::string& directory,const std::string& status) {
+inline FileListArea SampleBrowserListArea(const std::string& directory,int width=SCREEN_WIDTH,int height=SCREEN_HEIGHT) {
+    return FileBrowserListArea(directory,{0,0,width,height});
+}
+constexpr int kLoadSaveActionLeft=8,kLoadSaveActionTop=72,kLoadSaveActionWidth=148,kLoadSaveActionHeight=26,kLoadSaveActionStep=34;
+inline FileBrowserBounds LoadSaveBrowserBounds(bool save) {return {176,save?100:64,int(SCREEN_WIDTH)-184,int(SCREEN_HEIGHT)-(save?100:64)-8};}
+inline FileListArea PatternLoadListArea() {return FileBrowserListArea("/",LoadSaveBrowserBounds(false));}
+inline void DrawFileBrowser(Framebuffer& fb,FileListView view,const std::string& directory,const std::string& status,FileBrowserBounds bounds={}) {
     static const auto face=HostBitmap::Bdf("assets/fonts/terminus/ter-u14n.bdf");
     constexpr Color text{225,225,225},highlight{153,153,153},ink{16,16,16},border{130,130,196};
-    const int width=fb.Width(),height=fb.Height();
-    const auto area=SampleBrowserListArea(directory,width,height);
-    const auto columns=SampleBrowserColumns(width);
-    const int top=area.top,bottom=height-kSampleBrowserLineHeight;
-    for(unsigned i=0;i<unsigned(top)/kSampleBrowserLineHeight;++i)HostBitmap::Text(fb,face,4,i*kSampleBrowserLineHeight+2+face.ascent,directory.substr(i*columns,columns),text);
-    fb.HorizontalLine(0,width-1,top-1,border);fb.HorizontalLine(0,width-1,bottom,border);
+    const auto area=FileBrowserListArea(directory,bounds);
+    const auto columns=SampleBrowserColumns(bounds.width);
+    const int top=area.top,bottom=bounds.y+bounds.height-kSampleBrowserLineHeight,right=bounds.x+bounds.width;
+    for(unsigned i=0;i<unsigned(top-bounds.y)/kSampleBrowserLineHeight;++i)HostBitmap::Text(fb,face,bounds.x+4,bounds.y+i*kSampleBrowserLineHeight+2+face.ascent,directory.substr(i*columns,columns),text);
+    fb.HorizontalLine(bounds.x,right-1,top-1,border);fb.HorizontalLine(bounds.x,right-1,bottom,border);
     view.rows=area.rows;view.KeepVisible();
-    const auto scroll=view.Indicator(bottom-top);
-    if(!view.names.empty())fb.FilledRectangle(width-4,top+scroll.offset,2,scroll.length,text);
+    const auto scroll=view.Indicator(std::max(0,bottom-top));
+    if(!view.names.empty())fb.FilledRectangle(right-4,top+scroll.offset,2,scroll.length,text);
     for(unsigned row=0;row<view.rows && view.first+row<view.names.size();++row) {
         const auto item=view.first+row;const int y=top+row*kSampleBrowserLineHeight;
         const bool selected=item==view.selected;
         if(selected)fb.FilledRectangle(area.left,y,area.width,area.row_height,highlight);
-        HostBitmap::Text(fb,face,4,y+2+face.ascent,view.names[item].substr(0,(width-12)/face.cell),selected?ink:text);
+        HostBitmap::Text(fb,face,bounds.x+4,y+2+face.ascent,view.names[item].substr(0,(bounds.width-12)/face.cell),selected?ink:text);
     }
-    HostBitmap::Text(fb,face,4,bottom+2+face.ascent,status,text);
+    HostBitmap::Text(fb,face,bounds.x+4,bottom+2+face.ascent,status.substr(0,columns),text);
+}
+inline void DrawSampleBrowser(Framebuffer& fb,FileListView view,const std::string& directory,const std::string& status) {
+    DrawFileBrowser(fb,std::move(view),directory,status,{0,0,int(fb.Width()),int(fb.Height())});
 }

@@ -8,57 +8,102 @@ constexpr std::array<const char*,3> kSampleBrowserStartupRoots{{"/Samples","/Bro
 void BringUpControls::Log(const char* message) {
     BroTracker::HostLog(log_,BroTracker::ClassifyHostDiagnostic("Controls",message),"Controls",message);
 }
+std::array<bool,8> BringUpControls::LoadSaveEnabled()const {
+    return {false,false,false,false,serial_.FileBrowserAvailable() && serial_.TuneLoadAvailable(),false,
+        serial_.FileBrowserAvailable(),serial_.FileBrowserAvailable() && serial_.NamedPatternSaveAvailable()};
+}
+void BringUpControls::ChooseLoadSaveAction(unsigned action,std::uint32_t now) {
+    if(!GeneralLoadSaveScreen() || action>=8 || BrowserLoading() || browser_confirm_)return;
+    if(action!=browser_action_) {
+        browser_action_=action;save_name_.clear();
+        if(action==5) {
+            auto path=std::string(serial_.BttDestination());
+            const auto slash=path.rfind('/');save_name_=slash==path.npos?path:path.substr(slash+1);
+            if(BroTracker::BttFilename(save_name_))save_name_.resize(save_name_.size()-4);
+        }
+    }
+    name_focus_=false;browser_menu_=true;
+    file_browser_.SetRows(FileBrowserListArea(file_browser_.Directory(),LoadSaveBrowserBounds(SaveNameVisible())).rows);
+    if(!browser_initialized_)OpenGeneralBrowser(now);
+}
+void BringUpControls::CycleBrowserFocus() {
+    if(!GeneralLoadSaveScreen() || BrowserLoading() || browser_confirm_)return;
+    if(browser_menu_){browser_menu_=false;name_focus_=SaveNameVisible();}
+    else if(name_focus_)name_focus_=false;
+    else browser_menu_=true;
+}
+void BringUpControls::EditSaveName(std::string_view text,bool backspace) {
+    if(!GeneralLoadSaveScreen() || !SaveNameVisible() || !name_focus_ || BrowserLoading())return;
+    if(backspace){if(!save_name_.empty())save_name_.pop_back();return;}
+    for(char c:text)if(save_name_.size()<BroTracker::kDevelopmentStemMaximum &&
+        ((c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') || c=='_' || c=='-'))save_name_+=c;
+}
+void BringUpControls::OpenGeneralBrowser(std::uint32_t now) {
+    browser_initialized_=true;
+    if(general_browser_active_) {
+        const auto& view=file_browser_.View();
+        if(view.selected<view.names.size())general_choice_=view.names[view.selected];
+    }
+    if(!general_browser_active_)file_browser_.Reset(FileBrowser::Content::Files);
+    general_browser_active_=true;
+    wav_next_startup_root_=general_directory_.empty()?0:kSampleBrowserStartupRoots.size();
+    if(!serial_.FileBrowserAvailable()){screen_status_="File browser requires BROWSECAP firmware";return;}
+    OpenBrowserDirectory(general_directory_.empty()?"/BoTracker":general_directory_,now);
+}
 FileListView BringUpControls::BrowserList()const {
     if(replace_prompt_)return FileListView{};
-    if(wav_picker_)return wav_browser_.View();
     if(recovery_screen_) {FileListView view;view.names={"Recover retained host work"};return view;}
-    if(browser_menu_) {FileListView menu;menu.names={"Load",serial_.PatternSaveAvailable()?"Save":"Save (unavailable)"};menu.selected=browser_action_;return menu;}
-    return browser_ready_?browser_list_:FileListView{};
+    return file_browser_.View();
 }
 bool BringUpControls::FileListNavigationAvailable()const {
     if(quit_ || exit_after_stop_ || (serial_.UserActionsBlocked() && !(serial_.BttMismatch() && !serial_.BttLoadInProgress() && load_save_screen_ && !wav_picker_)))return false;
-    if(wav_picker_)return !replace_prompt_ && !wav_browser_.Loading();
-    return load_save_screen_ && !recovery_screen_ && !browser_menu_ && !browser_confirm_ &&
-        !browser_loading_ && !browser_saving_ && browser_ready_;
+    return (wav_picker_ || (load_save_screen_ && !recovery_screen_ && !browser_menu_ && !name_focus_ && !BrowserLoading() && !browser_confirm_)) && !replace_prompt_ && !file_browser_.Loading();
 }
 void BringUpControls::NavigateFileList(std::int64_t steps) {
     if(!FileListNavigationAvailable() || !steps)return;
-    if(wav_picker_) {
-        const auto previous=wav_browser_.View().selected;
-        wav_browser_.Move(steps);
-        if(wav_browser_.View().selected!=previous)audition_feedback_.clear();
-    } else browser_list_.Move(steps);
+    const auto previous=file_browser_.View().selected;
+    if(!wav_picker_)general_choice_.clear();
+    file_browser_.Move(steps);
+    if(file_browser_.View().selected!=previous)audition_feedback_.clear();
 }
 void BringUpControls::ClickFileList(int x,int y,bool confirm,std::uint32_t now) {
-    if(!FileListNavigationAvailable())return;
-    if(wav_picker_) {
-        const auto entry=SampleBrowserListArea(wav_browser_.Directory()).EntryAt(wav_browser_.View(),x,y);
-        if(!entry)return;
-        if(*entry!=wav_browser_.View().selected)audition_feedback_.clear();
-        if(!wav_browser_.Highlight(*entry))return;
-    } else {
-        const auto entry=PatternLoadListArea().EntryAt(browser_list_,x,y);
-        if(!entry || !browser_list_.Highlight(*entry))return;
+    if(GeneralLoadSaveScreen() && !BrowserLoading() && !browser_confirm_) {
+        if(x>=kLoadSaveActionLeft && x<kLoadSaveActionLeft+kLoadSaveActionWidth && y>=kLoadSaveActionTop) {
+            const unsigned action=(y-kLoadSaveActionTop)/kLoadSaveActionStep;
+            if(action<8 && (y-kLoadSaveActionTop)%kLoadSaveActionStep<kLoadSaveActionHeight)ChooseLoadSaveAction(action,now);
+            return;
+        }
+        if(SaveNameVisible() && x>=218 && y>=66 && y<92){browser_menu_=false;name_focus_=true;return;}
+        const auto area=FileBrowserListArea(file_browser_.Directory(),LoadSaveBrowserBounds(SaveNameVisible()));
+        if(area.EntryAt(file_browser_.View(),x,y)){browser_menu_=false;name_focus_=false;}
     }
+    if(!FileListNavigationAvailable())return;
+    const auto area=wav_picker_?SampleBrowserListArea(file_browser_.Directory()):FileBrowserListArea(file_browser_.Directory(),LoadSaveBrowserBounds(SaveNameVisible()));
+    const auto entry=area.EntryAt(file_browser_.View(),x,y);
+    if(!entry)return;
+    if(*entry!=file_browser_.View().selected)audition_feedback_.clear();
+    if(!wav_picker_)general_choice_.clear();
+    if(!file_browser_.Highlight(*entry))return;
     if(confirm)Request(BringUpAction::BrowserConfirm,"File browser double-click",now);
 }
 std::string BringUpControls::BrowserText()const {
     if(replace_prompt_)return std::string(serial_.LiveEditSupported()?"Replace current Sample WAV?\nOld: ":"Replace saved Sample WAV?\nOld: ")+SavedInstrumentPath()+"\nNew: "+replacement_candidate_+(serial_.LiveEditSupported()?"\n\nEnter / A: prepare and apply\nEscape / B: keep current path":"\n\nEnter / A: stage replacement\nEscape / B: keep saved path");
     if(wav_picker_)return !audition_feedback_.empty()?audition_feedback_:
-        serial_.WavAuditionError().empty()?wav_browser_.Message():serial_.WavAuditionError();
+        serial_.WavAuditionError().empty()?file_browser_.Message():serial_.WavAuditionError();
     if(recovery_screen_)return recovery_confirm_?"Confirm recovery: replace device RAM with retained host work? Confirm again, or Cancel to keep both unchanged.":"Host work retained. Select recovery to review before replacing device RAM. No pattern file is overwritten.";
-    if(browser_saving_)return "Saving pattern to its original file; waiting for confirmed result...";
-    if(browser_menu_) {
-        if(!*serial_.PatternSource())return "Save unavailable: load a pattern file first (no known source).";
-        if(serial_.WorkingTune().Ready())return "Host BTT in RAM; edits unsaved to original BTT. Upload/Save unavailable.";
-        if(!serial_.PatternSaveAvailable())return "Save requires PATTERNSAVECAP firmware.";
-        return std::string("Save original: ")+serial_.PatternSource();
-    }
+    if(browser_saving_)return "Saving pattern; waiting for confirmed result...";
     if(browser_loading_)return serial_.PublicationStatus();
-    if(browser_confirm_)return std::string("Replace the current working session with ")+browser_list_.names[browser_list_.selected].c_str()+"?\n\nConfirm: Load\nCancel: keep current work";
-    if(browser_collecting_)return "Reading all pattern filenames...";
-    if(browser_ready_)return browser_list_.names.empty()?"No compatible pattern files":"Select a pattern file";
-    return serial_.PatternListStatus();
+    if(browser_confirm_)return "Replace the current working session with "+selected_load_path_+"?\n\nConfirm: Load\nCancel: keep current work";
+    if(!screen_status_.empty() && screen_status_.find("Session saved")==std::string::npos)return screen_status_;
+    switch(browser_action_) {
+        case 0:case 2:case 3:return "Project operations are not implemented";
+        case 1:return "New Tune lifecycle is not implemented";
+        case 5:return "BTT upload / Save / Save As unavailable";
+        case 7:return file_browser_.Directory()=="/BroTracker/development"?"Enter a name; Enter saves .btdev":"Pattern Save requires /BroTracker/development";
+        case 6:return file_browser_.Directory()=="/BroTracker/development"?file_browser_.Message():"Pattern Load requires /BroTracker/development";
+        default:return file_browser_.Message();
+    }
+
 }
 void BringUpControls::OpenSampleBrowser(std::uint32_t now) {
     auto directory=wav_visit_directory_;
@@ -75,19 +120,24 @@ void BringUpControls::OpenSampleBrowser(std::uint32_t now) {
         const auto root=std::find(kSampleBrowserStartupRoots.begin(),kSampleBrowserStartupRoots.end(),directory);
         if(root!=kSampleBrowserStartupRoots.end())wav_next_startup_root_=root-kSampleBrowserStartupRoots.begin()+1;
     }
+    if(general_browser_active_) {
+        const auto& view=file_browser_.View();
+        if(view.selected<view.names.size())general_choice_=view.names[view.selected];
+    }
+    general_browser_active_=false;
     wav_picker_=true;
-    wav_browser_.Reset();
-    OpenWavDirectory(directory,now);
+    file_browser_.Reset();
+    OpenBrowserDirectory(directory,now);
 }
-void BringUpControls::OpenWavDirectory(const std::string& path,std::uint32_t now) {
+void BringUpControls::OpenBrowserDirectory(const std::string& path,std::uint32_t now) {
     serial_.CancelWavDirectory();
     audition_feedback_.clear();
-    wav_browser_.Begin(path,serial_.WavDirectoryVersion());wav_collecting_=serial_.RequestWavDirectory(path,0,false,now);
-    if(!wav_collecting_)wav_browser_.Fail(BroTracker::WavDirectoryResult::Busy);
+    file_browser_.Begin(path,wav_picker_?serial_.WavDirectoryVersion():9);wav_collecting_=serial_.RequestWavDirectory(path,0,false,now,!wav_picker_);
+    if(!wav_collecting_)file_browser_.Fail(BroTracker::WavDirectoryResult::Busy);
 }
 void BringUpControls::LoadSelected(std::uint32_t now) {
     browser_confirm_=false;
-    if(serial_.RequestPatternLoad(browser_list_.names[browser_list_.selected].c_str(),now)) {
+    if(serial_.RequestPatternLoad(selected_load_path_,now,browser_action_==4?BringUpSerial::LoadPath::SdRelative:BringUpSerial::LoadPath::LegacyFilename)) {
         browser_loading_=true;screen_status_="Loading pattern; please wait";
     } else screen_status_="Pattern Load unavailable: STOP and synchronize first";
 }
@@ -316,7 +366,7 @@ bool BringUpControls::InstrumentLoadAvailable()const {
 void BringUpControls::Request(BringUpAction action, const char* source, std::uint32_t now) {
     if(load_save_screen_ && browser_loading_ && action==BringUpAction::BrowserCancel){serial_.CancelBttLoad();browser_loading_=false;screen_status_="BTT LOAD cancelled; prior host draft retained";return;}
     if (action == BringUpAction::None || quit_) return;
-    if(action==BringUpAction::Exit && wav_picker_) {serial_.CancelWavDirectory();wav_collecting_=false;}
+    if(action==BringUpAction::Exit && (wav_picker_ || load_save_screen_)) {serial_.CancelWavDirectory();wav_collecting_=false;}
     if(action==BringUpAction::Exit)serial_.CancelWavAudition();
     if(instrument_screen_ && !wav_picker_ && (action==BringUpAction::BrowserCancel || action==BringUpAction::BrowserBack))action=BringUpAction::InstrumentCancel;
     if(action==BringUpAction::InstrumentCancel && !exit_after_stop_ && InstrumentCancellationAvailable()) {
@@ -360,8 +410,8 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
     if(serial_.BttMismatch() && action==BringUpAction::ScreenLeft && !load_save_screen_ && serial_.MidiRecoveryStopped()) {
         // Do not save an old host draft onto a different device document. Keep
         // the prior durable checkpoint; explicit file confirmation is still required.
-        recovery_screen_=false;load_save_screen_=true;browser_initialized_=browser_confirm_=browser_ready_=browser_collecting_=false;
-        browser_list_={};browser_menu_=true;browser_action_=0;screen_status_="Device/host mismatch: prior host draft and checkpoint retained; explicit Load replaces only after validation";return;
+        recovery_screen_=false;load_save_screen_=true;browser_initialized_=browser_confirm_=false;
+        browser_menu_=true;screen_status_="Device/host mismatch: prior host draft and checkpoint retained; explicit Load replaces only after validation";return;
     }
     const bool recovery_available=serial_.RecoveryMenuAvailable();
     // Instrument owns Left for browsing; explicit recovery is entered from Pattern.
@@ -399,19 +449,19 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
         }
         if(action==BringUpAction::BrowserAudition) {
             std::string path;
-            if(!replace_prompt_ && wav_browser_.Select(path)==2) {
+            if(!replace_prompt_ && file_browser_.Select(path)==2) {
                 if(serial_.RequestWavAudition(path))audition_feedback_.clear();
                 else audition_feedback_=serial_.LiveWavAuditionSupported()?"Audition unavailable while device is busy":
                     "Audition requires confirmed STOP and audition-capable firmware";
             }
             return;
         }
-        if(!serial_.UserActionsBlocked() && !wav_browser_.Loading()) {
+        if(!serial_.UserActionsBlocked() && !file_browser_.Loading()) {
             if(action==BringUpAction::BrowserUp)NavigateFileList(-1);
             if(action==BringUpAction::BrowserDown)NavigateFileList(1);
             if(action==BringUpAction::BrowserConfirm) {
-                std::string path;const auto selection=wav_browser_.Select(path);
-                if(selection==1){wav_next_startup_root_=kSampleBrowserStartupRoots.size();OpenWavDirectory(path,now);}
+                std::string path;const auto selection=file_browser_.Select(path);
+                if(selection==1){general_choice_.clear();wav_next_startup_root_=kSampleBrowserStartupRoots.size();OpenBrowserDirectory(path,now);}
                 if(selection==2) {
                     serial_.CancelWavAudition();serial_.CancelWavDirectory();wav_collecting_=false;
                     const auto saved=SavedInstrumentPath();
@@ -593,34 +643,50 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
        !(load_save_screen_ && serial_.BttMismatch() && action>=BringUpAction::BrowserUp))return;
     if(load_save_screen_ && (browser_loading_ || browser_saving_) && action!=BringUpAction::ResetStop)return;
     if(load_save_screen_ && action>=BringUpAction::BrowserUp) {
+        if(action==BringUpAction::BrowserFocus){CycleBrowserFocus();return;}
         if(action==BringUpAction::BrowserCancel || action==BringUpAction::BrowserBack) {
-            if(browser_confirm_){browser_confirm_=false;screen_status_="Load cancelled; current work retained";}
-            else if(action==BringUpAction::BrowserBack && !browser_menu_) {browser_menu_=true;browser_action_=0;}
-            else {load_save_screen_=false;screen_status_="";}
-            return;
-        }
-        if(browser_menu_) {
-            if(action==BringUpAction::BrowserUp)browser_action_=0;
-            if(action==BringUpAction::BrowserDown)browser_action_=1;
-            if(action==BringUpAction::BrowserConfirm) {
-                if(browser_action_==0)browser_menu_=false;
-                else if(serial_.RequestFile(BringUpSerial::FileAction::PatternSave,now))browser_saving_=true;
-                else screen_status_="Pattern Save unavailable; see status";
-            }
+            if(browser_confirm_){browser_confirm_=false;screen_status_.clear();}
+            else if(action==BringUpAction::BrowserBack && !browser_menu_){browser_menu_=true;name_focus_=false;}
+            else {serial_.CancelWavDirectory();wav_collecting_=false;load_save_screen_=false;screen_status_.clear();}
             return;
         }
         if(browser_confirm_) {if(action==BringUpAction::BrowserConfirm)LoadSelected(now);return;}
-        if(!browser_ready_ || browser_collecting_)return;
-        if(action==BringUpAction::BrowserUp)NavigateFileList(-1);
-        if(action==BringUpAction::BrowserDown)NavigateFileList(1);
-        if(action==BringUpAction::BrowserConfirm && !browser_list_.names.empty()) {
-            if(confirm_load_replace_)browser_confirm_=true;else LoadSelected(now);
+        if(browser_menu_) {
+            if(action==BringUpAction::BrowserUp || action==BringUpAction::BrowserDown) {
+                ChooseLoadSaveAction(action==BringUpAction::BrowserUp?browser_action_?browser_action_-1:0:std::min(7u,browser_action_+1),now);screen_status_.clear();
+            }
+            if(action!=BringUpAction::BrowserConfirm)return;
+            if(!LoadSaveEnabled()[browser_action_]){screen_status_.clear();return;}
+            browser_menu_=false;name_focus_=SaveNameVisible();screen_status_.clear();return;
         }
+        if(action==BringUpAction::BrowserUp || action==BringUpAction::BrowserDown){screen_status_.clear();NavigateFileList(action==BringUpAction::BrowserUp?-1:1);return;}
+        if(action!=BringUpAction::BrowserConfirm)return;
+        if(name_focus_) {
+            if(browser_action_!=7 || !LoadSaveEnabled()[7] || file_browser_.Directory()!="/BroTracker/development" || !BroTracker::ValidDevelopmentStem(save_name_)) {
+                screen_status_="Save unavailable: enter a valid name in /BroTracker/development";return;
+            }
+            serial_.CancelWavDirectory();wav_collecting_=false;
+            browser_saving_=serial_.RequestPatternSaveAs(save_name_+".btdev",now);
+            screen_status_=browser_saving_?"Saving pattern...":"Pattern Save unavailable; synchronize first";return;
+        }
+        std::string path;const auto selection=file_browser_.Select(path);
+        if(selection==1){general_choice_.clear();wav_next_startup_root_=kSampleBrowserStartupRoots.size();screen_status_.clear();OpenBrowserDirectory(path,now);return;}
+        if(selection!=2)return;
+        const auto slash=path.rfind('/');const auto filename=slash==path.npos?path:path.substr(slash+1);
+        if(!LoadSaveEnabled()[browser_action_])return;
+        if(browser_action_==7){screen_status_="Tab to Name; enter a new pattern name";return;}
+        if(browser_action_==4 && !BroTracker::BttFilename(filename)){screen_status_="Select a supported .btt tune";return;}
+        if(browser_action_==6 && (file_browser_.Directory()!="/BroTracker/development" || !BroTracker::CompatiblePatternName(filename))) {
+            screen_status_="Select a .btdev file in /BroTracker/development";return;
+        }
+        serial_.CancelWavDirectory();wav_collecting_=false;
+        selected_load_path_=browser_action_==6?filename:path;
+        if(confirm_load_replace_)browser_confirm_=true;else LoadSelected(now);
         return;
     }
     if(action>=BringUpAction::BrowserUp || action==BringUpAction::ScreenDown)return;
     if(action==BringUpAction::ScreenRight) {
-        if(!ScreenPending()) {browser_confirm_=false;load_save_screen_=false;screen_status_="";}
+        if(!ScreenPending()) {serial_.CancelWavDirectory();wav_collecting_=false;browser_confirm_=false;load_save_screen_=false;screen_status_="";}
         return;
     }
     if(action==BringUpAction::ScreenLeft || action==BringUpAction::ScreenUp) {
@@ -632,7 +698,7 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
             if(!serial_.Playing() && !serial_.LiveEditSupported() && !serial_.SessionSnapshotAvailable()) {screen_status_="Instrument unavailable: update session-snapshot firmware";return;}
         } // One transition, regardless of repeated input.
         if(serial_.FilePending() || serial_.PublicationBusy() || serial_.TransportPending()) {
-            screen_status_="Pattern Load/Save unavailable: wait for current operation";return;
+            screen_status_="Load / Save unavailable: wait for current operation";return;
         }
         instrument_entry_pattern_.reset();
         live_assignment_=assignment_confirm_=assignment_rollback_=false;
@@ -652,7 +718,7 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
                 "Entry captured in BTX RAM | Live slot editing; live Type requires LIVETYPECAP firmware";
             return;
         }
-        browser_initialized_=browser_confirm_=browser_ready_=browser_collecting_=false;browser_list_={};browser_menu_=true;browser_saving_=false;browser_action_=0;
+        browser_initialized_=browser_confirm_=false;browser_menu_=true;browser_saving_=false;name_focus_=false;save_name_.clear();
         screen_started_=now;
         if(serial_.Playing() || serial_.Paused() || serial_.Done()) {
             if(!serial_.Stop()) {screen_status_="Screen entry: STOP unavailable";return;}
@@ -752,44 +818,39 @@ void BringUpControls::Tick(std::uint32_t now) {
             instrument_screen_=entered && instrument_destination_;
             if(instrument_screen_) {instrument_field_=0;replacement_return_=false;instrument_number_=instrument_entry_.number;definition_draft_={};sample_path_.clear();draft_slot_=0;definition_return_=false;}
             screen_phase_=ScreenPhase::Idle;
-            screen_status_=instrument_screen_?"Session saved | Instrument":load_save_screen_?"Session saved | Pattern Load/Save < Pattern":"Screen entry: session save failed; current work retained";
+            screen_status_=instrument_screen_?"Session saved | Instrument":load_save_screen_?"Session saved | Load / Save":"Screen entry: session save failed; current work retained";
         }
     }
-    if(wav_picker_ && wav_collecting_ && !serial_.PatternListBusy()) {
+    if((wav_picker_ || load_save_screen_) && wav_collecting_ && !serial_.PatternListBusy()) {
         if(!serial_.PatternListReady()) {
             if(serial_.WavDirectoryError()==BroTracker::WavDirectoryResult::Missing &&
                 wav_next_startup_root_<kSampleBrowserStartupRoots.size()) {
-                OpenWavDirectory(kSampleBrowserStartupRoots[wav_next_startup_root_++],now);
-            } else {wav_next_startup_root_=kSampleBrowserStartupRoots.size();wav_collecting_=false;wav_browser_.Fail(serial_.WavDirectoryError());}
+                OpenBrowserDirectory(kSampleBrowserStartupRoots[wav_next_startup_root_++],now);
+            } else {wav_next_startup_root_=kSampleBrowserStartupRoots.size();wav_collecting_=false;file_browser_.Fail(serial_.WavDirectoryError());}
         }
         else {
             // The successful initial page is the first progressive batch, even
             // when empty. Never probe/reopen it or apply startup policy later.
             wav_next_startup_root_=kSampleBrowserStartupRoots.size();
             const auto& page=serial_.WavDirectoryPage();
-            const bool opening=wav_browser_.Loading();
-            if(!wav_browser_.Accept(page)) {wav_collecting_=false;wav_browser_.Fail(BroTracker::WavDirectoryResult::ReadError);}
+            const bool opening=file_browser_.Loading();
+            if(!file_browser_.Accept(page)) {wav_collecting_=false;file_browser_.Fail(BroTracker::WavDirectoryResult::ReadError);}
             else {
-                if(opening)wav_visit_directory_=wav_browser_.Directory();
+                if(opening) {
+                    if(wav_picker_)wav_visit_directory_=file_browser_.Directory();else general_directory_=file_browser_.Directory();
+                    file_browser_.SetRows(wav_picker_?SampleBrowserListArea(file_browser_.Directory()).rows:FileBrowserListArea(file_browser_.Directory(),LoadSaveBrowserBounds(SaveNameVisible())).rows);
+                }
+                if(!wav_picker_ && !general_choice_.empty()) {
+                    const auto& names=file_browser_.View().names;
+                    const auto found=std::find(names.begin(),names.end(),general_choice_);
+                    if(found!=names.end()){file_browser_.Highlight(unsigned(found-names.begin()));general_choice_.clear();}
+                }
                 if(page.done)wav_collecting_=false;
-                else if(!serial_.RequestWavDirectory(page.directory,page.next,false,now)) {wav_collecting_=false;wav_browser_.Fail(BroTracker::WavDirectoryResult::Busy);}
+                else if(!serial_.RequestWavDirectory(page.directory,page.next,false,now,!wav_picker_)) {wav_collecting_=false;file_browser_.Fail(BroTracker::WavDirectoryResult::Busy);}
             }
         }
     }
     if(load_save_screen_ && !recovery_screen_) {
-        if(browser_collecting_ && !serial_.PatternListBusy()) {
-            if(!serial_.PatternListReady()) {browser_collecting_=false;browser_list_={};}
-            else {
-                const auto& page=serial_.PatternFiles();
-                for(unsigned i=0;i<page.count;++i)browser_list_.names.emplace_back(page.names[i]);
-                if(!page.done) {
-                    if(!serial_.RequestPatternList(page.next,now)) {browser_collecting_=false;browser_list_={};}
-                } else {
-                    std::sort(browser_list_.names.begin(),browser_list_.names.end());
-                    browser_collecting_=false;browser_ready_=true;
-                }
-            }
-        }
         if(wav_picker_) {}
         else if(browser_saving_) {
             if(!serial_.FilePending()) {
@@ -804,9 +865,7 @@ void BringUpControls::Tick(std::uint32_t now) {
             } else if(result==BringUpSerial::PatternLoadState::Failed) {
                 browser_loading_=false;screen_status_="Pattern Load failed/uncertain; current editor retained; see device status";
             }
-        } else if(!browser_menu_ && !browser_initialized_) {
-            browser_initialized_=true;browser_collecting_=serial_.RequestPatternList(0,now);
-        }
+        } else if(!browser_initialized_)OpenGeneralBrowser(now);
     }
     if (!stop_pending_) return;
     if (serial_.Stopped()) {
