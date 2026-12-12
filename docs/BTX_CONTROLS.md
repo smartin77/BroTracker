@@ -204,13 +204,32 @@ contains New Project, New Tune, Load Project, Save Project, Load Tune, Save Tune
 Load Pattern and Save Pattern in that order. Grey text marks unavailable actions.
 Action labels use the existing Terminus 6x12 asset (`ter-u12n.bdf`).
 The right side uses the same browser as Instrument, with the same highlight,
-progressive scan order, parent entry, Home/End, wheel and click controls. Save
-modes add a separate Name row; Load modes give that space to the browser.
+progressive scan order, parent entry, Home/End, wheel and click controls. Space
+for the Name row is fixed in every mode, so switching actions never moves or
+resizes the browser. Outside Save mode, that space stays blank and Name is excluded
+from section focus.
+
+One orange editing frame surrounds the active section: the entire action-button
+area, the browser area, or the Name input when shown. Exactly one empty pixel
+separates the action-area frame from the button outlines on all four sides;
+inter-button spacing is unchanged and mouse hitboxes match the narrower buttons.
+It follows the authoritative
+section focus, including mouse clicks; the selected action and browser row keep
+their existing appearance and do not determine the orange frame. Clicking a button
+or its action-area gap, the browser area, or an active Name input changes section
+focus. Operation/confirmation guards still prevent focus changes while blocked.
+
+Tab wraps **actions -> Name -> browser -> actions** in Save mode. Shift+Tab wraps
+in the exact reverse order: **actions -> browser -> Name -> actions**. Without
+Name, either direction wraps **actions <-> browser**. Right and handheld D-pad
+Right retain the forward section cycle. Enter/A on a Save action still activates
+the Name input directly.
 
 | Visible action | Windows | Handheld |
 |---|---|---|
 | Move through actions / file entries | Up / Down | D-pad Up / Down |
-| Cycle focus: actions, Name when shown, browser | Tab / Right | D-pad Right |
+| Cycle section focus forward (wrapping) | Tab / Right | D-pad Right |
+| Cycle section focus backward (wrapping) | Shift+Tab | No additional handheld binding |
 | Activate action / open directory / confirm load | Enter | A |
 | Enter save name | Keyboard text; Backspace deletes | External keyboard; virtual keyboard deferred |
 | Save named pattern | Enter on Name | A on Name |

@@ -973,12 +973,19 @@ static void RenderPatternScreen(
         }
         if(host.load_save_name_visible) {
             HostBitmap::Text(framebuffer,face,176,72+face.ascent,"Name",turquoise);
-            framebuffer.Rectangle(218,66,::SCREEN_WIDTH-226,26,host.load_save_name_focus?turquoise:border);
+            const auto name=LoadSaveNameBounds();
+            framebuffer.Rectangle(name.x,name.y,name.width,name.height,border);
             HostBitmap::Text(framebuffer,face,224,72+face.ascent,host.load_save_name.substr(0,49),header_value);
         }
         if(host.sample_browser_confirmation) {
             DrawWrappedFixedText(framebuffer,176,104,::SCREEN_WIDTH-184,::SCREEN_HEIGHT-112,host.pattern_browser_text,header_value);
-        } else DrawFileBrowser(framebuffer,host.pattern_browser_list,host.browser_directory,host.pattern_browser_text,LoadSaveBrowserBounds(host.load_save_name_visible));
+        } else DrawFileBrowser(framebuffer,host.pattern_browser_list,host.browser_directory,host.pattern_browser_text,LoadSaveBrowserBounds());
+        const auto focus=host.load_save_focus;
+        if(focus!=LoadSaveSection::Name || host.load_save_name_visible) {
+            const auto bounds=focus==LoadSaveSection::Actions?LoadSaveActionsBounds():
+                focus==LoadSaveSection::Browser?LoadSaveBrowserBounds():LoadSaveNameBounds();
+            framebuffer.Rectangle(bounds.x-1,bounds.y-1,bounds.width+2,bounds.height+2,editing_frame);
+        }
         return;
     } else DrawPattern(
         framebuffer,

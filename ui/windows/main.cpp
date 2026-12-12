@@ -221,7 +221,7 @@ int main(int argc, char* argv[]) try {
         panel.pattern_browser_text=controls.BrowserText();
         panel.pattern_browser_list=controls.BrowserList();
         panel.load_save_action=controls.LoadSaveAction();panel.load_save_enabled=controls.LoadSaveEnabled();
-        panel.load_save_name_visible=controls.SaveNameVisible();panel.load_save_name_focus=controls.SaveNameFocused();
+        panel.load_save_name_visible=controls.SaveNameVisible();panel.load_save_focus=controls.LoadSaveFocus();
         panel.load_save_name=controls.SaveName();
         if(controls.RecoveryScreen())panel.sample_browser_confirmation=true;
         panel.transport_hints=controls.LoadSaveScreen()?std::string("Up/Down: select | Enter: Select/Confirm | ")+

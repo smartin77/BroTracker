@@ -56,7 +56,10 @@ constexpr unsigned SampleBrowserColumns(int width) {
     constexpr int cell_width=8;
     return std::max(1,(width-8)/cell_width);
 }
-struct FileBrowserBounds {int x=0,y=0,width=SCREEN_WIDTH,height=SCREEN_HEIGHT;};
+struct FileBrowserBounds {
+    int x=0,y=0,width=SCREEN_WIDTH,height=SCREEN_HEIGHT;
+    bool Contains(int px,int py)const {return px>=x && px<x+width && py>=y && py<y+height;}
+};
 inline FileListArea FileBrowserListArea(const std::string& directory,FileBrowserBounds bounds={}) {
     const auto columns=SampleBrowserColumns(bounds.width);
     const auto lines=std::max<std::size_t>(1,(StorageLocationLabel(directory).size()+columns-1)/columns);
@@ -65,9 +68,12 @@ inline FileListArea FileBrowserListArea(const std::string& directory,FileBrowser
 inline FileListArea SampleBrowserListArea(const std::string& directory,int width=SCREEN_WIDTH,int height=SCREEN_HEIGHT) {
     return FileBrowserListArea(directory,{0,0,width,height});
 }
-constexpr int kLoadSaveActionLeft=8,kLoadSaveActionTop=72,kLoadSaveActionWidth=148,kLoadSaveActionHeight=26,kLoadSaveActionStep=34;
-inline FileBrowserBounds LoadSaveBrowserBounds(bool save) {return {176,save?100:64,int(SCREEN_WIDTH)-184,int(SCREEN_HEIGHT)-(save?100:64)-8};}
-inline FileListArea PatternLoadListArea() {return FileBrowserListArea("/",LoadSaveBrowserBounds(false));}
+constexpr int kLoadSaveActionLeft=9,kLoadSaveActionTop=72,kLoadSaveActionWidth=146,kLoadSaveActionHeight=26,kLoadSaveActionStep=34;
+enum class LoadSaveSection { Actions, Browser, Name };
+inline FileBrowserBounds LoadSaveBrowserBounds() {return {176,100,int(SCREEN_WIDTH)-184,int(SCREEN_HEIGHT)-108};}
+inline FileBrowserBounds LoadSaveActionsBounds() {return {kLoadSaveActionLeft-1,kLoadSaveActionTop-1,kLoadSaveActionWidth+2,7*kLoadSaveActionStep+kLoadSaveActionHeight+2};}
+inline FileBrowserBounds LoadSaveNameBounds() {return {218,66,int(SCREEN_WIDTH)-226,26};}
+inline FileListArea PatternLoadListArea() {return FileBrowserListArea("/",LoadSaveBrowserBounds());}
 inline void DrawFileBrowser(Framebuffer& fb,FileListView view,const std::string& directory,const std::string& status,FileBrowserBounds bounds={}) {
     static const auto face=HostBitmap::Bdf("assets/fonts/terminus/ter-u14n.bdf");
     constexpr Color text{225,225,225},highlight{153,153,153},ink{16,16,16},border{130,130,196};

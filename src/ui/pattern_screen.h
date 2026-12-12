@@ -45,7 +45,8 @@ struct HostPanelInformation
     std::string browser_directory;
     unsigned load_save_action=4;
     std::array<bool,8> load_save_enabled{};
-    bool load_save_name_visible=false,load_save_name_focus=false;
+    bool load_save_name_visible=false;
+    LoadSaveSection load_save_focus=LoadSaveSection::Actions;
     std::string load_save_name;
     bool sample_browser_confirmation=false;
     bool load_save_screen=false,sample_picker=false,instrument_load_available=false;

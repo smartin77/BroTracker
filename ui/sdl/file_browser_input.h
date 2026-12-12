@@ -9,7 +9,10 @@ bool HandleFileBrowserInput(const SDL_Event& event,BringUpControls& controls,std
     if(controls.GeneralLoadSaveScreen() && !controls.BrowserLoading() && !controls.BrowserConfirming()) {
         if(controls.SaveNameFocused())SDL_StartTextInput();
         if(event.type==SDL_TEXTINPUT && controls.SaveNameFocused()){controls.EditSaveName(event.text.text);return true;}
-        if(event.type==SDL_KEYDOWN && event.key.keysym.sym==SDLK_TAB) {controls.CycleBrowserFocus();return true;}
+        if(event.type==SDL_KEYDOWN && event.key.keysym.sym==SDLK_TAB &&
+           !(event.key.keysym.mod&(KMOD_CTRL|KMOD_ALT|KMOD_GUI))) {
+            controls.CycleBrowserFocus((event.key.keysym.mod&KMOD_SHIFT)!=0);return true;
+        }
         if(event.type==SDL_KEYDOWN && controls.SaveNameFocused() && event.key.keysym.sym==SDLK_BACKSPACE){controls.EditSaveName({},true);return true;}
         if(event.type==SDL_MOUSEBUTTONDOWN && event.button.button==SDL_BUTTON_LEFT) {
             int x,y;if(map(event.button.x,event.button.y,x,y))controls.ClickFileList(x,y,event.button.clicks==2,now);

@@ -284,12 +284,12 @@ TEST_CASE(LoadSaveUsesIdenticalPatternHeaderAndSharedBrowserPixelsWithoutDiagnos
     CHECK_EQ(std::memcmp(pattern_frame.PixelData(),load.PixelData(),640*26*sizeof(Color)),0);
     host.diagnostic_status="MUST NOT APPEAR";host.connection_status="MUST NOT APPEAR";host.transport_hints="MUST NOT APPEAR";
     RenderMainScreen(clean,tune,pattern,std::nullopt,nullptr,host);CHECK_EQ(std::memcmp(load.PixelData(),clean.PixelData(),640*480*sizeof(Color)),0);
-    const auto area=FileBrowserListArea(host.browser_directory,LoadSaveBrowserBounds(false));
+    const auto area=FileBrowserListArea(host.browser_directory,LoadSaveBrowserBounds());
     const auto pixel=load.PixelData()[(area.top+1)*640+620];CHECK_EQ(pixel.r,153u);CHECK_EQ(pixel.g,153u);CHECK_EQ(pixel.b,153u);
-    host.load_save_name_visible=true;host.load_save_name_focus=true;host.load_save_action=7;host.load_save_enabled[7]=true;
+    host.load_save_name_visible=true;host.load_save_focus=LoadSaveSection::Name;host.load_save_action=7;host.load_save_enabled[7]=true;
     RenderMainScreen(save,tune,pattern,std::nullopt,nullptr,host);
     CHECK_EQ(std::memcmp(load.PixelData(),save.PixelData(),640*26*sizeof(Color)),0);
-    CHECK(FileBrowserListArea(host.browser_directory,LoadSaveBrowserBounds(true)).top>area.top);
+    CHECK_EQ(FileBrowserListArea(host.browser_directory,LoadSaveBrowserBounds()).top,area.top);
     std::filesystem::create_directories(BROTRACKER_BROWSER_SCREENSHOTS);
     CHECK(load.SaveBMP(std::filesystem::path(BROTRACKER_BROWSER_SCREENSHOTS)/"general-load.bmp"));
     CHECK(save.SaveBMP(std::filesystem::path(BROTRACKER_BROWSER_SCREENSHOTS)/"general-save.bmp"));
@@ -308,4 +308,59 @@ TEST_CASE(InitialFolderFailureKeepsRequestedPathVisibleAndStorageIdentityOutOfPa
     CHECK_EQ(StorageLocationLabel(browser.DisplayDirectory()),"SD1: /");
     char encoded[kPathProtocolCapacity];CHECK(EncodePathToken(browser.DisplayDirectory().c_str(),encoded,sizeof(encoded)));
     CHECK_EQ(std::string(encoded),"@2f");
+}
+
+TEST_CASE(LoadSaveDrawsExactlyOneAuthoritativeOrangeSectionFrameAndReservesNameSpace) {
+    CHECK(LoadUiFont("assets/fonts/brotracker.btf"));
+    Tune tune;Pattern pattern;HostPanelInformation host;
+    host.load_save_screen=true;host.browser_directory="/BroTracker";
+    host.load_save_action=7;host.load_save_enabled[7]=true;
+    host.load_save_name_visible=true;host.load_save_name="take";
+    host.pattern_browser_list.names={"..","song.btt"};host.pattern_browser_list.selected=1;
+    Framebuffer frame(640,480),load(640,480),save(640,480);
+    const auto orange=[](Color c){return c.r==255 && c.g==160 && c.b==64;};
+    for(auto focus:{LoadSaveSection::Actions,LoadSaveSection::Browser,LoadSaveSection::Name}) {
+        host.load_save_focus=focus;RenderMainScreen(frame,tune,pattern,std::nullopt,nullptr,host);
+        const auto bounds=focus==LoadSaveSection::Actions?LoadSaveActionsBounds():focus==LoadSaveSection::Browser?LoadSaveBrowserBounds():LoadSaveNameBounds();
+        unsigned count=0;
+        for(int y=0;y<480;++y)for(int x=0;x<640;++x)if(orange(frame.PixelData()[y*640+x])) {
+            ++count;
+            CHECK(x>=bounds.x-1 && x<=bounds.x+bounds.width && y>=bounds.y-1 && y<=bounds.y+bounds.height);
+            CHECK(x==bounds.x-1 || x==bounds.x+bounds.width || y==bounds.y-1 || y==bounds.y+bounds.height);
+        }
+        CHECK_EQ(count,unsigned(2*(bounds.width+2)+2*(bounds.height+2)-4));
+        for(unsigned i=0;i<8;++i) {
+            const auto corner=frame.PixelData()[(kLoadSaveActionTop+i*kLoadSaveActionStep)*640+kLoadSaveActionLeft];
+            CHECK_EQ(corner.r,0u);CHECK_EQ(corner.g,255u);CHECK_EQ(corner.b,255u);
+        }
+        if(focus==LoadSaveSection::Actions) {
+            // Exactly one background pixel separates the orange frame from the stack.
+            const auto background=[&](int x,int y) {
+                const auto c=frame.PixelData()[y*640+x];
+                CHECK_EQ(c.r,16u);CHECK_EQ(c.g,16u);CHECK_EQ(c.b,16u);
+            };
+            for(int y=bounds.y;y<bounds.y+bounds.height;++y) {
+                background(bounds.x,y);background(bounds.x+bounds.width-1,y);
+            }
+            for(int x=bounds.x;x<bounds.x+bounds.width;++x) {
+                background(x,bounds.y);background(x,bounds.y+bounds.height-1);
+            }
+            CHECK_EQ(bounds.x,kLoadSaveActionLeft-1);CHECK_EQ(bounds.y,kLoadSaveActionTop-1);
+            CHECK_EQ(bounds.width,kLoadSaveActionWidth+2);
+            CHECK_EQ(bounds.height,7*kLoadSaveActionStep+kLoadSaveActionHeight+2);
+        }
+        const auto area=FileBrowserListArea(host.browser_directory,LoadSaveBrowserBounds());
+        const auto highlight=frame.PixelData()[(area.top+area.row_height+1)*640+620];
+        CHECK_EQ(highlight.r,153u);CHECK_EQ(highlight.g,153u);CHECK_EQ(highlight.b,153u);
+        CHECK(frame.SaveBMP(std::filesystem::path(BROTRACKER_BROWSER_SCREENSHOTS)/
+            (focus==LoadSaveSection::Actions?"focus-actions.bmp":focus==LoadSaveSection::Browser?"focus-browser.bmp":"focus-name.bmp")));
+    }
+    host.load_save_focus=LoadSaveSection::Browser;RenderMainScreen(save,tune,pattern,std::nullopt,nullptr,host);
+    host.load_save_name_visible=false;RenderMainScreen(load,tune,pattern,std::nullopt,nullptr,host);
+    const auto browser=LoadSaveBrowserBounds();
+    for(int y=browser.y;y<browser.y+browser.height;++y)
+        CHECK_EQ(std::memcmp(load.PixelData()+y*640+browser.x,save.PixelData()+y*640+browser.x,browser.width*sizeof(Color)),0);
+    for(int y=64;y<98;++y)for(int x=176;x<632;++x) {
+        const auto pixel=load.PixelData()[y*640+x];CHECK_EQ(pixel.r,16u);CHECK_EQ(pixel.g,16u);CHECK_EQ(pixel.b,16u);
+    }
 }

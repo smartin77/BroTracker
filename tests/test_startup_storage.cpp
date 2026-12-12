@@ -1086,8 +1086,8 @@ TEST_CASE(GeneralBrowserLoadConfigOptOutAndStoppedGateAndListTimeout) {
 
 #ifdef BROTRACKER_TEST_HOST_INPUT_ROUTING
 namespace {
-bool BrowserKey(BringUpControls& controls,SDL_Keycode key) {
-    SDL_Event event{};event.type=SDL_KEYDOWN;event.key.keysym.sym=key;
+bool BrowserKey(BringUpControls& controls,SDL_Keycode key,SDL_Keymod modifiers=KMOD_NONE) {
+    SDL_Event event{};event.type=SDL_KEYDOWN;event.key.keysym.sym=key;event.key.keysym.mod=modifiers;
     return HandleFileBrowserInput(event,controls,0,[](int,int,int&,int&){return false;});
 }
 bool BrowserWheel(BringUpControls& controls,int y,bool flipped=false) {
@@ -1114,7 +1114,7 @@ TEST_CASE(GeneralBrowserPublishesProgressivelyAndRetainsLocationAndChoice) {
 #ifdef BROTRACKER_TEST_HOST_INPUT_ROUTING
     CHECK(BrowserKey(f.controls,SDLK_HOME));CHECK_EQ(f.controls.BrowserList().selected,0u);
     CHECK(BrowserWheel(f.controls,-40));CHECK_EQ(f.controls.BrowserList().selected,40u);
-    const auto area=FileBrowserListArea(f.controls.WavDirectory(),LoadSaveBrowserBounds(false));
+    const auto area=FileBrowserListArea(f.controls.WavDirectory(),LoadSaveBrowserBounds());
     CHECK(BrowserClick(f.controls,area,0,1,f.tick*20));
 #endif
     const auto selected=f.controls.BrowserList().selected;
@@ -3185,8 +3185,8 @@ TEST_CASE(GeneralSaveNameUsesTextEventsAndBackspaceWithoutLeavingTheScreen) {
     SDL_Event event{};event.type=SDL_TEXTINPUT;std::strcpy(event.text.text,"new-take");
     CHECK(HandleFileBrowserInput(event,f.controls,f.tick*20,[](int,int,int&,int&){return false;}));
     CHECK_EQ(f.controls.SaveName(),"new-take");CHECK(BrowserKey(f.controls,SDLK_BACKSPACE));CHECK_EQ(f.controls.SaveName(),"new-tak");
-    CHECK(f.controls.LoadSaveScreen());CHECK(BrowserKey(f.controls,SDLK_TAB));CHECK(!f.controls.SaveNameFocused());
-    CHECK(f.controls.FileListNavigationAvailable());
+    CHECK(f.controls.LoadSaveScreen());CHECK(BrowserKey(f.controls,SDLK_TAB));CHECK(f.controls.FileListNavigationAvailable());
+    CHECK(BrowserKey(f.controls,SDLK_TAB));CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Actions);
 }
 #endif
 
@@ -3196,4 +3196,84 @@ TEST_CASE(NamedPatternSaveAsFailureRetainsTheAcknowledgedOriginalDestination) {
     f.wire->pattern_save_result="io";CHECK(f.serial.RequestPatternSaveAs("different.btdev",f.tick*20));
     CHECK_EQ(std::string(f.serial.PatternSource()),"patern1.btdev");f.Drive();
     CHECK(!f.serial.PatternSaveSucceeded());CHECK_EQ(std::string(f.serial.PatternSource()),"patern1.btdev");
+}
+
+#ifdef BROTRACKER_TEST_HOST_INPUT_ROUTING
+TEST_CASE(LoadSaveSectionNavigationWrapsForwardAndReverseAndSkipsInactiveName) {
+    GeneralBrowserFixture f;f.Enter();
+    for(unsigned action=0;action<8;++action) {
+        f.controls.ChooseLoadSaveAction(action,f.tick*20);
+        const bool save=action==3 || action==5 || action==7;
+        const std::vector<LoadSaveSection> sections=save?
+            std::vector<LoadSaveSection>{LoadSaveSection::Actions,LoadSaveSection::Name,LoadSaveSection::Browser}:
+            std::vector<LoadSaveSection>{LoadSaveSection::Actions,LoadSaveSection::Browser};
+        CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Actions);
+        for(unsigned i=1;i<=sections.size()*3;++i) {
+            CHECK(BrowserKey(f.controls,SDLK_TAB));CHECK_EQ(f.controls.LoadSaveFocus(),sections[i%sections.size()]);
+        }
+        for(unsigned i=1;i<=sections.size()*3;++i) {
+            CHECK(BrowserKey(f.controls,SDLK_TAB,KMOD_SHIFT));
+            CHECK_EQ(f.controls.LoadSaveFocus(),sections[(sections.size()-i%sections.size())%sections.size()]);
+        }
+        for(unsigned i=1;i<=sections.size();++i) {
+            f.Act(BringUpAction::BrowserFocus);CHECK_EQ(f.controls.LoadSaveFocus(),sections[i%sections.size()]);
+        }
+        CHECK(!BrowserKey(f.controls,SDLK_TAB,KMOD_CTRL));CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Actions);
+    }
+}
+#endif
+TEST_CASE(LoadSaveMouseFocusUsesSameSectionStateAndKeepsBrowserGeometryAndChoice) {
+    GeneralBrowserFixture f;f.wire->files.resize(50,"pattern.btdev");f.Patterns();
+    f.controls.NavigateFileList(40);const auto before=f.controls.BrowserList();
+    const auto browser=LoadSaveBrowserBounds(),name=LoadSaveNameBounds(),actions=LoadSaveActionsBounds();
+    const auto area=FileBrowserListArea(f.controls.WavDirectory(),browser);
+    for(unsigned action=0;action<8;++action) {
+        f.controls.ChooseLoadSaveAction(action,f.tick*20);
+        const auto current=FileBrowserListArea(f.controls.WavDirectory(),LoadSaveBrowserBounds());
+        CHECK_EQ(current.left,area.left);CHECK_EQ(current.top,area.top);CHECK_EQ(current.width,area.width);CHECK_EQ(current.rows,area.rows);
+        CHECK_EQ(f.controls.BrowserList().selected,before.selected);CHECK_EQ(f.controls.BrowserList().first,before.first);
+        CHECK_EQ(f.controls.BrowserList().rows,before.rows);
+        f.controls.ClickFileList(browser.x+2,browser.y+2,false,f.tick*20);CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Browser);
+        f.controls.ClickFileList(name.x+2,name.y+2,false,f.tick*20);
+        CHECK_EQ(f.controls.LoadSaveFocus(),f.controls.SaveNameVisible()?LoadSaveSection::Name:LoadSaveSection::Browser);
+        // The entire action area, including gaps, owns section focus without changing the selected action.
+        f.controls.ClickFileList(actions.x+2,actions.y+kLoadSaveActionHeight+2,false,f.tick*20);
+        CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Actions);CHECK_EQ(f.controls.LoadSaveAction(),action);
+    }
+    f.controls.ChooseLoadSaveAction(7,f.tick*20);f.controls.CycleBrowserFocus();CHECK(f.controls.SaveNameFocused());
+    f.controls.ChooseLoadSaveAction(4,f.tick*20);CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Actions);CHECK(!f.controls.SaveNameVisible());
+    f.controls.CycleBrowserFocus(true);CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Browser);
+}
+TEST_CASE(LoadSaveSectionFocusCannotChangeDuringConfirmationOrLoad) {
+    GeneralBrowserFixture f;f.Patterns();f.controls.NavigateFileList(1);f.Act(BringUpAction::BrowserConfirm);
+    CHECK(f.controls.BrowserConfirming());const auto focus=f.controls.LoadSaveFocus();
+    f.controls.CycleBrowserFocus();f.controls.CycleBrowserFocus(true);f.Act(BringUpAction::BrowserFocus);
+    f.controls.ClickFileList(kLoadSaveActionLeft+2,kLoadSaveActionTop+2,false,f.tick*20);CHECK_EQ(f.controls.LoadSaveFocus(),focus);
+    f.wire->hold_load=true;f.Act(BringUpAction::BrowserConfirm);f.Drive();CHECK(f.controls.BrowserLoading());
+    f.controls.CycleBrowserFocus();f.controls.CycleBrowserFocus(true);f.Act(BringUpAction::BrowserFocus);
+    CHECK_EQ(f.controls.LoadSaveFocus(),focus);
+}
+
+TEST_CASE(LoadSaveButtonHitboxesExcludeTheOnePixelFocusGap) {
+    GeneralBrowserFixture f;f.Enter();
+    CHECK_EQ(kLoadSaveActionLeft,9);CHECK_EQ(kLoadSaveActionWidth,146);
+    CHECK_EQ(kLoadSaveActionTop,72);CHECK_EQ(kLoadSaveActionHeight,26);CHECK_EQ(kLoadSaveActionStep,34);
+    const auto area=LoadSaveActionsBounds();
+    CHECK_EQ(area.x,8);CHECK_EQ(area.y,71);CHECK_EQ(area.width,148);CHECK_EQ(area.height,266);
+    for(int x:{kLoadSaveActionLeft-1,kLoadSaveActionLeft+kLoadSaveActionWidth}) {
+        f.controls.ChooseLoadSaveAction(7,f.tick*20);
+        f.controls.ClickFileList(x,kLoadSaveActionTop+2,false,f.tick*20);
+        CHECK_EQ(f.controls.LoadSaveAction(),7u);CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Actions);
+    }
+    for(int y:{kLoadSaveActionTop-1,kLoadSaveActionTop+7*kLoadSaveActionStep+kLoadSaveActionHeight}) {
+        f.controls.ClickFileList(kLoadSaveActionLeft+2,y,false,f.tick*20);
+        CHECK_EQ(f.controls.LoadSaveAction(),7u);
+    }
+    for(int x:{kLoadSaveActionLeft,kLoadSaveActionLeft+kLoadSaveActionWidth-1}) {
+        f.controls.ChooseLoadSaveAction(7,f.tick*20);
+        f.controls.ClickFileList(x,kLoadSaveActionTop,false,f.tick*20);
+        CHECK_EQ(f.controls.LoadSaveAction(),0u);
+    }
+    f.controls.ClickFileList(kLoadSaveActionLeft,kLoadSaveActionTop+7*kLoadSaveActionStep+kLoadSaveActionHeight-1,false,f.tick*20);
+    CHECK_EQ(f.controls.LoadSaveAction(),7u);
 }

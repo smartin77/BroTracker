@@ -50,12 +50,13 @@ public:
     std::string WavDirectory()const{return file_browser_.Directory();}
     unsigned LoadSaveAction()const{return browser_action_;}
     bool SaveNameVisible()const{return browser_action_==3 || browser_action_==5 || browser_action_==7;}
-    bool SaveNameFocused()const{return name_focus_;}
+    bool SaveNameFocused()const{return browser_focus_==LoadSaveSection::Name;}
+    LoadSaveSection LoadSaveFocus()const{return browser_focus_;}
     bool GeneralLoadSaveScreen()const{return load_save_screen_ && !recovery_screen_;}
     const std::string& SaveName()const{return save_name_;}
     std::array<bool,8> LoadSaveEnabled()const;
     void ChooseLoadSaveAction(unsigned action,std::uint32_t now);
-    void CycleBrowserFocus();
+    void CycleBrowserFocus(bool reverse=false);
     void EditSaveName(std::string_view text,bool backspace=false);
 
     std::string BrowserDisplayDirectory()const{return file_browser_.DisplayDirectory();}
@@ -95,7 +96,7 @@ private:
     FileBrowser file_browser_;bool wav_collecting_=false;
     void OpenGeneralBrowser(std::uint32_t now);
     std::string general_directory_,selected_load_path_,save_name_;
-    bool name_focus_=false;
+    LoadSaveSection browser_focus_=LoadSaveSection::Actions;
     std::string general_choice_;
     bool general_browser_active_=false;
     std::string wav_visit_directory_;
@@ -103,7 +104,7 @@ private:
     void LoadSelected(std::uint32_t now);
     bool confirm_load_replace_=true,browser_confirm_=false,browser_loading_=false,browser_initialized_=false;
     bool recovery_screen_=false,recovery_confirm_=false;
-    bool browser_menu_=true,browser_saving_=false;
+    bool browser_saving_=false;
     unsigned browser_action_=4;
 
     enum class ScreenPhase { Idle, Stop, Save };
