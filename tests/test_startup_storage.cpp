@@ -3015,7 +3015,7 @@ TEST_CASE(SampleBrowserStartupUsesMissingOnlyHostChainAndReusesTheSuccessfulList
         if(expected>1)CHECK_EQ(std::string(requests[1].directory),std::string("/BroTracker"));
         if(expected>2)CHECK_EQ(std::string(requests[2].directory),std::string("/"));
         CHECK(controls.WavPicker());CHECK(!serial.PatternListBusy());
-        if(scenario>=4){CHECK(controls.BrowserText().find("Unable to read folder")!=std::string::npos);CHECK(controls.WavDirectory().empty());}
+        if(scenario>=4){const char* errors[]={"Unable to read folder","Not a folder","Storage busy","Invalid folder path"};CHECK(controls.BrowserText().find(errors[scenario-4])!=std::string::npos);CHECK(controls.WavDirectory().empty());}
         else {
             CHECK_EQ(controls.WavDirectory(),std::string(scenario==2?"/":scenario==1?"/BroTracker":"/Samples"));
             CHECK(controls.BrowserText().find(scenario==3?"0 samples read":"1 samples read")!=std::string::npos);
@@ -3173,7 +3173,7 @@ TEST_CASE(GeneralBrowserPrefersExactOwnerDirectoryAndFallsBackOnlyOnMissing) {
         }
         CHECK(!paths.empty());CHECK_EQ(paths.front(),"/BoTracker");
         if(scenario==0){CHECK_EQ(f.controls.WavDirectory(),"/BoTracker");CHECK_EQ(paths.size(),1u);}
-        if(scenario==1){CHECK(f.controls.WavDirectory().empty());CHECK_EQ(paths.size(),1u);}
+        if(scenario==1){CHECK(f.controls.WavDirectory().empty());CHECK_EQ(f.controls.BrowserDisplayDirectory(),"/BoTracker");CHECK_EQ(StorageLocationLabel(f.controls.BrowserDisplayDirectory()),"SD1: /BoTracker/");CHECK_EQ(paths.size(),1u);}
         if(scenario==2){CHECK_EQ(f.controls.WavDirectory(),"/BroTracker");CHECK_EQ(paths,std::vector<std::string>({"/BoTracker","/Samples","/BroTracker"}));}
     }
 }

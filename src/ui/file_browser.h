@@ -10,6 +10,7 @@ public:
     enum class Content { Samples, Files };
     void Reset(Content content=Content::Samples){*this=FileBrowser{};content_=content;}
     const std::string& Directory()const{return directory_;}
+    const std::string& DisplayDirectory()const{return directory_.empty()?requested_:directory_;}
     const std::string& Requested()const{return requested_;}
     const FileListView& View()const{return view_;}
     bool Loading()const{return awaiting_first_;}
@@ -64,7 +65,10 @@ public:
     }
     void Fail(BroTracker::WavDirectoryResult result) {
         loading_=awaiting_first_=false;
-        message_=result==BroTracker::WavDirectoryResult::Missing?"Folder not found":"Unable to read folder";
+        message_=result==BroTracker::WavDirectoryResult::Missing?"Folder not found":
+            result==BroTracker::WavDirectoryResult::Busy?"Storage busy":
+            result==BroTracker::WavDirectoryResult::InvalidPath?"Invalid folder path":
+            result==BroTracker::WavDirectoryResult::NotDirectory?"Not a folder":"Unable to read folder";
     }
     void SetRows(unsigned rows){view_.rows=std::max(1u,rows);view_.KeepVisible();}
     void Move(std::int64_t steps){if(!awaiting_first_){message_.clear();view_.Move(steps);}}

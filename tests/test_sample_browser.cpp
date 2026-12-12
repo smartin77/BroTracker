@@ -294,3 +294,18 @@ TEST_CASE(LoadSaveUsesIdenticalPatternHeaderAndSharedBrowserPixelsWithoutDiagnos
     CHECK(load.SaveBMP(std::filesystem::path(BROTRACKER_BROWSER_SCREENSHOTS)/"general-load.bmp"));
     CHECK(save.SaveBMP(std::filesystem::path(BROTRACKER_BROWSER_SCREENSHOTS)/"general-save.bmp"));
 }
+
+TEST_CASE(InitialFolderFailureKeepsRequestedPathVisibleAndStorageIdentityOutOfPaths) {
+    FileBrowser browser;browser.Reset(FileBrowser::Content::Files);
+    browser.Begin("/BroTracker",9);CHECK_EQ(browser.DisplayDirectory(),"/BroTracker");
+    browser.Fail(WavDirectoryResult::ReadError);
+    CHECK_EQ(browser.DisplayDirectory(),"/BroTracker");CHECK(browser.Directory().empty());
+    CHECK_EQ(StorageLocationLabel(browser.DisplayDirectory()),"SD1: /BroTracker/");
+    CHECK_EQ(StorageLocationLabel("/",static_cast<StorageDevice>(3)),"SD3: /");
+    WavBrowsePage page;std::strcpy(page.directory,"/");page.count=1;page.done=true;std::strcpy(page.entries[0].name,"song.btt");
+    browser.Begin("/",9);CHECK(browser.Accept(page));std::string file;
+    CHECK_EQ(browser.Select(file),2u);CHECK_EQ(file,"song.btt");
+    CHECK_EQ(StorageLocationLabel(browser.DisplayDirectory()),"SD1: /");
+    char encoded[kPathProtocolCapacity];CHECK(EncodePathToken(browser.DisplayDirectory().c_str(),encoded,sizeof(encoded)));
+    CHECK_EQ(std::string(encoded),"@2f");
+}

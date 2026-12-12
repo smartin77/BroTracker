@@ -85,6 +85,7 @@ class StoppedLoad {
     char path_[kSamplePathMaximum+1]{};
     char active_path_[kSamplePathMaximum+1]{};
     LoadPhase phase_=LoadPhase::Empty;
+    bool new_tune_=false,new_session_pending_=false;unsigned new_rows_=32;uint8_t new_identity_[16]{};
     const char* reason_="none";
     bool committed_cleanup_=false, boot_projection_=false;
     bool private_pending_=false,private_scanning_=false,private_restart_=false;
@@ -109,6 +110,9 @@ public:
     // ready must come from control.StorageReady() under interrupt exclusion,
     // plus platform storage/audition/legacy-operation exclusion.
     BTT_FLASHMEM("load_begin") bool Begin(const char* path,uint32_t initial_pattern,bool ready,BttLoadIdentity request={}) noexcept;
+    BTT_FLASHMEM("new_begin") bool BeginNew(unsigned rows,const char* identity,bool ready) noexcept;
+    bool NewSessionPending()const noexcept{return new_session_pending_;}
+    BTT_FLASHMEM("new_checkpoint") PatternFileResult CheckpointNew(WorkingSession&) noexcept;
     bool RuntimeDigest(BttLoadIdentity request,uint32_t generation,uint32_t pattern,
                        const PatternBringUpStatus& status,uint32_t& digest) const noexcept {
         if(!request || !(request==digest_request_) || Busy() || PlaybackBlocked() ||

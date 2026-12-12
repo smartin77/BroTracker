@@ -194,7 +194,7 @@ Result Validate(ReaderOwner source,Document& d,Workspace& w,Limits limits) {
     if((result=Fields(r,*tune,w,d.status))!=Result::Ok)return result;
     uint8_t id[16];if(!Read(r,w.fields[1].offset,id,16))return Result::Io;
     bool nonzero=false;for(auto b:id)nonzero|=b!=0;
-    if(!nonzero || !w.fields[2].length || w.fields[2].length>255)return Result::Invalid;
+    if(!nonzero || w.fields[2].length>255)return Result::Invalid;
     if((result=Scalar(r,w.fields[3],d.bpm))!=Result::Ok)return result;
     uint32_t channels;
     if((result=Scalar(r,w.fields[4],channels))!=Result::Ok)return result;
@@ -375,6 +375,33 @@ Result Rewrite(const Document& d,Writer& output,Workspace& w,uint32_t bpm,uint32
     Put(h+20,sink.crc^0xffffffffu,4);
     if(output.write(0,h,32)!=32)return Result::Io;
     return Result::Ok;
+}
+Result WriteEmptyTune(Writer& output,Workspace& work,unsigned rows,const uint8_t (&identity)[16],uint32_t bpm) {
+    if((rows!=16 && rows!=32 && rows!=64) || bpm<3200 || bpm>30000)return Result::Invalid;
+    bool nonzero=false;for(auto b:identity)nonzero|=b!=0;if(!nonzero)return Result::Invalid;
+    auto& b=work.block;b.fill(0);unsigned at=104;
+    auto field=[&](unsigned tag,unsigned encoding,const void* bytes,unsigned n) {
+        Put(b.data()+at,tag,2);b[at+2]=encoding;b[at+3]=1;Put(b.data()+at+4,n,4);at+=8;
+        if(n)std::memcpy(b.data()+at,bytes,n);at+=n;
+    };
+    auto scalar=[&](unsigned tag,unsigned n,uint32_t value) {
+        uint8_t bytes[4];Put(bytes,value,n);field(tag,n==1?1:n==2?2:3,bytes,n);
+    };
+    Entry sections[3]{};
+    std::memcpy(sections[0].type,"TUNE",4);sections[0].offset=at;
+    field(1,4,identity,16);field(2,5,nullptr,0);scalar(3,4,bpm);scalar(4,1,8);scalar(5,4,1);scalar(6,4,2);
+    sections[0].length=at-sections[0].offset;
+    std::memcpy(sections[1].type,"ORDR",4);sections[1].offset=at;
+    uint8_t order[4]={1,0,0,0};field(1,6,order,4);sections[1].length=at-sections[1].offset;
+    std::memcpy(sections[2].type,"PATT",4);sections[2].id=1;sections[2].offset=at;
+    scalar(1,2,rows);uint8_t empty[2]{};field(2,6,empty,2);scalar(3,2,4);sections[2].length=at-sections[2].offset;
+    std::memcpy(b.data(),"BTT1",4);Put(b.data()+4,1,2);Put(b.data()+8,32,4);Put(b.data()+12,3,2);Put(b.data()+14,24,2);Put(b.data()+16,at,4);
+    for(unsigned i=0;i<3;++i) {
+        auto& e=sections[i];e.flags=1;e.crc=Step(0xffffffffu,b.data()+e.offset,e.length)^0xffffffffu;
+        Wire(e,b.data()+32+i*24);
+    }
+    auto crc=Step(0xffffffffu,b.data(),20);crc=Step(crc,b.data()+24,at-24);Put(b.data()+20,crc^0xffffffffu,4);
+    return output.resize(at) && output.write(0,b.data(),at)==at?Result::Ok:Result::Io;
 }
 namespace {
 class CompareWriter final : public Writer {

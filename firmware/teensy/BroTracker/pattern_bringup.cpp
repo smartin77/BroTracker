@@ -463,7 +463,7 @@ namespace
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
         if(advertise_snapshot) {static const char capability[] PROGMEM="BTBTT1 CONTEXTCAP 1\n";(void)QueueLine(capability);}
         static constexpr char btt_caps[] BTT_DIGEST_LITERAL=
-            "BTBTT1 SAVECAP 1\nBTBTT1 EXPORTCAP 1 64\nBTBTT1 LOADCAP 1\nBTBTT1 DIGESTCAP 1\nBTBTT1 BOOTCAP 1\nBTBTT1 CURRENTCAP 1\n";
+            "BTBTT1 NEWCAP 1\nBTBTT1 SAVECAP 1\nBTBTT1 EXPORTCAP 1 64\nBTBTT1 LOADCAP 1\nBTBTT1 DIGESTCAP 1\nBTBTT1 BOOTCAP 1\nBTBTT1 CURRENTCAP 1\n";
         if(advertise_snapshot) (void)QueueLine(btt_caps);
 #endif
         QueueDeviceFacts();
@@ -621,7 +621,8 @@ namespace
     void BttReply() {
         char reply[192];
         std::snprintf(reply,sizeof(reply),"BTBTT1 STATE 1 %u %s %lu %lu %u %u\n",
-            unsigned(g_btt_load.phase()),g_btt_load.reason(),(unsigned long)g_btt_load.pattern_id(),
+            g_btt_load.NewSessionPending()?unsigned(btt::production::LoadPhase::Submitted):unsigned(g_btt_load.phase()),
+            g_btt_load.NewSessionPending()?"session-checkpoint-pending":g_btt_load.reason(),(unsigned long)g_btt_load.pattern_id(),
             (unsigned long)g_btt_load.tempo(),g_btt_load.omitted(),unsigned(g_btt_load.RetainsTune()));
         (void)QueueLine(reply);
         std::snprintf(reply,sizeof(reply),"BTBTT1 PRIVATE 1 %u %u %u\n",unsigned(g_btt_load.PrivateCleanupCode()),unsigned(g_btt_load.PrivateCleanupPending()),g_btt_load.PrivateRetainedCount());
@@ -739,7 +740,19 @@ namespace
         (void)QueueLine(reply);
         return true;
     }
+    void StorageCommand(const char* line,std::uint32_t now);
     void BttCommand(const char* line) {
+        NewTuneRequest fresh;
+        if(ParseNewTune(line,fresh)) {
+            if(!BttIdle()){(void)QueueLine("BTBTT1 ERROR new-tune-not-settled\n");return;}
+            // Protect the complete current authority before any replacement is staged.
+            if(g_btt_load.RetainsTune())g_session_result=g_btt_load.Checkpoint(g_session,true);
+            else StorageCommand("BTSTORE1 SAVE 1",millis());
+            if(g_session_result!=PatternFileResult::Ok){(void)QueueLine("BTBTT1 ERROR new-tune-prior-checkpoint\n");return;}
+            if(g_btt_load.BeginNew(fresh.rows,fresh.identity,BttIdle()))BttReply();
+            else (void)QueueLine("BTBTT1 ERROR new-tune-admission\n");
+            return;
+        }
         if(BttBootCommand(line))return;
         if(BttDigestCommand(line))return;
         if(!std::strcmp(line,"BTBTT1 CONTEXT 1")){BttContextReply();return;}
@@ -802,10 +815,15 @@ namespace
             InterruptGuard guard;
             (void)g_btt_load.Submit(g_control,g_publication,millis());
         }
-        if(before!=g_btt_load.phase())BttReply();
+        const bool checkpoint=g_btt_load.NewSessionPending() && !g_btt_load.Busy();
+        if(checkpoint) {
+            g_session_result=g_btt_load.CheckpointNew(g_session);
+            g_session_saved_valid=g_session_result==PatternFileResult::Ok;
+        }
+        if(checkpoint || before!=g_btt_load.phase())BttReply();
     }
     BttSerialDisposition BttCommandPolicy(std::string_view line) {
-        return BttSerialPolicy(line,g_btt_load.Busy() || g_btt_load.PrivateCleanupActive(),g_btt_load.RetainsTune(),g_btt_load.SaveRecoveryPending(),BttIdle(),g_btt_load.ExportActive(),g_btt_load.PlaybackBlocked(),g_btt_load.BinaryExportActive());
+        return BttSerialPolicy(line,g_btt_load.Busy(),g_btt_load.RetainsTune(),g_btt_load.SaveRecoveryPending(),BttIdle(),g_btt_load.ExportActive(),g_btt_load.PlaybackBlocked(),g_btt_load.BinaryExportActive(),g_btt_load.PrivateCleanupActive());
     }
 #endif
     void ClockCommand(const char* line,std::size_t count,std::uint32_t now) {

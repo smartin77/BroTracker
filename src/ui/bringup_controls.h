@@ -58,6 +58,7 @@ public:
     void CycleBrowserFocus();
     void EditSaveName(std::string_view text,bool backspace=false);
 
+    std::string BrowserDisplayDirectory()const{return file_browser_.DisplayDirectory();}
     bool WavPicker()const{return wav_picker_;}
     bool InstrumentLoadAvailable()const;
     std::string InstrumentDraftResource()const{

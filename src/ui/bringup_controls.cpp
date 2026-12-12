@@ -9,7 +9,7 @@ void BringUpControls::Log(const char* message) {
     BroTracker::HostLog(log_,BroTracker::ClassifyHostDiagnostic("Controls",message),"Controls",message);
 }
 std::array<bool,8> BringUpControls::LoadSaveEnabled()const {
-    return {false,false,false,false,serial_.FileBrowserAvailable() && serial_.TuneLoadAvailable(),false,
+    return {false,serial_.NewTuneAvailable(),false,false,serial_.FileBrowserAvailable() && serial_.TuneLoadAvailable(),false,
         serial_.FileBrowserAvailable(),serial_.FileBrowserAvailable() && serial_.NamedPatternSaveAvailable()};
 }
 void BringUpControls::ChooseLoadSaveAction(unsigned action,std::uint32_t now) {
@@ -97,7 +97,7 @@ std::string BringUpControls::BrowserText()const {
     if(!screen_status_.empty() && screen_status_.find("Session saved")==std::string::npos)return screen_status_;
     switch(browser_action_) {
         case 0:case 2:case 3:return "Project operations are not implemented";
-        case 1:return "New Tune lifecycle is not implemented";
+        case 1:return serial_.NewTuneAvailable()?"Create an empty tune and replace the current session":"New Tune requires NEWCAP firmware";
         case 5:return "BTT upload / Save / Save As unavailable";
         case 7:return file_browser_.Directory()=="/BroTracker/development"?"Enter a name; Enter saves .btdev":"Pattern Save requires /BroTracker/development";
         case 6:return file_browser_.Directory()=="/BroTracker/development"?file_browser_.Message():"Pattern Load requires /BroTracker/development";
@@ -657,6 +657,12 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
             }
             if(action!=BringUpAction::BrowserConfirm)return;
             if(!LoadSaveEnabled()[browser_action_]){screen_status_.clear();return;}
+            if(browser_action_==1) {
+                serial_.CancelWavDirectory();wav_collecting_=false;
+                browser_loading_=serial_.RequestNewTune(now);save_name_.clear();
+                screen_status_=browser_loading_?"Creating and saving new tune...":"New Tune unavailable: wait for synchronization";
+                return;
+            }
             browser_menu_=false;name_focus_=SaveNameVisible();screen_status_.clear();return;
         }
         if(action==BringUpAction::BrowserUp || action==BringUpAction::BrowserDown){screen_status_.clear();NavigateFileList(action==BringUpAction::BrowserUp?-1:1);return;}

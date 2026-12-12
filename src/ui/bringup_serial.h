@@ -279,6 +279,8 @@ public:
     enum class PatternLoadState { Idle, Pending, Succeeded, Failed };
     enum class LoadPath { LegacyFilename, SdRelative };
     bool RequestPatternLoad(std::string_view name,std::uint32_t now,LoadPath path=LoadPath::LegacyFilename);
+    bool RequestNewTune(std::uint32_t now);
+    bool NewTuneAvailable()const{return connected_ && new_tune_supported_ && TuneLoadAvailable();}
     bool RequestPatternSaveAs(std::string_view name,std::uint32_t now);
     bool NamedPatternSaveAvailable()const{return connected_ && pattern_save_supported_ && !btt_working_.Ready();}
     bool TuneLoadAvailable()const{return connected_ && btt_cap_ && download_cap_;}
@@ -430,7 +432,9 @@ public:
 private:
     enum class BttLoad {Idle,Waiting,Device,Map,Download,Digest,BootDigest,Readback,Context,RestoreBaseline,RestoreCheck};
     BttLoad btt_load_=BttLoad::Idle;
+    bool QueueBttReplacement(const std::string& destination,std::uint32_t now,bool fresh);
     bool BttLoading()const{return btt_load_!=BttLoad::Idle;}
+    bool new_tune_supported_=false,btt_new_tune_=false;std::string btt_new_identity_;
     bool btt_cap_=false,download_cap_=false,btt_mismatch_=false,btt_submitted_=false,btt_status_pending_=false,btt_editor_install_=false;
     mutable char btt_status_[160]{};
     bool btt_private_pending_=true,btt_restore_readiness_=false;

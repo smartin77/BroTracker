@@ -1,5 +1,6 @@
 #pragma once
 #include "bitmap_font.h"
+#include "storage_location.h"
 #include "core/constants.h"
 #include "pattern_grid.h"
 #include <optional>
@@ -58,7 +59,7 @@ constexpr unsigned SampleBrowserColumns(int width) {
 struct FileBrowserBounds {int x=0,y=0,width=SCREEN_WIDTH,height=SCREEN_HEIGHT;};
 inline FileListArea FileBrowserListArea(const std::string& directory,FileBrowserBounds bounds={}) {
     const auto columns=SampleBrowserColumns(bounds.width);
-    const auto lines=std::max<std::size_t>(1,(directory.size()+columns-1)/columns);
+    const auto lines=std::max<std::size_t>(1,(StorageLocationLabel(directory).size()+columns-1)/columns);
     return {bounds.x,bounds.y+int(lines*kSampleBrowserLineHeight),bounds.width-6,kSampleBrowserLineHeight,SampleBrowserRows(bounds.height,lines)};
 }
 inline FileListArea SampleBrowserListArea(const std::string& directory,int width=SCREEN_WIDTH,int height=SCREEN_HEIGHT) {
@@ -72,8 +73,9 @@ inline void DrawFileBrowser(Framebuffer& fb,FileListView view,const std::string&
     constexpr Color text{225,225,225},highlight{153,153,153},ink{16,16,16},border{130,130,196};
     const auto area=FileBrowserListArea(directory,bounds);
     const auto columns=SampleBrowserColumns(bounds.width);
+    const auto location=StorageLocationLabel(directory);
     const int top=area.top,bottom=bounds.y+bounds.height-kSampleBrowserLineHeight,right=bounds.x+bounds.width;
-    for(unsigned i=0;i<unsigned(top-bounds.y)/kSampleBrowserLineHeight;++i)HostBitmap::Text(fb,face,bounds.x+4,bounds.y+i*kSampleBrowserLineHeight+2+face.ascent,directory.substr(i*columns,columns),text);
+    for(unsigned i=0;i<unsigned(top-bounds.y)/kSampleBrowserLineHeight;++i)HostBitmap::Text(fb,face,bounds.x+4,bounds.y+i*kSampleBrowserLineHeight+2+face.ascent,location.substr(i*columns,columns),text);
     fb.HorizontalLine(bounds.x,right-1,top-1,border);fb.HorizontalLine(bounds.x,right-1,bottom,border);
     view.rows=area.rows;view.KeepVisible();
     const auto scroll=view.Indicator(std::max(0,bottom-top));

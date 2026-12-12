@@ -3671,3 +3671,48 @@ that development directory and the existing 24-character stem and atomic writer.
 Save As retains the acknowledged source until successful confirmation. No project
 format, New Tune lifecycle or BTT upload/save operation is introduced. See
 [controls and current limitations](BTX_CONTROLS.md#load--save).
+
+### Shared browser admission and New Tune (2026-12-12)
+
+The retained-BTT serial policy now parses WAVOPEN versions 2?9 using the same
+strict grammar as the storage dispatcher. Browsing reaches the existing shared
+cooperative job while a settled tune is retained. Busy, recovery and export
+rejections return correlated `BTSTORE1 WAVERROR <version> <request> 4`, rather
+than an uncorrelated BTT error that leaves BTX waiting for a directory envelope.
+Read-only browsing can pause the cooperative private-backing sweep after a
+checkpoint, rather than racing that cleanup and failing the first browser page.
+Actual musical transactions, exports and recovery still reject with Busy.
+Read/metadata work still yields to refill priority; no polling or fabricated
+entries were introduced. SD1 is the built-in Teensy 4.1 SDIO slot. SD2 identifies
+the Audio Shield SPI slot only; its backend/mounting/routing is a separate change.
+Display identities never appear in the existing single-card filesystem protocol.
+References: [Teensy 4.1](https://www.pjrc.com/store/teensy41.html),
+[Audio Shield](https://www.pjrc.com/store/teensy3_audio.html),
+[SdFat SDIO/SPI discussion](https://github.com/greiman/SdFat/issues/265).
+
+`BTBTT1 NEWCAP 1` advertises `BTBTT1 NEW 1 <rows> <32-lowercase-hex-identity>`.
+Rows are 16, 32 or 64. BTX uses the configured new-pattern length and a fresh
+nonzero tune identity. This is a whole-tune replacement, separate from legacy
+`BTSTORE1 NEW` (a blank runtime pattern). It never loads a placeholder filename.
+The BTT codec emits a complete unnamed document: required TUNE fields, no INST
+sections, one sparse empty PATT with stable ID 1, an ORDR entry for that pattern,
+next instrument ID 1 and next pattern ID 2. Tempo uses the authoritative default.
+The existing required UTF-8 name field can have zero bytes for an unnamed tune;
+missing name fields remain invalid. Session destinations may likewise be empty
+for an unsaved tune. No alternate tune/session encoding was added.
+
+Firmware first checkpoints the complete previous authority. The ordinary immutable
+backing, validation, admission and stopped audio-owner ACK path applies the new
+tune. Only afterward does the existing BTSC canonical/candidate/previous transaction
+persist it, with an empty destination, reset view and new lineage. The ordinary
+BTT completion response is withheld until this checkpoint succeeds. Pre-ACK staging
+failure retains the old runtime tune and durable session. A post-ACK checkpoint
+failure explicitly reports `new-tune-session-save-failed`: RAM may contain the new
+tune while the prior durable authority/recovery evidence remains; BTX retains its
+old draft and blocks stale publication until explicit reconciliation. New Tune
+is never replayed automatically. Saved source BTT files are not changed.
+
+New Tune is now implemented; broader arrangement editing, instrument-definition
+editing in retained BTTs, arbitrary-directory legacy Pattern import and the existing
+Project/Save As work remain outside this change. Physical/listening acceptance
+remains with the owner; software and device evidence are reported separately.

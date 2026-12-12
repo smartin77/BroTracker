@@ -10,6 +10,8 @@
 #include "btt_export_protocol.h"
 #include "pattern_storage_protocol.h"
 #include "pattern_publication.h"
+#include "wav_directory.h"
+#include "new_tune_protocol.h"
 
 namespace BroTracker {
 // Shared with the production dispatcher. A request is classified by its complete
@@ -17,10 +19,11 @@ namespace BroTracker {
 // readiness, identity, parameter-range and resource checks.
 enum class BttSerialCommand { Unknown, Query, PatternRead, WaveformRead, Hello,
     Transport, AudioSetup, MidiDelaySetup, ClockSetup, LineageClaim, Load, LoadStatus, Cancel,
-    Save, SaveStatus, Recover, Media, Export, SessionSave, StorageReady, MusicalEdit, LoadList, Mute, Visit };
+    Save, SaveStatus, Recover, Media, Export, SessionSave, StorageReady, MusicalEdit, LoadList, Browse, Mute, Visit };
 enum class BttSerialDisposition { Dispatch, Reject, EphemeralLineage };
 inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept {
     using C=BttSerialCommand;
+    NewTuneRequest fresh;if(ParseNewTune(line,fresh))return C::Load;
     if(line=="BTBTT1 CONTEXT 1")return C::Query;
     uint32_t digest[5]{};
     if(SnapshotFields(line.data(),line.size(),kBttCurrentQueryPrefix,digest,5) && digest[0]==1 &&
@@ -35,6 +38,8 @@ inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept
     if(line=="BTBTT1 CANCEL")return C::Cancel;
     if(line=="BTBTT1 CLEANUP 1")return C::Recover;
     if(line=="BTBTT1 MEDIA 1")return C::Media;
+    WavOpenRequest browse;
+    if(ParseWavOpen(line.data(),line.size(),browse))return C::Browse;
     uint32_t view[4]{};
     if(SnapshotFields(line.data(),line.size(),"BTBTT1 MAP ",view,2) && view[0]==1 && view[1]<99)return C::Query;
     if(SnapshotFields(line.data(),line.size(),"BTSTORE1 LIST ",view,3) && view[0]==2 && view[1] && view[2]%32==0)return C::LoadList;
@@ -88,8 +93,11 @@ inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept
     return C::Unknown;
 }
 inline BttSerialDisposition BttSerialPolicy(std::string_view line,bool busy,bool retained,
-    bool recovery=false,bool settled=true,bool exporting=false,bool playback_blocked=false,bool binary_export=false) noexcept {
+    bool recovery=false,bool settled=true,bool exporting=false,bool playback_blocked=false,bool binary_export=false,bool private_cleanup=false) noexcept {
     using D=BttSerialDisposition;using C=BttSerialCommand;
+    // Read-only directory work can pause the cooperative private-file sweep.
+    // Its per-step SD lease is released between turns; musical mutations still wait.
+    if(private_cleanup && ClassifyBttSerialCommand(line)!=C::Browse)busy=true;
     if(playback_blocked && (line=="BTTEST1 START" || line=="BTTEST1 CONTINUE"))return D::Reject;
     if(exporting) {
         const auto c=ClassifyBttSerialCommand(line);
@@ -118,7 +126,7 @@ inline BttSerialDisposition BttSerialPolicy(std::string_view line,bool busy,bool
     // LOAD still goes through the real stopped/admission guard. It cannot
     // overwrite a submitted owner's storage or silently stop transport.
     case C::Load:return busy?D::Reject:D::Dispatch;
-    case C::LoadList:case C::PatternRead:case C::WaveformRead:case C::Hello:case C::Transport:
+    case C::Browse:case C::LoadList:case C::PatternRead:case C::WaveformRead:case C::Hello:case C::Transport:
     case C::AudioSetup:case C::MidiDelaySetup:case C::ClockSetup:return busy?D::Reject:D::Dispatch;
     // A retained tune can now checkpoint on SD. Claims still do not write SD.
     case C::LineageClaim:return busy?D::Reject:D::Dispatch;
@@ -129,6 +137,10 @@ inline BttSerialDisposition BttSerialPolicy(std::string_view line,bool busy,bool
 // Keep unknown/mutation rejections generic; never manufacture a success reply.
 inline unsigned FormatBttSerialRejection(std::string_view line,char* out,unsigned capacity) noexcept {
     uint32_t f[2]{};const auto command=ClassifyBttSerialCommand(line);
+    if(command==BttSerialCommand::Browse) {
+        WavOpenRequest request;
+        if(ParseWavOpen(line.data(),line.size(),request))return std::snprintf(out,capacity,"BTSTORE1 WAVERROR %u %lu 4\n",request.version,(unsigned long)request.request);
+    }
     if(command==BttSerialCommand::StorageReady)
         return std::snprintf(out,capacity,"BTSTORE1 NOTREADY 1 busy\n");
     if(command==BttSerialCommand::Mute && SnapshotFields(line.data(),line.size(),"BTMUTE1 SET 1 ",f,2))

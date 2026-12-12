@@ -99,7 +99,7 @@ SaveReport StoppedLoad::Save(uint32_t id,bool ready) noexcept {
         report.reason="edit-snapshot-recovery";return transaction_=last_save_=report;
     }
     const char* rejected=!ready?"not-settled":ExportActive()?"export-busy":Busy()?"load-busy":SaveRecoveryPending()?"save-recovery":
-        !RetainsTune()?"no-retained-tune":std::strlen(active_path_)>245?"path-capacity":nullptr;
+        !RetainsTune()?"no-retained-tune":!active_path_[0]?"no-saved-destination":std::strlen(active_path_)>245?"path-capacity":nullptr;
     if(rejected){report.reason=rejected;return last_save_=report;}
     if(!SnapshotEdits()) {
         report.status=edit_candidate_live_?SaveStatus::RecoveryRequired:SaveStatus::Failed;
@@ -295,10 +295,29 @@ bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready,Btt
     staging_=active_==0?1:0;
     if(token_live_[staging_] || !owners_[staging_].CanDestroy() || input_.isOpen())return false;
     definitions_.Reset(false);bindings_={};ReleaseDocument();sealed_.reset();UsePattern();
+    new_tune_=new_session_pending_=false;
     digest_request_=request;digest_generation_=0;boot_projection_=false;
     bytes_=offset_=publication_=omitted_=0;pattern_id_=initial_pattern;tempo_=0;
     fresh_attempts_=0;
     std::strcpy(path_,path);committed_cleanup_=false;reason_="pending";phase_=LoadPhase::Open;return true;
+}
+bool StoppedLoad::BeginNew(unsigned rows,const char* identity,bool ready) noexcept {
+    if(!identity || !ValidSessionLineage(identity) || (rows!=16 && rows!=32 && rows!=64))return false;
+    bool nonzero=false;for(unsigned i=0;i<32;++i)nonzero|=identity[i]!='0';if(!nonzero)return false;
+    if(!Begin("new-tune",1,ready))return false;
+    new_tune_=true;new_rows_=rows;path_[0]=0;
+    const auto hex=[](char c){return c<='9'?c-'0':c-'a'+10;};
+    for(unsigned i=0;i<16;++i)new_identity_[i]=uint8_t(hex(identity[2*i])*16+hex(identity[2*i+1]));
+    return true;
+}
+PatternFileResult StoppedLoad::CheckpointNew(WorkingSession& metadata) noexcept {
+    if(!new_session_pending_ || Busy())return PatternFileResult::Busy;
+    metadata.view={};metadata.RestoreLineage();
+    const auto result=Checkpoint(metadata,true);
+    if(result==PatternFileResult::Busy)return result;
+    new_session_pending_=false;
+    if(result!=PatternFileResult::Ok){phase_=LoadPhase::Failed;reason_="new-tune-session-save-failed";}
+    return result;
 }
 bool StoppedLoad::Cancel() noexcept {
     if(phase_==LoadPhase::Submitted || committed_cleanup_)return false; // No rollback after publication.
@@ -334,6 +353,7 @@ void StoppedLoad::Step(bool ready) noexcept {
            !input_.open(BTT_BACKING_DIRECTORY,O_RDONLY)) {Fail("input-open-or-namespace");return;}
         const bool directory=input_.isDirectory();
         if(!input_.close()){Fail("namespace-close-quarantine");return;}
+        if(new_tune_) {if(!directory){Fail("input-open-or-namespace");return;}phase_=LoadPhase::Copy;return;}
         if(!directory || !input_.open(path_,O_RDONLY)) {Fail("input-open-or-namespace");return;}
         if(input_.isDirectory() || !input_.size() || input_.size()>FsBackings::kMaxBytes){Fail("input-size-capacity");return;}
         bytes_=static_cast<uint32_t>(input_.size());
@@ -354,6 +374,10 @@ void StoppedLoad::Step(bool ready) noexcept {
                      result==Code::Busy?"snapshot-owner-busy":"snapshot-create-io");return;
             }
             token_live_[staging_]=true;return;
+        }
+        if(new_tune_) {
+            if(WriteEmptyTune(output_,work_,new_rows_,new_identity_,kDefaultTempo)!=Result::Ok){Fail("new-tune-write");return;}
+            phase_=LoadPhase::Seal;return;
         }
         const unsigned n=std::min<uint32_t>(work_.block.size(),bytes_-offset_);
         {
@@ -571,6 +595,7 @@ bool StoppedLoad::Complete(const PatternAppliedRequest& applied,InstrumentDefini
     session_generation_=0;btt_generation_=0;
     std::strcpy(active_path_,path_); // Only a successfully acknowledged tune owns this destination.
     definitions_.Reset(false);bindings_={};
+    new_session_pending_=new_tune_;
     reason_="ok";phase_=LoadPhase::Complete;
     private_pending_=true;
     if(previous>=0) {

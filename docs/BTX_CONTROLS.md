@@ -218,6 +218,13 @@ modes add a separate Name row; Load modes give that space to the browser.
 | Return focus to actions | Backspace / Ctrl+Left | B / Select+D-pad Left |
 | Return to Pattern | Escape / Ctrl+Right | B from actions / Select+D-pad Right |
 
+The shared browser identifies the mounted built-in Teensy SDIO card as **SD1**,
+for example `SD1: /BroTracker/`. The prefix is presentation only; USB directory and
+file paths contain no `SD1:` text. An initial failed request still displays its
+requested path. SD2 names the Audio Shield SPI slot, but no SD2 backend, mounting,
+availability indication or routing is implemented. Numbering can extend to future
+backends without changing filesystem-relative names.
+
 BTX first requests exactly `/BoTracker` (the owner's `./BoTracker/`). If missing,
 it reuses the Sample browser's missing-only chain `/Samples`, `/BroTracker`, `/`.
 Empty success stops fallback; read errors do not fall back. The existing repository
@@ -237,8 +244,13 @@ underscore and hyphen) and writes `.btdev` through the existing atomic writer.
 No overwrite confirmation is added. Only a confirmed successful save changes the
 acknowledged destination; failed Save As retains the old destination and editor.
 
-Project actions, New Tune and BTT Save/Save As remain visibly disabled because the
-required operations are not implemented. Save Tune displays the accepted tune's
+New Tune creates a complete unnamed empty BTT tune (one empty pattern/order entry,
+no instruments, default tempo and configured new-pattern length). It checkpoints
+the previous work, stages and validates the whole replacement, waits for audio
+application, then persists the new current session before reporting success. It
+clears the accepted destination/name; the existing saved BTT file is untouched.
+Project actions and BTT Save/Save As remain visibly disabled because the required
+operations are not implemented. Save Tune displays the accepted tune's
 name when known, or an empty name otherwise. Pattern export from a retained BTT
 is unavailable, preserving the existing storage boundary. The session checkpoint
 on screen entry remains separate from these file actions and still requires STOP

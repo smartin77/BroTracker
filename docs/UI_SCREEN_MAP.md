@@ -453,8 +453,9 @@ space without moving BPM/PAT/POS. Connection/mismatch stays in status areas.
 The general Load / Save layout is implemented; see the current controls below.
 
 The general Load / Save screen shares the Instrument browser and full-width Pattern
-header on Windows/ArkOS. Its eight-action column shows unsupported Project/New Tune
-and BTT Save operations disabled. Save modes have a separate Name row. BTT Load
+header on Windows/ArkOS. Its eight-action column shows unsupported Project
+and BTT Save operations disabled. New Tune performs a complete unnamed tune and
+current-session replacement after stopped application and durable acknowledgement. Save modes have a separate Name row. BTT Load
 uses the selected SD-relative path; legacy Pattern load/save remains limited to
 `/BroTracker/development`. The preferred initial directory is `/BoTracker`, distinct
 from the existing `/BroTracker` storage spelling. Missing-only fallback and retained
