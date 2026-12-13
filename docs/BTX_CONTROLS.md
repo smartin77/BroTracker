@@ -24,7 +24,7 @@ Release and press again after changing screens or losing focus.
 | Stop and reset | Enter / keypad Enter | B (also L1+B) |
 | Decrease / increase BPM | Keypad ? / + | R1+D-pad Left / Right |
 | Open Instrument for this cell's slot | Ctrl+Up | Select+D-pad Up |
-| Open Pattern Load/Save | Ctrl+Left | Select+D-pad Left |
+| Open Load / Save | Ctrl+Left | Select+D-pad Left |
 | Exit and save session | Ctrl+X or close window | L1+Start |
 
 Up/Down and field/channel/beat navigation repeat when held. Note, Instrument and
@@ -36,7 +36,7 @@ Instrument entry preserves Pattern playback with current live-edit firmware and
 captures the visit baseline in RAM. It opens the cell's explicit slot, otherwise
 the nearest preceding explicit slot in the same channel, otherwise 01. Select a
 trailing undefined reference on Pattern before entry; its default Type is Sample.
-Pattern Load/Save retains STOP and session-save entry coordination.
+Load / Save retains STOP and session-save entry coordination.
 
 ## Instrument
 
@@ -197,20 +197,111 @@ Ctrl+Down / Select+Down later keeps the whole visit; Escape / unmodified B in
 Instrument restores the visit baseline. Declining this prompt only keeps the current
 path and returns to Instrument.
 
-## Pattern Load/Save
+## Load / Save
+
+The full-width Pattern header is shared unchanged. An unframed action column
+contains New Project, New Tune, Load Project, Save Project, Load Tune, Save Tune,
+Load Pattern and Save Pattern in that order. Grey text marks unavailable actions.
+Action labels use the existing Terminus 6x12 asset (`ter-u12n.bdf`).
+The right side uses the same browser as Instrument, with the same highlight,
+progressive scan order, parent entry, Home/End, wheel and click controls. Space
+for the Name row is fixed in every mode. Its label and input text share the
+Load / Save heading baseline in the right column; the browser starts 8px below
+the input and expands upward into the released space. The bottom checkbox stays
+at its existing position. Switching actions never moves or
+resizes the browser. Outside Save mode, that space stays blank and Name is excluded
+from section focus.
+
+One orange editing frame surrounds the active section: the entire action-button
+area, the browser area, the checkbox row, or the Name input when shown. Exactly one empty pixel
+separates the action-area frame from the button outlines on all four sides;
+inter-button spacing is unchanged and mouse hitboxes match the narrower buttons.
+It follows the authoritative
+section focus, including mouse clicks; the selected action and browser row keep
+their existing appearance and do not determine the orange frame. Clicking a button
+or its action-area gap, the browser area, or an active Name input changes section
+focus. Operation/confirmation guards still prevent focus changes while blocked.
+
+The browser reserves one existing 18px row at the bottom for an unchecked
+**Show all files** checkbox. Unchecked, Tune Load/Save shows `.btt`, Pattern
+Load/Save shows `.btp` and legacy `.btdev`, and future Project actions show `.btx`.
+Suffixes match case-insensitively; directories and `..` always remain visible.
+Project actions remain unavailable. Checked shows all enumerated files without
+weakening load/save validation. Filtering happens in BTX over the existing
+progressive scan: toggling never restarts SD enumeration, preserves the selected
+entry by identity when possible, and safely clamps when it becomes hidden.
+Instrument browser behavior is unchanged.
+
+Tab wraps **actions -> Name -> browser -> Show all files -> actions** in Save
+mode. Shift+Tab reverses it: **actions -> Show all files -> browser -> Name ->
+actions**. Outside Save mode, Name is skipped. Right and handheld D-pad Right
+follow the same forward order. Enter/A on a Save action still activates Name
+directly. The authoritative orange focus frame encloses only the checkbox square,
+with one empty pixel of padding on all four sides; its label stays outside.
+Click its box/label or focus it and press Space/Enter (keyboard) or A (handheld) to toggle.
+Space only toggles the focused checkbox; existing browser commands stay intact.
+The checkbox resets unchecked on each Load/Save visit and persists across actions
+within that visit. Mouse activation uses the whole checkbox row.
 
 | Visible action | Windows | Handheld |
 |---|---|---|
-| Select Load, Save or a filename | Up / Down | D-pad Up / Down |
-| Activate action / confirm file replacement | Enter | A |
+| Move through actions / file entries | Up / Down | D-pad Up / Down |
+| Cycle section focus forward (wrapping) | Tab / Right | D-pad Right |
+| Cycle section focus backward (wrapping) | Shift+Tab | No additional handheld binding |
+| Activate action / open directory / confirm load | Enter | A |
+| Enter save name | Keyboard text; Backspace deletes | External keyboard; virtual keyboard deferred |
+| Save named pattern | Enter on Name | A on Name |
+| Toggle Show all files (when focused) | Space / Enter; click checkbox row | A |
 | Cancel replacement confirmation | Escape / Backspace | B |
-| Back from file list to action menu | Backspace / Ctrl+Left | B / Select+D-pad Left |
-| Return to Pattern | Escape / Ctrl+Right | B from action menu / Select+D-pad Right |
+| Return focus to actions | Backspace / Ctrl+Left | B / Select+D-pad Left |
+| Return to Pattern | Escape / Ctrl+Right | B from actions / Select+D-pad Right |
 
-Save writes the source of the last successful Pattern Load; it is unavailable
-without a known source. Load stays stopped and returns to Pattern after success.
-Load shows its sorted filenames once the scan completes. Home, End, wheel and
-click navigation apply to that file list.
+The shared browser identifies the mounted built-in Teensy SDIO card as **SD1**,
+for example `SD1: /BroTracker/`. The prefix is presentation only; USB directory and
+file paths contain no `SD1:` text. An initial failed request still displays its
+requested path. SD2 names the Audio Shield SPI slot, but no SD2 backend, mounting,
+availability indication or routing is implemented. Numbering can extend to future
+backends without changing filesystem-relative names.
+
+General Load/Save first requests `/BroTracker`. Only a missing `/BroTracker`
+falls back to SD root `/`; it never probes `/BoTracker` or `/Samples`. Empty
+success stops fallback, while read errors, not-directory, busy and invalid-path
+errors stay visible. Later visits reopen the last successfully selected directory,
+including root after fallback. Failed navigation does not replace that location.
+Switching Tune/Pattern actions or Show all files preserves it without reopening.
+
+Each shared-browser screen has its own location context in BTX. Opening Sample
+Browser cannot overwrite General's directory/choice or fallback state, and General
+cannot seed Sample's location. Sample retains its existing Instrument-visit policy:
+use its last confirmed directory within that visit, otherwise the saved Sample's
+folder, otherwise `/Samples`; its missing-only startup chain remains `/Samples`,
+`/BroTracker`, `/`. Leaving Instrument clears only the Sample visit location.
+The shared browser and Teensy protocol carry no screen-specific location state.
+Browsing creates no SD folders. No project/tune subdirectory convention is imposed.
+
+Load Tune uses existing native BTT validation, selected-pattern admission and
+complete host adoption, retaining the selected SD-relative destination, including
+files at SD root. Explicit browser paths are distinct from legacy bare filenames,
+which retain their development-directory resolution. Load Pattern
+accepts `.btp` and legacy `.btdev` through the existing Pattern operation, restricted to `/BroTracker/development`.
+Save Pattern starts with an empty name every screen visit or action change. In
+that same development directory it accepts a 1?24 character stem (letters, digits,
+underscore and hyphen) and appends `.btp` through the existing atomic writer. Existing `.btdev` files
+are never renamed or converted automatically.
+No overwrite confirmation is added. Only a confirmed successful save changes the
+acknowledged destination; failed Save As retains the old destination and editor.
+
+New Tune creates a complete unnamed empty BTT tune (one empty pattern/order entry,
+no instruments, default tempo and configured new-pattern length). It checkpoints
+the previous work, stages and validates the whole replacement, waits for audio
+application, then persists the new current session before reporting success. It
+clears the accepted destination/name; the existing saved BTT file is untouched.
+Project actions and BTT Save/Save As remain visibly disabled because the required
+operations are not implemented. Save Tune displays the accepted tune's
+name when known, or an empty name otherwise. Pattern export from a retained BTT
+is unavailable, preserving the existing storage boundary. The session checkpoint
+on screen entry remains separate from these file actions and still requires STOP
+acknowledgement and synchronization. Successful Load returns to Pattern stopped.
 
 ## Recovery, warnings and listening volume
 
@@ -271,9 +362,9 @@ BTT title changes only on validated adoption and remains across navigation,
 failed/cancelled LOAD and reconnect with the retained model. Private/candidate
 names and highlighted browser entries never supply the title. Full identity is
 retained; only proportional glyph rendering is clipped before BPM/PAT/POS.
-No BTP persistence or Load/Save layout change is implied.
+This title policy also applies to the general Load / Save screen; Project persistence remains unavailable (future `.btx`).
 
-Open Pattern Load/Save with Ctrl+Left / Select+D-pad Left, choose Load, select a
+Open Load / Save with Ctrl+Left / Select+D-pad Left, choose Load Tune, select a
 `.btt` entry and confirm replacement using the existing Enter / A controls.
 STOP/session checkpoint entry remains required; recovery Busy is deferred. BTT
 LOAD finishes only after complete validated binary download, RAM adoption and

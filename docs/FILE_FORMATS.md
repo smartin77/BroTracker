@@ -2867,7 +2867,7 @@ BTP is the native BroTracker project format.
 
 A BTP project is a directory containing its BTT, copies of all samples used by
 the project, and a separate project waveform cache. BTP does not imply a second
-`.btp` tune file alongside the BTT.
+standalone project file alongside the BTT.
 
 A typical project may look like:
 
@@ -3212,7 +3212,8 @@ published/working state; they contain no separate unpublished edits to recover.
 `/BroTracker/tune.btdraft` is a retired temporary tune workflow. Existing files
 are left untouched; BTX has no Load/Save/Publish/Restore shortcuts for it, and
 firmware rejects DRAFTSAVE/DRAFTLOAD. BTSS remains documented for legacy readers.
-Pattern Load/Save now targets `.btdev` files; Save As remains future work.
+Pattern Load/Save accepts `.btp` and development/legacy `.btdev` files; the
+general Save Pattern action appends `.btp` to the entered stem.
 
 Both draft BTSS and development BTDP records have this version-1 layout (temporary
 BTM embeds this layout and uses its tempo as the single session BPM):
@@ -3262,7 +3263,7 @@ playback. Sudden power loss can lose changes not yet safely saved.
 
 BTX lists the existing `/BroTracker/development/` directory, not a new storage
 layout. A listed filename has a 1..24 ASCII alphanumeric/underscore/hyphen stem
-and exact `.btdev` extension. Each regular file must pass the existing BTDP
+and a case-insensitive `.btp` or `.btdev` extension. Each regular file must pass the existing BTDP
 version-1 length/dimensions/tempo/note/OFF-timing/CRC validator. This includes the
 four existing fixtures and arbitrary compatible filenames. Directories, malformed
 records, other extensions and temporary replacement files are omitted. Instrument
@@ -3292,7 +3293,8 @@ Save, session format change, cursor persistence or startup migration is added.
 
 `[development] startup_pattern` is the startup fallback only when the session is
 confirmed missing/invalid, and never a reconnect replay. Names accept 1..24 ASCII
-alphanumeric/underscore/hyphen characters, optionally exact `.btdev`. No paths,
+alphanumeric/underscore/hyphen characters, optionally case-insensitive `.btp` or `.btdev`. Unsuffixed legacy selectors
+continue to resolve to `.btdev`. No paths,
 quotes, whitespace, traversal, truncation or other extensions. Exact unquoted
 `none` or empty uses the configured blank-pattern length at 12500; `none.btdev`
 names a real file. Invalid config names warn and use the configured blank length.
@@ -3346,8 +3348,9 @@ firmware must be uploaded separately to provide this authoritative status.
 ### Pattern Save to its source file
 
 `BTSTORE1 PATTERNSAVECAP 1` advertises the stopped-only command
-`BTSTORE1 PATTERNSAVE 1 filename.btdev`. Filename validation and directory rules
-match Pattern Load. The result label is `pattern-save-filename.btdev` in the
+`BTSTORE1 PATTERNSAVE 1 filename.btp` (or legacy `filename.btdev`). Filename
+validation and directory rules match Pattern Load. The result label includes the
+exact requested filename and suffix, for example `pattern-save-filename.btp`, in the
 existing `BTSTORE1 RESULT 1 label result revision` envelope (revision 0).
 The host associates a source only after browser Load application and baseline /
 working readback synchronization, and sends Save only after working edits and
@@ -3649,3 +3652,95 @@ The host pairs this context with generation-checked MAP, validated binary curren
 bytes and selected working readback, then checks the exact context again before
 adoption. A final revision/selection/destination change permits at most two retries;
 other ambiguity fails closed. See [reconnect contract](RECONNECT_CONTINUITY.md#complete-retained-btt-context-recovery-2026-12-02).
+
+### Shared general browser (2026-12-07)
+
+`BTSTORE1 BROWSECAP 1` advertises `BTSTORE1 WAVOPEN 9`. Version 9 reuses the
+existing encoded directory token, correlated request identity, FAT cursor, missing/
+error rules and bounded progressive listing job. It lists directories and regular
+file names without WAV filtering or inspection. Replies retain the versioned
+WAVDIR/WAVINFO/WAVITEM/WAVEND/WAVERROR envelopes; version 9 sends no WAVMETA.
+One existing page buffer and cooperative SD job serve both callers; audio timing,
+refill priority and path bounds are unchanged. Older hosts retain versions 2?8.
+Older firmware leaves the general browser unavailable rather than substituting a
+second flat browser. Sample audition and metadata validation remain Sample-only.
+
+The general Load / Save screen uses existing BTT load and development Pattern
+load/save semantics. BTT load now accepts the browser's validated SD-relative path,
+not only a filename below `/BroTracker/development`. Browser callers explicitly
+identify SD-relative paths: root `song.btt` stays at root. Legacy bare-filename
+callers still resolve `song.btt` below `/BroTracker/development`. Named `.btp`/`.btdev` saves still use
+that development directory and the existing 24-character stem and atomic writer.
+Save As retains the acknowledged source until successful confirmation. No project
+format, New Tune lifecycle or BTT upload/save operation is introduced. See
+[controls and current limitations](BTX_CONTROLS.md#load--save).
+
+### Shared browser admission and New Tune (2026-12-12)
+
+The retained-BTT serial policy now parses WAVOPEN versions 2?9 using the same
+strict grammar as the storage dispatcher. Browsing reaches the existing shared
+cooperative job while a settled tune is retained. Busy, recovery and export
+rejections return correlated `BTSTORE1 WAVERROR <version> <request> 4`, rather
+than an uncorrelated BTT error that leaves BTX waiting for a directory envelope.
+Read-only browsing can pause the cooperative private-backing sweep after a
+checkpoint, rather than racing that cleanup and failing the first browser page.
+Actual musical transactions, exports and recovery still reject with Busy.
+Read/metadata work still yields to refill priority; no polling or fabricated
+entries were introduced. SD1 is the built-in Teensy 4.1 SDIO slot. SD2 identifies
+the Audio Shield SPI slot only; its backend/mounting/routing is a separate change.
+Display identities never appear in the existing single-card filesystem protocol.
+References: [Teensy 4.1](https://www.pjrc.com/store/teensy41.html),
+[Audio Shield](https://www.pjrc.com/store/teensy3_audio.html),
+[SdFat SDIO/SPI discussion](https://github.com/greiman/SdFat/issues/265).
+
+`BTBTT1 NEWCAP 1` advertises `BTBTT1 NEW 1 <rows> <32-lowercase-hex-identity>`.
+Rows are 16, 32 or 64. BTX uses the configured new-pattern length and a fresh
+nonzero tune identity. This is a whole-tune replacement, separate from legacy
+`BTSTORE1 NEW` (a blank runtime pattern). It never loads a placeholder filename.
+The BTT codec emits a complete unnamed document: required TUNE fields, no INST
+sections, one sparse empty PATT with stable ID 1, an ORDR entry for that pattern,
+next instrument ID 1 and next pattern ID 2. Tempo uses the authoritative default.
+The existing required UTF-8 name field can have zero bytes for an unnamed tune;
+missing name fields remain invalid. Session destinations may likewise be empty
+for an unsaved tune. No alternate tune/session encoding was added.
+
+Firmware first checkpoints the complete previous authority. The ordinary immutable
+backing, validation, admission and stopped audio-owner ACK path applies the new
+tune. Only afterward does the existing BTSC canonical/candidate/previous transaction
+persist it, with an empty destination, reset view and new lineage. The ordinary
+BTT completion response is withheld until this checkpoint succeeds. Pre-ACK staging
+failure retains the old runtime tune and durable session. A post-ACK checkpoint
+failure explicitly reports `new-tune-session-save-failed`: RAM may contain the new
+tune while the prior durable authority/recovery evidence remains; BTX retains its
+old draft and blocks stale publication until explicit reconciliation. New Tune
+is never replayed automatically. Saved source BTT files are not changed.
+
+New Tune is now implemented; broader arrangement editing, instrument-definition
+editing in retained BTTs, arbitrary-directory legacy Pattern import and the existing
+Project/Save As work remain outside this change. Physical/listening acceptance
+remains with the owner; software and device evidence are reported separately.
+
+
+### Pattern suffixes and general-browser filters (2026-12-13)
+
+`.btp` is the normal extension for newly named Pattern saves; `.btdev` remains
+accepted for development and legacy loads/saves. Both suffixes match ASCII
+case-insensitively and use the exact same version-1 BTDP bytes and validators.
+This adds no format, migration, directory or conversion. Explicit filenames keep
+their original suffix/case through path construction and protocol result labels;
+BTX correlates the exact requested name before acknowledging success. Unsuffixed
+legacy startup selectors still append `.btdev`; numbered provisioning fixtures
+keep their existing paths. Save Pattern accepts a stem and appends `.btp`.
+
+Both suffixes remain restricted to `/BroTracker/development`, with the existing
+24-character stem rules and exclusive candidate/previous atomic replacement.
+Only acknowledged successful saves change the accepted destination. Failure,
+rollback, candidate recovery and backup-retained semantics are unchanged. Existing
+files are not renamed. A same-stem `.btp` and `.btdev` are separate destinations.
+
+General browsing uses the existing progressive all-file protocol. BTX filters
+its existing retained entries by caller configuration: Tune `.btt`, Pattern
+`.btp`/`.btdev`, future Project `.btx`; directories and parent always remain.
+Show all files is an unchecked-by-default UI option, not a validation override.
+Toggling only republishes the visible names; it neither restarts enumeration nor
+adds firmware-side persistent browser buffers. Instrument browsing is unchanged.

@@ -130,6 +130,7 @@ bool BringUpSerial::BttLine(uint32_t now){
         if(btt_load_==BttLoad::Digest && btt_status_pending_)ConfirmBttDigest(line,false);
         return true;
     }
+    if(line=="BTBTT1 NEWCAP 1"){new_tune_supported_=connected_;return true;}
     if(line=="BTBTT1 LOADCAP 1"){btt_cap_=connected_;return true;}
     if(line=="BTBULK1 DOWNLOADCAP 1 1 current"){download_cap_=connected_;return true;}
     if(line.rfind("BTBTT1 PRIVATE 1 ",0)==0){
@@ -166,7 +167,7 @@ bool BringUpSerial::BttLine(uint32_t now){
             if(phase==11 && !std::strcmp(reason,"ok") && retained && pattern){
                 btt_pattern_=pattern;btt_map_.fill(0);btt_map_offset_=0;btt_generation_=0;btt_status_pending_=false;btt_load_=BttLoad::Map;
                 std::strcpy(file_status_,"BTT loaded on device; receiving complete tune into host RAM");
-            }else if(phase==12)FailBttLoad(reason,false);
+            }else if(phase==12)FailBttLoad(reason,btt_new_tune_);
         }return true;
     }
     if(line.rfind("BTBTT1 MAP 1 ",0)==0){
@@ -229,7 +230,9 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
                 if(!bulk_->Negotiate(device_facts_.boot,now))FailBttLoad("BTT digest link negotiation failed",false);
                 return;
             }
-            if(btt_digest_request_)
+            if(btt_new_tune_)
+                tx_size_=std::snprintf(tx_,sizeof(tx_),"BTBTT1 NEW 1 %u %s\n",startup_blank_rows_,btt_new_identity_.c_str());
+            else if(btt_digest_request_)
                 tx_size_=std::snprintf(tx_,sizeof(tx_),"BTBTT1 LOAD2 1 %" PRIu32 " %" PRIu32 " %s\n",
                     btt_digest_request_.high,btt_digest_request_.low,btt_pending_path_.c_str());
             else tx_size_=std::snprintf(tx_,sizeof(tx_),"BTBTT1 LOAD 0 %s\n",btt_pending_path_.c_str());

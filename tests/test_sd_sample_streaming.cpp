@@ -1473,3 +1473,20 @@ TEST_CASE(CandidatePinCyclesReleaseSourceAndSharedPathOwnershipAndQuarantineFail
     }
     CHECK_EQ(ResourcePaths().UniqueCount(),paths);CHECK_EQ(ResourcePaths().UsedBytes(),bytes);
 }
+
+TEST_CASE(CooperativeGeneralBrowserReusesBoundedJobWithoutWavInspection) {
+    Fixture f;FakePatternSd::files["/BoTracker"].directory=true;
+    for(unsigned i=0;i<80;++i)FakePatternSd::files["/BoTracker/tune_"+std::to_string(i)+".btt"].bytes={0};
+    SdWavBrowseJob job;WavOpenRequest request;request.version=9;request.request=1;std::strcpy(request.directory,"/BoTracker");
+    FileBrowser browser;browser.Reset(FileBrowser::Content::Files);browser.Begin(request.directory,9);
+    unsigned batches=0;
+    do {
+        CHECK(job.Begin(request));unsigned steps=0;
+        while(!job.Done() && steps++<200){job.Step();ReadReleased();}
+        CHECK(job.Done());CHECK_EQ(job.Result(),WavDirectoryResult::Ok);
+        const auto page=job.Page();CHECK(page.count<=8u);CHECK(page.scanned<=64u);CHECK(browser.Accept(page));
+        CHECK(FakePatternSd::reads.empty());job.Consumed();++batches;
+        request.offset=page.next;++request.request;if(page.done)break;
+    }while(batches<20);
+    CHECK(batches>1);CHECK_EQ(browser.SamplesRead(),80u);CHECK_EQ(browser.View().names.front(),"..");
+}

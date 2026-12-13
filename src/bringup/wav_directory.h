@@ -72,7 +72,7 @@ inline bool ParseWavOpen(const char* line,std::size_t length,WavOpenRequest& out
     if(!line || length>=kPathProtocolCapacity)return false;
     std::size_t split=length;while(split && line[split-1]!=' ')--split;if(!split)return false;
     std::uint32_t f[4]{};
-    if(!SnapshotFields(line,split-1,"BTSTORE1 WAVOPEN ",f,4) || (f[0]<2 || f[0]>8) || !f[1] || f[2]%32 || f[3]>1 || (f[3] && f[2]))return false;
+    if(!SnapshotFields(line,split-1,"BTSTORE1 WAVOPEN ",f,4) || (f[0]<2 || f[0]>9) || !f[1] || f[2]%32 || f[3]>1 || (f[3] && f[2]))return false;
     WavOpenRequest value;value.version=f[0];value.request=f[1];value.offset=f[2];value.fallback=f[3];
     if(!DecodePathToken(std::string_view(line+split,length-split),value.directory,sizeof(value.directory),f[0]>=4) || !ValidWavDirectory(value.directory))return false;
     output=value;return true;
@@ -91,9 +91,9 @@ template<class Backend> WavDirectoryResult ReadWavBrowsePage(Backend& b,const Wa
                 char name[257]{};bool end=false,is_directory=false;
                 if(!b.NextDirectoryEntry(directory,page.next,name,sizeof(name),end,is_directory)){result=WavDirectoryResult::ReadError;break;}
                 if(end){page.done=true;break;}++page.scanned;
-                if((request.version<3 && std::strlen(name)>63) || !WavEntryName(name) || (!is_directory && !(request.version>=3?WavFilename(name):CompatibleWavName(name))))continue;
+                if((request.version<3 && std::strlen(name)>63) || !WavEntryName(name) || (!is_directory && request.version!=9 && !(request.version>=3?WavFilename(name):CompatibleWavName(name))))continue;
                 auto& entry=page.entries[page.count++];std::strcpy(entry.name,name);entry.kind=is_directory?WavEntryKind::Directory:WavEntryKind::File;
-                if(!is_directory && request.version>=3) {
+                if(!is_directory && request.version>=3 && request.version!=9) {
                     entry.facts=b.ReadWavFacts(directory,name);
                     break; // At most one bounded WAV metadata inspection per foreground page.
                 }

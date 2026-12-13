@@ -260,3 +260,19 @@ TEST_CASE(BttSerial_context_query_is_exact_read_only_during_retention_and_export
     for(const auto* line:{"BTBTT1 CONTEXT 0","BTBTT1 CONTEXT 1 extra","BTBTT1 CONTEXT 1 ","BTBTT1 CONTEXT 2"})
         CHECK_EQ(BttSerialPolicy(line,false,true),BttSerialDisposition::Reject);
 }
+
+TEST_CASE(RetainedTuneAdmitsStrictSharedDirectoryRequestsAndCorrelatesBusyRejections) {
+    for(const char* line:{"BTSTORE1 WAVOPEN 9 712 0 0 @2f42726f547261636b6572", "BTSTORE1 WAVOPEN 8 712 32 0 @2f53616d706c6573"}) {
+        CHECK_EQ(ClassifyBttSerialCommand(line),BttSerialCommand::Browse);
+        CHECK_EQ(BttSerialPolicy(line,false,true,false,true,false,false,false,true),D::Dispatch);
+        CHECK_EQ(BttSerialPolicy(line,false,true),D::Dispatch);
+        CHECK_EQ(BttSerialPolicy(line,true,true),D::Reject);
+        CHECK_EQ(BttSerialPolicy(line,false,true,false,true,true),D::Reject);
+        char reply[128];CHECK(FormatBttSerialRejection(line,reply,sizeof(reply))>0);
+        CHECK(std::string(reply).find("712 4\n")!=std::string::npos);
+        CHECK(std::string(reply).find("BTSTORE1 WAVERROR ")==0);
+    }
+    CHECK_EQ(ClassifyBttSerialCommand("BTSTORE1 WAVOPEN 9 0 0 0 @2f"),BttSerialCommand::Unknown);
+    CHECK_EQ(ClassifyBttSerialCommand("BTSTORE1 WAVOPEN 9 1 1 0 @2f"),BttSerialCommand::Unknown);
+    CHECK_EQ(ClassifyBttSerialCommand("BTSTORE1 WAVOPEN 9 1 0 0 @2f2e2e"),BttSerialCommand::Unknown);
+}

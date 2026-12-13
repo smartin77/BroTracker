@@ -162,6 +162,7 @@ private:
                 if(b==SDL_CONTROLLER_BUTTON_DPAD_UP)return {BringUpAction::BrowserUp,false};
                 if(b==SDL_CONTROLLER_BUTTON_DPAD_DOWN)return {BringUpAction::BrowserDown,false};
                 if(b==SDL_CONTROLLER_BUTTON_X && wav_audition_ && !pressed_[SDL_CONTROLLER_BUTTON_START])return {BringUpAction::BrowserAudition,false};
+                if(b==SDL_CONTROLLER_BUTTON_DPAD_RIGHT)return {BringUpAction::BrowserFocus,false};
                 if(b==SDL_CONTROLLER_BUTTON_A)return {BringUpAction::BrowserConfirm,false};
                 if(b==SDL_CONTROLLER_BUTTON_B)return {BringUpAction::BrowserBack,false};
             }

@@ -16,6 +16,7 @@ struct Paths {
     bool Remove(const char* p){return SD.sdfs.remove(p);}
 };
 BTT_FLASHMEM("session_destination") bool Destination(const char* path) {
+    if(!path[0])return true; // An unsaved New Tune still owns a durable current session.
     if(!ValidSamplePath(path))return false;
     // FAT case aliases of session/recovery and disposable backing are not Save targets.
     char lower[256];unsigned i=0;for(;path[i];++i)lower[i]=path[i]>='A'&&path[i]<='Z'?path[i]+32:path[i];lower[i]=0;
