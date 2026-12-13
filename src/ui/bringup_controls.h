@@ -1,6 +1,7 @@
 #pragma once
 #include "bringup_serial.h"
 #include "file_list.h"
+#include "text_entry.h"
 #include "wav_browser.h"
 #include "instrument_navigation.h"
 #include <array>
@@ -59,6 +60,10 @@ public:
     void CycleBrowserFocus(bool reverse=false);
     bool ShowAllFiles()const{return show_all_files_;}
     void ToggleShowAllFiles();
+    TextEntry text_entry;
+    void ActivateTextKey(const TextEntry::Key& key){text_entry.Activate(key,save_name_);}
+    void BeginNameEdit(TextEntry::Source source);
+    void SaveNamedPattern(std::uint32_t now);
     void EditSaveName(std::string_view text,bool backspace=false);
 
     std::string BrowserDisplayDirectory()const{return file_browser_.DisplayDirectory();}

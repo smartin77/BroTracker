@@ -298,6 +298,7 @@ int main(int argc, char* argv[])
             "controller/joystick open result: unavailable");
     }
 
+    FileBrowserInput browser_input;
     ArkOSEditorInput editor_input(host_config.config.value_step_direction);
     auto select_controller = [&]() {
         if (!game_controller) return;
@@ -305,6 +306,7 @@ int main(int argc, char* argv[])
             ArkOSInputStream::Controller : ArkOSInputStream::VerifiedRaw;
         SDL_JoystickEventState(SDL_ENABLE);
         editor_input.SelectController(game_controller,stream);
+        browser_input.SelectController(game_controller,stream==ArkOSInputStream::VerifiedRaw);
         char guid[64];
         SDL_JoystickGetGUIDString(SDL_JoystickGetGUID(SDL_GameControllerGetJoystick(game_controller)),guid,sizeof(guid));
         BroTracker::HostLogf(bring_up_log,BroTracker::HostLogLevel::Debug,"ArkOS input",
@@ -393,7 +395,8 @@ int main(int argc, char* argv[])
                    button==SDL_CONTROLLER_BUTTON_START || button==SDL_CONTROLLER_BUTTON_LEFTSHOULDER ||
                    button==SDL_CONTROLLER_BUTTON_RIGHTSHOULDER))controls.ReleaseInstrumentFineTune();
             }
-            if(HandleFileBrowserInput(event,controls,SDL_GetTicks(),[&](int x,int y,int& fx,int& fy) {
+            if(controls.text_entry.active)editor_input.ResetForTextEntry();
+            if(browser_input.Handle(event,controls,SDL_GetTicks(),[&](int x,int y,int& fx,int& fy) {
                 return display.MouseEventToFramebuffer(x,y,fx,fy);
             }))continue;
             LocalPatternEditor blocked_editor;
@@ -458,7 +461,7 @@ int main(int argc, char* argv[])
         panel.pattern_browser_list=controls.BrowserList();
         panel.load_save_action=controls.LoadSaveAction();panel.load_save_enabled=controls.LoadSaveEnabled();
         panel.load_save_name_visible=controls.SaveNameVisible();panel.load_save_focus=controls.LoadSaveFocus();panel.load_save_show_all=controls.ShowAllFiles();
-        panel.load_save_name=controls.SaveName();
+        panel.load_save_name=controls.SaveName();panel.text_entry=&controls.text_entry;
         if(controls.RecoveryScreen())panel.sample_browser_confirmation=true;
         panel.transport_hints=controls.LoadSaveScreen()?std::string("Up/Down: select | A: Select/Confirm | ")+
             (controls.BrowserConfirming()?"B: Cancel":"B: Back")+" | Select+Right: Pattern | L1+Start: EXIT":

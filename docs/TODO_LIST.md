@@ -406,17 +406,20 @@ project directories, sample collection and cache packaging remain deferred.
 
 ## Controls and tracker workflow
 
-* [ ] Implement shared text entry for Tune Name, Save As and future instrument
-  names: physical-keyboard input on desktop/handheld and during the controller
-  overlay, draft/OK/whole-edit Cancel, orange key focus separate from insertion
-  position. Accepted initial on-screen repertoire: ABC/abc, digits 0–9, Space,
-  `- _ . ( ) ! & + = @ # $ %`. Accepted bindings: D-pad navigation, A activation,
-  Y Backspace and B whole-edit Cancel. Keep physical-keyboard character acceptance,
-  per-field length limits, overlay layout, insertion controls and filename edge
-  cases open; keep
-  title and editable filename separate with filename validation and automatic
-  `.btt` handling. This separate task does not block the host-only BTT validator.
-  [Text-entry proposal](UI_SCREEN_MAP.md#shared-text-entry-proposal)
+* [x] Implement the reusable BTX draft editor and QWERTY/ABCD on-screen keyboard
+  on Windows/ArkOS; integrate Load/Save Name with activation-source presentation,
+  explicit validated OK and whole-edit Cancel, independent caret/key focus,
+  SDL text input, horizontal scrolling, mouse controls and modal release barriers.
+  Existing Pattern filename limits remain; OK never saves. Explicit Pattern Save
+  remains Ctrl+S / X with Name focused and editor closed. Tests cover draft rules,
+  layouts/case, routing/leakage, raw controller mapping, session exit, placement,
+  compact fallback and frame padding. Evidence: `_backyard/text-entry`.
+  [Shared text entry](UI_SCREEN_MAP.md#shared-text-entry-implemented-for-loadsave-name)
+* [ ] Integrate future Tune title, Tune Save As and instrument-name callers with
+  field-specific limits/validation. Define title-to-filename derivation and `.btt`
+  suffix handling when Tune Save is implemented. Complete the broader Save Pattern
+  workflow separately. Project/Module saving stays deferred; automatic session
+  saving is unchanged. Owner physical/listening/visual acceptance is pending.
 * [ ] Move handheld L1+D-pad actions to an ergonomic R1-based layout. Resolve
   collisions with R1+Up/Down beat navigation and R1+Left/Right BPM before changing
   bindings. [Pattern controls](BTX_CONTROLS.md#pattern)

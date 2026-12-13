@@ -103,6 +103,8 @@ int main(int argc, char* argv[]) try {
     LocalPatternEditor editor;
     WindowsScreenInput screen_input;
     WindowsEditorInput editor_input(host_config.config.value_step_direction);
+    FileBrowserInput browser_input;
+    TextEntryController text_controller(browser_input);
     BringUpControls controls(serial, log_file);
     controls.SetConfirmLoadReplace(host_config.config.confirm_load_replace);
     BroTracker::HostLogf(log_file,BroTracker::HostLogLevel::Debug,"Controls", "Controls: Space START/PAUSE/CONTINUE when supported (legacy START/RESTART); Enter STOP/reset (stay); Ctrl+X/window close EXIT; Ctrl+Left/Right Load / Save; capability-gated automatic preview\n");
@@ -121,6 +123,7 @@ int main(int argc, char* argv[]) try {
         if(serial.UserActionsBlocked() || controls.PatternInputBlocked()) {editor_input.Cancel();tempo_input.Cancel();}
         SDL_Event event;
         while (!controls.Quit() && SDL_PollEvent(&event)) {
+            text_controller.Observe(event);
             if(event.type==SDL_KEYUP && event.key.keysym.sym==SDLK_LEFT)
                 controls.ReleaseInstrumentFineTune(BringUpAction::InstrumentDecrease);
             if(event.type==SDL_KEYUP && event.key.keysym.sym==SDLK_RIGHT)
@@ -134,7 +137,11 @@ int main(int argc, char* argv[]) try {
                 const char* source=event.type==SDL_QUIT?"window close":"Ctrl+X";
                 WindowsDiagnostic(log_file,"Transport input",source);controls.Request(BringUpAction::Exit,source,SDL_GetTicks());continue;
             }
-            if(HandleFileBrowserInput(event,controls,SDL_GetTicks(),[&](int x,int y,int& fx,int& fy) {
+            if(controls.text_entry.active) {
+                editor_input=WindowsEditorInput(host_config.config.value_step_direction);
+                tempo_input=WindowsTempoInput{};
+            }
+            if(browser_input.Handle(event,controls,SDL_GetTicks(),[&](int x,int y,int& fx,int& fy) {
                 return display.MouseEventToFramebuffer(x,y,fx,fy);
             }))continue;
             if(serial.UserActionsBlocked() || controls.PatternInputBlocked()) {
@@ -222,7 +229,7 @@ int main(int argc, char* argv[]) try {
         panel.pattern_browser_list=controls.BrowserList();
         panel.load_save_action=controls.LoadSaveAction();panel.load_save_enabled=controls.LoadSaveEnabled();
         panel.load_save_name_visible=controls.SaveNameVisible();panel.load_save_focus=controls.LoadSaveFocus();panel.load_save_show_all=controls.ShowAllFiles();
-        panel.load_save_name=controls.SaveName();
+        panel.load_save_name=controls.SaveName();panel.text_entry=&controls.text_entry;
         if(controls.RecoveryScreen())panel.sample_browser_confirmation=true;
         panel.transport_hints=controls.LoadSaveScreen()?std::string("Up/Down: select | Enter: Select/Confirm | ")+
             (controls.BrowserConfirming()?"Backspace / Ctrl+Left: Cancel | Esc: Cancel":"Backspace / Ctrl+Left: Back | Esc: Cancel")+" | Ctrl+Right: Pattern | Ctrl+X: EXIT":

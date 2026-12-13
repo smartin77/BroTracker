@@ -1088,17 +1088,17 @@ TEST_CASE(GeneralBrowserLoadConfigOptOutAndStoppedGateAndListTimeout) {
 namespace {
 bool BrowserKey(BringUpControls& controls,SDL_Keycode key,SDL_Keymod modifiers=KMOD_NONE) {
     SDL_Event event{};event.type=SDL_KEYDOWN;event.key.keysym.sym=key;event.key.keysym.mod=modifiers;
-    return HandleFileBrowserInput(event,controls,0,[](int,int,int&,int&){return false;});
+    return FileBrowserInput{}.Handle(event,controls,0,[](int,int,int&,int&){return false;});
 }
 bool BrowserWheel(BringUpControls& controls,int y,bool flipped=false) {
     SDL_Event event{};event.type=SDL_MOUSEWHEEL;event.wheel.y=y;
     event.wheel.direction=flipped?SDL_MOUSEWHEEL_FLIPPED:SDL_MOUSEWHEEL_NORMAL;
-    return HandleFileBrowserInput(event,controls,0,[](int,int,int&,int&){return false;});
+    return FileBrowserInput{}.Handle(event,controls,0,[](int,int,int&,int&){return false;});
 }
 bool BrowserClick(BringUpControls& controls,FileListArea area,int row,unsigned clicks,std::uint32_t now) {
     SDL_Event event{};event.type=SDL_MOUSEBUTTONDOWN;event.button.button=SDL_BUTTON_LEFT;
     event.button.clicks=clicks;event.button.x=2*area.left;event.button.y=2*(area.top+row*area.row_height);
-    return HandleFileBrowserInput(event,controls,now,[](int x,int y,int& fx,int& fy) {
+    return FileBrowserInput{}.Handle(event,controls,now,[](int x,int y,int& fx,int& fy) {
         fx=x/2;fy=y/2;return true;
     });
 }
@@ -1131,7 +1131,11 @@ TEST_CASE(GeneralPatternSaveStartsEmptyAndSavesNamedDraftWithoutMovingCursor) {
         CHECK(!f.serial.PatternSaveAvailable());
         f.controls.ChooseLoadSaveAction(7,f.tick*20);CHECK(f.controls.SaveNameVisible());CHECK(f.controls.SaveName().empty());
         f.Act(BringUpAction::BrowserConfirm);CHECK(f.controls.SaveNameFocused());f.controls.EditSaveName("fresh-pattern");
-        f.wire->pattern_save_result=result;f.wire->hold_pattern_save=true;f.Act(BringUpAction::BrowserConfirm);f.Drive();
+        CHECK(f.controls.SaveName().empty());
+        CHECK(f.controls.text_entry.active);CHECK_EQ(f.controls.text_entry.draft,"fresh-pattern");
+        f.controls.ActivateTextKey({"OK",10});
+        CHECK_EQ(f.controls.SaveName(),"fresh-pattern");CHECK(!f.serial.FilePending());
+        f.wire->pattern_save_result=result;f.wire->hold_pattern_save=true;f.controls.SaveNamedPattern(f.tick*20);f.Drive();
         CHECK(f.serial.FilePending());CHECK(!f.serial.PatternSaveSucceeded());CHECK(std::string(f.serial.PatternSource()).empty());
         f.wire->rx+="BTSTORE1 RESULT 1 pattern-save-stale.btdev ok 0\n";f.Drive(5);CHECK(f.serial.FilePending());
         f.wire->hold_pattern_save=false;f.wire->rx+=f.wire->pattern_save_reply;f.wire->pattern_save_reply.clear();f.Drive();
@@ -3193,8 +3197,10 @@ TEST_CASE(GeneralSaveNameUsesTextEventsAndBackspaceWithoutLeavingTheScreen) {
     GeneralBrowserFixture f;f.Patterns();f.controls.ChooseLoadSaveAction(7,f.tick*20);
     CHECK(BrowserKey(f.controls,SDLK_TAB));CHECK(f.controls.SaveNameFocused());
     SDL_Event event{};event.type=SDL_TEXTINPUT;std::strcpy(event.text.text,"new-take");
-    CHECK(HandleFileBrowserInput(event,f.controls,f.tick*20,[](int,int,int&,int&){return false;}));
-    CHECK_EQ(f.controls.SaveName(),"new-take");CHECK(BrowserKey(f.controls,SDLK_BACKSPACE));CHECK_EQ(f.controls.SaveName(),"new-tak");
+    CHECK(FileBrowserInput{}.Handle(event,f.controls,f.tick*20,[](int,int,int&,int&){return false;}));
+    CHECK(f.controls.SaveName().empty());CHECK_EQ(f.controls.text_entry.draft,"new-take");
+    CHECK(BrowserKey(f.controls,SDLK_BACKSPACE));CHECK_EQ(f.controls.text_entry.draft,"new-tak");
+    CHECK(BrowserKey(f.controls,SDLK_RETURN));CHECK_EQ(f.controls.SaveName(),"new-tak");
     CHECK(f.controls.LoadSaveScreen());CHECK(BrowserKey(f.controls,SDLK_TAB));CHECK(f.controls.FileListNavigationAvailable());
     CHECK(BrowserKey(f.controls,SDLK_TAB));CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Filter);
     CHECK(BrowserKey(f.controls,SDLK_TAB));CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Actions);
@@ -3247,6 +3253,8 @@ TEST_CASE(LoadSaveMouseFocusUsesSameSectionStateAndKeepsBrowserGeometryAndChoice
         f.controls.ClickFileList(browser.x+2,browser.y+2,false,f.tick*20);CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Browser);
         f.controls.ClickFileList(name.x+2,name.y+2,false,f.tick*20);
         CHECK_EQ(f.controls.LoadSaveFocus(),f.controls.SaveNameVisible()?LoadSaveSection::Name:LoadSaveSection::Browser);
+        // Name clicks now open a modal ordinary editor. Cancel before testing section focus.
+        if(f.controls.text_entry.active)f.controls.text_entry.Cancel();
         // The entire action area, including gaps, owns section focus without changing the selected action.
         f.controls.ClickFileList(actions.x+2,actions.y+kLoadSaveActionHeight+2,false,f.tick*20);
         CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Actions);CHECK_EQ(f.controls.LoadSaveAction(),action);
@@ -3341,6 +3349,7 @@ TEST_CASE(RaisedNameHitboxAndExpandedBrowserUseTheirNewSharedBounds) {
     GeneralBrowserFixture f;f.Patterns();f.controls.ChooseLoadSaveAction(7,f.tick*20);
     const auto name=LoadSaveNameBounds();
     f.controls.ClickFileList(name.x+2,name.y+2,false,f.tick*20);CHECK(f.controls.SaveNameFocused());
+    CHECK(f.controls.text_entry.active);f.controls.text_entry.Cancel();
     f.controls.ClickFileList(name.x+2,74,false,f.tick*20);CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Browser);
     CHECK_EQ(f.controls.BrowserList().rows,19u);
     const auto list=FileBrowserListArea(f.controls.WavDirectory(),LoadSaveBrowserBounds());
@@ -3417,3 +3426,99 @@ TEST_CASE(GeneralAndSampleLocationsStayIndependentRegardlessOfWhichScreenOpensFi
         sample_visit(); // General reentry and mode/filter changes cannot seed Sample's location.
     }
 }
+
+#ifdef BROTRACKER_TEST_HOST_INPUT_ROUTING
+TEST_CASE(SharedTextEntryActivationModalRoutingAndExplicitSave) {
+    for(auto source:{TextEntry::Source::Keyboard,TextEntry::Source::Controller,TextEntry::Source::Mouse}) {
+        GeneralBrowserFixture f;f.Patterns();f.controls.ChooseLoadSaveAction(7,f.tick*20);
+        FileBrowserInput input;input.Select(42);
+        auto send=[&](SDL_Event event){return input.Handle(event,f.controls,f.tick*20,[](int x,int y,int& fx,int& fy){fx=x;fy=y;return true;});};
+        auto key=[&](SDL_Keycode code,SDL_Keymod mod=KMOD_NONE,bool repeat=false){SDL_Event event{};event.type=SDL_KEYDOWN;event.key.keysym.sym=code;event.key.keysym.scancode=SDL_GetScancodeFromKey(code);event.key.keysym.mod=mod;event.key.repeat=repeat;return send(event);};
+        auto button=[&](int b,bool down=true){SDL_Event event{};event.type=down?SDL_CONTROLLERBUTTONDOWN:SDL_CONTROLLERBUTTONUP;event.cbutton.which=42;event.cbutton.button=b;return send(event);};
+        const auto first=f.wire->commands.size();const auto pattern=*f.editor.Draft();const auto cursor=f.editor.Cursor();
+        if(source==TextEntry::Source::Keyboard)CHECK(key(SDLK_RETURN));
+        if(source==TextEntry::Source::Controller){CHECK(button(SDL_CONTROLLER_BUTTON_A));CHECK(button(SDL_CONTROLLER_BUTTON_A,false));}
+        if(source==TextEntry::Source::Mouse){SDL_Event e{};e.type=SDL_MOUSEBUTTONDOWN;e.button.button=SDL_BUTTON_LEFT;e.button.x=230;e.button.y=40;CHECK(send(e));}
+        CHECK(f.controls.text_entry.active);CHECK_EQ(f.controls.text_entry.overlay,source==TextEntry::Source::Controller);
+        if(source==TextEntry::Source::Controller) {
+            CHECK(button(SDL_CONTROLLER_BUTTON_A));CHECK_EQ(f.controls.text_entry.draft,"1");
+            button(SDL_CONTROLLER_BUTTON_A,false);CHECK(button(SDL_CONTROLLER_BUTTON_Y));
+            button(SDL_CONTROLLER_BUTTON_Y,false);CHECK(f.controls.text_entry.draft.empty());
+            for(int action:{2,3}) {
+                const auto grid=f.controls.text_entry.Geometry(LoadSaveNameBounds());
+                const auto target=std::find_if(grid.keys.begin(),grid.keys.end(),[&](auto& k){return k.action==action;});
+                SDL_Event toggle{};toggle.type=SDL_MOUSEBUTTONDOWN;toggle.button.button=SDL_BUTTON_LEFT;
+                toggle.button.x=target->bounds.x+5;toggle.button.y=target->bounds.y+5;CHECK(send(toggle));
+                CHECK(f.controls.text_entry.draft.empty());CHECK_EQ(f.controls.text_entry.caret,0u);
+            }
+            CHECK(f.controls.text_entry.lower);CHECK(f.controls.text_entry.abcd);
+        }
+        SDL_Event text{};text.type=SDL_TEXTINPUT;std::strcpy(text.text.text,"take");CHECK(send(text));CHECK(f.controls.SaveName().empty());
+        CHECK(key(SDLK_HOME));std::strcpy(text.text.text,"new_");CHECK(send(text));CHECK_EQ(f.controls.text_entry.draft,"new_take");
+        CHECK(key(SDLK_DELETE));CHECK_EQ(f.controls.text_entry.draft,"new_ake");CHECK(key(SDLK_END));
+        const auto section=f.controls.LoadSaveFocus();const auto selected=f.controls.BrowserList().selected;
+        CHECK(key(SDLK_TAB));CHECK(key(SDLK_RIGHT,KMOD_CTRL));CHECK(key(SDLK_s,KMOD_CTRL));
+        SDL_Event wheel{};wheel.type=SDL_MOUSEWHEEL;wheel.wheel.y=3;CHECK(send(wheel));
+        CHECK_EQ(f.controls.LoadSaveFocus(),section);CHECK_EQ(f.controls.BrowserList().selected,selected);
+        CHECK(SamePattern(pattern,*f.editor.Draft()));CHECK_EQ(f.editor.Cursor().row,cursor.row);
+        // Tab explicitly selects OK in either presentation; click that exact control.
+        const auto geometry=f.controls.text_entry.Geometry(LoadSaveNameBounds());
+        const auto ok=std::find_if(geometry.keys.begin(),geometry.keys.end(),[](auto& k){return k.action==10;});
+        SDL_Event click{};click.type=SDL_MOUSEBUTTONDOWN;click.button.button=SDL_BUTTON_LEFT;click.button.x=ok->bounds.x+5;click.button.y=ok->bounds.y+5;CHECK(send(click));
+        CHECK(!f.controls.text_entry.active);CHECK_EQ(f.controls.SaveName(),"new_ake");
+        const auto closed_selection=f.controls.BrowserList().selected;
+        click.button.clicks=2;CHECK(send(click));CHECK_EQ(f.controls.BrowserList().selected,closed_selection);
+        f.Drive(5);
+        CHECK(std::none_of(f.wire->commands.begin()+first,f.wire->commands.end(),[](auto& c){return c.rfind("BTSTORE1 SAVE",0)==0 || c.rfind("BTSTORE1 PATTERNSAVE",0)==0;}));
+        f.controls.BeginNameEdit(TextEntry::Source::Controller);std::strcpy(text.text.text,"discard");CHECK(send(text));
+        CHECK(button(SDL_CONTROLLER_BUTTON_DPAD_RIGHT));CHECK(button(SDL_CONTROLLER_BUTTON_B));
+        CHECK(!f.controls.text_entry.active);CHECK_EQ(f.controls.SaveName(),"new_ake");
+        CHECK(button(SDL_CONTROLLER_BUTTON_B)); // Duplicate/held B must not navigate away.
+        CHECK(f.controls.GeneralLoadSaveScreen());CHECK(button(SDL_CONTROLLER_BUTTON_B,false));
+        button(SDL_CONTROLLER_BUTTON_DPAD_RIGHT,false);
+        f.controls.SaveNamedPattern(f.tick*20);f.Drive();CHECK(f.serial.PatternSaveSucceeded());
+        CHECK_EQ(std::string(f.serial.PatternSource()),"new_ake.btp");
+    }
+}
+TEST_CASE(SharedTextEntryRawMappingCancelAndExitKeepSessionCoordination) {
+    for(bool raw:{false,true}) {
+        GeneralBrowserFixture f;f.Patterns();f.controls.ChooseLoadSaveAction(7,f.tick*20);
+        FileBrowserInput input;SDL_GameControllerButtonBind bindings[SDL_CONTROLLER_BUTTON_MAX]{};
+        for(int i=0;i<SDL_CONTROLLER_BUTTON_MAX;++i){bindings[i].bindType=SDL_CONTROLLER_BINDTYPE_BUTTON;bindings[i].value.button=i+4;}
+        input.Select(7,raw,bindings);
+        auto button=[&](int b,bool down=true){SDL_Event e{};
+            if(raw){e.type=down?SDL_JOYBUTTONDOWN:SDL_JOYBUTTONUP;e.jbutton.which=7;e.jbutton.button=b+4;}
+            else {e.type=down?SDL_CONTROLLERBUTTONDOWN:SDL_CONTROLLERBUTTONUP;e.cbutton.which=7;e.cbutton.button=b;}
+            return input.Handle(e,f.controls,f.tick*20,[](int,int,int&,int&){return false;});};
+        CHECK(button(SDL_CONTROLLER_BUTTON_A));button(SDL_CONTROLLER_BUTTON_A,false);CHECK(f.controls.text_entry.overlay);
+        f.controls.EditSaveName("discard");CHECK(button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER));CHECK(button(SDL_CONTROLLER_BUTTON_START));
+        CHECK(button(SDL_CONTROLLER_BUTTON_START,false));CHECK(!f.controls.text_entry.active);CHECK(f.controls.SaveName().empty());
+        f.Drive();CHECK(f.controls.Quit());CHECK(f.serial.SessionSaveSucceeded());
+    }
+}
+#endif
+
+#ifdef BROTRACKER_TEST_HOST_INPUT_ROUTING
+TEST_CASE(TextEntryRawHatFocusAndHeldKeyboardDoNotEscapeModalBoundary) {
+    GeneralBrowserFixture f;f.Patterns();f.controls.ChooseLoadSaveAction(7,f.tick*20);
+    FileBrowserInput input;SDL_GameControllerButtonBind bindings[SDL_CONTROLLER_BUTTON_MAX]{};
+    bindings[SDL_CONTROLLER_BUTTON_DPAD_RIGHT].bindType=SDL_CONTROLLER_BINDTYPE_HAT;
+    bindings[SDL_CONTROLLER_BUTTON_DPAD_RIGHT].value.hat={0,SDL_HAT_RIGHT};
+    bindings[SDL_CONTROLLER_BUTTON_B].bindType=SDL_CONTROLLER_BINDTYPE_BUTTON;bindings[SDL_CONTROLLER_BUTTON_B].value.button=3;
+    input.Select(9,true,bindings);f.controls.BeginNameEdit(TextEntry::Source::Controller);
+    auto send=[&](SDL_Event e){return input.Handle(e,f.controls,f.tick*20,[](int,int,int&,int&){return false;});};
+    SDL_Event e{};e.type=SDL_JOYHATMOTION;e.jhat.which=9;e.jhat.value=SDL_HAT_RIGHT;CHECK(send(e));CHECK_EQ(f.controls.text_entry.selected,1u);CHECK_EQ(f.controls.text_entry.caret,0u);
+    CHECK(send(e));CHECK_EQ(f.controls.text_entry.selected,1u);
+    e={};e.type=SDL_CONTROLLERBUTTONDOWN;e.cbutton.which=9;e.cbutton.button=SDL_CONTROLLER_BUTTON_B;CHECK(send(e));CHECK(f.controls.text_entry.active); // duplicate stream ignored
+    e={};e.type=SDL_KEYDOWN;e.key.keysym.sym=SDLK_RIGHT;e.key.keysym.scancode=SDL_SCANCODE_RIGHT;CHECK(send(e));
+    e={};e.type=SDL_JOYBUTTONDOWN;e.jbutton.which=9;e.jbutton.button=3;CHECK(send(e));CHECK(!f.controls.text_entry.active);
+    e={};e.type=SDL_KEYDOWN;e.key.keysym.sym=SDLK_RIGHT;e.key.keysym.scancode=SDL_SCANCODE_RIGHT;e.key.repeat=1;CHECK(send(e));CHECK(f.controls.SaveNameFocused());
+    e.type=SDL_KEYUP;CHECK(send(e));
+    f.controls.BeginNameEdit(TextEntry::Source::Mouse);CHECK(!f.controls.text_entry.overlay);
+    f.controls.ActivateTextKey({"OK",10});CHECK(f.controls.text_entry.active);CHECK(!f.controls.text_entry.error.empty());
+    f.controls.EditSaveName("ok");e={};e.type=SDL_WINDOWEVENT;e.window.event=SDL_WINDOWEVENT_FOCUS_LOST;send(e);
+    e={};e.type=SDL_TEXTINPUT;std::strcpy(e.text.text,"ignored");CHECK(send(e));CHECK_EQ(f.controls.text_entry.draft,"ok");
+    e={};e.type=SDL_WINDOWEVENT;e.window.event=SDL_WINDOWEVENT_FOCUS_GAINED;send(e);
+    e={};e.type=SDL_KEYDOWN;e.key.keysym.sym=SDLK_ESCAPE;e.key.keysym.scancode=SDL_SCANCODE_ESCAPE;CHECK(send(e));CHECK(!f.controls.text_entry.active);CHECK(f.controls.SaveName().empty());
+}
+#endif

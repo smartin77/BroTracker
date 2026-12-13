@@ -454,7 +454,7 @@ endforeach()
 
 # Shared Sample Browser layout + real firmware metadata adapter, on isolated fake SD.
 if(BROTRACKER_BUILD_ARKOS_UI OR BROTRACKER_BUILD_WINDOWS_TERMINAL OR BROTRACKER_BUILD_FONT_PREVIEW)
-    add_executable(BroTrackerSampleBrowserTests tests/test_main.cpp tests/test_sample_browser.cpp
+    add_executable(BroTrackerSampleBrowserTests tests/test_main.cpp tests/test_sample_browser.cpp tests/test_text_entry.cpp
         src/ui/pattern_screen.cpp src/ui/font.cpp src/ui/text_renderer.cpp src/renderer/framebuffer.cpp
         libraries/sd_access/src/sd_access.cpp)
     target_link_libraries(BroTrackerSampleBrowserTests PRIVATE BroTrackerCore BroTrackerHostSvg)

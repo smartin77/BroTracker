@@ -253,12 +253,38 @@ within that visit. Mouse activation uses the whole checkbox row.
 | Cycle section focus forward (wrapping) | Tab / Right | D-pad Right |
 | Cycle section focus backward (wrapping) | Shift+Tab | No additional handheld binding |
 | Activate action / open directory / confirm load | Enter | A |
-| Enter save name | Keyboard text; Backspace deletes | External keyboard; virtual keyboard deferred |
-| Save named pattern | Enter on Name | A on Name |
+| Edit Name | Enter or typing on Name; click Name | A on Name or Save Pattern opens keyboard |
+| Save named pattern (editor closed, Name focused) | Ctrl+S | X |
 | Toggle Show all files (when focused) | Space / Enter; click checkbox row | A |
 | Cancel replacement confirmation | Escape / Backspace | B |
 | Return focus to actions | Backspace / Ctrl+Left | B / Select+D-pad Left |
 | Return to Pattern | Escape / Ctrl+Right | B from actions / Select+D-pad Right |
+
+Name edits a separate draft. Physical keyboard/mouse activation shows OK/Cancel;
+controller activation shows the shared QWERTY/ABCD keyboard. Physical typing uses
+SDL text events in both modes. Tab selects OK/Cancel; Enter activates the selected
+control. Only OK validates and commits Name; it does not save a file. Cancel,
+Escape or B rolls back the entire edit. Invalid input stays editable with a reason.
+The existing 1-24 letter/digit/underscore/hyphen Pattern-stem restriction remains;
+other character keys, including Space, are dimmed and inactive for this caller.
+Unsupported Tune/Project saves remain disabled.
+
+While the keyboard is open, D-pad moves key focus, A activates and Y backspaces.
+Physical Left/Right, Home/End, Backspace/Delete and the equivalent on-screen keys
+move/edit at the independent insertion caret. Case changes letters only; changing
+case or QWERTY/ABCD preserves draft/caret. Click a key to activate it, or click in
+Name to position the caret. Long drafts scroll to keep the caret visible. Modal
+input consumes navigation and Save bindings; held controls must be released after
+closing. B cancels even with other buttons held. Ctrl+X, L1+Start and window close
+discard the draft and preserve normal exit/session saving.
+
+The overlay uses Terminus 8x14 Bold and rounded turquoise key outlines, with a
+square-cornered orange selected frame separated by one empty pixel. OK/Cancel
+use rectangular muted teal action buttons with white labels: default RGB
+(0,40,40), focused (0,106,106). Their fill distinguishes focus; neither receives
+an orange outline. The overlay stays below or above Name;
+compact Terminus 6x12 metrics are used if the large panel cannot fit either region.
+See [shared text entry](UI_SCREEN_MAP.md#shared-text-entry-implemented-for-loadsave-name).
 
 The shared browser identifies the mounted built-in Teensy SDIO card as **SD1**,
 for example `SD1: /BroTracker/`. The prefix is presentation only; USB directory and
