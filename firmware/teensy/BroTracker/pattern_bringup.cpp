@@ -35,6 +35,7 @@ extern volatile uint8_t usb_configuration;
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
 #include "bringup/production_bulk_link.h"
 #include "../../../tools/btt/bulk_download.h"
+#include "../../../tools/btt/bulk_upload.h"
 #endif
 #include <musical_tick_cursor.h> // PlatformIO discovers the existing scheduler library.
 #include "bringup/pattern_player_selection.h"
@@ -353,7 +354,19 @@ namespace
         uint32_t Micros()override{return micros();}
     } g_download_provider;
     btt::CurrentBttDownload g_download(g_download_provider);
-    ProductionBulkLink g_link(g_link_buffers,g_command_workspace,g_link_route,&g_download);
+    struct UploadStorage final:btt::VerifiedBttUpload::Storage {
+        bool Ready()override{return g_protocol_connected && BulkSettled() && BttIdle();}
+        bool Begin()override{return g_btt_load.BeginUpload(Ready());}
+        int Write(uint32_t at,const uint8_t* p,unsigned n)override{return g_btt_load.WriteUpload(at,p,n);}
+        bool Seal()override{return g_btt_load.SealUpload();}
+        bool RawStep(uint32_t at,unsigned n,uint32_t& crc)override{return g_btt_load.RawUploadStep(at,n,crc);}
+        bool Validate(uint32_t n,uint32_t crc)override{return g_btt_load.ValidateUpload(n,crc);}
+        void Release()override{g_btt_load.ReleaseUpload();}
+        bool Owned()const override{return g_btt_load.UploadOwned();}
+        uint32_t Micros()override{return micros();}
+    } g_upload_storage;
+    btt::VerifiedBttUpload g_upload(g_upload_storage);
+    ProductionBulkLink g_link(g_link_buffers,g_command_workspace,g_link_route,&g_download,&g_upload);
     struct LinkClock final:Bulk::Clock {uint32_t Micros()override{return micros();}} g_link_clock;
     extern "C" int brotracker_serial_try_write(const void*,uint32_t);
     struct Cdc final:Bulk::Transport {
@@ -455,7 +468,7 @@ namespace
         if(advertise_snapshot) {
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
             (void)QueueLine(ProductionBulkLink::Capable(g_identity.Facts().boot)?
-                "BTDEVICE1 CAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\n":"BTDEVICE1 CAP 1\n");
+                "BTDEVICE1 CAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTBULK1 UPLOADCAP 1 1 candidate verified\n":"BTDEVICE1 CAP 1\n");
 #else
             (void)QueueLine("BTDEVICE1 CAP 1\n");
 #endif
@@ -785,7 +798,13 @@ namespace
             return;
         }
         if(!std::strcmp(line,"BTBTT1 MEDIA 1")){BttMedia();return;}
-        if(!std::strcmp(line,"BTBTT1 STATUS")){BttReply();return;}
+        if(!std::strcmp(line,"BTBTT1 STATUS")){
+            BttReply();char upload[160];
+            std::snprintf(upload,sizeof(upload),"BTBTT1 UPLOADSTATE 1 %u %u %u %u %lu\n",
+                unsigned(g_btt_load.UploadOwned()),unsigned(g_btt_load.UploadCleanupPending()),
+                unsigned(g_btt_load.UploadCode()),unsigned(g_upload.Verified()),(unsigned long)g_upload.MaxStepUs());
+            (void)QueueLine(upload);return;
+        }
         if(!std::strcmp(line,"BTBTT1 CANCEL")){
             if(!g_btt_load.Cancel())(void)QueueLine("BTBTT1 ERROR frozen-until-ack\n");
             else BttReply();
@@ -823,7 +842,8 @@ namespace
         if(checkpoint || before!=g_btt_load.phase())BttReply();
     }
     BttSerialDisposition BttCommandPolicy(std::string_view line) {
-        return BttSerialPolicy(line,g_btt_load.Busy(),g_btt_load.RetainsTune(),g_btt_load.SaveRecoveryPending(),BttIdle(),g_btt_load.ExportActive(),g_btt_load.PlaybackBlocked(),g_btt_load.BinaryExportActive(),g_btt_load.PrivateCleanupActive());
+        if(g_btt_load.UploadCleanupPending() && line=="BTBTT1 CLEANUP 1")return BttSerialDisposition::Dispatch;
+        return BttSerialPolicy(line,g_btt_load.Busy(),g_btt_load.RetainsTune(),g_btt_load.SaveRecoveryPending(),BttIdle(),g_btt_load.ExportActive() || g_btt_load.UploadOwned(),g_btt_load.PlaybackBlocked(),g_btt_load.BinaryExportActive() || g_btt_load.UploadOwned(),g_btt_load.PrivateCleanupActive());
     }
 #endif
     void ClockCommand(const char* line,std::size_t count,std::uint32_t now) {

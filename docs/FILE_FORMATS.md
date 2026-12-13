@@ -496,8 +496,9 @@ advertises proposed `BTBULK1 CAP 1 512 4` only when the complete framed link wor
 object kinds have separate capabilities. `BTBULK1 CAP 1 512 4` therefore
 advertises the framed link only, not BTT/session upload, download, verification or
 commit support. Production now separately advertises the narrow current-tune
-download capability below. Upload and unimplemented objects/selectors return
-correlated ERROR Unsupported (value 7). Existing ASCII/hex EXPORTCAP remains
+download and private VERIFIED-only upload capabilities below. Other upload
+selectors, unimplemented objects and named COMMIT return correlated ERROR
+Unsupported (value 7). Existing ASCII/hex EXPORTCAP remains
 independent and alone does not enable binary OPEN. Without it, use legacy download export
 and report upload unsupported. New capability discovery never adopts data or
 mutates storage/playback. Old terminals ignore the capability and stay in text
@@ -511,7 +512,8 @@ not a claim that the controller has no endpoint capacity.
 Normal firmware additionally advertises `BTBULK1 DOWNLOADCAP 1 1 current` with a
 valid cached boot identity: capability version 1, object kind 1 (BTT), exact
 logical selector `current`. This describes implemented support, not guaranteed
-availability of a retained tune. There is no binary upload or session capability.
+availability of a retained tune. The separate VERIFIED-only private BTT upload capability is described below; there
+is no session upload or named-file commit capability.
 Discovery is read-only and existing BTX editor routing stays unchanged.
 
 After LINK_OK, OPEN has download direction (flags 0), a fresh nonzero operation
@@ -519,8 +521,8 @@ ID, object 1, options/reserved 0, revision/total/raw CRC/embedded CRC/base field
 all zero, path length 7 and exact ASCII bytes `current`. This field is a selection
 of the same retained accepted tune as legacy `BTBTT1 EXPORT`, **never an SD path**;
 there is no filesystem browsing or arbitrary path read. Unsupported selectors,
-object kinds and upload direction return ERROR Unsupported (7), without acquiring
-a lease. A well-formed competing/repeated OPEN receives correlated STATUS Busy
+object kinds return ERROR Unsupported (7), without acquiring a lease. Upload
+direction is dispatched only to the separate private-candidate receiver below. A well-formed competing/repeated OPEN receives correlated STATUS Busy
 (9) first, preserving the active operation and its deadlines. Pending framed
 output can also yield Busy. A host may explicitly submit a fresh-ID request after
 that known rejection and draining output; after ACCEPT, uncertainty must not replay
@@ -569,6 +571,64 @@ failure preserves the previous result. A local host result is not SD/session
 storage success or BTX adoption. Evidence: `build/production-bulk-download/REPORT.md`.
 Physical ArkOS, dirty-acquisition timing and loaded audio/MIDI/refill qualification
 remain separate. No previous full-pattern-copy migration is implemented here.
+
+### Implemented production BTT candidate upload to VERIFIED (2026-12-13)
+
+Production advertises `BTBULK1 UPLOADCAP 1 1 candidate verified` only alongside the
+framed link capability and valid boot identity. This is object 1, exact logical
+selector `candidate`, and **VERIFIED-only**, not named Save or session capability.
+Old firmware/link-only/download-only peers cannot enable the host upload API.
+Save Tune remains disabled and there is no UI activation or automatic upload.
+
+The shared BTX backend observes the current editor, creates a validated immutable
+`BttWorkingSnapshot`, and freezes its host revision, length, raw-file CRC and
+embedded BTT CRC. OPEN uses upload direction, nonzero revision, 32..1,048,576 bytes,
+both CRCs, no base fields and exact `candidate` selector. It grants no pathname
+or playback authority. Existing framing, 512-byte chunks, cumulative credits,
+3,200-byte frame storage, partial-I/O ownership and priority STOP/CANCEL are reused.
+One operation owns upload/download resources at a time.
+
+Admission uses stopped/settled core, MIDI, publication, audition and storage
+exclusion and refuses LOAD, export, private/session recovery/retirement or another
+candidate. The receiver borrows the existing StoppedLoad registry, Output, sealed
+pin, Document and Workspace; there is no second registry, Document bank or complete
+RAM tune. Exclusive acquisition uses at most one existing CreateFreshStep per
+sink turn, at most 256 positive-collision attempts; failed exclusive open is never
+replayed or permission to remove another file. DATA writes are <=512 bytes.
+
+After END, distinct verification turns seal via checked sync/close/reopen, reread
+one <=512-byte raw-CRC block per turn, then run the shared complete BTT validator
+and compare embedded CRC/length. Only then is VERIFIED returned. This verifies
+schema/storage integrity, not playback/resource admission or durable named saving.
+Seal (sync/close/reopen) and full schema validation remain synchronous bounded-file
+operations in the existing facilities; the latter can perform multiple SD reads
+in one callback. The 100us codec budget cannot preempt them. `max-step-us` below
+measures endpoint work separately; no hardware latency bound is claimed.
+
+VERIFIED retains its exclusive private backing and host frozen source until
+release/cancellation/failure. It never replaces current music, destination,
+playback resources, named files, session or a saved revision. Existing pump
+15s inactivity/60s no-progress limits also apply to retained verification work;
+timeout is failure, never Save. COMMIT is explicitly rejected as Unsupported
+before entering the commit barrier, leaving CANCEL possible. SESSION and named
+path uploads are unsupported. No durable intent/receipt or Save As policy is added.
+
+CANCEL schedules guarded cleanup and confirms CANCELLED only after owned writer/
+pin close and discard succeed. Disconnect marks cleanup without filesystem work
+in the disconnect callback. The coordinator services cleanup while stopped;
+close/remove/quarantine failures latch explicit ownership and block reuse, without
+blind retries. Existing `BTBTT1 CLEANUP 1` explicitly retries only that owned cleanup.
+`BTBTT1 STATUS` additionally returns `BTBTT1 UPLOADSTATE 1 <owned> <cleanup-pending>
+<backing-code> <verified> <max-step-us>`. Code 5 is I/O; no successful Save is implied.
+Safe status/STOP and framed CANCEL remain available while candidate ownership
+excludes musical/storage mutations. A reset loses operation identity; existing
+private-file retention/sweep policy applies, not a durable upload receipt.
+
+Implementation: `tools/btt/bulk_upload.h`, StoppedLoad's upload lease and cleanup,
+ProductionBulkLink, BttBulkTransport and BringUpSerial's explicit backend API.
+Native tests exercise actual host/device adapters and faulted fake SD. Evidence,
+measured firmware layout delta and remaining qualification are under
+`_backyard/btt-upload`. Named commit/recovery and product Save Tune remain future work.
 
 ### Link negotiation, framing and coexistence
 
@@ -3649,8 +3709,9 @@ patterns/order, three FX lanes, instrument settings/paths and opaque sections st
 in that complete model. Existing selected-pattern note/assignment/OFF edits and BPM
 update it before acknowledged device publication. Rejected playback edits remain
 unsaved in RAM; BPM differences are explicit. Original SD destination is retained
-separately. Native BTT upload/Save is unavailable, including original Save; the
-session checkpoint is separate and is not a complete host-draft Save.
+separately. Native named BTT Save remains unavailable, including original Save;
+the later VERIFIED-only private upload backend does not change this. The session
+checkpoint is separate and is not a complete host-draft Save.
 
 The transient received candidate is released after adoption/failure/cancellation.
 There are no new disk candidates, cache paths or temporary files on Windows or

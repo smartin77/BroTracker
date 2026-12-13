@@ -109,7 +109,8 @@
   owner: separate object/selector discovery, existing immutable export lease,
   frozen generation/length/CRCs, bounded <=512-byte source steps and checked host
   validation. Preserve single-operation Busy, priority STOP/cancel and no replay;
-  upload/session/editor integration remain unimplemented. Target RAM1 +32 bytes,
+  named commit/session/editor Save integration remain unimplemented; VERIFIED-only
+  private upload is now recorded below. This download slice used RAM1 +32 bytes,
   RAM2 unchanged, fixed pump buffers/window unchanged. Windows physical bytes
   match legacy export and verified private fixture; SD read measured up to 138 us,
   so filled slots survive polling-budget yields. `build/production-bulk-download/REPORT.md`.
@@ -346,6 +347,16 @@ project directories, sample collection and cache packaging remain deferred.
   quarantine. Evidence: `build/btt-private-file-retirement/`. This does not reclaim
   or close the separate TODO for superseded Teensy RAM pattern copies during
   BTX ownership migration. Power-loss and loaded realtime/listening remain open.
+* [x] Add production complete BTX BTT snapshot upload through the existing bulk
+  link to VERIFIED only: separate candidate capability, immutable host source,
+  checked private backing/seal/raw CRC/full schema validation, explicit lease,
+  guarded cancellation/disconnect cleanup and quarantine evidence. Reuse loader
+  registry/scratch and frame buffers. COMMIT is Unsupported; no current music,
+  destination, session, named-file or saved-revision changes; Save Tune stays
+  disabled. Native adapter/fault tests and build/layout evidence: `_backyard/btt-upload`.
+* [ ] Integrate named BTT commit, target/base policy, durable result/query/recovery,
+  saved-revision/destination adoption and eventual Save Tune / Save As controls.
+  VERIFIED alone is neither named-file durability nor playback/session application.
 * [ ] Complete a production scheduler and lossless Tune Load/Save lifecycle,
   including dirty ownership/recovery and stronger source-change enforcement.
   Physical SD timing and production namespace/media policy remain separate. Validate

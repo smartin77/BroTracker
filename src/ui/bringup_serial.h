@@ -280,6 +280,14 @@ public:
     enum class LoadPath { LegacyFilename, SdRelative };
     bool RequestPatternLoad(std::string_view name,std::uint32_t now,LoadPath path=LoadPath::LegacyFilename);
     bool RequestNewTune(std::uint32_t now);
+    bool RequestBttUpload(LocalPatternEditor&,std::uint32_t now);
+    void ReleaseBttUpload(){bulk_->ReleaseUpload();}
+    BttBulkTransport::Result BttUploadResult()const{return bulk_->UploadResult();}
+    bool BttUploadSupported()const{return upload_cap_;}
+    uint64_t BttUploadRevision()const{return bulk_->UploadRevision();}
+    uint32_t BttUploadLength()const{return bulk_->UploadLength();}
+    uint32_t BttUploadRawCrc()const{return bulk_->UploadRawCrc();}
+    uint32_t BttUploadEmbeddedCrc()const{return bulk_->UploadBttCrc();}
     bool NewTuneAvailable()const{return connected_ && new_tune_supported_ && TuneLoadAvailable();}
     bool RequestPatternSaveAs(std::string_view name,std::uint32_t now);
     bool NamedPatternSaveAvailable()const{return connected_ && pattern_save_supported_ && !btt_working_.Ready();}
@@ -396,7 +404,7 @@ public:
     SdAvailability SdStatus() const {return connected_ ? sd_status_ : SdAvailability::Unknown;}
     // Unknown/legacy status is never converted into a card failure.
     bool UserActionsBlocked() const {
-        return btt_restore_pending_ || btt_restore_hold_ || btt_mismatch_ || BttLoading() || export_receiver_.Active() || !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
+        return bulk_->UploadActive() || btt_restore_pending_ || btt_restore_hold_ || btt_mismatch_ || BttLoading() || export_receiver_.Active() || !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
             (!startup_selection_enabled_ && !initial_sync_ready_) || !pattern_assembler_.Snapshot() || continuity_pending_;
     }
     bool StopAvailable() const {return connected_ && SdStatus()!=SdAvailability::Unavailable;}
@@ -435,7 +443,7 @@ private:
     bool QueueBttReplacement(const std::string& destination,std::uint32_t now,bool fresh);
     bool BttLoading()const{return btt_load_!=BttLoad::Idle;}
     bool new_tune_supported_=false,btt_new_tune_=false;std::string btt_new_identity_;
-    bool btt_cap_=false,download_cap_=false,btt_mismatch_=false,btt_submitted_=false,btt_status_pending_=false,btt_editor_install_=false;
+    bool btt_cap_=false,download_cap_=false,upload_cap_=false,btt_mismatch_=false,btt_submitted_=false,btt_status_pending_=false,btt_editor_install_=false;
     mutable char btt_status_[160]{};
     bool btt_private_pending_=true,btt_restore_readiness_=false;
     bool btt_context_cap_=false,btt_restore_pending_=false,btt_restore_offered_=false;

@@ -148,6 +148,7 @@ void BringUpSerial::FailExit(const std::string& reason) {
 }
 void BringUpSerial::BeginExit(std::uint32_t now) {
     if(exit_requested_)return;
+    bulk_->ReleaseUpload();
     exit_requested_=true;exit_done_=false;exit_requested_at_=now;exit_stage_at_=now;
     if(file_action_==FileAction::PatternSave) {
         // A zero Write result may already own bytes in the Windows worker.
@@ -243,7 +244,7 @@ void BringUpSerial::Disconnect(const char* reason)
     btt_context_cap_=btt_restore_pending_=btt_restore_offered_=btt_restore_hold_=false;
     btt_restoring_=false;btt_restore_readiness_=false;btt_private_pending_=true;btt_restore_dirty_=false;btt_restore_snapshot_.Clear();
     btt_cap_=download_cap_=btt_digest_cap_=btt_boot_cap_=btt_current_cap_=false;btt_digest_request_={};btt_boot_request_={};
-    export_receiver_.Disconnect();export_supported_=false;
+    export_receiver_.Disconnect();export_supported_=false;upload_cap_=false;bulk_->AllowVerifiedUpload(false);
     waveform_.Disconnect();
     waveform_supported_=false;
     wall_clock_.Disconnect();clock_submission_=false;
@@ -1814,4 +1815,16 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
             }
         }
     }
+}
+
+bool BringUpSerial::RequestBttUpload(LocalPatternEditor& editor,uint32_t now) {
+    SyncEditor(editor,now); // Include the latest host draft before freezing bytes.
+    if(!upload_cap_ || !device_facts_valid_ || !btt_working_.Ready() || UserActionsBlocked() ||
+       !MidiRecoveryStopped() || !FileIdle() || FilePending() || PatternListBusy() ||
+       pending_!=Command::None || tx_offset_!=tx_size_ || InstrumentCommitPending() ||
+       audition_queued_ || audition_cancel_ || exit_requested_)return false;
+    BroTracker::BttWorkingSnapshot snapshot;
+    if(btt_working_.Snapshot(snapshot)!=btt::Result::Ok)return false;
+    if(!bulk_->Upload(std::move(snapshot),device_facts_.boot,now))return false;
+    std::strcpy(file_status_,"Uploading private BTT candidate; VERIFIED is not saved");return true;
 }

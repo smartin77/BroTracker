@@ -1,10 +1,11 @@
 #include "stopped_load.h"
 #include "bringup/host_pattern_publication.h"
+#include "bulk/bulk.h"
 #include <cstring>
 
 namespace btt::production {
 bool StoppedLoad::CanEdit(const RealtimePattern& p) const noexcept {
-    if(!RetainsTune() || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || SaveRecoveryPending() || PlaybackBlocked() ||
+    if(upload_owned_ || !RetainsTune() || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || SaveRecoveryPending() || PlaybackBlocked() ||
        accepted_generation_==UINT32_MAX || p.active_rows!=edit_pattern_.active_rows ||
        p.active_channels!=edit_pattern_.active_channels)return false;
     for(unsigned r=0;r<p.active_rows;++r)for(unsigned c=0;c<p.active_channels;++c) {
@@ -18,7 +19,7 @@ bool StoppedLoad::AcceptEdits(const RealtimePattern& p) noexcept {
     edit_pattern_=p;edit_dirty_=true;digest_generation_=0;++accepted_generation_;return true;
 }
 void StoppedLoad::AcceptTempo(uint32_t bpm) noexcept {
-    if(!RetainsTune() || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || PlaybackBlocked() || !ValidInteractiveTempo(bpm) || bpm==edit_tempo_)return;
+    if(upload_owned_ || !RetainsTune() || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || PlaybackBlocked() || !ValidInteractiveTempo(bpm) || bpm==edit_tempo_)return;
     edit_tempo_=bpm;edit_dirty_=true;digest_generation_=0;
     if(accepted_generation_!=UINT32_MAX)++accepted_generation_;
 }
@@ -98,7 +99,7 @@ SaveReport StoppedLoad::Save(uint32_t id,bool ready) noexcept {
         report.status=SaveStatus::RecoveryRequired;report.outcome=SaveOutcome::CleanupRequired;
         report.reason="edit-snapshot-recovery";return transaction_=last_save_=report;
     }
-    const char* rejected=!ready?"not-settled":ExportActive()?"export-busy":Busy()?"load-busy":SaveRecoveryPending()?"save-recovery":
+    const char* rejected=upload_owned_?"upload-owned":!ready?"not-settled":ExportActive()?"export-busy":Busy()?"load-busy":SaveRecoveryPending()?"save-recovery":
         !RetainsTune()?"no-retained-tune":!active_path_[0]?"no-saved-destination":std::strlen(active_path_)>245?"path-capacity":nullptr;
     if(rejected){report.reason=rejected;return last_save_=report;}
     if(!SnapshotEdits()) {
@@ -157,7 +158,7 @@ RecoveryReport StoppedLoad::Recover(uint32_t id,uint32_t target,bool ready) noex
     return last_recovery_=report;
 }
 PatternFileResult StoppedLoad::Checkpoint(WorkingSession& metadata,bool ready) noexcept {
-    if(!ready || Busy() || ExportActive() || SaveRecoveryPending() || !RetainsTune())return PatternFileResult::Busy;
+    if(upload_owned_ || !ready || Busy() || ExportActive() || SaveRecoveryPending() || !RetainsTune())return PatternFileResult::Busy;
     // Do not snapshot edits, invalidate lineage or replace the selected recovery
     // authority while sibling cleanup is still in progress.
     if(session_.RecoveryPending())return session_.RecoveryBlocked()?PatternFileResult::RecoveryRequired:PatternFileResult::Busy;
@@ -182,7 +183,7 @@ PatternFileResult StoppedLoad::Checkpoint(WorkingSession& metadata,bool ready) n
 }
 PatternFileResult StoppedLoad::RestoreSession(const char* path,WorkingSession& metadata) noexcept {
     session_recognized_=false;
-    if(Busy() || RetainsTune() || token_live_[0] || token_live_[1])return PatternFileResult::Busy;
+    if(upload_owned_ || Busy() || RetainsTune() || token_live_[0] || token_live_[1])return PatternFileResult::Busy;
     UsePattern();ReleaseDocument();BttSessionInfo info;
     auto result=session_.Open(path,info,document_,work_);session_recognized_=session_.recognized();
     if(!std::strcmp(path,kSessionPath)) {
@@ -283,7 +284,7 @@ bool StoppedLoad::CloseInput() noexcept {
     return lease && input_.close();
 }
 bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready,BttLoadIdentity request) noexcept {
-    if(!ready || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || accepted_generation_==UINT32_MAX || SaveRecoveryPending() || !path || !ValidSamplePath(path))return false;
+    if(upload_owned_ || !ready || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || accepted_generation_==UINT32_MAX || SaveRecoveryPending() || !path || !ValidSamplePath(path))return false;
     // The reserved registry namespace is never an arbitrary input domain.
     // FAT names are case-insensitive; rejecting only literal spelling could
     // allow retirement of an old snapshot to remove a requested "original".
@@ -337,6 +338,7 @@ void StoppedLoad::Cleanup() noexcept {
     if(committed_cleanup_){committed_cleanup_=false;reason_="ok";}
 }
 void StoppedLoad::Step(bool ready) noexcept {
+    if(upload_owned_){ServiceUploadCleanup(ready);return;}
     // Service advances at most one producer action and itself yields to refills.
     (void)sources_.Service();
     if(phase_==LoadPhase::Cleanup){if(ready)Cleanup();return;}
@@ -608,4 +610,59 @@ bool StoppedLoad::Complete(const PatternAppliedRequest& applied,InstrumentDefini
     }
     return true;
 }
+bool StoppedLoad::BeginUpload(bool ready) noexcept {
+    if(!ready || upload_owned_ || Busy() || ExportActive() || PrivateCleanupPending() ||
+       private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || session_.RecoveryPending())return false;
+    upload_owned_=true;upload_release_=upload_writer_=upload_cleanup_blocked_=false;
+    upload_attempts_=upload_cleanup_phase_=0;upload_token_={};upload_code_=Code::Ok;
+    return true;
+}
+int StoppedLoad::WriteUpload(uint32_t at,const uint8_t* bytes,unsigned n) noexcept {
+    if(!upload_owned_ || upload_release_ || !n || n>512)return -1;
+    if(!upload_writer_) {
+        if(upload_attempts_++>=FsBackings::kFreshAttempts){upload_code_=Code::NamespaceExhausted;return -1;}
+        upload_code_=backings_.CreateFreshStep(output_,upload_token_);
+        if(upload_code_==Code::Occupied)return 0;
+        if(upload_code_!=Code::Ok)return -1;
+        upload_writer_=true;return 0; // Exclusive creation and writing use distinct turns.
+    }
+    const auto count=output_.write(at,bytes,n);
+    if(count!=n)upload_code_=Code::Io;
+    return count==n?int(n):-1;
+}
+bool StoppedLoad::SealUpload() noexcept {
+    if(!upload_owned_ || upload_release_ || !upload_writer_)return false;
+    upload_writer_=false;upload_code_=output_.Finish(sealed_);return upload_code_==Code::Ok;
+}
+bool StoppedLoad::RawUploadStep(uint32_t at,unsigned n,uint32_t& crc) noexcept {
+    if(!upload_owned_ || upload_release_ || !sealed_ || !n || n>work_.block.size() || sealed_->read(at,work_.block.data(),n)!=n){upload_code_=Code::Io;return false;}
+    crc=Bulk::Crc(crc,work_.block.data(),n);return true;
+}
+bool StoppedLoad::ValidateUpload(uint32_t length,uint32_t crc) noexcept {
+    if(!upload_owned_ || upload_release_ || !sealed_)return false;
+    ReleaseDocument();const auto result=Validate(sealed_,document_,work_);
+    const bool ok=result==Result::Ok && document_.saved_bytes==length && document_.whole_crc==crc;
+    ReleaseDocument();upload_code_=ok?Code::Ok:result==Result::Io?Code::Io:Code::Invalid;return ok;
+}
+void StoppedLoad::ServiceUploadCleanup(bool ready) noexcept {
+    if(!ready || !upload_release_ || upload_cleanup_blocked_)return;
+    if(upload_cleanup_phase_==0) {
+        ReleaseDocument();sealed_.reset();upload_cleanup_phase_=1;
+        if(upload_writer_) {
+            upload_writer_=false;
+            if(output_.Cancel()!=Code::Ok){upload_code_=Code::Io;upload_cleanup_blocked_=true;}
+        }
+        // Last-pin close failures are recorded by the existing registry.
+        FsBackings::Resources resources;
+        if(backings_.InspectResources(upload_token_,resources) && resources.quarantined){upload_code_=Code::Io;upload_cleanup_blocked_=true;}
+        return;
+    }
+    FsBackings::Resources resources;
+    if(backings_.InspectResources(upload_token_,resources)) {
+        const auto code=backings_.Discard(upload_token_);
+        if(code!=Code::Ok){if(code!=Code::Busy){upload_code_=code;upload_cleanup_blocked_=true;}return;}
+    }
+    upload_owned_=upload_release_=false;upload_token_={};
+}
+
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "serial_transport.h"
+#include "btt_working_tune.h"
 #include "bulk/bulk.h"
 #include "../../tools/btt/foundation.h"
 #include "../../tools/bulk_usb/host_transport.h"
@@ -11,7 +12,7 @@
 class BttBulkTransport final:public SerialTransport,private BroTracker::Bulk::Endpoint,
     private BroTracker::Bulk::Transport,private BroTracker::Bulk::Clock {
 public:
-    enum class Result {Idle,Pending,Ready,Failed};
+    enum class Result {Idle,Pending,Ready,Verified,Released,Failed};
     explicit BttBulkTransport(std::unique_ptr<SerialTransport>);
     bool Open(FILE*,const char*)override;
     void Close()override;
@@ -23,6 +24,16 @@ public:
     const char* Error()const override{return lost_?error_.c_str():native_->Error();}
     void Poll(uint32_t now);
     bool Download(const char* boot,uint64_t generation,uint32_t now);
+    // Explicit backend-only operation. No named path, COMMIT or document adoption.
+    void AllowVerifiedUpload(bool allowed){upload_cap_=allowed;}
+    bool Upload(BroTracker::BttWorkingSnapshot snapshot,const char* boot,uint32_t now);
+    void ReleaseUpload();
+    bool UploadActive()const{return uploading_ && (opening_ || pump_.Active());}
+    Result UploadResult()const{return uploading_?result_:upload_result_;}
+    uint64_t UploadRevision()const{return upload_revision_;}
+    uint32_t UploadLength()const{return upload_length_;}
+    uint32_t UploadRawCrc()const{return upload_raw_;}
+    uint32_t UploadBttCrc()const{return upload_btt_;}
     bool Negotiate(const char* boot,uint32_t now);
     void CancelDownload();
     Result DownloadResult()const{return result_;}
@@ -42,7 +53,11 @@ private:
     const char* text_frozen_=nullptr;
     uint32_t now_=0,started_=0,offset_=0,total_=0,btt_crc_=0,raw_crc_=0;
     uint64_t generation_=0;
-    bool lost_=false,opening_=false;
+    bool lost_=false,opening_=false,upload_cap_=false,uploading_=false,cancel_queued_=false;
+    Result upload_result_=Result::Idle;
+    BroTracker::BttWorkingSnapshot upload_snapshot_;
+    uint64_t upload_revision_=0;
+    uint32_t upload_length_=0,upload_raw_=0,upload_btt_=0;
     Result result_=Result::Idle;
     std::vector<uint8_t> bytes_;
     btt::ReaderOwner candidate_;
@@ -54,7 +69,7 @@ private:
     bool Open(const BroTracker::Bulk::Descriptor&,bool)override;
     BroTracker::Bulk::Descriptor Describe()const override;
     bool Accepted(const BroTracker::Bulk::Descriptor&)override;
-    int Source(uint32_t,uint8_t*,unsigned)override{return -1;}
+    int Source(uint32_t,uint8_t*,unsigned)override;
     int Sink(uint32_t,const uint8_t*,unsigned)override;
     BroTracker::Bulk::Outcome Verify(uint32_t,uint32_t)override;
     BroTracker::Bulk::Outcome Commit()override{return BroTracker::Bulk::Outcome::Failed;}

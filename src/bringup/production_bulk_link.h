@@ -4,7 +4,7 @@
 #include <cstdio>
 namespace BroTracker {
 // Actual production serial owner, also compiled by focused native tests.
-// Optional bounded download endpoint; no upload or additional command/frame queue.
+// Bounded BTT download/VERIFIED-only upload endpoints, sharing the same pump.
 class ProductionBulkLink final:public Bulk::Endpoint {
 public:
     struct Routing {
@@ -18,6 +18,8 @@ private:
     Bulk::Buffers& buffers_;Routing& route_;
     Bulk::Pump pump_;
     Bulk::Endpoint* download_;
+    Bulk::Endpoint* upload_;
+    Bulk::Endpoint* active_=nullptr;
     uint32_t generation_=0,entry_at_=0;
     uint16_t ready_size_=0,ready_at_=0,command_size_=0;
     bool connected_=false,command_=false,stop_=false,reject_=false;
@@ -28,7 +30,7 @@ private:
         return false;
     }
 public:
-    ProductionBulkLink(Bulk::Buffers& b,Bulk::TextStorage& t,Routing& r,Bulk::Endpoint* download=nullptr):buffers_(b),route_(r),pump_(Bulk::Role::Device,b,t),download_(download){}
+    ProductionBulkLink(Bulk::Buffers& b,Bulk::TextStorage& t,Routing& r,Bulk::Endpoint* download=nullptr,Bulk::Endpoint* upload=nullptr):buffers_(b),route_(r),pump_(Bulk::Role::Device,b,t),download_(download),upload_(upload){}
     static bool Capable(const char* boot){Bulk::Id id;return Id(boot,id);}
     bool Legacy()const{return pump_.LinkMode()==Bulk::Mode::Legacy&&!ready_size_;}
     bool Framed()const{return pump_.LinkMode()==Bulk::Mode::Framed;}
@@ -86,19 +88,24 @@ public:
     }
     // Only borrowed command pointer, stable until Service dispatches it after Tick.
     const uint8_t* text_=nullptr;
-    bool Open(const Bulk::Descriptor& d,bool sender)override{return download_ && download_->Open(d,sender);}
-    Bulk::Fault OpenFailure()const override{return download_?download_->OpenFailure():Bulk::Fault::Unsupported;}
+    bool Open(const Bulk::Descriptor& d,bool sender)override {
+        auto* endpoint=sender?download_:upload_;
+        if(!endpoint){active_=nullptr;return false;}
+        active_=endpoint;return endpoint->Open(d,sender);
+    }
+    Bulk::Fault OpenFailure()const override{return active_?active_->OpenFailure():Bulk::Fault::Unsupported;}
     bool DeferredText()const override{return true;}
-    Bulk::Descriptor Describe()const override{return download_?download_->Describe():Bulk::Descriptor{};}
+    Bulk::Descriptor Describe()const override{return active_?active_->Describe():Bulk::Descriptor{};}
     bool Accepted(const Bulk::Descriptor&)override{return false;}
-    int Source(uint32_t at,uint8_t* p,unsigned n)override{return download_?download_->Source(at,p,n):-1;}
-    int Sink(uint32_t,const uint8_t*,unsigned)override{return -1;}
-    Bulk::Outcome Verify(uint32_t,uint32_t)override{return Bulk::Outcome::Failed;}
+    int Source(uint32_t at,uint8_t* p,unsigned n)override{return active_?active_->Source(at,p,n):-1;}
+    int Sink(uint32_t at,const uint8_t* p,unsigned n)override{return active_?active_->Sink(at,p,n):-1;}
+    Bulk::Outcome Verify(uint32_t total,uint32_t crc)override{return active_?active_->Verify(total,crc):Bulk::Outcome::Failed;}
+    bool CommitSupported()const override{return false;} // This production slice has no COMMIT implementation.
     Bulk::Outcome Commit()override{return Bulk::Outcome::Failed;}
-    Bulk::Outcome Cancel()override{return download_?download_->Cancel():Bulk::Outcome::Failed;}
+    Bulk::Outcome Cancel()override{return active_?active_->Cancel():Bulk::Outcome::Failed;}
     void Stop()override{stop_=true;}
     void Text(Bulk::Bytes b)override{text_=b.data;command_size_=b.size;command_=true;}
-    void Finished(Bulk::Outcome result)override{if(download_)download_->Finished(result);}
-    void Abandoned()override{command_=false;stop_=false;if(download_)download_->Abandoned();}
+    void Finished(Bulk::Outcome result)override{if(active_)active_->Finished(result);}
+    void Abandoned()override{command_=false;stop_=false;if(active_)active_->Abandoned();}
 };
 }

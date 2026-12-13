@@ -85,6 +85,7 @@ struct Endpoint {
     virtual int Source(uint32_t offset,uint8_t*,unsigned)=0;
     virtual int Sink(uint32_t offset,const uint8_t*,unsigned)=0;
     virtual Outcome Verify(uint32_t total,uint32_t raw_crc)=0;
+    virtual bool CommitSupported()const {return true;}
     virtual Outcome Commit()=0; // Simulation/adapter outcome, not SD durability.
     virtual Outcome Cancel()=0;
     virtual void Stop()=0;

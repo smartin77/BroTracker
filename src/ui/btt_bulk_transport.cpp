@@ -19,7 +19,7 @@ public:
 }
 BttBulkTransport::BttBulkTransport(std::unique_ptr<SerialTransport> p):native_(std::move(p)),driver_(*native_){}
 bool BttBulkTransport::Open(FILE* log,const char* device){
-    lost_=opening_=false;result_=Result::Idle;error_.clear();
+    lost_=opening_=uploading_=upload_cap_=cancel_queued_=false;upload_snapshot_={};upload_result_=Result::Idle;result_=Result::Idle;error_.clear();
     if(!native_->Open(log,device))return false;
     pump_.Reset(true,*this);driver_.at=driver_.size=driver_.pending=0;driver_.frozen=nullptr;
     received_.clear();legacy_.clear();entry_.clear();read_at_=entry_at_=text_pending_=0;text_frozen_=nullptr;
@@ -48,10 +48,14 @@ void BttBulkTransport::Poll(uint32_t now){
         if(pump_.LinkMode()==Mode::Lost){lost_=true;Fail("Binary link lost; reconnect required");return;}
         if(opening_ && Framed() && !pump_.PendingBytes()){
             opening_=false;auto d=Describe();
-            try {if(!pump_.Open(Fresh(),Direction::Download,d,*this,now))Fail("Current BTT download could not open");}
+            try {if(!pump_.Open(Fresh(),uploading_?Direction::Upload:Direction::Download,d,*this,now))Fail("Current BTT download could not open");}
             catch(const std::exception&){Fail("Host operation identity allocation failed");}
         }
-        if(pump_.OperationPhase()==Phase::Retained){if(result_==Result::Pending)Fail("Current BTT transfer failed; prior host draft retained");pump_.Cancel();}
+        if(uploading_ && result_==Result::Pending && pump_.OperationPhase()==Phase::Verified)result_=upload_result_=Result::Verified;
+        if(pump_.OperationPhase()==Phase::Retained){
+            if(result_==Result::Pending || result_==Result::Verified)Fail("BTT transfer failed; prior host work retained");
+            if(!cancel_queued_)cancel_queued_=pump_.Cancel();
+        }
     }
 }
 int BttBulkTransport::Read(char* p,unsigned n){
@@ -94,6 +98,7 @@ int BttBulkTransport::Write(const char* p,unsigned n){
 }
 bool BttBulkTransport::Download(const char* boot,uint64_t generation,uint32_t now){
     if(result_==Result::Pending||pump_.Active()||text_pending_||!generation||!Parse(boot,boot_))return false;
+    uploading_=cancel_queued_=false;
     error_.clear();candidate_.reset();bytes_.clear();generation_=generation;offset_=total_=btt_crc_=0;result_=Result::Pending;opening_=true;started_=now;
     try {
         if(pump_.LinkMode()==Mode::Legacy){nonce_=Fresh();if(!pump_.BeginEntry(nonce_,now)){Fail("Binary entry refused");return false;}
@@ -112,9 +117,19 @@ bool BttBulkTransport::Negotiate(const char* boot,uint32_t now){
         expected_ready_="BTBULK1 READY 1 "+Hex(nonce_)+" "+Hex(boot_)+" 512 4";return true;
     }catch(const std::exception&){lost_=true;Fail("Host link identity allocation failed");return false;}
 }
-bool BttBulkTransport::Open(const Descriptor& d,bool sender){return !sender && d.object==1;}
-Descriptor BttBulkTransport::Describe()const{Descriptor d;static constexpr uint8_t path[]="current";d.path={path,7};return d;}
+bool BttBulkTransport::Open(const Descriptor& d,bool sender){return sender?uploading_ && d.object==1:!uploading_ && d.object==1;}
+Descriptor BttBulkTransport::Describe()const {
+    Descriptor d;
+    if(uploading_) {
+        static constexpr uint8_t path[]="candidate";d.path={path,9};
+        d.revision=upload_revision_;d.total=upload_length_;d.raw_crc=upload_raw_;d.btt_crc=upload_btt_;
+    } else {static constexpr uint8_t path[]="current";d.path={path,7};}
+    return d;
+}
 bool BttBulkTransport::Accepted(const Descriptor& d){
+    if(uploading_)return d.object==1 && d.revision==upload_revision_ && d.total==upload_length_ &&
+        d.raw_crc==upload_raw_ && d.btt_crc==upload_btt_ && !d.base_present && !d.base_length && !d.base_crc &&
+        d.path.size==9 && !std::memcmp(d.path.data,"candidate",9);
     if(d.object!=1 || d.revision!=generation_ || d.total<32 || d.total>1048576 || d.raw_crc ||
        d.base_present || d.base_length || d.base_crc || d.path.size!=7 || std::memcmp(d.path.data,"current",7))return false;
     try {bytes_.resize(d.total);}catch(const std::exception&){Fail("Host BTT allocation failed");return false;}
@@ -134,7 +149,38 @@ Outcome BttBulkTransport::Verify(uint32_t total,uint32_t raw){
 }
 Outcome BttBulkTransport::Cancel(){candidate_.reset();std::vector<uint8_t>{}.swap(bytes_);return Outcome::Ok;}
 void BttBulkTransport::Text(Bytes b){Append(reinterpret_cast<const char*>(b.data),b.size);Append("\n",1);}
-void BttBulkTransport::Finished(Outcome result){if(result==Outcome::Ok && candidate_)result_=Result::Ready;else Fail("BTT download cancelled/rejected; prior host work retained");}
-void BttBulkTransport::Abandoned(){if(result_==Result::Pending)Fail("BTT transfer disconnected; prior host work retained");}
+void BttBulkTransport::Finished(Outcome result){
+    if(uploading_){upload_result_=result_==Result::Failed?Result::Failed:Result::Released;upload_snapshot_={};uploading_=false;result_=Result::Idle;return;}
+if(result==Outcome::Ok && candidate_)result_=Result::Ready;else Fail("BTT download cancelled/rejected; prior host work retained");}
+void BttBulkTransport::Abandoned(){
+    if(uploading_){upload_result_=Result::Failed;upload_snapshot_={};uploading_=false;}
+    if(result_==Result::Pending || result_==Result::Verified)Fail("BTT transfer disconnected; prior host work retained");
+}
 void BttBulkTransport::CancelDownload(){if(result_!=Result::Pending)return;Fail("BTT LOAD cancelled; prior host work retained");if(pump_.Active())pump_.Cancel();else {lost_=true;native_->Close();}}
 btt::ReaderOwner BttBulkTransport::TakeCandidate(){if(result_!=Result::Ready)return {};result_=Result::Idle;return std::move(candidate_);}
+
+bool BttBulkTransport::Upload(BroTracker::BttWorkingSnapshot snapshot,const char* boot,uint32_t now) {
+    if(!upload_cap_ || !snapshot || !snapshot.Revision() || pump_.Active() || opening_ || text_pending_ || !Parse(boot,boot_))return false;
+    const auto& d=snapshot.Document();
+    if(!d.backing || d.saved_bytes<32 || d.saved_bytes>1048576 || d.backing->size()!=d.saved_bytes)return false;
+    uint8_t block[512];uint32_t crc=0xffffffffu;
+    for(uint32_t at=0;at<d.saved_bytes;) {
+        const auto n=std::min<uint32_t>(sizeof(block),d.saved_bytes-at);
+        if(d.backing->read(at,block,n)!=n)return false;
+        crc=Crc(crc,block,n);at+=n;
+    }
+    if(!Negotiate(boot,now))return false;
+    upload_revision_=snapshot.Revision();upload_length_=d.saved_bytes;upload_btt_=d.whole_crc;upload_raw_=crc^0xffffffffu;
+    upload_snapshot_=std::move(snapshot);uploading_=true;cancel_queued_=false;
+    error_.clear();result_=upload_result_=Result::Pending;opening_=true;return true;
+}
+int BttBulkTransport::Source(uint32_t at,uint8_t* out,unsigned n) {
+    const auto& d=upload_snapshot_.Document();
+    if(!uploading_ || !d.backing || !n || n>512 || at>upload_length_ || n>upload_length_-at)return -1;
+    const auto count=d.backing->read(at,out,n);return count==n?int(n):-1;
+}
+void BttBulkTransport::ReleaseUpload() {
+    if(!uploading_)return;
+    if(pump_.Active()){if(!cancel_queued_)cancel_queued_=pump_.Cancel();}
+    else {opening_=false;upload_snapshot_={};uploading_=false;upload_result_=Result::Released;result_=Result::Idle;}
+}

@@ -36,6 +36,12 @@ class StoppedLoad {
     FsBackend backend_{true};
     FsBackings backings_{backend_};
     FsBackings::Output output_;
+    FsBackings::Token upload_token_{};
+    uint16_t upload_attempts_=0;
+    bool upload_owned_=false,upload_release_=false,upload_writer_=false,upload_cleanup_blocked_=false;
+    uint8_t upload_cleanup_phase_=0;
+    Code upload_code_=Code::Ok;
+    BTT_FLASHMEM("upload_cleanup") void ServiceUploadCleanup(bool ready) noexcept;
     FsBackings::Token tokens_[2]{};
     bool token_live_[2]{};
     // Candidates release source leases during destruction; service outlives them.
@@ -107,6 +113,16 @@ public:
     ~StoppedLoad() {if(comparing_)buffers_.comparison.~Document();else buffers_.pattern.~Pattern();}
     StoppedLoad(const StoppedLoad&)=delete;
     StoppedLoad& operator=(const StoppedLoad&)=delete;
+    // Backend-only candidate lease: reuses output_/sealed_/document_/work_. No current-model mutation.
+    BTT_FLASHMEM("upload_begin") bool BeginUpload(bool ready) noexcept;
+    BTT_FLASHMEM("upload_write") int WriteUpload(uint32_t,const uint8_t*,unsigned) noexcept;
+    BTT_FLASHMEM("upload_seal") bool SealUpload() noexcept;
+    BTT_FLASHMEM("upload_crc") bool RawUploadStep(uint32_t,unsigned,uint32_t&) noexcept;
+    BTT_FLASHMEM("upload_validate") bool ValidateUpload(uint32_t,uint32_t) noexcept;
+    void ReleaseUpload() noexcept {if(upload_owned_)upload_release_=true;}
+    bool UploadOwned()const noexcept{return upload_owned_;}
+    bool UploadCleanupPending()const noexcept{return upload_owned_ && upload_release_;}
+    Code UploadCode()const noexcept{return upload_code_;}
     // ready must come from control.StorageReady() under interrupt exclusion,
     // plus platform storage/audition/legacy-operation exclusion.
     BTT_FLASHMEM("load_begin") bool Begin(const char* path,uint32_t initial_pattern,bool ready,BttLoadIdentity request={}) noexcept;
@@ -134,23 +150,24 @@ public:
         uint32_t& digest) const noexcept;
     bool Busy() const noexcept {return phase_>=LoadPhase::Open && phase_<=LoadPhase::Cleanup;}
     bool ExportActive() const noexcept {return export_.Active();}
-    bool PrivateCleanupPending()const noexcept{return private_pending_ || SaveRecoveryPending() || session_.RecoveryPending() || backings_.RetirementPending();}
+    bool PrivateCleanupPending()const noexcept{return UploadCleanupPending() || private_pending_ || SaveRecoveryPending() || session_.RecoveryPending() || backings_.RetirementPending();}
     bool PrivateCleanupActive()const noexcept{return private_scanning_;}
     Code PrivateCleanupCode()const noexcept{return private_code_;}
     unsigned PrivateRetainedCount()const noexcept{return backings_.SweepKept();}
     bool RetryPrivateCleanup(bool ready) noexcept {
         if(!ready || Busy() || ExportActive())return false;
+        if(upload_owned_){if(!upload_release_)return false;upload_cleanup_blocked_=false;return true;}
         private_pending_=true;private_restart_=true;private_code_=Code::Busy;return true;
     }
     bool BinaryExportActive()const noexcept{return export_.BinaryActive();}
     Export& ExportLease()noexcept{return export_;}
     BTT_FLASHMEM("load_binary_export") bool AcquireBinaryExport(bool ready) noexcept {
-        if(!ready || Busy() || private_scanning_ || private_code_==Code::Io || ExportActive() || SaveRecoveryPending() || !RetainsTune() || !SnapshotEdits())return false;
+        if(upload_owned_ || !ready || Busy() || private_scanning_ || private_code_==Code::Io || ExportActive() || SaveRecoveryPending() || !RetainsTune() || !SnapshotEdits())return false;
         return export_.AcquireBinary(AcceptedBacking(),accepted_generation_,AcceptedCrc());
     }
     void ExportDisconnect() noexcept {export_.NewConnection();}
     BTT_FLASHMEM("load_export") const char* ExportCommand(const BroTracker::BttExportRequest& r,const char* boot,bool ready,uint32_t now,char* reply) noexcept {
-        if(private_scanning_ || private_code_==Code::Io)ready=false;
+        if(upload_owned_ || private_scanning_ || private_code_==Code::Io)ready=false;
         if(r.verb==BttExportVerb::Begin && ready && !Busy() && !ExportActive() && !SaveRecoveryPending() && !SnapshotEdits())ready=false;
         return export_.Command(r,AcceptedBacking(),accepted_generation_,
             AcceptedCrc(),boot,ready && !Busy() && !SaveRecoveryPending(),now,reply);

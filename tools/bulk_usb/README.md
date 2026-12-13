@@ -116,3 +116,15 @@ known rejection handled by bounded fresh-ID admission retries, never replay afte
 ACCEPT. Normal BTX editor routing and the generated-data client's firmware
 identity protection are unchanged. See FILE_FORMATS for selector `current` and
 REPORT under build/production-bulk-download for measured/remaining limits.
+
+## Production candidate upload (VERIFIED only)
+
+Normal firmware separately advertises `BTBULK1 UPLOADCAP 1 1 candidate verified`.
+The real BTX backend can send one frozen complete working-tune snapshot through
+its existing transport to the receiver in `tools/btt/bulk_upload.h`. The selector
+is logical and has no named-file authority. Checked private storage, raw CRC and
+complete BTT validation precede VERIFIED; COMMIT is Unsupported, and release or
+disconnect uses existing guarded private-backing cleanup. There is no Save Tune
+UI, durable receipt, current-model replacement or session upload. This is separate
+from the generated-data diagnostic; use the production adapter tests and
+`_backyard/btt-upload` evidence. See FILE_FORMATS for capability/ownership details.
