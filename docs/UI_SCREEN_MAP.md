@@ -67,7 +67,7 @@ Closing BTX does not confirm assignment.
   Previous Item / Next Item actions within the relevant collection.
 - Use abstract Navigate, Select, Edit, Confirm, Back, Preview and Import actions.
   Current Left/Right and implemented Up bindings are distinguished in
-  [BTX Controls](BTX_CONTROLS.md#instrument-entry). Other bindings remain
+  [BTX Controls](BTX_CONTROLS.md#instrument). Other bindings remain
   undecided. LOAD/SAVE entry reuses automatic STOP/acknowledged IDLE and successful
   session persistence. Current live Instrument entry uses a RAM visit without STOP
   or entry-time save; future MIX allows playback to continue. Return preserves
@@ -329,9 +329,14 @@ responsibilities:
 
 - BTT: lightweight tune/instrument definitions with external sample references;
   retain missing instrument definitions/parameters and mark samples **not located**.
-- BTP: native project directory containing project data and copies of used samples;
-  renaming coordinates the project name and associated directory.
-- BTM: ZIP container of a complete BTP for transfer/backup/distribution, not another
+- BTP / `.btp`: standalone BroTracker Pattern; `.btdev` remains a supported
+  development/legacy Pattern file.
+- `.btproj` (reserved): project directory containing its BTT, collected samples
+  and rebuildable waveform cache; renaming coordinates the project name and
+  associated directory. Precise representation remains to be specified; the
+  designation defines no manifest, codec, directory suffix or packaging layout.
+- BTX: terminal/UI host name.
+- BTM: future ZIP container of a complete project for transfer/backup/distribution, not another
   playback representation. Packaging is later work, not currently available Save.
 
 Distinguish local draft/live working state, volatile device-applied preview,
@@ -403,7 +408,7 @@ actionable as their backend support is established.
 | --- | --- | --- | --- |
 | 1. Direct Instrument foundation | Reach instruments directly and return without losing editing context. | Implemented direct routing, previous/next, capability-gated editing and Keep/Cancel with return context. | Separate view state from musical state; bounded authoritative binding identity and capability discovery; define selection versus assignment. Preserve existing editing/transport/preview contracts. |
 | 2. Sample browser and minimal sample instrument editor | Choose and audition usable sounds deliberately. | Implemented validated file browsing, explicit audition, WAV assignment and FIT display. Playback parameters remain future work. | Stage 1; bounded file inspection/loading, audition ownership, instrument-resource binding, memory/storage validation and supported parameter command/readback. Gain, tuning and ranges need backend support before controls. |
-| 3. Project persistence and missing-sample recovery | Save work durably and recover unresolved resources. | Versioned BTT/BTP subset, New/Load/Save/Save As, metadata, dirty visibility and validated relinking. | Stages 1–2 resource/identity model; serialization design (binary layout is not yet fixed), resource copying/path policy, atomic/recoverable writes, SD exclusivity and explicit working/published/saved semantics. |
+| 3. Project persistence and missing-sample recovery | Save work durably and recover unresolved resources. | Versioned BTT/Project (`.btproj` reserved) subset, New/Load/Save/Save As, metadata, dirty visibility and validated relinking. | Stages 1–2 resource/identity model; serialization design (binary layout is not yet fixed), resource copying/path policy, atomic/recoverable writes, SD exclusivity and explicit working/published/saved semantics. |
 | 4. Mixer controls over existing gains, then additional supported functionality | Balance channels without confusing audio level and sequencing mute. | Eight supported gain controls with authoritative readback, master information and pending/error status. | Gain-capable player/protocol path and host coordination; capability gating and ownership/application semantics. Later pan/meters/master gain require their own DSP/telemetry support; tracker mute requires its separate event-suppression path. Coordinate persistence with stage 3. |
 | 5. Multiple patterns and song arrangement | Build complete songs from reusable patterns. | Pattern management and proposed whole-pattern order list with names, lengths, repeats and position. | Stage 3 project model extended to multiple patterns/order entries; stage 1 navigation/paging; D0056 transition, repeat/end, flow-FX conflict, continuation/OFF and undo decisions. Existing bounded capacity alone is insufficient. |
 | 6. FX detail, MIDI instrument and Native Synth editing | Shape events and author additional instrument types through one model. | Common contextual FX editing plus future MIDI route/program and Synth oscillator/envelope/filter parameters. Per-instrument MIDI Channel already works. | Stages 1–3 identity/persistence/capabilities; finalized event semantics, three-layer representation and engine mappings; MIDI scheduler/backend support; actual synth DSP and bounded parameter updates. Flow FX additionally depend on stage 5. Basic selected-event panel work may precede full FX support. |

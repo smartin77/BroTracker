@@ -4,16 +4,30 @@ The [native instrument-file foundation](INSTRUMENT_FILE_FOUNDATION.md) is a focu
 draft for standalone presets and shared BTT definitions with engine-scoped
 parameters. It introduces no implemented format or change to existing BTT tags.
 
-BroTracker uses three related formats for tunes, projects and project distribution.
+The current naming decision is:
 
-The BTT/BTP/BTM sections are a **BTT Foundation documentation draft** refining
+| Name / extension | Role and status |
+| --- | --- |
+| BTT / `.btt` | BroTracker Tune |
+| BTP / `.btp` | Standalone BroTracker Pattern; current BTDP encoding |
+| `.btdev` | Supported development/legacy Pattern file; same BTDP encoding |
+| `.btproj` | Reserved BroTracker Project designation/extension; precise representation open |
+| BTX | Terminal/UI host name |
+| BTM | Future portable module/container |
+
+`.btproj` replaces the former BTP project designation and the proposed `.btx`
+Project extension. The current Project browser filter still uses `.btx`; changing
+it to `.btproj` is a required code follow-up, not implemented by this documentation
+update. Project actions remain unavailable.
+
+The BTT, `.btproj` and BTM sections are a **BTT Foundation documentation draft** refining
 [D0032](ARCHITECTURE_DECISIONS.md#d0032---brotracker-file-and-container-formats).
 The corrected Teensy SD session ownership contract below is authoritative product scope;
 the BTT v1 wire/layout proposal below still awaits review.
 The primary developer firmware has a narrow stopped-only load projection;
 see [the production transaction](#stopped-only-developer-btt-load-2026-11-27).
 Its layout and limits remain provisional; developer loading is experimental. The isolated
-host validator/rewriter subset below is implemented; BTP/ZIP BTM
+host validator/rewriter subset below is implemented; `.btproj`/ZIP BTM
 details remain open. Existing working-session formats below retain their
 separately documented behavior.
 
@@ -1440,7 +1454,7 @@ logs and diagnostic evidence retain their documented paths; see
 This workspace decision does not imply that the Teensy SD card is mounted as a
 host drive or that file browsing and module/tune saving are implemented. Existing
 SD WAV inspection/preparation and the [explicit working-session foundation](#working-session-separate-from-tunesprojects)
-are separate bounded operations. BTT/BTP/BTM descriptions below remain design
+are separate bounded operations. BTT/Project/BTM descriptions below remain design
 contracts, not proof of implemented tune/project persistence.
 
 ## BTT — BroTracker Tune
@@ -1694,12 +1708,12 @@ Resource tag 2 is one uint8 base followed by the remaining UTF-8 path/reference
 bytes, without NUL. Base 0 is SD-workspace-root-relative: e.g.
 `Samples/Kick.wav` resolves from `/` on the Teensy SD workspace, independent of
 the BTT's folder. Base 1 is project-relative: `Samples/Kick.wav` resolves from
-the parent directory of the BTT inside its BTP directory. That directory is the
+the parent directory of the BTT inside its project directory. That directory is the
 project root; nesting the BTT elsewhere is not inferred or searched upwards.
 Thus base is stored per reference, not guessed from extension, host cwd or a
 mounted host path. Standalone writers use base 0; project collection explicitly
 copies samples and rewrites selected references to base 1. Moving a standalone
-BTT does not rewrite base-0 references. Base-1 references require an explicit BTP
+BTT does not rewrite base-0 references. Base-1 references require an explicit project
 load context; opening them standalone reports an unavailable base.
 
 Paths must resolve within their declared base. Runtime rejects leading slash,
@@ -1965,7 +1979,7 @@ the device; a screen-entry check alone cannot guard a later operation.
 
 | Operation | Playback boundary |
 | --- | --- |
-| Tune / Project / Module Load or Save | Stopped only; future requirement for BTT/BTP/ZIP BTM, not implemented support |
+| Tune / Project / Module Load or Save | Stopped only; future requirement for BTT/Project/ZIP BTM, not implemented support |
 | Sample loading / instrument loading | May continue playback only through supported live operations and their existing guards; no blanket permission for preset formats not yet implemented |
 | Sample saving | Unavailable while Playing; future requirement, no standalone Sample Save operation implemented |
 | Instrument saving | During-playback permission remains open pending processing, snapshot consistency and SD I/O cost analysis; no standalone preset Save implemented |
@@ -1998,9 +2012,9 @@ Current code review (static inspection, not a runtime test):
   source-capacity and refill/headroom guards. Failure retains the old binding.
   Keep updates session intent; it is not a standalone instrument-file Save.
 
-[BTX Controls](BTX_CONTROLS.md#pattern-loadsave) describes the existing Pattern
+[BTX Controls](BTX_CONTROLS.md#load--save) describes the existing Pattern
 screen and [live Instrument controls](BTX_CONTROLS.md#instrument) describe the
-playback exception. Neither promises BTT/BTP/ZIP BTM loading. The general
+playback exception. Neither promises BTT/Project/ZIP BTM loading. The general
 screen-entry wording in [UI screen map](UI_SCREEN_MAP.md) must be read with its
 live Instrument exception and the shortcuts above. D0030 in
 [Architecture Decisions](ARCHITECTURE_DECISIONS.md#d0030---loading-a-new-tune-during-playback)
@@ -2081,7 +2095,7 @@ results. A later minor version survives unchanged when required schema is known.
 `Status` separately reports unsupported saved interpretation, unresolved pattern
 and instrument IDs, and unchecked resources. No resource is resolved through the
 host filesystem, and unchecked does not mean located or playable. Missing Sample
-bindings, SD/BTP context, resource validation and effective runtime defaults need
+bindings, SD/project context, resource validation and effective runtime defaults need
 a future resource layer. Unknown FX numbers are retained in all three slots,
 including FX-only cells and explicit zero operands; no FX command registry or
 execution meaning is assigned here. Unsupported BPM/tuning/type values and
@@ -2861,15 +2875,25 @@ recovery. Codec/ID-width choices and profile limits still await review. The boun
 Before production integration, resolve candidate path/source coexistence and
 measure physical stack/heap peaks; UI, playback and recovery remain separate.
 
-## BTP — BroTracker Project
+## BTP — BroTracker Pattern
 
-BTP is the native BroTracker project format.
+`.btp` names a standalone BroTracker Pattern. The current Pattern writer appends
+`.btp` to the entered stem; `.btdev` remains accepted as the development/legacy
+Pattern extension. Both use the same BTDP bytes and validators, with the current
+directory restrictions and atomic-write behavior unchanged. See the
+[implemented suffix handling](#pattern-suffixes-and-general-browser-filters-2026-12-13).
 
-A BTP project is a directory containing its BTT, copies of all samples used by
-the project, and a separate project waveform cache. BTP does not imply a second
-standalone project file alongside the BTT.
+## .btproj — BroTracker Project
 
-A typical project may look like:
+`.btproj` is reserved as the BroTracker Project designation/extension. The precise
+representation remains to be specified. The reservation defines no manifest,
+codec, project-directory suffix or packaging layout.
+
+A project remains a directory containing its BTT, collected copies of all samples
+used by the project, and a separate rebuildable project waveform cache.
+
+The existing illustration below is conceptual, not a specified layout or a
+requirement to suffix the directory with `.btproj`:
 
 ```text
 MyTune/
@@ -2903,8 +2927,8 @@ project cache. Its application preferences remain outside BTT.
 
 ### Addressable File Structure
 
-BTP's BTT shall support addressable tune data. The following is a conceptual
-loading goal, not a separate BTP file layout or a binary schema.
+The project's BTT shall support addressable tune data. The following is a conceptual
+loading goal, not a separate Project file layout or a binary schema.
 
 The tune data should be organized so that the information required for normal operation can be loaded first.
 
@@ -2930,7 +2954,7 @@ Optional information may be read independently from the TF card when required.
 
 ### Descriptive Metadata
 
-BTP's BTT may contain descriptive metadata such as:
+The project's BTT may contain descriptive metadata such as:
 
 - tune description;
 - instrument description;
@@ -2969,7 +2993,7 @@ The format should remain flexible enough to support different state mechanisms w
 
 ## BTM — BroTracker Module
 
-Future BTM is a single-file container for a complete BTP project.
+Future BTM is a single-file container for a complete project.
 
 BTM uses ZIP as its container format.
 
@@ -2992,7 +3016,7 @@ MyTune.btm
               +-- WaveformCache/ (rebuildable; packaging policy open)
 ```
 
-A BTM therefore contains a complete BTP project.
+A BTM therefore contains a complete project.
 
 Whether derived waveform caches are included in the future package remains
 open; they are not required to recover the tune and its collected samples.
@@ -3005,11 +3029,11 @@ BTM does not introduce a separate playback representation. It is a portable cont
 - distribution;
 - archiving.
 
-A BTM should be extractable into a normal BTP project directory without changing the project's musical or runtime data.
+A BTM should be extractable into a normal project directory without changing the project's musical or runtime data.
 
 ## Format Relationship
 
-The three formats serve different purposes:
+The roles serve different purposes:
 
 ```text
 BTT
@@ -3017,14 +3041,18 @@ BTT
 External asset references; assets are not embedded
 
 
-BTP
-Native project directory
-BTT + copied samples with project-relative references + separate waveform cache
+BTP / .btp
+Standalone Pattern; .btdev remains supported for development/legacy Patterns
+
+
+.btproj (reserved)
+Project directory: BTT + collected samples + rebuildable waveform cache
+Precise representation remains to be specified
 
 
 BTM
 Future portable module container
-ZIP containing complete BTP project; derived-cache packaging policy open
+ZIP containing complete .btproj project; derived-cache packaging policy open
 ```
 
 The BroTracker realtime core does not depend on any of these external container formats directly. File loading and conversion are responsible for producing the internal data representation required by the core.
@@ -3032,7 +3060,7 @@ The BroTracker realtime core does not depend on any of these external container 
 ## Future Specification
 
 The BTT v1 layout, versioning, encodings and integrity rules above are a proposal
-awaiting review, not a finalized specification. BTP/ZIP BTM packaging details
+awaiting review, not a finalized specification. `.btproj` representation and future ZIP BTM packaging details
 and runtime implementation remain open. The temporary session layouts below do
 not specify these future formats.
 
@@ -3744,3 +3772,10 @@ its existing retained entries by caller configuration: Tune `.btt`, Pattern
 Show all files is an unchecked-by-default UI option, not a validation override.
 Toggling only republishes the visible names; it neither restarts enumeration nor
 adds firmware-side persistent browser buffers. Instrument browsing is unchanged.
+
+
+Naming decision follow-up: `.btproj` is now the reserved Project designation and
+extension, replacing the former BTP project designation and proposed `.btx`
+Project extension. The `.btx` filter recorded above is still the current
+implementation; it must be changed to `.btproj` in a separate code task. Project
+actions remain disabled. This documentation update changes no browser code.

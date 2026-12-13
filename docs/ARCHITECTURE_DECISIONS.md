@@ -630,13 +630,16 @@ This separation keeps the core engine small, deterministic and focused on realti
 
 ## D0032 - BroTracker File and Container Formats
 
-BroTracker distinguishes between three related file/container formats with different purposes:
+BroTracker distinguishes between related file/container roles with different purposes:
 
-- **BTT — BroTracker Tune**
-- **BTP — BroTracker Project**
-- **BTM — BroTracker Module**
+- **BTT — BroTracker Tune (`.btt`)**
+- **BTP — standalone BroTracker Pattern (`.btp`)**
+- **.btproj — BroTracker Project (reserved designation/extension)**
+- **BTM — BroTracker Module (future portable container)**
 
-These formats are not three different playback representations. The BroTracker realtime core operates on its internal data structures. The formats define how tunes and projects are stored, referenced and transported.
+BTX remains the terminal/UI host name.
+
+These roles are not different playback representations. The BroTracker realtime core operates on its internal data structures. The formats define how tunes and projects are stored, referenced and transported.
 
 ### BTT — BroTracker Tune
 
@@ -663,13 +666,22 @@ value. Loading, playback and ordinary saving preserve unresolved references and
 settings without silent replacement or normalization. Relinking is an explicit
 user action.
 
-### BTP — BroTracker Project
+### BTP — BroTracker Pattern
 
-BTP is the native BroTracker project format and is the initial project format.
+`.btp` is a standalone BroTracker Pattern. `.btdev` remains a supported
+development/legacy Pattern file. The implemented writer uses the existing BTDP
+bytes for both; the extension decision introduces no new binary format.
 
-A BTP project is a dedicated directory on the attached storage device containing
-its BTT, copies of the samples used by the project, and a separate project
-waveform cache. There is no separate `.btp` tune file in this draft.
+### .btproj — BroTracker Project
+
+`.btproj` is the reserved Project designation/extension, replacing BTP as the
+project designation and the proposed `.btx` project extension. Its precise
+representation remains to be specified; this reservation defines no manifest,
+codec, directory suffix or packaging layout.
+
+A project remains a dedicated directory on the attached storage device containing
+its BTT, copies of the samples used by the project, and a separate rebuildable
+project waveform cache.
 
 The project directory uses the tune/project name. Renaming the tune/project should also rename the associated project directory automatically.
 
@@ -699,28 +711,33 @@ This allows descriptive information to have practical or effectively unrestricte
 
 Instrument descriptions are particularly useful for MIDI instruments. A creator may document the external hardware used, MIDI channel, bank/program information, or short notes describing the external instrument configuration.
 
-The exact binary structure, schema versioning and field sizes of these future
-formats are intentionally left open for a future file format specification.
+The exact binary structure, schema versioning and field sizes for future
+Tune/Project/Module specifications remain open. The implemented Pattern BTDP
+behavior above is unchanged.
 
 ### BTM — BroTracker Module
 
-Future BTM is a transport and distribution container for a complete BTP project,
+Future BTM is a transport and distribution container for a complete project,
 distinct from the existing temporary BTM working-session format.
 
-A BTM file is a ZIP container containing the complete BTP project directory, including the project data and all required samples.
+A BTM file is a ZIP container containing the complete project directory, including the project data and all required samples.
 
 Inclusion of the rebuildable project waveform cache remains an open packaging
 policy; it is not required to recover the tune and collected samples.
 
-BTM therefore does not define a separate musical or playback representation. It packages an existing BTP project into a single portable file.
+BTM therefore does not define a separate musical or playback representation. It packages an existing project into a single portable file.
 
 The intended relationship is:
 
 BTT = `<TuneName>.btt`, tune and saved instruments/settings with external asset references
 
-BTP = native project directory with BTT, copied samples using project-relative references, and separate waveform cache
+BTP = standalone `.btp` Pattern; `.btdev` remains supported for development/legacy Patterns
 
-BTM = future ZIP container containing a complete BTP project; derived-cache packaging policy open
+.btproj = reserved Project designation; project directory with BTT, copied samples
+using project-relative references, and separate rebuildable waveform cache;
+precise representation open
+
+BTM = future ZIP container containing a complete project; derived-cache packaging policy open
 
 The separation allows the native project format to remain optimized for BroTracker's storage and runtime requirements while BTM provides a convenient single-file format for transfer, backup and distribution.
 

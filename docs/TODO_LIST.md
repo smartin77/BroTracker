@@ -172,6 +172,7 @@ project directories, sample collection and cache packaging remain deferred.
   BTP sample collection and project waveform cache boundaries. This is a draft,
   not implemented persistence. [File formats](FILE_FORMATS.md#btt--brotracker-tune)
   [D0032](ARCHITECTURE_DECISIONS.md#d0032---brotracker-file-and-container-formats)
+  Historical project name BTP above; the current reserved designation is `.btproj`.
 * [ ] BTT v1 format proposal — awaiting review: stable tune/pattern/instrument
   identity, order list, addressable binary envelope, lossless saved fields,
   reference bases, bounded loading and recoverable saves. Review proposed limits,
@@ -452,11 +453,19 @@ project directories, sample collection and cache packaging remain deferred.
   samples and unavailable external instruments. Show original paths and saved
   values, failures/unsupported settings, and any effective fallback distinctly.
   [BTT preservation contract](FILE_FORMATS.md#btt--brotracker-tune)
-* [ ] Follow BTT Foundation with BTP sample collection, project-relative sample
+* [ ] Follow BTT Foundation with `.btproj` Project sample collection, project-relative sample
   references and separate rebuildable project waveform caching. Design Project
   Load/Save and establish durable lineage at the project transition boundary.
-  [Project format](FILE_FORMATS.md#btp--brotracker-project)
+  [Project format](FILE_FORMATS.md#btproj--brotracker-project)
   [Cache policy](INSTRUMENT_FOUNDATION.md#persistent-terminal-waveform-cache)
+* [ ] Specify the precise `.btproj` Project representation without assuming a
+  manifest, codec, directory suffix or packaging layout. Preserve the directory
+  containing its BTT, collected samples and rebuildable waveform cache.
+  [Project designation](FILE_FORMATS.md#btproj--brotracker-project)
+* [ ] Change the current Project browser filter from `.btx` to reserved `.btproj`.
+  Keep unsupported Project actions disabled; this documentation-only decision
+  does not implement Project persistence. BTX remains the terminal/UI host name.
+  [Current controls and follow-up](BTX_CONTROLS.md#load--save)
 * [ ] Add Pattern Save As and filename entry. [File formats](FILE_FORMATS.md)
 * [ ] Qualify session recovery with physical interrupted writes and card failures.
   Test separately powered USB removal during playback for continuity and retained

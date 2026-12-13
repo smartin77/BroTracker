@@ -224,7 +224,11 @@ focus. Operation/confirmation guards still prevent focus changes while blocked.
 
 The browser reserves one existing 18px row at the bottom for an unchecked
 **Show all files** checkbox. Unchecked, Tune Load/Save shows `.btt`, Pattern
-Load/Save shows `.btp` and legacy `.btdev`, and future Project actions show `.btx`.
+Load/Save shows standalone Pattern `.btp` and supported development/legacy
+Pattern `.btdev`. The current Project filter still uses `.btx`; the owner's
+reserved Project designation/extension is now `.btproj`. Updating that filter
+is a required follow-up; no code is changed by this naming decision. BTX remains
+the terminal/UI host name. See [D0032](ARCHITECTURE_DECISIONS.md#d0032---brotracker-file-and-container-formats).
 Suffixes match case-insensitively; directories and `..` always remain visible.
 Project actions remain unavailable. Checked shows all enumerated files without
 weakening load/save validation. Filtering happens in BTX over the existing
@@ -362,7 +366,9 @@ BTT title changes only on validated adoption and remains across navigation,
 failed/cancelled LOAD and reconnect with the retained model. Private/candidate
 names and highlighted browser entries never supply the title. Full identity is
 retained; only proportional glyph rendering is clipped before BPM/PAT/POS.
-This title policy also applies to the general Load / Save screen; Project persistence remains unavailable (future `.btx`).
+This title policy also applies to the general Load / Save screen. Project
+persistence remains unavailable; `.btproj` is reserved and its precise
+representation is open.
 
 Open Load / Save with Ctrl+Left / Select+D-pad Left, choose Load Tune, select a
 `.btt` entry and confirm replacement using the existing Enter / A controls.
