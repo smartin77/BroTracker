@@ -8,12 +8,12 @@ struct PatternDirectoryPage {
 };
 inline bool CompatiblePatternName(std::string_view name) noexcept {
     if(!DevelopmentHasExtension(name))return false;
-    name.remove_suffix(6);return ValidDevelopmentStem(name);
+    name.remove_suffix(DevelopmentExtensionSize(name));return ValidDevelopmentStem(name);
 }
 inline bool BttFilename(std::string_view name) noexcept {
     if(name.size()<5 || name.size()>kDevelopmentStemMaximum+4)return false;
     const auto ext=name.substr(name.size()-4);
-    return (ext==".btt" || ext==".BTT") && ValidDevelopmentStem(name.substr(0,name.size()-4));
+    return FilenameExtension(ext,".btt") && ValidDevelopmentStem(name.substr(0,name.size()-4));
 }
 // A bounded stopped-only page, under the existing SD read lease. Never creates files.
 // Directory offsets are opaque FAT directory byte positions, not pattern IDs.

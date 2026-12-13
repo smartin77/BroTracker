@@ -399,16 +399,17 @@ TEST_CASE(PatternDirectoryListsValidatedFixturesAndOtherFilesReadOnlyAcrossPages
 }
 
 TEST_CASE(PatternSaveDevelopmentRoundTripAndFailedReplacementPreservesOriginal) {
-    for(unsigned fault=0;fault<5;++fault) {
+    for(const char* suffix:{".btp",".BtP",".btdev",".bTdEv"})for(unsigned fault=0;fault<5;++fault) {
+        const auto name=std::string("original")+suffix;
         FakePatternSd::Reset();SdPatternFiles backend;backend.ready=true;PatternFileStore<SdPatternFiles> store;
-        auto original=MakeDevelopmentPattern();CHECK_EQ(store.SaveDevelopment(backend,"original.btdev",original,12753),PatternFileResult::Ok);
-        const std::string path="/BroTracker/development/original.btdev";const auto bytes=FakePatternSd::files[path].bytes;FakePatternSd::rename_calls=0;
+        auto original=MakeDevelopmentPattern();CHECK_EQ(store.SaveDevelopment(backend,name.c_str(),original,12753),PatternFileResult::Ok);
+        const std::string path="/BroTracker/development/"+name;const auto bytes=FakePatternSd::files[path].bytes;FakePatternSd::rename_calls=0;
         auto edited=original;edited.cells[5][2]={75,7};edited.note_off_timing[6][2]=NoteOffTiming::EndOfPosition;
         if(fault==1)FakePatternSd::short_write=true;if(fault==2)FakePatternSd::fail_sync=true;
         if(fault==3)FakePatternSd::fail_rename_mask=1u<<2;if(fault==4)FakePatternSd::files[path+".candidate"]={false,{1,2,3}};
-        const auto result=store.SaveDevelopment(backend,"original.btdev",edited,13337);
+        const auto result=store.SaveDevelopment(backend,name.c_str(),edited,13337);
         if(fault) {CHECK(result!=PatternFileResult::Ok);CHECK(FakePatternSd::files[path].bytes==bytes);}
-        else {CHECK_EQ(result,PatternFileResult::Ok);RealtimePattern loaded;std::uint32_t tempo=0;CHECK_EQ(store.LoadDevelopment(backend,"original.btdev",loaded,tempo),PatternFileResult::Ok);Same(edited,loaded);CHECK_EQ(tempo,13337u);}
+        else {CHECK_EQ(result,PatternFileResult::Ok);RealtimePattern loaded;std::uint32_t tempo=0;CHECK_EQ(store.LoadDevelopment(backend,name.c_str(),loaded,tempo),PatternFileResult::Ok);Same(edited,loaded);CHECK_EQ(tempo,13337u);}
         Released();
     }
     DevelopmentPattern name;CHECK(ParseStoragePatternSave("BTSTORE1 PATTERNSAVE 1 original.btdev",name));
@@ -893,4 +894,26 @@ TEST_CASE(WorkingSessionLineageMigratesOnlyAfterDurablePromotion) {
     fresh.EstablishLineage(second);
     CHECK_EQ(std::string(fresh.lineage),second);
     CHECK(!fresh.lineage_persisted);
+}
+
+TEST_CASE(PatternSuffixesShareStorageValidationProtocolAndBinaryFormat) {
+    FakePatternSd::Reset();SdPatternFiles backend;backend.ready=true;PatternFileStore<SdPatternFiles> store;
+    const auto pattern=Varied();
+    CHECK_EQ(store.SaveDevelopment(backend,"take.btp",pattern,12753),PatternFileResult::Ok);
+    CHECK_EQ(store.SaveDevelopment(backend,"take.btdev",pattern,12753),PatternFileResult::Ok);
+    CHECK(FakePatternSd::files["/BroTracker/development/take.btp"].bytes==FakePatternSd::files["/BroTracker/development/take.btdev"].bytes);
+    for(const char* name:{"take.btp","take.btdev","take.BtP","take.bTdEv"}) {
+        DevelopmentPattern parsed;const auto save="BTSTORE1 PATTERNSAVE 1 "+std::string(name);
+        CHECK(ParseStoragePatternSave(save.c_str(),parsed));CHECK_EQ(std::string(parsed.stem),name);
+        const auto load="BTSTORE1 LOAD 1 "+std::string(name);CHECK(ParseStorageLoad(load.c_str(),parsed));
+        CHECK(CompatiblePatternName(name));
+        char path[kDevelopmentPathCapacity];CHECK(BuildDevelopmentPath(name,path,sizeof(path)));
+        CHECK_EQ(std::string(path),"/BroTracker/development/"+std::string(name));
+    }
+    for(const char* name:{"../take.btp","sub/take.btp","take.btp.tmp",".btp","take.btx"})CHECK(!CompatiblePatternName(name));
+    char legacy[kDevelopmentPathCapacity];CHECK(BuildDevelopmentPath("take",legacy,sizeof(legacy)));CHECK_EQ(std::string(legacy),"/BroTracker/development/take.btdev");
+    std::vector<std::string> listed;std::uint32_t offset=0;
+    for(unsigned i=0;i<10;++i) {PatternDirectoryPage page;CHECK_EQ(ReadPatternDirectoryPage(backend,offset,page),PatternFileResult::Ok);
+        for(unsigned n=0;n<page.count;++n)listed.push_back(page.names[n]);if(page.done)break;offset=page.next;}
+    CHECK(std::find(listed.begin(),listed.end(),"take.btp")!=listed.end());CHECK(std::find(listed.begin(),listed.end(),"take.btdev")!=listed.end());
 }

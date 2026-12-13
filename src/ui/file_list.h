@@ -69,10 +69,18 @@ inline FileListArea SampleBrowserListArea(const std::string& directory,int width
     return FileBrowserListArea(directory,{0,0,width,height});
 }
 constexpr int kLoadSaveActionLeft=9,kLoadSaveActionTop=72,kLoadSaveActionWidth=146,kLoadSaveActionHeight=26,kLoadSaveActionStep=34;
-enum class LoadSaveSection { Actions, Browser, Name };
-inline FileBrowserBounds LoadSaveBrowserBounds() {return {176,100,int(SCREEN_WIDTH)-184,int(SCREEN_HEIGHT)-108};}
+constexpr int kLoadSaveTextTop=40,kLoadSaveBrowserTop=kLoadSaveTextTop+28;
+enum class LoadSaveSection { Actions, Browser, Name, Filter };
+inline FileBrowserBounds LoadSaveBrowserBounds() {return {176,kLoadSaveBrowserTop,int(SCREEN_WIDTH)-184,int(SCREEN_HEIGHT)-26-kLoadSaveBrowserTop};}
+inline FileBrowserBounds LoadSaveFilterBounds() {return {176,int(SCREEN_HEIGHT)-26,int(SCREEN_WIDTH)-184,int(kSampleBrowserLineHeight)};}
+inline FileBrowserBounds LoadSaveCheckboxBounds() {
+    const auto row=LoadSaveFilterBounds();return {row.x+2,row.y+3,12,12};
+}
+inline FileBrowserBounds LoadSaveFilterFocusBounds() {
+    const auto box=LoadSaveCheckboxBounds();return {box.x-1,box.y-1,box.width+2,box.height+2};
+}
 inline FileBrowserBounds LoadSaveActionsBounds() {return {kLoadSaveActionLeft-1,kLoadSaveActionTop-1,kLoadSaveActionWidth+2,7*kLoadSaveActionStep+kLoadSaveActionHeight+2};}
-inline FileBrowserBounds LoadSaveNameBounds() {return {218,66,int(SCREEN_WIDTH)-226,26};}
+inline FileBrowserBounds LoadSaveNameBounds() {return {218,kLoadSaveTextTop-6,int(SCREEN_WIDTH)-226,26};}
 inline FileListArea PatternLoadListArea() {return FileBrowserListArea("/",LoadSaveBrowserBounds());}
 inline void DrawFileBrowser(Framebuffer& fb,FileListView view,const std::string& directory,const std::string& status,FileBrowserBounds bounds={}) {
     static const auto face=HostBitmap::Bdf("assets/fonts/terminus/ter-u14n.bdf");

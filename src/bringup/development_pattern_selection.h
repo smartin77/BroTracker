@@ -1,5 +1,6 @@
 #pragma once
 #include "core/tempo.h"
+#include "filename_extension.h"
 #include <cstring>
 #include <string_view>
 namespace BroTracker {
@@ -13,12 +14,13 @@ inline bool ValidDevelopmentStem(std::string_view stem) noexcept {
     return true;
 }
 constexpr unsigned kDevelopmentNameMaximum=kDevelopmentStemMaximum+6;
-inline bool DevelopmentHasExtension(std::string_view name) noexcept {
-    return name.size()>=6 && name.substr(name.size()-6)==".btdev";
+inline unsigned DevelopmentExtensionSize(std::string_view name) noexcept {
+    return FilenameExtension(name,".btdev")?6:FilenameExtension(name,".btp")?4:0;
 }
+inline bool DevelopmentHasExtension(std::string_view name) noexcept {return DevelopmentExtensionSize(name)!=0;}
 inline bool ValidDevelopmentSelection(std::string_view name) noexcept {
     if(name=="none")return true; // Reserved before any suffix normalization.
-    if(DevelopmentHasExtension(name))name.remove_suffix(6);
+    if(const auto suffix=DevelopmentExtensionSize(name))name.remove_suffix(suffix);
     return ValidDevelopmentStem(name);
 }
 struct DevelopmentPattern {

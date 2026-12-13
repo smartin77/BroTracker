@@ -23,17 +23,29 @@ void BringUpControls::ChooseLoadSaveAction(unsigned action,std::uint32_t now) {
         }
     }
     browser_focus_=LoadSaveSection::Actions;
+    ConfigureBrowserFilter();
     file_browser_.SetRows(FileBrowserListArea(file_browser_.Directory(),LoadSaveBrowserBounds()).rows);
     if(!browser_initialized_)OpenGeneralBrowser(now);
 }
 void BringUpControls::CycleBrowserFocus(bool reverse) {
     if(!GeneralLoadSaveScreen() || BrowserLoading() || browser_confirm_)return;
-    const std::array<LoadSaveSection,3> sections{LoadSaveSection::Actions,
-        SaveNameVisible()?LoadSaveSection::Name:LoadSaveSection::Browser,LoadSaveSection::Browser};
-    const unsigned count=SaveNameVisible()?3:2;
+    const std::array<LoadSaveSection,4> sections=SaveNameVisible()?
+        std::array<LoadSaveSection,4>{LoadSaveSection::Actions,LoadSaveSection::Name,LoadSaveSection::Browser,LoadSaveSection::Filter}:
+        std::array<LoadSaveSection,4>{LoadSaveSection::Actions,LoadSaveSection::Browser,LoadSaveSection::Filter};
+    const unsigned count=SaveNameVisible()?4:3;
     const auto found=std::find(sections.begin(),sections.begin()+count,browser_focus_);
     const unsigned current=found==sections.begin()+count?0:unsigned(found-sections.begin());
     browser_focus_=sections[(current+(reverse?count-1:1))%count];
+}
+void BringUpControls::ConfigureBrowserFilter() {
+    const auto filter=browser_action_==0 || browser_action_==2 || browser_action_==3?FileBrowser::Filter::Project:
+        browser_action_==6 || browser_action_==7?FileBrowser::Filter::Pattern:FileBrowser::Filter::Tune;
+    file_browser_.ConfigureFilter(filter,show_all_files_);
+}
+void BringUpControls::ToggleShowAllFiles() {
+    if(!GeneralLoadSaveScreen() || BrowserLoading() || browser_confirm_ ||
+       (serial_.UserActionsBlocked() && !(serial_.BttMismatch() && !serial_.BttLoadInProgress())))return;
+    show_all_files_=!show_all_files_;ConfigureBrowserFilter();
 }
 void BringUpControls::EditSaveName(std::string_view text,bool backspace) {
     if(!GeneralLoadSaveScreen() || !SaveNameVisible() || !SaveNameFocused() || BrowserLoading())return;
@@ -48,6 +60,7 @@ void BringUpControls::OpenGeneralBrowser(std::uint32_t now) {
         if(view.selected<view.names.size())general_choice_=view.names[view.selected];
     }
     if(!general_browser_active_)file_browser_.Reset(FileBrowser::Content::Files);
+    ConfigureBrowserFilter();
     general_browser_active_=true;
     wav_next_startup_root_=general_directory_.empty()?0:kSampleBrowserStartupRoots.size();
     if(!serial_.FileBrowserAvailable()){screen_status_="File browser requires BROWSECAP firmware";return;}
@@ -79,6 +92,7 @@ void BringUpControls::ClickFileList(int x,int y,bool confirm,std::uint32_t now) 
             return;
         }
         if(SaveNameVisible() && LoadSaveNameBounds().Contains(x,y)){browser_focus_=LoadSaveSection::Name;return;}
+        if(LoadSaveFilterBounds().Contains(x,y)) {browser_focus_=LoadSaveSection::Filter;if(!confirm)ToggleShowAllFiles();return;}
         if(LoadSaveBrowserBounds().Contains(x,y))browser_focus_=LoadSaveSection::Browser;
     }
     if(!FileListNavigationAvailable())return;
@@ -103,7 +117,7 @@ std::string BringUpControls::BrowserText()const {
         case 0:case 2:case 3:return "Project operations are not implemented";
         case 1:return serial_.NewTuneAvailable()?"Create an empty tune and replace the current session":"New Tune requires NEWCAP firmware";
         case 5:return "BTT upload / Save / Save As unavailable";
-        case 7:return file_browser_.Directory()=="/BroTracker/development"?"Enter a name; Enter saves .btdev":"Pattern Save requires /BroTracker/development";
+        case 7:return file_browser_.Directory()=="/BroTracker/development"?"Enter a name; Enter saves .btp":"Pattern Save requires /BroTracker/development";
         case 6:return file_browser_.Directory()=="/BroTracker/development"?file_browser_.Message():"Pattern Load requires /BroTracker/development";
         default:return file_browser_.Message();
     }
@@ -414,7 +428,7 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
     if(serial_.BttMismatch() && action==BringUpAction::ScreenLeft && !load_save_screen_ && serial_.MidiRecoveryStopped()) {
         // Do not save an old host draft onto a different device document. Keep
         // the prior durable checkpoint; explicit file confirmation is still required.
-        recovery_screen_=false;load_save_screen_=true;browser_initialized_=browser_confirm_=false;
+        recovery_screen_=false;load_save_screen_=true;browser_initialized_=browser_confirm_=false;show_all_files_=false;
         browser_focus_=LoadSaveSection::Actions;screen_status_="Device/host mismatch: prior host draft and checkpoint retained; explicit Load replaces only after validation";return;
     }
     const bool recovery_available=serial_.RecoveryMenuAvailable();
@@ -655,6 +669,10 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
             return;
         }
         if(browser_confirm_) {if(action==BringUpAction::BrowserConfirm)LoadSelected(now);return;}
+        if(browser_focus_==LoadSaveSection::Filter) {
+            if(action==BringUpAction::BrowserConfirm)ToggleShowAllFiles();
+            return;
+        }
         if(browser_focus_==LoadSaveSection::Actions) {
             if(action==BringUpAction::BrowserUp || action==BringUpAction::BrowserDown) {
                 ChooseLoadSaveAction(action==BringUpAction::BrowserUp?browser_action_?browser_action_-1:0:std::min(7u,browser_action_+1),now);screen_status_.clear();
@@ -676,7 +694,7 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
                 screen_status_="Save unavailable: enter a valid name in /BroTracker/development";return;
             }
             serial_.CancelWavDirectory();wav_collecting_=false;
-            browser_saving_=serial_.RequestPatternSaveAs(save_name_+".btdev",now);
+            browser_saving_=serial_.RequestPatternSaveAs(save_name_+".btp",now);
             screen_status_=browser_saving_?"Saving pattern...":"Pattern Save unavailable; synchronize first";return;
         }
         std::string path;const auto selection=file_browser_.Select(path);
@@ -687,7 +705,7 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
         if(browser_action_==7){screen_status_="Tab to Name; enter a new pattern name";return;}
         if(browser_action_==4 && !BroTracker::BttFilename(filename)){screen_status_="Select a supported .btt tune";return;}
         if(browser_action_==6 && (file_browser_.Directory()!="/BroTracker/development" || !BroTracker::CompatiblePatternName(filename))) {
-            screen_status_="Select a .btdev file in /BroTracker/development";return;
+            screen_status_="Select a .btp or .btdev file in /BroTracker/development";return;
         }
         serial_.CancelWavDirectory();wav_collecting_=false;
         selected_load_path_=browser_action_==6?filename:path;
@@ -728,7 +746,7 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
                 "Entry captured in BTX RAM | Live slot editing; live Type requires LIVETYPECAP firmware";
             return;
         }
-        browser_initialized_=browser_confirm_=false;browser_focus_=LoadSaveSection::Actions;browser_saving_=false;save_name_.clear();
+        browser_initialized_=browser_confirm_=false;browser_focus_=LoadSaveSection::Actions;browser_saving_=false;save_name_.clear();show_all_files_=false;
         screen_started_=now;
         if(serial_.Playing() || serial_.Paused() || serial_.Done()) {
             if(!serial_.Stop()) {screen_status_="Screen entry: STOP unavailable";return;}

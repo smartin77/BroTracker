@@ -57,6 +57,8 @@ public:
     std::array<bool,8> LoadSaveEnabled()const;
     void ChooseLoadSaveAction(unsigned action,std::uint32_t now);
     void CycleBrowserFocus(bool reverse=false);
+    bool ShowAllFiles()const{return show_all_files_;}
+    void ToggleShowAllFiles();
     void EditSaveName(std::string_view text,bool backspace=false);
 
     std::string BrowserDisplayDirectory()const{return file_browser_.DisplayDirectory();}
@@ -97,6 +99,8 @@ private:
     void OpenGeneralBrowser(std::uint32_t now);
     std::string general_directory_,selected_load_path_,save_name_;
     LoadSaveSection browser_focus_=LoadSaveSection::Actions;
+    bool show_all_files_=false;
+    void ConfigureBrowserFilter();
     std::string general_choice_;
     bool general_browser_active_=false;
     std::string wav_visit_directory_;

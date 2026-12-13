@@ -1136,9 +1136,9 @@ TEST_CASE(GeneralPatternSaveStartsEmptyAndSavesNamedDraftWithoutMovingCursor) {
         f.wire->rx+="BTSTORE1 RESULT 1 pattern-save-stale.btdev ok 0\n";f.Drive(5);CHECK(f.serial.FilePending());
         f.wire->hold_pattern_save=false;f.wire->rx+=f.wire->pattern_save_reply;f.wire->pattern_save_reply.clear();f.Drive();
         CHECK_EQ(f.serial.PatternSaveSucceeded(),std::string(result)=="ok");CHECK_EQ(f.controls.LoadSaveScreen(),std::string(result)!="ok");
-        CHECK_EQ(std::string(f.serial.PatternSource()),std::string(result)=="ok"?"fresh-pattern.btdev":"");
+        CHECK_EQ(std::string(f.serial.PatternSource()),std::string(result)=="ok"?"fresh-pattern.btp":"");
         CHECK(SamePattern(original,*f.editor.Draft()));CHECK_EQ(f.editor.Cursor().row,9u);CHECK_EQ(f.editor.Cursor().channel,3u);
-        CHECK(std::find(f.wire->commands.begin(),f.wire->commands.end(),"BTSTORE1 PATTERNSAVE 1 fresh-pattern.btdev")!=f.wire->commands.end());
+        CHECK(std::find(f.wire->commands.begin(),f.wire->commands.end(),"BTSTORE1 PATTERNSAVE 1 fresh-pattern.btp")!=f.wire->commands.end());
         if(std::string(result)=="ok") {
             f.Enter();CHECK(f.controls.SaveName().empty());
             CHECK(f.serial.RequestPatternSaveAs("another.btdev",f.tick*20));f.Drive();CHECK_EQ(std::string(f.serial.PatternSource()),"another.btdev");
@@ -3186,6 +3186,7 @@ TEST_CASE(GeneralSaveNameUsesTextEventsAndBackspaceWithoutLeavingTheScreen) {
     CHECK(HandleFileBrowserInput(event,f.controls,f.tick*20,[](int,int,int&,int&){return false;}));
     CHECK_EQ(f.controls.SaveName(),"new-take");CHECK(BrowserKey(f.controls,SDLK_BACKSPACE));CHECK_EQ(f.controls.SaveName(),"new-tak");
     CHECK(f.controls.LoadSaveScreen());CHECK(BrowserKey(f.controls,SDLK_TAB));CHECK(f.controls.FileListNavigationAvailable());
+    CHECK(BrowserKey(f.controls,SDLK_TAB));CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Filter);
     CHECK(BrowserKey(f.controls,SDLK_TAB));CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Actions);
 }
 #endif
@@ -3205,8 +3206,8 @@ TEST_CASE(LoadSaveSectionNavigationWrapsForwardAndReverseAndSkipsInactiveName) {
         f.controls.ChooseLoadSaveAction(action,f.tick*20);
         const bool save=action==3 || action==5 || action==7;
         const std::vector<LoadSaveSection> sections=save?
-            std::vector<LoadSaveSection>{LoadSaveSection::Actions,LoadSaveSection::Name,LoadSaveSection::Browser}:
-            std::vector<LoadSaveSection>{LoadSaveSection::Actions,LoadSaveSection::Browser};
+            std::vector<LoadSaveSection>{LoadSaveSection::Actions,LoadSaveSection::Name,LoadSaveSection::Browser,LoadSaveSection::Filter}:
+            std::vector<LoadSaveSection>{LoadSaveSection::Actions,LoadSaveSection::Browser,LoadSaveSection::Filter};
         CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Actions);
         for(unsigned i=1;i<=sections.size()*3;++i) {
             CHECK(BrowserKey(f.controls,SDLK_TAB));CHECK_EQ(f.controls.LoadSaveFocus(),sections[i%sections.size()]);
@@ -3223,7 +3224,7 @@ TEST_CASE(LoadSaveSectionNavigationWrapsForwardAndReverseAndSkipsInactiveName) {
 }
 #endif
 TEST_CASE(LoadSaveMouseFocusUsesSameSectionStateAndKeepsBrowserGeometryAndChoice) {
-    GeneralBrowserFixture f;f.wire->files.resize(50,"pattern.btdev");f.Patterns();
+    GeneralBrowserFixture f;f.wire->files.resize(50,"pattern.btdev");f.Patterns();f.controls.ToggleShowAllFiles();
     f.controls.NavigateFileList(40);const auto before=f.controls.BrowserList();
     const auto browser=LoadSaveBrowserBounds(),name=LoadSaveNameBounds(),actions=LoadSaveActionsBounds();
     const auto area=FileBrowserListArea(f.controls.WavDirectory(),browser);
@@ -3242,14 +3243,16 @@ TEST_CASE(LoadSaveMouseFocusUsesSameSectionStateAndKeepsBrowserGeometryAndChoice
     }
     f.controls.ChooseLoadSaveAction(7,f.tick*20);f.controls.CycleBrowserFocus();CHECK(f.controls.SaveNameFocused());
     f.controls.ChooseLoadSaveAction(4,f.tick*20);CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Actions);CHECK(!f.controls.SaveNameVisible());
-    f.controls.CycleBrowserFocus(true);CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Browser);
+    f.controls.CycleBrowserFocus(true);CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Filter);
 }
 TEST_CASE(LoadSaveSectionFocusCannotChangeDuringConfirmationOrLoad) {
     GeneralBrowserFixture f;f.Patterns();f.controls.NavigateFileList(1);f.Act(BringUpAction::BrowserConfirm);
     CHECK(f.controls.BrowserConfirming());const auto focus=f.controls.LoadSaveFocus();
+    f.controls.ToggleShowAllFiles();CHECK(!f.controls.ShowAllFiles());
     f.controls.CycleBrowserFocus();f.controls.CycleBrowserFocus(true);f.Act(BringUpAction::BrowserFocus);
     f.controls.ClickFileList(kLoadSaveActionLeft+2,kLoadSaveActionTop+2,false,f.tick*20);CHECK_EQ(f.controls.LoadSaveFocus(),focus);
     f.wire->hold_load=true;f.Act(BringUpAction::BrowserConfirm);f.Drive();CHECK(f.controls.BrowserLoading());
+    f.controls.ToggleShowAllFiles();CHECK(!f.controls.ShowAllFiles());
     f.controls.CycleBrowserFocus();f.controls.CycleBrowserFocus(true);f.Act(BringUpAction::BrowserFocus);
     CHECK_EQ(f.controls.LoadSaveFocus(),focus);
 }
@@ -3276,4 +3279,63 @@ TEST_CASE(LoadSaveButtonHitboxesExcludeTheOnePixelFocusGap) {
     }
     f.controls.ClickFileList(kLoadSaveActionLeft,kLoadSaveActionTop+7*kLoadSaveActionStep+kLoadSaveActionHeight-1,false,f.tick*20);
     CHECK_EQ(f.controls.LoadSaveAction(),7u);
+}
+
+TEST_CASE(GeneralActionFiltersCorrespondAndShowAllDoesNotReenumerateOrBypassValidation) {
+    GeneralBrowserFixture f;f.wire->files={"song.BtT","pattern.BtP","old.bTdEv","project.bTx","other.wav"};f.Patterns();
+    CHECK(!f.controls.ShowAllFiles());
+    const auto count=f.wire->commands.size();
+    for(unsigned action=0;action<8;++action) {
+        f.controls.ChooseLoadSaveAction(action,f.tick*20);const auto& names=f.controls.BrowserList().names;
+        const auto expected=action==0 || action==2 || action==3?std::vector<std::string>{"..","project.bTx"}:
+            action==6 || action==7?std::vector<std::string>{"..","pattern.BtP","old.bTdEv"}:std::vector<std::string>{"..","song.BtT"};
+        CHECK(names==expected);CHECK(!f.controls.LoadSaveEnabled()[0]);CHECK(!f.controls.LoadSaveEnabled()[2]);CHECK(!f.controls.LoadSaveEnabled()[3]);
+    }
+    f.controls.ChooseLoadSaveAction(4,f.tick*20);f.controls.CycleBrowserFocus();f.controls.NavigateFileList(1);
+    f.controls.ToggleShowAllFiles();CHECK(f.controls.ShowAllFiles());CHECK_EQ(f.controls.BrowserList().names.size(),6u);
+    CHECK_EQ(f.controls.BrowserList().names[f.controls.BrowserList().selected],"song.BtT");
+    f.controls.NavigateFileList(4);f.Act(BringUpAction::BrowserConfirm);CHECK(!f.controls.BrowserConfirming());CHECK_EQ(f.wire->Loads(),0u);
+    f.controls.ToggleShowAllFiles();CHECK(!f.controls.ShowAllFiles());CHECK(f.controls.BrowserList().selected<f.controls.BrowserList().names.size());
+    CHECK_EQ(f.wire->commands.size(),count);
+    const auto checkbox=LoadSaveFilterBounds();f.controls.ClickFileList(checkbox.x+3,checkbox.y+4,false,f.tick*20);
+    CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Filter);CHECK(f.controls.ShowAllFiles());
+    f.Act(BringUpAction::BrowserConfirm);CHECK(!f.controls.ShowAllFiles());
+    f.controls.ToggleShowAllFiles();CHECK(f.controls.ShowAllFiles());
+    f.Act(BringUpAction::BrowserCancel);CHECK(!f.controls.GeneralLoadSaveScreen());f.Enter();CHECK(!f.controls.ShowAllFiles());
+}
+#ifdef BROTRACKER_TEST_HOST_INPUT_ROUTING
+TEST_CASE(ShowAllKeyboardSpaceTogglesOnlyItsFocusedCheckbox) {
+    GeneralBrowserFixture f;f.Patterns();CHECK(!BrowserKey(f.controls,SDLK_SPACE));CHECK(!f.controls.ShowAllFiles());
+    f.Act(BringUpAction::BrowserFocus);CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Filter);
+    CHECK(BrowserKey(f.controls,SDLK_SPACE));CHECK(f.controls.ShowAllFiles());
+    CHECK(BrowserKey(f.controls,SDLK_SPACE));CHECK(!f.controls.ShowAllFiles());
+    CHECK(BrowserKey(f.controls,SDLK_TAB));CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Actions);
+    CHECK(BrowserKey(f.controls,SDLK_TAB,KMOD_SHIFT));CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Filter);
+}
+#endif
+TEST_CASE(BtpSaveAndBothPatternLoadSuffixesRetainExactProtocolCorrelation) {
+    for(const char* suffix:{".btp",".BtP",".btdev",".bTdEv"}) {
+        GeneralBrowserFixture f;f.Enter();const auto name=std::string("take")+suffix;
+        CHECK(f.serial.RequestPatternSaveAs(name,f.tick*20));f.Drive();CHECK(f.serial.PatternSaveSucceeded());CHECK_EQ(std::string(f.serial.PatternSource()),name);
+        f.wire->hold_load=true;CHECK(f.serial.RequestPatternLoad(name,f.tick*20));f.Drive();
+        CHECK_EQ(f.serial.PatternLoadResult(),BringUpSerial::PatternLoadState::Pending);
+        const auto other=name=="take.btdev"?"take.btp":"take.btdev";
+        f.wire->rx+="BTSTORE1 RESULT 1 load-"+std::string(other)+" invalid 1\n";f.Drive(5);
+        CHECK_EQ(f.serial.PatternLoadResult(),BringUpSerial::PatternLoadState::Pending);
+        f.wire->hold_load=false;f.wire->rx+=f.wire->load_reply;f.wire->load_reply.clear();f.Drive();
+        CHECK_EQ(f.serial.PatternLoadResult(),BringUpSerial::PatternLoadState::Succeeded);CHECK_EQ(std::string(f.serial.PatternSource()),name);
+    }
+}
+
+TEST_CASE(RaisedNameHitboxAndExpandedBrowserUseTheirNewSharedBounds) {
+    GeneralBrowserFixture f;f.Patterns();f.controls.ChooseLoadSaveAction(7,f.tick*20);
+    const auto name=LoadSaveNameBounds();
+    f.controls.ClickFileList(name.x+2,name.y+2,false,f.tick*20);CHECK(f.controls.SaveNameFocused());
+    f.controls.ClickFileList(name.x+2,74,false,f.tick*20);CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Browser);
+    CHECK_EQ(f.controls.BrowserList().rows,19u);
+    const auto list=FileBrowserListArea(f.controls.WavDirectory(),LoadSaveBrowserBounds());
+    f.controls.ClickFileList(list.left+2,list.top+list.row_height+2,false,f.tick*20);
+    CHECK_EQ(f.controls.BrowserList().selected,1u);
+    const auto checkbox=LoadSaveFilterBounds();f.controls.ClickFileList(checkbox.x+2,checkbox.y+2,false,f.tick*20);
+    CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Filter);CHECK(f.controls.ShowAllFiles());
 }

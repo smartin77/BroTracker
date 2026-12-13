@@ -13,6 +13,10 @@ bool HandleFileBrowserInput(const SDL_Event& event,BringUpControls& controls,std
            !(event.key.keysym.mod&(KMOD_CTRL|KMOD_ALT|KMOD_GUI))) {
             controls.CycleBrowserFocus((event.key.keysym.mod&KMOD_SHIFT)!=0);return true;
         }
+        if(event.type==SDL_KEYDOWN && controls.LoadSaveFocus()==LoadSaveSection::Filter && event.key.keysym.sym==SDLK_SPACE &&
+           !(event.key.keysym.mod&(KMOD_CTRL|KMOD_SHIFT|KMOD_ALT|KMOD_GUI))) {
+            if(!event.key.repeat)controls.ToggleShowAllFiles();return true;
+        }
         if(event.type==SDL_KEYDOWN && controls.SaveNameFocused() && event.key.keysym.sym==SDLK_BACKSPACE){controls.EditSaveName({},true);return true;}
         if(event.type==SDL_MOUSEBUTTONDOWN && event.button.button==SDL_BUTTON_LEFT) {
             int x,y;if(map(event.button.x,event.button.y,x,y))controls.ClickFileList(x,y,event.button.clicks==2,now);

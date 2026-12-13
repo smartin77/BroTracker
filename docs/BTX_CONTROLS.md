@@ -205,12 +205,15 @@ Load Pattern and Save Pattern in that order. Grey text marks unavailable actions
 Action labels use the existing Terminus 6x12 asset (`ter-u12n.bdf`).
 The right side uses the same browser as Instrument, with the same highlight,
 progressive scan order, parent entry, Home/End, wheel and click controls. Space
-for the Name row is fixed in every mode, so switching actions never moves or
+for the Name row is fixed in every mode. Its label and input text share the
+Load / Save heading baseline in the right column; the browser starts 8px below
+the input and expands upward into the released space. The bottom checkbox stays
+at its existing position. Switching actions never moves or
 resizes the browser. Outside Save mode, that space stays blank and Name is excluded
 from section focus.
 
 One orange editing frame surrounds the active section: the entire action-button
-area, the browser area, or the Name input when shown. Exactly one empty pixel
+area, the browser area, the checkbox row, or the Name input when shown. Exactly one empty pixel
 separates the action-area frame from the button outlines on all four sides;
 inter-button spacing is unchanged and mouse hitboxes match the narrower buttons.
 It follows the authoritative
@@ -219,11 +222,26 @@ their existing appearance and do not determine the orange frame. Clicking a butt
 or its action-area gap, the browser area, or an active Name input changes section
 focus. Operation/confirmation guards still prevent focus changes while blocked.
 
-Tab wraps **actions -> Name -> browser -> actions** in Save mode. Shift+Tab wraps
-in the exact reverse order: **actions -> browser -> Name -> actions**. Without
-Name, either direction wraps **actions <-> browser**. Right and handheld D-pad
-Right retain the forward section cycle. Enter/A on a Save action still activates
-the Name input directly.
+The browser reserves one existing 18px row at the bottom for an unchecked
+**Show all files** checkbox. Unchecked, Tune Load/Save shows `.btt`, Pattern
+Load/Save shows `.btp` and legacy `.btdev`, and future Project actions show `.btx`.
+Suffixes match case-insensitively; directories and `..` always remain visible.
+Project actions remain unavailable. Checked shows all enumerated files without
+weakening load/save validation. Filtering happens in BTX over the existing
+progressive scan: toggling never restarts SD enumeration, preserves the selected
+entry by identity when possible, and safely clamps when it becomes hidden.
+Instrument browser behavior is unchanged.
+
+Tab wraps **actions -> Name -> browser -> Show all files -> actions** in Save
+mode. Shift+Tab reverses it: **actions -> Show all files -> browser -> Name ->
+actions**. Outside Save mode, Name is skipped. Right and handheld D-pad Right
+follow the same forward order. Enter/A on a Save action still activates Name
+directly. The authoritative orange focus frame encloses only the checkbox square,
+with one empty pixel of padding on all four sides; its label stays outside.
+Click its box/label or focus it and press Space/Enter (keyboard) or A (handheld) to toggle.
+Space only toggles the focused checkbox; existing browser commands stay intact.
+The checkbox resets unchecked on each Load/Save visit and persists across actions
+within that visit. Mouse activation uses the whole checkbox row.
 
 | Visible action | Windows | Handheld |
 |---|---|---|
@@ -233,6 +251,7 @@ the Name input directly.
 | Activate action / open directory / confirm load | Enter | A |
 | Enter save name | Keyboard text; Backspace deletes | External keyboard; virtual keyboard deferred |
 | Save named pattern | Enter on Name | A on Name |
+| Toggle Show all files (when focused) | Space / Enter; click checkbox row | A |
 | Cancel replacement confirmation | Escape / Backspace | B |
 | Return focus to actions | Backspace / Ctrl+Left | B / Select+D-pad Left |
 | Return to Pattern | Escape / Ctrl+Right | B from actions / Select+D-pad Right |
@@ -256,10 +275,11 @@ Load Tune uses existing native BTT validation, selected-pattern admission and
 complete host adoption, retaining the selected SD-relative destination, including
 files at SD root. Explicit browser paths are distinct from legacy bare filenames,
 which retain their development-directory resolution. Load Pattern
-uses the existing `.btdev` operation, restricted to `/BroTracker/development`.
+accepts `.btp` and legacy `.btdev` through the existing Pattern operation, restricted to `/BroTracker/development`.
 Save Pattern starts with an empty name every screen visit or action change. In
 that same development directory it accepts a 1?24 character stem (letters, digits,
-underscore and hyphen) and writes `.btdev` through the existing atomic writer.
+underscore and hyphen) and appends `.btp` through the existing atomic writer. Existing `.btdev` files
+are never renamed or converted automatically.
 No overwrite confirmation is added. Only a confirmed successful save changes the
 acknowledged destination; failed Save As retains the old destination and editor.
 
@@ -334,7 +354,7 @@ BTT title changes only on validated adoption and remains across navigation,
 failed/cancelled LOAD and reconnect with the retained model. Private/candidate
 names and highlighted browser entries never supply the title. Full identity is
 retained; only proportional glyph rendering is clipped before BPM/PAT/POS.
-This title policy also applies to the general Load / Save screen; BTP persistence remains unavailable.
+This title policy also applies to the general Load / Save screen; Project persistence remains unavailable (future `.btx`).
 
 Open Load / Save with Ctrl+Left / Select+D-pad Left, choose Load Tune, select a
 `.btt` entry and confirm replacement using the existing Enter / A controls.

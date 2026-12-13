@@ -319,9 +319,9 @@ TEST_CASE(LoadSaveDrawsExactlyOneAuthoritativeOrangeSectionFrameAndReservesNameS
     host.pattern_browser_list.names={"..","song.btt"};host.pattern_browser_list.selected=1;
     Framebuffer frame(640,480),load(640,480),save(640,480);
     const auto orange=[](Color c){return c.r==255 && c.g==160 && c.b==64;};
-    for(auto focus:{LoadSaveSection::Actions,LoadSaveSection::Browser,LoadSaveSection::Name}) {
+    for(auto focus:{LoadSaveSection::Actions,LoadSaveSection::Browser,LoadSaveSection::Name,LoadSaveSection::Filter}) {
         host.load_save_focus=focus;RenderMainScreen(frame,tune,pattern,std::nullopt,nullptr,host);
-        const auto bounds=focus==LoadSaveSection::Actions?LoadSaveActionsBounds():focus==LoadSaveSection::Browser?LoadSaveBrowserBounds():LoadSaveNameBounds();
+        const auto bounds=focus==LoadSaveSection::Actions?LoadSaveActionsBounds():focus==LoadSaveSection::Browser?LoadSaveBrowserBounds():focus==LoadSaveSection::Filter?LoadSaveFilterFocusBounds():LoadSaveNameBounds();
         unsigned count=0;
         for(int y=0;y<480;++y)for(int x=0;x<640;++x)if(orange(frame.PixelData()[y*640+x])) {
             ++count;
@@ -353,14 +353,95 @@ TEST_CASE(LoadSaveDrawsExactlyOneAuthoritativeOrangeSectionFrameAndReservesNameS
         const auto highlight=frame.PixelData()[(area.top+area.row_height+1)*640+620];
         CHECK_EQ(highlight.r,153u);CHECK_EQ(highlight.g,153u);CHECK_EQ(highlight.b,153u);
         CHECK(frame.SaveBMP(std::filesystem::path(BROTRACKER_BROWSER_SCREENSHOTS)/
-            (focus==LoadSaveSection::Actions?"focus-actions.bmp":focus==LoadSaveSection::Browser?"focus-browser.bmp":"focus-name.bmp")));
+            (focus==LoadSaveSection::Actions?"focus-actions.bmp":focus==LoadSaveSection::Browser?"focus-browser.bmp":focus==LoadSaveSection::Filter?"focus-filter.bmp":"focus-name.bmp")));
     }
     host.load_save_focus=LoadSaveSection::Browser;RenderMainScreen(save,tune,pattern,std::nullopt,nullptr,host);
     host.load_save_name_visible=false;RenderMainScreen(load,tune,pattern,std::nullopt,nullptr,host);
     const auto browser=LoadSaveBrowserBounds();
     for(int y=browser.y;y<browser.y+browser.height;++y)
         CHECK_EQ(std::memcmp(load.PixelData()+y*640+browser.x,save.PixelData()+y*640+browser.x,browser.width*sizeof(Color)),0);
-    for(int y=64;y<98;++y)for(int x=176;x<632;++x) {
+    for(int y=32;y<67;++y)for(int x=176;x<632;++x) {
         const auto pixel=load.PixelData()[y*640+x];CHECK_EQ(pixel.r,16u);CHECK_EQ(pixel.g,16u);CHECK_EQ(pixel.b,16u);
     }
+}
+
+TEST_CASE(CallerFiltersKeepDirectoriesAndProgressiveScanOrderWithoutLosingEntryIdentity) {
+    FileBrowser browser;browser.Reset(FileBrowser::Content::Files);
+    browser.ConfigureFilter(FileBrowser::Filter::Pattern);browser.Begin("/BroTracker/development",9);
+    WavBrowsePage first;std::strcpy(first.directory,"/BroTracker/development");first.count=5;first.scanned=5;
+    const char* names[]={"nested.btt","take.BtP","song.BtT","old.bTdEv","notes.txt"};
+    for(unsigned i=0;i<5;++i)std::strcpy(first.entries[i].name,names[i]);
+    first.entries[0].kind=WavEntryKind::Directory;
+    CHECK(browser.Accept(first));browser.SetRows(2);
+    CHECK(browser.View().names==std::vector<std::string>({"..","nested.btt/","take.BtP","old.bTdEv"}));
+    CHECK(browser.Highlight(3));std::string selected;CHECK_EQ(browser.Select(selected),2u);CHECK_EQ(selected,"BroTracker/development/old.bTdEv");
+    browser.ConfigureFilter(FileBrowser::Filter::Pattern,true);
+    CHECK_EQ(browser.View().names[browser.View().selected],"old.bTdEv");CHECK_EQ(browser.SamplesRead(),4u);
+    WavBrowsePage last;std::strcpy(last.directory,first.directory);last.count=3;last.scanned=3;last.done=true;
+    std::strcpy(last.entries[0].name,"more.BTP");std::strcpy(last.entries[1].name,"project.bTx");std::strcpy(last.entries[2].name,"noise.wav");
+    CHECK(browser.Accept(last));CHECK_EQ(browser.View().names[browser.View().selected],"old.bTdEv");
+    browser.ConfigureFilter(FileBrowser::Filter::Pattern);
+    CHECK(browser.View().names==std::vector<std::string>({"..","nested.btt/","take.BtP","old.bTdEv","more.BTP"}));
+    CHECK_EQ(browser.View().names[browser.View().selected],"old.bTdEv");
+    browser.ConfigureFilter(FileBrowser::Filter::Tune);
+    CHECK(browser.View().names==std::vector<std::string>({"..","nested.btt/","song.BtT"}));
+    CHECK(browser.View().selected<browser.View().names.size());CHECK(browser.View().first<=browser.View().selected);
+    CHECK_EQ(browser.Select(selected),2u);CHECK_EQ(selected,"BroTracker/development/song.BtT");
+    browser.ConfigureFilter(FileBrowser::Filter::Project);
+    CHECK(browser.View().names==std::vector<std::string>({"..","nested.btt/","project.bTx"}));
+    CHECK(browser.Highlight(1));CHECK_EQ(browser.Select(selected),1u);CHECK_EQ(selected,"/BroTracker/development/nested.btt");
+    // Samples ignore caller file filters, retaining their current listing/facts semantics.
+    FileBrowser samples;samples.ConfigureFilter(FileBrowser::Filter::Tune);samples.Begin("/Samples");
+    std::strcpy(first.directory,"/Samples");CHECK(samples.Accept(first));CHECK_EQ(samples.View().names.size(),6u);
+}
+TEST_CASE(FilteredRootEmptyAndHiddenSelectionClampSafely) {
+    FileBrowser browser;browser.Reset(FileBrowser::Content::Files);browser.Begin("/",9);
+    WavBrowsePage page;std::strcpy(page.directory,"/");page.count=1;page.done=true;std::strcpy(page.entries[0].name,"noise.txt");
+    CHECK(browser.Accept(page));browser.ConfigureFilter(FileBrowser::Filter::Pattern);
+    CHECK(browser.View().names.empty());CHECK_EQ(browser.View().selected,0u);CHECK_EQ(browser.View().first,0u);
+    std::string path;CHECK_EQ(browser.Select(path),0u);
+    browser.ConfigureFilter(FileBrowser::Filter::Pattern,true);CHECK_EQ(browser.Select(path),2u);CHECK_EQ(path,"noise.txt");
+    CHECK_EQ(LoadSaveBrowserBounds().y,68);CHECK_EQ(LoadSaveBrowserBounds().height,386);
+    CHECK_EQ(FileBrowserListArea("/",LoadSaveBrowserBounds()).rows,19u);
+}
+TEST_CASE(ShowAllCheckboxHasDistinctCheckedPixelsAndAuthoritativeFocus) {
+    CHECK(LoadUiFont("assets/fonts/brotracker.btf"));Tune tune;Pattern pattern;HostPanelInformation host;
+    host.load_save_screen=true;host.load_save_focus=LoadSaveSection::Filter;
+    Framebuffer off(640,480),on(640,480);RenderMainScreen(off,tune,pattern,std::nullopt,nullptr,host);
+    host.load_save_show_all=true;RenderMainScreen(on,tune,pattern,std::nullopt,nullptr,host);
+    const auto box=LoadSaveFilterBounds();unsigned changed=0;
+    for(int y=0;y<480;++y)for(int x=0;x<640;++x)if(std::memcmp(off.PixelData()+y*640+x,on.PixelData()+y*640+x,sizeof(Color))) {
+        ++changed;CHECK(x>=box.x+4 && x<=box.x+11 && y>=box.y+5 && y<=box.y+12);
+    }
+    CHECK_EQ(changed,16u);
+}
+
+TEST_CASE(CheckboxFocusFrameEnclosesOnlyTheSquareWithOneEmptyPixelOfPadding) {
+    CHECK(LoadUiFont("assets/fonts/brotracker.btf"));Tune tune;Pattern pattern;HostPanelInformation host;
+    host.load_save_screen=true;host.load_save_focus=LoadSaveSection::Filter;
+    Framebuffer frame(640,480);RenderMainScreen(frame,tune,pattern,std::nullopt,nullptr,host);
+    const auto box=LoadSaveCheckboxBounds();const auto focus=LoadSaveFilterFocusBounds();
+    CHECK_EQ(focus.x,box.x-1);CHECK_EQ(focus.y,box.y-1);
+    CHECK_EQ(focus.width,box.width+2);CHECK_EQ(focus.height,box.height+2);
+    const auto empty=[&](int x,int y) {const auto c=frame.PixelData()[y*640+x];CHECK_EQ(c.r,16u);CHECK_EQ(c.g,16u);CHECK_EQ(c.b,16u);};
+    for(int y=focus.y;y<focus.y+focus.height;++y){empty(focus.x,y);empty(focus.x+focus.width-1,y);}
+    for(int x=focus.x;x<focus.x+focus.width;++x){empty(x,focus.y);empty(x,focus.y+focus.height-1);}
+    CHECK(focus.x+focus.width<LoadSaveFilterBounds().x+20); // Label stays outside the frame.
+}
+
+TEST_CASE(NameInputTextSharesHeadingBaselineWithFixedBrowserAndCheckboxPlacement) {
+    CHECK(LoadUiFont("assets/fonts/brotracker.btf"));Tune tune;Pattern pattern;HostPanelInformation host;
+    host.load_save_screen=true;host.load_save_name_visible=true;host.load_save_name="Load / Save";
+    Framebuffer frame(640,480);RenderMainScreen(frame,tune,pattern,std::nullopt,nullptr,host);
+    unsigned ink=0;
+    for(int y=40;y<58;++y)for(int x=0;x<88;++x) {
+        const auto heading=frame.PixelData()[y*640+8+x],name=frame.PixelData()[y*640+224+x];
+        const bool heading_ink=heading.g==255 && heading.b==255;
+        const bool name_ink=name.r!=16 || name.g!=16 || name.b!=16;
+        CHECK_EQ(heading_ink,name_ink);if(heading_ink)++ink;
+    }
+    CHECK(ink>0);
+    const auto name=LoadSaveNameBounds(),browser=LoadSaveBrowserBounds(),checkbox=LoadSaveFilterBounds();
+    CHECK_EQ(name.y,34);CHECK_EQ(name.height,26);CHECK_EQ(browser.y-name.y-name.height,8);
+    CHECK_EQ(browser.y+browser.height,checkbox.y);CHECK_EQ(checkbox.y,454);CHECK_EQ(checkbox.height,18);
 }

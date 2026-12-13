@@ -962,7 +962,7 @@ static void RenderPatternScreen(
         static const auto face=HostBitmap::Bdf("assets/fonts/terminus/ter-u14n.bdf");
         static const auto action_face=HostBitmap::Bdf("assets/fonts/terminus/ter-u12n.bdf");
         constexpr Color turquoise{0,255,255},disabled{90,90,90};
-        HostBitmap::Text(framebuffer,face,8,40+face.ascent,"Load / Save",turquoise);
+        HostBitmap::Text(framebuffer,face,8,kLoadSaveTextTop+face.ascent,"Load / Save",turquoise);
         constexpr const char* labels[]={"New Project","New Tune","Load Project","Save Project","Load Tune","Save Tune","Load Pattern","Save Pattern"};
         for(unsigned i=0;i<8;++i) {
             const int y=kLoadSaveActionTop+i*kLoadSaveActionStep;
@@ -972,18 +972,30 @@ static void RenderPatternScreen(
             HostBitmap::Text(framebuffer,action_face,kLoadSaveActionLeft+6,y+(kLoadSaveActionHeight-action_face.line)/2+action_face.ascent,labels[i],host.load_save_enabled[i]?header_value:disabled);
         }
         if(host.load_save_name_visible) {
-            HostBitmap::Text(framebuffer,face,176,72+face.ascent,"Name",turquoise);
+            HostBitmap::Text(framebuffer,face,176,kLoadSaveTextTop+face.ascent,"Name",turquoise);
             const auto name=LoadSaveNameBounds();
             framebuffer.Rectangle(name.x,name.y,name.width,name.height,border);
-            HostBitmap::Text(framebuffer,face,224,72+face.ascent,host.load_save_name.substr(0,49),header_value);
+            HostBitmap::Text(framebuffer,face,224,kLoadSaveTextTop+face.ascent,host.load_save_name.substr(0,49),header_value);
         }
         if(host.sample_browser_confirmation) {
-            DrawWrappedFixedText(framebuffer,176,104,::SCREEN_WIDTH-184,::SCREEN_HEIGHT-112,host.pattern_browser_text,header_value);
+            const auto browser=LoadSaveBrowserBounds();
+            DrawWrappedFixedText(framebuffer,browser.x,browser.y+4,browser.width,browser.height-4,host.pattern_browser_text,header_value);
         } else DrawFileBrowser(framebuffer,host.pattern_browser_list,host.browser_directory,host.pattern_browser_text,LoadSaveBrowserBounds());
+        const auto checkbox=LoadSaveFilterBounds();
+        const auto square=LoadSaveCheckboxBounds();
+        framebuffer.Rectangle(square.x,square.y,square.width,square.height,border);
+        if(host.load_save_show_all) {
+            for(int i=0;i<8;++i) {
+                framebuffer.SetPixel(checkbox.x+4+i,checkbox.y+5+i,header_value);
+                framebuffer.SetPixel(checkbox.x+11-i,checkbox.y+5+i,header_value);
+            }
+        }
+        HostBitmap::Text(framebuffer,face,checkbox.x+20,checkbox.y+2+face.ascent,"Show all files",header_value);
         const auto focus=host.load_save_focus;
         if(focus!=LoadSaveSection::Name || host.load_save_name_visible) {
             const auto bounds=focus==LoadSaveSection::Actions?LoadSaveActionsBounds():
-                focus==LoadSaveSection::Browser?LoadSaveBrowserBounds():LoadSaveNameBounds();
+                focus==LoadSaveSection::Browser?LoadSaveBrowserBounds():
+                focus==LoadSaveSection::Filter?LoadSaveFilterFocusBounds():LoadSaveNameBounds();
             framebuffer.Rectangle(bounds.x-1,bounds.y-1,bounds.width+2,bounds.height+2,editing_frame);
         }
         return;
