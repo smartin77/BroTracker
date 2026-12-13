@@ -35,6 +35,7 @@ public:
     const FileListView& View()const{return view_;}
     bool Loading()const{return awaiting_first_;}
     bool Reading()const{return loading_;}
+    bool HasError()const{return !message_.empty();}
     unsigned SamplesRead()const{return samples_;}
     std::string Message()const {
         const auto detail=SelectedMessage();

@@ -263,13 +263,21 @@ requested path. SD2 names the Audio Shield SPI slot, but no SD2 backend, mountin
 availability indication or routing is implemented. Numbering can extend to future
 backends without changing filesystem-relative names.
 
-BTX first requests exactly `/BoTracker` (the owner's `./BoTracker/`). If missing,
-it reuses the Sample browser's missing-only chain `/Samples`, `/BroTracker`, `/`.
-Empty success stops fallback; read errors do not fall back. The existing repository
-storage spelling `/BroTracker` is distinct and has not been renamed. General
-browsing remembers its confirmed location and choice in BTX across screen visits;
-Instrument keeps its existing per-visit location policy. Browsing creates no SD
-folders. No project/tune subdirectory convention is imposed.
+General Load/Save first requests `/BroTracker`. Only a missing `/BroTracker`
+falls back to SD root `/`; it never probes `/BoTracker` or `/Samples`. Empty
+success stops fallback, while read errors, not-directory, busy and invalid-path
+errors stay visible. Later visits reopen the last successfully selected directory,
+including root after fallback. Failed navigation does not replace that location.
+Switching Tune/Pattern actions or Show all files preserves it without reopening.
+
+Each shared-browser screen has its own location context in BTX. Opening Sample
+Browser cannot overwrite General's directory/choice or fallback state, and General
+cannot seed Sample's location. Sample retains its existing Instrument-visit policy:
+use its last confirmed directory within that visit, otherwise the saved Sample's
+folder, otherwise `/Samples`; its missing-only startup chain remains `/Samples`,
+`/BroTracker`, `/`. Leaving Instrument clears only the Sample visit location.
+The shared browser and Teensy protocol carry no screen-specific location state.
+Browsing creates no SD folders. No project/tune subdirectory convention is imposed.
 
 Load Tune uses existing native BTT validation, selected-pattern admission and
 complete host adoption, retaining the selected SD-relative destination, including

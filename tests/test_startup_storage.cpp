@@ -1035,7 +1035,7 @@ struct GeneralBrowserFixture {
     void Enter() {Act(BringUpAction::ScreenLeft);Drive();CHECK(controls.GeneralLoadSaveScreen());}
     void Patterns() {
         Enter();controls.ChooseLoadSaveAction(6,tick*20);Act(BringUpAction::BrowserConfirm);
-        // Missing /BoTracker and /Samples fall back to /BroTracker. Enter its development folder.
+        // General starts in /BroTracker. Enter its development folder.
         CHECK_EQ(controls.WavDirectory(),std::string("/BroTracker"));
         Act(BringUpAction::BrowserDown);Act(BringUpAction::BrowserConfirm);Drive();
         CHECK_EQ(controls.WavDirectory(),std::string("/BroTracker/development"));
@@ -3162,19 +3162,29 @@ TEST_CASE(SampleBrowserRemembersConfirmedDirectoryOnlyWithinTheInstrumentVisit) 
     }
 }
 
-TEST_CASE(GeneralBrowserPrefersExactOwnerDirectoryAndFallsBackOnlyOnMissing) {
-    for(unsigned scenario=0;scenario<3;++scenario) {
-        GeneralBrowserFixture f;f.wire->preferred_directory=scenario==0;
-        if(scenario==1)f.wire->wav_directory_errors["/BoTracker"]=2;
-        f.Enter();
-        std::vector<std::string> paths;
+TEST_CASE(GeneralBrowserStartsInBroTrackerAndOnlyMissingFallsBackToRoot) {
+    for(unsigned scenario=0;scenario<7;++scenario) {
+        GeneralBrowserFixture f;
+        if(scenario==1)f.wire->wav_directory_errors["/BroTracker"]=1;
+        if(scenario>=2 && scenario<=5)f.wire->wav_directory_errors["/BroTracker"]=scenario;
+        if(scenario==6)f.wire->empty_wav_directories.push_back("/BroTracker");
+        f.Enter();std::vector<std::string> paths;
         for(const auto& command:f.wire->commands)if(command.rfind("BTSTORE1 WAVOPEN",0)==0) {
             WavOpenRequest request;CHECK(ParseWavOpen(command.data(),command.size(),request));CHECK_EQ(request.version,9u);CHECK(!request.fallback);paths.emplace_back(request.directory);
         }
-        CHECK(!paths.empty());CHECK_EQ(paths.front(),"/BoTracker");
-        if(scenario==0){CHECK_EQ(f.controls.WavDirectory(),"/BoTracker");CHECK_EQ(paths.size(),1u);}
-        if(scenario==1){CHECK(f.controls.WavDirectory().empty());CHECK_EQ(f.controls.BrowserDisplayDirectory(),"/BoTracker");CHECK_EQ(StorageLocationLabel(f.controls.BrowserDisplayDirectory()),"SD1: /BoTracker/");CHECK_EQ(paths.size(),1u);}
-        if(scenario==2){CHECK_EQ(f.controls.WavDirectory(),"/BroTracker");CHECK_EQ(paths,std::vector<std::string>({"/BoTracker","/Samples","/BroTracker"}));}
+        CHECK(paths==std::vector<std::string>(scenario==1?std::vector<std::string>{"/BroTracker","/"}:std::vector<std::string>{"/BroTracker"}));
+        if(scenario==1)CHECK_EQ(f.controls.WavDirectory(),"/");
+        else if(scenario>=2 && scenario<=5) {
+            CHECK(f.controls.WavDirectory().empty());CHECK_EQ(f.controls.BrowserDisplayDirectory(),"/BroTracker");
+            const char* errors[]={"Unable to read folder","Not a folder","Storage busy","Invalid folder path"};
+            CHECK(f.controls.BrowserText().find(errors[scenario-2])!=std::string::npos);
+            for(unsigned action:{4u,6u,7u}) {
+                f.controls.ChooseLoadSaveAction(action,f.tick*20);
+                CHECK(f.controls.BrowserText().find(errors[scenario-2])!=std::string::npos);
+                f.Act(BringUpAction::BrowserDown); // Real action-key routing clears transient hints.
+                CHECK(f.controls.BrowserText().find(errors[scenario-2])!=std::string::npos);
+            }
+        } else CHECK_EQ(f.controls.WavDirectory(),"/BroTracker");
     }
 }
 
@@ -3338,4 +3348,72 @@ TEST_CASE(RaisedNameHitboxAndExpandedBrowserUseTheirNewSharedBounds) {
     CHECK_EQ(f.controls.BrowserList().selected,1u);
     const auto checkbox=LoadSaveFilterBounds();f.controls.ClickFileList(checkbox.x+2,checkbox.y+2,false,f.tick*20);
     CHECK_EQ(f.controls.LoadSaveFocus(),LoadSaveSection::Filter);CHECK(f.controls.ShowAllFiles());
+}
+
+namespace {
+std::vector<WavOpenRequest> BrowserLocationRequests(const StoragePeer& wire) {
+    std::vector<WavOpenRequest> requests;
+    for(const auto& line:wire.commands)if(line.rfind("BTSTORE1 WAVOPEN ",0)==0) {
+        WavOpenRequest request;CHECK(ParseWavOpen(line.data(),line.size(),request));requests.push_back(request);
+    }
+    return requests;
+}
+}
+TEST_CASE(GeneralLocationSurvivesModeFiltersFailedNavigationAndReentry) {
+    GeneralBrowserFixture f;f.Patterns();const auto before=BrowserLocationRequests(*f.wire).size();
+    for(unsigned action=0;action<8;++action) {
+        f.controls.ChooseLoadSaveAction(action,f.tick*20);f.controls.ToggleShowAllFiles();f.controls.ToggleShowAllFiles();
+        CHECK_EQ(f.controls.WavDirectory(),"/BroTracker/development");
+    }
+    CHECK_EQ(BrowserLocationRequests(*f.wire).size(),before);
+    f.controls.ChooseLoadSaveAction(6,f.tick*20);f.Act(BringUpAction::BrowserConfirm);
+    f.wire->wav_directory_errors["/BroTracker"]=2;f.Act(BringUpAction::BrowserConfirm);f.Drive();
+    CHECK_EQ(f.controls.WavDirectory(),"/BroTracker/development");CHECK(f.controls.BrowserText().find("Unable to read folder")!=std::string::npos);
+    f.Act(BringUpAction::ScreenRight);f.Enter();CHECK_EQ(f.controls.WavDirectory(),"/BroTracker/development");
+    CHECK_EQ(std::string(BrowserLocationRequests(*f.wire).back().directory),"/BroTracker/development");
+}
+TEST_CASE(GeneralRootFallbackBecomesItsRememberedLocation) {
+    GeneralBrowserFixture f;f.wire->wav_directory_errors["/BroTracker"]=1;f.Enter();CHECK_EQ(f.controls.WavDirectory(),"/");
+    f.Act(BringUpAction::ScreenRight);f.wire->wav_directory_errors.clear();f.Enter();CHECK_EQ(f.controls.WavDirectory(),"/");
+    const auto requests=BrowserLocationRequests(*f.wire);CHECK_EQ(requests.size(),3u);
+    CHECK_EQ(std::string(requests[0].directory),"/BroTracker");CHECK_EQ(std::string(requests[1].directory),"/");CHECK_EQ(std::string(requests[2].directory),"/");
+}
+TEST_CASE(GeneralAndSampleLocationsStayIndependentRegardlessOfWhichScreenOpensFirst) {
+    for(bool sample_first:{false,true}) {
+        auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();
+        wire->define_cap=wire->metadata_cap=wire->collection_cap=wire->facts_cap=wire->replace_cap=wire->live_edit_cap=
+            wire->wav_cap=wire->preview_cap=wire->simulate_working=wire->path_cap=wire->list_cap=true;
+        wire->configured_rows=2;wire->simulated_working.active_rows=2;wire->simulated_working.active_channels=8;
+        wire->simulated_working.cells[0][0]={60,0};CHECK(wire->definitions.Replace(0,1,"Library/Kit/original.wav"));
+        BringUpSerial serial(nullptr,std::move(peer));LocalPatternEditor editor;BringUpControls controls(serial,nullptr);controls.ObserveEditor(editor);
+        unsigned tick=0;
+        const auto drive=[&](unsigned count=60) {for(unsigned n=0;n<count;++n){controls.Tick(tick*20);serial.SyncEditor(editor,tick*20);++tick;}};
+        const auto act=[&](BringUpAction action){controls.Request(action,"location ownership",tick*20);};
+        drive(100);editor.RestoreCursor({0,0,EditField::Instrument,false});
+        const auto sample_visit=[&]() {
+            act(BringUpAction::ScreenUp);drive();CHECK(controls.InstrumentScreen());
+            act(BringUpAction::BrowserConfirm);drive();CHECK(controls.WavPicker());CHECK_EQ(controls.WavDirectory(),"/Library/Kit");
+            if(!controls.WavPicker())return false;
+            const auto requests=BrowserLocationRequests(*wire);CHECK(!requests.empty());if(requests.empty())return false;
+            CHECK_EQ(std::string(requests.back().directory),"/Library/Kit");
+            // Cancel a pending parent request; its late reply cannot leak into General.
+            wire->hold_list=true;act(BringUpAction::BrowserConfirm);drive(20);CHECK(serial.PatternListBusy());
+            const auto late=wire->list_reply;act(BringUpAction::BrowserCancel);CHECK(!controls.WavPicker());
+            wire->rx+=late;wire->hold_list=false;drive(10);
+            act(BringUpAction::InstrumentCancel);drive(80);CHECK(!controls.InstrumentScreen());return true;
+        };
+        if(sample_first && !sample_visit())continue;
+        act(BringUpAction::ScreenLeft);drive();CHECK(controls.GeneralLoadSaveScreen());CHECK_EQ(controls.WavDirectory(),"/BroTracker");
+        CHECK_EQ(std::string(BrowserLocationRequests(*wire).back().directory),"/BroTracker");
+        controls.ChooseLoadSaveAction(6,tick*20);act(BringUpAction::BrowserConfirm);act(BringUpAction::BrowserDown);act(BringUpAction::BrowserConfirm);drive();
+        CHECK_EQ(controls.WavDirectory(),"/BroTracker/development");controls.NavigateFileList(2);
+        const auto choice=controls.BrowserList().names[controls.BrowserList().selected];
+        act(BringUpAction::ScreenRight);if(!sample_visit())continue;
+        act(BringUpAction::ScreenLeft);drive();CHECK_EQ(controls.WavDirectory(),"/BroTracker/development");
+        CHECK_EQ(controls.BrowserList().names[controls.BrowserList().selected],choice);
+        const auto before=BrowserLocationRequests(*wire).size();
+        for(unsigned action:{4u,5u,6u,7u}) {controls.ChooseLoadSaveAction(action,tick*20);controls.ToggleShowAllFiles();CHECK_EQ(controls.WavDirectory(),"/BroTracker/development");}
+        CHECK_EQ(BrowserLocationRequests(*wire).size(),before);act(BringUpAction::ScreenRight);
+        sample_visit(); // General reentry and mode/filter changes cannot seed Sample's location.
+    }
 }
