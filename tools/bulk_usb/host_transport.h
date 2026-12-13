@@ -12,6 +12,10 @@ struct HostDriver {
     const uint8_t* frozen=nullptr;
     explicit HostDriver(SerialTransport& p):port(p){}
     int Read(uint8_t* p,unsigned n) {
+        // The peer can acknowledge bytes before the OS worker reports their
+        // write completion. Let the pump account for that frozen write before
+        // dispatching its reply (notably WINDOW's accepted offset).
+        if(pending)return 0;
         if(at==size){int r=port.Read(reinterpret_cast<char*>(rx),sizeof(rx));if(r<=0)return r;if(unsigned(r)>sizeof(rx))return -1;at=0;size=unsigned(r);}
         unsigned count=std::min(n,size-at);std::memcpy(p,rx+at,count);at+=count;return int(count);
     }

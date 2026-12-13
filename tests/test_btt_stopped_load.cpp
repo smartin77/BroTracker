@@ -1699,6 +1699,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     std::vector<uint8_t> in,out,fault_frame;bulk::Decoder fault_decoder;std::string partial;uint32_t now=1,generation=1;
     bool upload_cap=true,upload_corrupt=false,upload_truncate=false,upload_faulted=false,write_stall=false,output_stall=false;
     unsigned device_write_limit=UINT32_MAX;
+    bool async_completion=false;unsigned async_pending=0;
     std::vector<uint8_t> upload_frame;
     bulk::Decoder upload_decoder;std::array<uint8_t,576> upload_decoded{};
     bool loading=false,advertise=true,corrupt=false,corrupted=false,corrupt_document=false,drop=false,stall=false,fail_allocation=false,stall_after_data=false,reject_tempo=false;
@@ -1969,6 +1970,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     }
     int Write(const char* p,unsigned n)override{
         if(write_stall)return 0;
+        if(async_pending){const auto completed=async_pending;async_pending=0;return int(completed);}
         n=std::min(n,31u);
         if(!owner.Legacy() && (upload_corrupt || upload_truncate)) {
             for(unsigned i=0;i<n;++i) {
@@ -1988,6 +1990,12 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         }
         if(owner.Legacy()){for(unsigned i=0;i<n;++i){if(p[i]=='\n'){Dispatch(partial);partial.clear();}else partial+=p[i];}}
         else in.insert(in.end(),reinterpret_cast<const uint8_t*>(p),reinterpret_cast<const uint8_t*>(p)+n);
+        if(async_completion && !owner.Legacy()) {
+            // The device consumes the OS-owned bytes and queues its reply
+            // before the host worker reports this write complete.
+            for(unsigned turn=0;turn<64;++turn){f.Turn();owner.Service(*this,*this,now);}
+            async_pending=n;return 0;
+        }
         return int(n);
     }
     int Read(char* p,unsigned n)override{
@@ -2835,6 +2843,7 @@ TEST_CASE(BttUpload_real_host_and_production_private_endpoint_freeze_complete_sn
     uint32_t now=0;
     auto pump=[&](unsigned turns){while(turns--){wire->now=++now;host.Poll(now);char text[512];CHECK(host.Read(text,sizeof(text))>=0);}};
     for(unsigned use=0;use<3;++use) {
+        wire->async_completion=use==2;
         CHECK(host.Upload(snapshot,export_boot,now));
         CHECK_EQ(model.EditBpm(18000+use),btt::Result::Ok); // Frozen source must not follow later host revisions.
         for(unsigned i=0;i<15000 && host.UploadResult()==BttBulkTransport::Result::Pending;++i)pump(1);
