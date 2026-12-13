@@ -1,16 +1,9 @@
 #include "fs_save.h"
+#include "bringup/btt_target_path.h"
 #include <cstdio>
 #include <cstring>
 
 namespace btt::prototype {
-namespace {
-bool Reserved(const char* path,const char* directory) noexcept {
-    if(*directory=='/')++directory;
-    const auto lower=[](char c){return c>='A' && c<='Z'?char(c-'A'+'a'):c;};
-    while(*directory && *path && lower(*directory)==lower(*path)){++directory;++path;}
-    return !*directory && (!*path || *path=='/');
-}
-}
 bool FsSave::Rename(const char* from,const char* to) noexcept {
     Scope lease;
     return lease && !SD.sdfs.exists(to) && SD.sdfs.rename(from,to);
@@ -74,9 +67,7 @@ SaveOutcome FsSave::Run(const Document& source,FsBackings& registry,FsBackings::
     // Busy must preserve the current transaction's paths and recovery history.
     if(!ready || !CanDestroy())return SaveOutcome::Busy;
     if(&source==&scratch || !source.accepted || !source.backing || !destination ||
-       !BroTracker::ValidSamplePath(destination) || std::strlen(destination)>255-10 ||
-       Reserved(destination,"/BroTracker/.btt-prototype") || Reserved(destination,"/BroTracker/.btt-load") ||
-       Reserved(destination,BTT_BACKING_DIRECTORY) || source.backing->identity()!=registry.Identity(token))
+       !BroTracker::ValidBttSaveDestination(destination,BTT_BACKING_DIRECTORY) || source.backing->identity()!=registry.Identity(token))
         return SaveOutcome::Invalid;
     // Acquire proves the matching token is still sealed and owned, not merely
     // an address of a retired/reused slot. All legal sources are private registry

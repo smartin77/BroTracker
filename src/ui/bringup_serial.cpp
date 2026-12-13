@@ -244,7 +244,7 @@ void BringUpSerial::Disconnect(const char* reason)
     btt_context_cap_=btt_restore_pending_=btt_restore_offered_=btt_restore_hold_=false;
     btt_restoring_=false;btt_restore_readiness_=false;btt_private_pending_=true;btt_restore_dirty_=false;btt_restore_snapshot_.Clear();
     btt_cap_=download_cap_=btt_digest_cap_=btt_boot_cap_=btt_current_cap_=false;btt_digest_request_={};btt_boot_request_={};
-    export_receiver_.Disconnect();export_supported_=false;upload_cap_=false;bulk_->AllowVerifiedUpload(false);
+    export_receiver_.Disconnect();export_supported_=false;upload_cap_=false;bulk_->AllowVerifiedUpload(false);target_client_.Disconnect();
     waveform_.Disconnect();
     waveform_supported_=false;
     wall_clock_.Disconnect();clock_submission_=false;
@@ -1680,6 +1680,10 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
             Send(Command::Stop, now);
             stop_queued_ = false;
         }
+        else if(target_client_.Active()) {
+            target_client_.Tick(now);
+            if(const auto n=target_client_.Command(tx_,sizeof(tx_))){tx_size_=n;tx_offset_=0;tx_write_attempted_=false;}
+        }
         else if (publication_.Phase()==BroTracker::HostPublicationPhase::Sending) {
             std::size_t length=0;
             if(publication_.FormatLine(tx_,sizeof(tx_),length)) {
@@ -1827,4 +1831,10 @@ bool BringUpSerial::RequestBttUpload(LocalPatternEditor& editor,uint32_t now) {
     if(btt_working_.Snapshot(snapshot)!=btt::Result::Ok)return false;
     if(!bulk_->Upload(std::move(snapshot),device_facts_.boot,now))return false;
     std::strcpy(file_status_,"Uploading private BTT candidate; VERIFIED is not saved");return true;
+}
+bool BringUpSerial::RequestBttTarget(const char* path,uint32_t now) {
+    if(!target_client_.Supported() || UserActionsBlocked() || !MidiRecoveryStopped() || !FileIdle() || FilePending() ||
+       PatternListBusy() || pending_!=Command::None || tx_offset_!=tx_size_ || PublicationBusy() || TransportPending() ||
+       InstrumentCommitPending() || audition_queued_ || audition_cancel_ || exit_requested_)return false;
+    return target_client_.Request(path,now);
 }

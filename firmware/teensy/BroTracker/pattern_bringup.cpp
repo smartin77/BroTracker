@@ -476,7 +476,7 @@ namespace
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
         if(advertise_snapshot) {static const char capability[] PROGMEM="BTBTT1 CONTEXTCAP 1\n";(void)QueueLine(capability);}
         static constexpr char btt_caps[] BTT_DIGEST_LITERAL=
-            "BTBTT1 NEWCAP 1\nBTBTT1 SAVECAP 1\nBTBTT1 EXPORTCAP 1 64\nBTBTT1 LOADCAP 1\nBTBTT1 DIGESTCAP 1\nBTBTT1 BOOTCAP 1\nBTBTT1 CURRENTCAP 1\n";
+            "BTBTT1 TARGETCAP 1\nBTBTT1 NEWCAP 1\nBTBTT1 SAVECAP 1\nBTBTT1 EXPORTCAP 1 64\nBTBTT1 LOADCAP 1\nBTBTT1 DIGESTCAP 1\nBTBTT1 BOOTCAP 1\nBTBTT1 CURRENTCAP 1\n";
         if(advertise_snapshot) (void)QueueLine(btt_caps);
 #endif
         QueueDeviceFacts();
@@ -755,6 +755,11 @@ namespace
     }
     void StorageCommand(const char* line,std::uint32_t now);
     void BttCommand(const char* line) {
+        {char reply[kPathProtocolCapacity];
+            if(g_btt_load.TargetCommand(line,g_protocol_connected && BulkSettled() && BttIdle(),reply,sizeof(reply))) {
+                if(reply[0])(void)QueueLine(reply);return;
+            }
+        }
         NewTuneRequest fresh;
         if(ParseNewTune(line,fresh)) {
             if(!BttIdle()){(void)QueueLine("BTBTT1 ERROR new-tune-not-settled\n");return;}
@@ -830,6 +835,7 @@ namespace
         // Active refills were serviced at the start of this foreground turn.
         if(g_streaming.RefillNeeded() || !g_streaming.BackgroundHeadroom())return;
         g_btt_load.Step(BttIdle());
+        {char reply[kPathProtocolCapacity];if(g_btt_load.TargetReply(reply,sizeof(reply)))(void)QueueLine(reply);}
         if(g_btt_load.phase()==btt::production::LoadPhase::Ready) {
             InterruptGuard guard;
             (void)g_btt_load.Submit(g_control,g_publication,millis());
@@ -842,6 +848,7 @@ namespace
         if(checkpoint || before!=g_btt_load.phase())BttReply();
     }
     BttSerialDisposition BttCommandPolicy(std::string_view line) {
+        if(g_btt_load.TargetActive() && (line=="BTTEST1 STOP" || line=="BTBTT1 CLEANUP 1"))return BttSerialDisposition::Dispatch;
         if(g_btt_load.UploadCleanupPending() && line=="BTBTT1 CLEANUP 1")return BttSerialDisposition::Dispatch;
         return BttSerialPolicy(line,g_btt_load.Busy(),g_btt_load.RetainsTune(),g_btt_load.SaveRecoveryPending(),BttIdle(),g_btt_load.ExportActive() || g_btt_load.UploadOwned(),g_btt_load.PlaybackBlocked(),g_btt_load.BinaryExportActive() || g_btt_load.UploadOwned(),g_btt_load.PrivateCleanupActive());
     }

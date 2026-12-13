@@ -354,7 +354,12 @@ project directories, sample collection and cache packaging remain deferred.
   registry/scratch and frame buffers. COMMIT is Unsupported; no current music,
   destination, session, named-file or saved-revision changes; Save Tune stays
   disabled. Native adapter/fault tests and build/layout evidence: `_backyard/btt-upload`.
-* [ ] Integrate named BTT commit, target/base policy, durable result/query/recovery,
+* [x] Add independently capability-gated read-only named BTT target inspection:
+  correlated absence/valid integrity/invalid/directory/Busy/I/O/path rejection,
+  root/nested SD-relative FAT paths, existing validator/scratch and storage guards,
+  checked close/quarantine. No reservation, receipt, commit or UI enablement.
+  Native production adapter/fault tests and build/layout evidence: `_backyard/btt-target-inspection`.
+* [ ] Integrate named BTT commit, target/base recheck policy, durable result/query/recovery,
   saved-revision/destination adoption and eventual Save Tune / Save As controls.
   VERIFIED alone is neither named-file durability nor playback/session application.
 * [ ] Complete a production scheduler and lossless Tune Load/Save lifecycle,

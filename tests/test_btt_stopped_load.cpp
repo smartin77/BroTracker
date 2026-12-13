@@ -1698,6 +1698,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     ProductionBulkLink owner{buffers,text,*this,&endpoint,&upload};
     std::vector<uint8_t> in,out,fault_frame;bulk::Decoder fault_decoder;std::string partial;uint32_t now=1,generation=1;
     bool upload_cap=true,upload_corrupt=false,upload_truncate=false,upload_faulted=false,write_stall=false,output_stall=false;
+    bool target_cap=true;
     unsigned device_write_limit=UINT32_MAX;
     bool async_completion=false;unsigned async_pending=0;
     std::vector<uint8_t> upload_frame;
@@ -1774,6 +1775,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         ascii.rx+=std::string("BTTEST1 STATE ")+(force_playing?"PLAYING":force_paused?"PAUSED":"IDLE")+"\n";
         if(hello)ascii.rx+="BTDEVICE1 CAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTBTT1 CONTEXTCAP 1\nBTBTT1 LOADCAP 1\nBTBTT1 NEWCAP 1\n";
         ascii.rx+=std::string("BTDEVICE1 FACTS 1 17681760 ")+export_boot+" initialized bridge\n";
+        if(hello && target_cap)Reply("BTBTT1 TARGETCAP 1\n");
         if(hello)ascii.rx+="BTMUTE1 CAP 1\nBTINS1 LIVEEDITCAP 1\n";
         if(hello && digest_cap)Reply("BTBTT1 DIGESTCAP 1\n");
         if(hello && boot_cap)Reply("BTBTT1 BOOTCAP 1\n");
@@ -1791,6 +1793,9 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     }
     void MuteState(){const auto state=f.control.Snapshot();ascii.rx+="BTMUTE1 STATE 1 "+std::to_string(state.applied_mute_id)+" "+std::to_string(state.next_mute_id)+" "+std::to_string(state.mute_mask)+"\n";}
     void Dispatch(const std::string& line){
+        {char reply[kPathProtocolCapacity];if(f.load->TargetCommand(line,!force_playing && !force_paused && f.control.StorageReady(),reply,sizeof(reply))){
+            ascii.commands.push_back(line);if(reply[0])Reply(reply);return;
+        }}
         if(context_cap && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS")){
             ascii.commands.push_back(line);Discovery(line=="BTTEST1 HELLO");return;
         }
@@ -2000,6 +2005,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     }
     int Read(char* p,unsigned n)override{
         if(stall)return 0;
+        {char reply[kPathProtocolCapacity];if(f.load->TargetReply(reply,sizeof(reply)))Reply(reply);}
         f.Turn();if(loading){if(f.load->phase()==LoadPhase::Ready){f.Commit();if(f.load->NewSessionPending()){auto metadata=SessionMetadata();CHECK_EQ(f.load->CheckpointNew(metadata),PatternFileResult::Ok);}ascii.EnableEditing();loading=false;if(!drop_apply_notice)Status();drop_apply_notice=false;}else if(f.load->phase()==LoadPhase::Failed){loading=false;Status();}}
         owner.Service(*this,*this,now);
         if(!ascii.rx.empty()){const auto count=owner.Output(*this,reinterpret_cast<const uint8_t*>(ascii.rx.data()),std::min<unsigned>(512,ascii.rx.size()));ascii.rx.erase(0,count);}
@@ -2981,4 +2987,113 @@ TEST_CASE(BttUpload_real_transport_zero_IO_corruption_truncation_cancel_and_disc
         CHECK(!f.load->UploadOwned());CHECK_EQ(DeviceSd::files.size(),files.size());
         UploadUnchanged(f,files,backing,gen,session,saved,path);
     }
+}
+
+namespace {
+BttTargetFacts InspectTarget(Fixture& f,const char* path,uint32_t id=71,bool ready=true) {
+    char token[512],command[640],reply[640];CHECK(EncodePathToken(path,token,sizeof(token)));
+    std::snprintf(command,sizeof(command),"BTBTT1 TARGETGET 1 %u %s",id,token);
+    CHECK(f.load->TargetCommand(command,ready,reply,sizeof(reply)));
+    for(unsigned n=0;!reply[0] && n<10000;++n){f.Turn();f.load->TargetReply(reply,sizeof(reply));}
+    std::string line(reply);if(!line.empty() && line.back()=='\n')line.pop_back();
+    BttTargetFacts facts;char echoed[256];CHECK(ParseBttTargetReply(line,facts,echoed,sizeof(echoed)));
+    CHECK_EQ(facts.id,id);CHECK_EQ(std::string(echoed),path);return facts;
+}
+}
+TEST_CASE(BttTarget_production_storage_read_only_root_nested_aliases_and_integrity) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();auto metadata=SessionMetadata();
+    CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);DrainPrivate(f);
+    DeviceSd::files["/root.btt"].bytes=Tune();DeviceSd::files["/Folder/nested.BTT"].bytes=Tune();
+    DeviceSd::files["/bad.btt"].bytes={1,2,3};DeviceSd::files["/directory.btt"].directory=true;
+    DeviceSd::files["/root.btt.previous"].bytes={99}; // Inspection never removes recovery evidence.
+    const auto files=DeviceSd::files;const auto backing=f.load->AcceptedBacking()->identity();
+    const auto gen=f.load->MusicalGeneration(),session=f.load->SessionGeneration(),saved=f.load->BttGeneration();
+    const std::string path=f.load->active_path();const auto projection=f.load->projection();
+    const auto writes=DeviceSd::write_calls,created=DeviceSd::created,removed=DeviceSd::removed,renames=DeviceSd::rename_calls;
+    for(const char* target:{"root.btt","Folder/nested.BTT","folder/NESTED.btt"}) {
+        const auto facts=InspectTarget(f,target);CHECK_EQ(facts.status,BttTargetStatus::Valid);
+        const auto bytes=Tune();CHECK_EQ(facts.length,bytes.size());
+        CHECK_EQ(facts.raw_crc,BttExportCrc(0xffffffffu,bytes.data(),bytes.size())^0xffffffffu);
+        btt::Document d;btt::Workspace w;CHECK_EQ(btt::Validate(std::make_shared<SavedBytes>(bytes),d,w),btt::Result::Ok);
+        CHECK_EQ(facts.btt_crc,d.whole_crc);
+    }
+    CHECK_EQ(InspectTarget(f,"empty.btt").status,BttTargetStatus::Absent);
+    CHECK_EQ(InspectTarget(f,"Folder/empty.btt").status,BttTargetStatus::Absent);
+    CHECK_EQ(InspectTarget(f,"bad.btt").status,BttTargetStatus::Invalid);
+    CHECK_EQ(InspectTarget(f,"directory.btt").status,BttTargetStatus::Directory);
+    auto corrupt=Tune();corrupt.back()^=1;DeviceSd::files["/corrupt.btt"].bytes=corrupt;
+    CHECK_EQ(InspectTarget(f,"corrupt.btt").status,BttTargetStatus::Invalid);
+    CHECK_EQ(DeviceSd::write_calls,writes);CHECK_EQ(DeviceSd::created,created);CHECK_EQ(DeviceSd::removed,removed);CHECK_EQ(DeviceSd::rename_calls,renames);
+    UploadUnchanged(f,files,backing,gen,session,saved,path);CHECK(SamePattern(projection,f.load->projection()));
+}
+TEST_CASE(BttTarget_paths_busy_read_open_exists_and_quarantined_close_faults) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);
+    for(const char* path:{"BroTracker/.BTT-LOAD/x.btt","BroTracker/.btt-prototype/x.btt","SD1:/x.btt","/x.btt","a/../x.btt","a//x.btt","bad.txt","a.btt.candidate","a b.btt"})
+        CHECK_EQ(InspectTarget(f,path).status,BttTargetStatus::Rejected);
+    CHECK_EQ(InspectTarget(f,"missing.btt",71,false).status,BttTargetStatus::Busy);
+    DeviceSd::fail_exists_path="/missing.btt";
+    CHECK_EQ(InspectTarget(f,"missing.btt").status,BttTargetStatus::Io);
+    DeviceSd::fail_exists_path.clear();DeviceSd::card_error=0;
+    DeviceSd::fail_open_path="/Tunes/test.btt";
+    CHECK_EQ(InspectTarget(f,"Tunes/test.btt").status,BttTargetStatus::Io);DeviceSd::fail_open_path.clear();
+    DeviceSd::fail_read_path="/Tunes/test.btt";
+    CHECK_EQ(InspectTarget(f,"Tunes/test.btt").status,BttTargetStatus::Io);DeviceSd::fail_read_path.clear();
+    DeviceSd::short_read=10;
+    CHECK_EQ(InspectTarget(f,"Tunes/test.btt").status,BttTargetStatus::Io);DeviceSd::short_read=0;
+    DeviceSd::fail_close_path="/Tunes/test.btt";
+    CHECK_EQ(InspectTarget(f,"Tunes/test.btt").status,BttTargetStatus::Io);CHECK(f.load->TargetActive());
+    CHECK_EQ(InspectTarget(f,"missing.btt",72).status,BttTargetStatus::Busy);
+    CHECK(!f.load->BeginUpload(true));CHECK(!f.load->Begin("Tunes/test.btt",1,true));
+    DeviceSd::fail_close_path.clear();CHECK(f.load->RetryPrivateCleanup(true));CHECK(!f.load->TargetActive());
+    CHECK_EQ(InspectTarget(f,"missing.btt",73).status,BttTargetStatus::Absent);
+    CHECK_EQ(f.load->InspectTarget(76,"Tunes/test.btt",true),BttTargetStatus::Pending);
+    f.Turn(); // Probe, then one bounded raw read per turn.
+    for(unsigned n=0;n<(Tune().size()+511)/512;++n)f.Turn();
+    DeviceSd::fail_read_path="/Tunes/test.btt";f.Turn();DeviceSd::fail_read_path.clear();
+    f.Turn();char validation_reply[640];CHECK(f.load->TargetReply(validation_reply,sizeof(validation_reply)));
+    CHECK_EQ(f.load->TargetFacts().status,BttTargetStatus::Io);
+    CHECK_EQ(f.load->InspectTarget(77,"missing.btt",true),BttTargetStatus::Pending);
+    CHECK(SdAccess::AcquireWrite());f.load->Step(true);SdAccess::ReleaseWrite();f.Turn();
+    CHECK(f.load->TargetReply(validation_reply,sizeof(validation_reply)));CHECK_EQ(f.load->TargetFacts().status,BttTargetStatus::Busy);
+    CHECK_EQ(f.load->InspectTarget(74,"Tunes/test.btt",true),BttTargetStatus::Pending);
+    CHECK_EQ(InspectTarget(f,"missing.btt",75).status,BttTargetStatus::Busy);
+    CHECK(f.load->Cancel());for(unsigned n=0;n<10;++n)f.Turn();char reply[640];CHECK(f.load->TargetReply(reply,sizeof(reply)));
+    CHECK(!f.load->TargetActive());CHECK(f.load->RetainsTune());
+    CHECK_EQ(f.load->InspectTarget(78,"Tunes/test.btt",true),BttTargetStatus::Pending);
+    f.Turn();f.load->ExportDisconnect();f.Turn();CHECK(!f.load->TargetReply(reply,sizeof(reply)));
+    CHECK(!f.load->TargetActive());CHECK_EQ(InspectTarget(f,"missing.btt",79).status,BttTargetStatus::Absent);
+}
+TEST_CASE(BttTarget_host_protocol_correlation_limits_timeout_and_disconnect) {
+    BttTargetClient client;char command[640],reply[640];
+    CHECK(!client.Request("root.btt",0));client.Capability();CHECK(client.Request("root.btt",0));
+    CHECK(client.Command(command,sizeof(command)));CHECK(!client.Command(command,sizeof(command)));
+    const auto id=client.Facts().id;
+    FormatBttTargetReply({id+1,BttTargetStatus::Absent},"root.btt",reply,sizeof(reply));
+    std::string line(reply);line.pop_back();CHECK(client.Reply(line));CHECK(client.Active());
+    FormatBttTargetReply({id,BttTargetStatus::Absent},"other.btt",reply,sizeof(reply));line=reply;line.pop_back();client.Reply(line);CHECK(client.Active());
+    FormatBttTargetReply({id,BttTargetStatus::Absent},"root.btt",reply,sizeof(reply));line=reply;line.pop_back();client.Reply(line);CHECK_EQ(client.Facts().status,BttTargetStatus::Absent);
+    client.Disconnect();CHECK_EQ(client.Facts().status,BttTargetStatus::Unconfirmed);client.Capability();
+    CHECK(client.Request("root.btt",1));client.Disconnect();CHECK(!client.Supported());CHECK_EQ(client.Facts().status,BttTargetStatus::Unconfirmed);
+    client.Capability();CHECK(client.Request("root.btt",2));client.Tick(15002);CHECK_EQ(client.Facts().status,BttTargetStatus::Unconfirmed);CHECK(!client.Command(command,sizeof(command)));
+    std::string maximal(239,'a');maximal+="/x.btt";CHECK_EQ(maximal.size(),245u);CHECK(ValidBttTarget(maximal));
+    CHECK(!ValidBttTarget("a"+maximal));CHECK(client.Request(maximal.c_str(),15003));CHECK(client.Command(command,sizeof(command)));
+    uint32_t parsed=0;char path[256];std::string request(command);request.pop_back();CHECK(ParseBttTargetRequest(request,parsed,path,sizeof(path)));CHECK_EQ(std::string(path),maximal);
+    CHECK(!ParseBttTargetRequest("BTBTT1 TARGETGET 1 4 @zz",parsed,path,sizeof(path)));
+    CHECK(!ParseBttTargetRequest("BTBTT1 TARGETGET 1 0 @612e627474",parsed,path,sizeof(path)));
+}
+TEST_CASE(BttTarget_production_BTX_service_and_old_firmware_gating) {
+    BtxApplication app(true,true);CHECK(app.serial->BttTargetSupported());
+    const auto files=DeviceSd::files;const auto backing=app.device.load->AcceptedBacking()->identity();
+    const auto gen=app.device.load->MusicalGeneration(),session=app.device.load->SessionGeneration(),saved=app.device.load->BttGeneration();
+    const std::string path=app.device.load->active_path();
+    const auto writes=DeviceSd::write_calls,created=DeviceSd::created,removed=DeviceSd::removed,renames=DeviceSd::rename_calls;
+    bool accepted=false;for(unsigned n=0;n<500 && !accepted;++n){accepted=app.serial->RequestBttTarget("Tunes/test.btt",app.now);if(!accepted)app.Pump(1);}
+    CHECK(accepted);
+    for(unsigned n=0;n<10000 && app.serial->BttTargetResult().status==BttTargetStatus::Pending;++n)app.Pump(1);
+    CHECK_EQ(app.serial->BttTargetResult().status,BttTargetStatus::Valid);
+    std::cout<<"Target host client bytes="<<sizeof(BttTargetClient)<<" production framed="<<app.peer->owner.Framed()<<'\n';
+    CHECK(!app.controls->LoadSaveEnabled()[5]);UploadUnchanged(app.device,files,backing,gen,session,saved,path);
+    CHECK_EQ(DeviceSd::write_calls,writes);CHECK_EQ(DeviceSd::created,created);CHECK_EQ(DeviceSd::removed,removed);CHECK_EQ(DeviceSd::rename_calls,renames);
+    app.peer->target_cap=false;app.peer->ascii.healthy=false;app.Pump(1);app.peer->ascii.healthy=true;app.Pump(2000);
+    CHECK(!app.serial->BttTargetSupported());CHECK(!app.serial->RequestBttTarget("Tunes/test.btt",app.now));
 }

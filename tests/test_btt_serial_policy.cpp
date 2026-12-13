@@ -9,6 +9,13 @@
 #include <string>
 #include <vector>
 using namespace BroTracker;
+TEST_CASE(BttTarget_complete_query_grammar_remains_dispatchable_under_storage_exclusion) {
+    constexpr auto query="BTBTT1 TARGETGET 1 77 @726f6f742e627474";
+    CHECK_EQ(ClassifyBttSerialCommand(query),BttSerialCommand::Query);
+    for(bool busy:{false,true})for(bool recovery:{false,true})for(bool exporting:{false,true})
+        CHECK_EQ(BttSerialPolicy(query,busy,true,recovery,false,exporting,false,true,true),BttSerialDisposition::Dispatch);
+    CHECK_EQ(ClassifyBttSerialCommand("BTBTT1 TARGETGET 1 77 @zz"),BttSerialCommand::Unknown);
+}
 namespace {
 using D=BttSerialDisposition;
 const char* queries[]={"BTTEST1 STATUS","BTDEVICE1 GET 1","BTTEMPO1 GET 1","BTMUTE1 GET 1",

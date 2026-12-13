@@ -630,6 +630,60 @@ Native tests exercise actual host/device adapters and faulted fake SD. Evidence,
 measured firmware layout delta and remaining qualification are under
 `_backyard/btt-upload`. Named commit/recovery and product Save Tune remain future work.
 
+### Read-only named BTT target inspection (implemented)
+
+`BTBTT1 TARGETCAP 1` independently gates the explicit BTX backend
+`BringUpSerial::RequestBttTarget(path, now)`. It does not enable Save Tune.
+The existing production command route (legacy lines or negotiated bulk TEXT) accepts:
+
+```text
+BTBTT1 TARGETGET 1 <nonzero-request-id> <@hex-sd-relative-target>
+BTBTT1 TARGET 1 <request-id> <status> <exists> <length> <raw-crc32> <btt-crc32> <@hex-target>
+```
+
+Status: 2 absent, 3 valid BTT, 4 invalid/unsupported/capacity-exceeding file,
+5 directory, 6 Busy, 7 I/O, 8 rejected path. Existence is 0 for absent, 1 for
+valid/invalid/directory and 2 (unknown) otherwise. Integrity numbers are nonzero
+only as applicable to a **valid** BTT (CRC32 itself may legitimately be zero);
+all three numbers are zero for other statuses. The reply echoes the exact decoded
+target and request ID; hosts ignore stale IDs, other targets and malformed facts.
+Malformed protocol grammar has the existing generic command error, not an absence
+result. Host timeout/disconnect is locally Unconfirmed; no reconnect replay occurs.
+Disconnect invalidates cached host facts and retires an unfinished read-only
+inspection through checked close; its response is discarded across connections.
+
+Root `name.btt` and nested `directory/name.btt` use SD-relative paths without a
+leading slash or `SD1:` display prefix. Existing conservative FAT path validation,
+245-byte destination limit, BttFilename stem/extension limits and case-insensitive
+private namespace protections apply. FAT/exFAT resolves case aliases through its
+ordinary lookup; inspection does not rename files. Recovery siblings are untouched
+and do not imply that a later save is permitted.
+
+Admission requires the existing stopped/settled core, MIDI/publication/audition and
+storage boundaries, no upload/export/load, private cleanup or session/save recovery,
+and an available borrowed input handle/index/workspace. Busy is a correlated reply.
+Accepted inspection excludes competing musical/storage operations until checked
+close and reply. STOP and existing cancel remain available. No current document,
+accepted destination, session or saved/adopted revision is updated.
+
+Existence follows the production BTT-session reader's checked SD-error contract:
+an unsuccessful lookup with card error is I/O, never absence; an existing target
+that cannot open/read is I/O. Reads use the shared SD guard. Probe, each raw-CRC
+block (at most 512 bytes), full schema validation and checked close use separate
+foreground turns. The shared validator is **synchronous**, may make multiple reads
+in one turn, and is not preempted by a pump budget. Path lookup, open, SD reads and
+close can also stall synchronously. No hard realtime latency bound is claimed.
+Close failure emits I/O and retains the read-only handle/quarantine, blocking reuse
+until explicit `BTBTT1 CLEANUP 1` retries that close; inspection never deletes files.
+
+The coordinator borrows the existing input handle, Document, Workspace and path.
+There is no second validator, file writer, full-file buffer or immutable backing
+allocation. Facts describe only the inspected target during that read-only window:
+**inspection is not a reservation, overwrite authorization, commit or saved receipt**.
+A future checked commit must recheck absence/fingerprint and recovery evidence.
+Implementation/evidence: `src/bringup/btt_target_protocol.h`, StoppedLoad inspection,
+production dispatcher and `_backyard/btt-target-inspection/`.
+
 ### Link negotiation, framing and coexistence
 
 Proposed entry exchange (not existing commands): host

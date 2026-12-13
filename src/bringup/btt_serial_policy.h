@@ -12,6 +12,7 @@
 #include "pattern_publication.h"
 #include "wav_directory.h"
 #include "new_tune_protocol.h"
+#include "btt_target_protocol.h"
 
 namespace BroTracker {
 // Shared with the production dispatcher. A request is classified by its complete
@@ -24,6 +25,7 @@ enum class BttSerialDisposition { Dispatch, Reject, EphemeralLineage };
 inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept {
     using C=BttSerialCommand;
     NewTuneRequest fresh;if(ParseNewTune(line,fresh))return C::Load;
+    {uint32_t id=0;char path[256];if(ParseBttTargetRequest(line,id,path,sizeof(path)))return C::Query;}
     if(line=="BTBTT1 CONTEXT 1")return C::Query;
     uint32_t digest[5]{};
     if(SnapshotFields(line.data(),line.size(),kBttCurrentQueryPrefix,digest,5) && digest[0]==1 &&

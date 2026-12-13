@@ -7,6 +7,7 @@
 #include "export.h"
 #include "sd_session.h"
 #include "sd_source_service.h"
+#include "bringup/btt_target_protocol.h"
 #include "bringup/instrument_commit.h"
 #include "bringup/pattern_file_store.h"
 #include "bringup/pattern_player_selection.h"
@@ -32,7 +33,18 @@ struct SaveReport {
 };
 enum class RecoveryStatus { Cleaned, Rejected, Required };
 struct RecoveryReport {uint32_t id=0,target=0;RecoveryStatus status=RecoveryStatus::Rejected;const char* reason="none";};
-class StoppedLoad {
+class StoppedLoad : private Reader,private ReaderControl {
+    BttTargetFacts target_facts_;
+    uint8_t target_phase_=0,target_refs_=0;
+    bool target_reply_=false;
+    void retain() noexcept override {++target_refs_;}
+    void release() noexcept override {--target_refs_;}
+    const Reader* reader() const noexcept override {return target_phase_?this:nullptr;}
+    uint32_t count() const noexcept override {return target_refs_;}
+    uint32_t size() const override {return bytes_;}
+    const void* identity() const override {return this;}
+    BTT_FLASHMEM("target_read") unsigned read(uint32_t,void*,unsigned) const override;
+    BTT_FLASHMEM("target_step") void StepTarget(bool ready) noexcept;
     FsBackend backend_{true};
     FsBackings backings_{backend_};
     FsBackings::Output output_;
@@ -109,6 +121,11 @@ class StoppedLoad {
     void UseComparison() noexcept;
     BTT_FLASHMEM("edit_snapshot") bool SnapshotEdits() noexcept;
 public:
+    BTT_FLASHMEM("target_begin") BttTargetStatus InspectTarget(uint32_t,const char*,bool ready) noexcept;
+    bool TargetActive()const noexcept{return target_phase_!=0;}
+    BttTargetFacts TargetFacts()const noexcept{return target_facts_;}
+    BTT_FLASHMEM("target_reply") unsigned TargetReply(char* out,unsigned capacity) noexcept;
+    BTT_FLASHMEM("target_command") bool TargetCommand(std::string_view,bool ready,char*,unsigned) noexcept;
     explicit StoppedLoad(SdSampleStreaming& producer) noexcept:sources_(producer){}
     ~StoppedLoad() {if(comparing_)buffers_.comparison.~Document();else buffers_.pattern.~Pattern();}
     StoppedLoad(const StoppedLoad&)=delete;
@@ -148,13 +165,14 @@ public:
         const RealtimePattern& published,const RealtimePattern& working,uint32_t published_tempo,
         const PatternBringUpStatus&,const InstrumentDefinitions&,const VariableRateSampleBindings&,
         uint32_t& digest) const noexcept;
-    bool Busy() const noexcept {return phase_>=LoadPhase::Open && phase_<=LoadPhase::Cleanup;}
+    bool Busy() const noexcept {return TargetActive() || (phase_>=LoadPhase::Open && phase_<=LoadPhase::Cleanup);}
     bool ExportActive() const noexcept {return export_.Active();}
     bool PrivateCleanupPending()const noexcept{return UploadCleanupPending() || private_pending_ || SaveRecoveryPending() || session_.RecoveryPending() || backings_.RetirementPending();}
     bool PrivateCleanupActive()const noexcept{return private_scanning_;}
     Code PrivateCleanupCode()const noexcept{return private_code_;}
     unsigned PrivateRetainedCount()const noexcept{return backings_.SweepKept();}
     bool RetryPrivateCleanup(bool ready) noexcept {
+        if(target_phase_==5){if(!ready || !CloseInput())return false;target_phase_=0;return true;}
         if(!ready || Busy() || ExportActive())return false;
         if(upload_owned_){if(!upload_release_)return false;upload_cleanup_blocked_=false;return true;}
         private_pending_=true;private_restart_=true;private_code_=Code::Busy;return true;
@@ -165,7 +183,10 @@ public:
         if(upload_owned_ || !ready || Busy() || private_scanning_ || private_code_==Code::Io || ExportActive() || SaveRecoveryPending() || !RetainsTune() || !SnapshotEdits())return false;
         return export_.AcquireBinary(AcceptedBacking(),accepted_generation_,AcceptedCrc());
     }
-    void ExportDisconnect() noexcept {export_.NewConnection();}
+    void ExportDisconnect() noexcept {
+        export_.NewConnection();
+        if(TargetActive()){target_facts_.id=0;target_reply_=false;if(target_phase_!=5)target_phase_=4;}
+    }
     BTT_FLASHMEM("load_export") const char* ExportCommand(const BroTracker::BttExportRequest& r,const char* boot,bool ready,uint32_t now,char* reply) noexcept {
         if(upload_owned_ || private_scanning_ || private_code_==Code::Io)ready=false;
         if(r.verb==BttExportVerb::Begin && ready && !Busy() && !ExportActive() && !SaveRecoveryPending() && !SnapshotEdits())ready=false;

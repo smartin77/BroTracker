@@ -1,6 +1,7 @@
 #pragma once
 #include "channel_meters.h"
 #include "bringup/btt_runtime_digest.h"
+#include "bringup/btt_target_protocol.h"
 #include "bringup/session_lineage.h"
 #include "host_wall_clock.h"
 
@@ -284,6 +285,10 @@ public:
     void ReleaseBttUpload(){bulk_->ReleaseUpload();}
     BttBulkTransport::Result BttUploadResult()const{return bulk_->UploadResult();}
     bool BttUploadSupported()const{return upload_cap_;}
+    bool RequestBttTarget(const char*,std::uint32_t now);
+    bool BttTargetSupported()const{return target_client_.Supported();}
+    const BroTracker::BttTargetFacts& BttTargetResult()const{return target_client_.Facts();}
+    const char* BttTargetPath()const{return target_client_.Path();}
     uint64_t BttUploadRevision()const{return bulk_->UploadRevision();}
     uint32_t BttUploadLength()const{return bulk_->UploadLength();}
     uint32_t BttUploadRawCrc()const{return bulk_->UploadRawCrc();}
@@ -404,7 +409,7 @@ public:
     SdAvailability SdStatus() const {return connected_ ? sd_status_ : SdAvailability::Unknown;}
     // Unknown/legacy status is never converted into a card failure.
     bool UserActionsBlocked() const {
-        return bulk_->UploadActive() || btt_restore_pending_ || btt_restore_hold_ || btt_mismatch_ || BttLoading() || export_receiver_.Active() || !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
+        return target_client_.Active() || bulk_->UploadActive() || btt_restore_pending_ || btt_restore_hold_ || btt_mismatch_ || BttLoading() || export_receiver_.Active() || !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
             (!startup_selection_enabled_ && !initial_sync_ready_) || !pattern_assembler_.Snapshot() || continuity_pending_;
     }
     bool StopAvailable() const {return connected_ && SdStatus()!=SdAvailability::Unavailable;}
@@ -462,6 +467,7 @@ private:
     std::array<uint32_t,99> btt_map_{};
     std::string btt_pending_path_,btt_destination_;
     BroTracker::BttWorkingTune btt_working_;
+    BroTracker::BttTargetClient target_client_;
     uint64_t btt_adopted_revision_=0;
     btt::ReaderOwner btt_received_;
     BttBulkTransport* bulk_=nullptr;

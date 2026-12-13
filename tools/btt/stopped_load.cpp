@@ -4,6 +4,68 @@
 #include <cstring>
 
 namespace btt::production {
+bool StoppedLoad::TargetCommand(std::string_view line,bool ready,char* reply,unsigned capacity) noexcept {
+    uint32_t id=0;char path[256];
+    if(!ParseBttTargetRequest(line,id,path,sizeof(path)))return false;
+    const auto status=InspectTarget(id,path,ready);
+    if(capacity)reply[0]=0;
+    if(status!=BttTargetStatus::Pending)FormatBttTargetReply({id,status},path,reply,capacity);
+    return true;
+}
+BttTargetStatus StoppedLoad::InspectTarget(uint32_t id,const char* path,bool ready) noexcept {
+    if(!id || !path || !ValidBttTarget(path,BTT_BACKING_DIRECTORY))return BttTargetStatus::Rejected;
+    if(!ready || Busy() || upload_owned_ || ExportActive() || PrivateCleanupPending() ||
+       private_scanning_ || private_code_!=Code::Ok || input_.isOpen())return BttTargetStatus::Busy;
+    ReleaseDocument();std::strcpy(path_,path);target_facts_={id,BttTargetStatus::Pending};
+    bytes_=offset_=0;target_phase_=1;target_reply_=false;return BttTargetStatus::Pending;
+}
+unsigned StoppedLoad::read(uint32_t at,void* p,unsigned n) const {
+    auto& file=const_cast<FsFile&>(input_);SdReadScope lease;
+    return lease && file.isOpen() && file.size()==bytes_ && n<=512 && at<=bytes_ && n<=bytes_-at &&
+        file.seekSet(at) && file.read(p,n)==int(n) && !file.getError()?n:0;
+}
+void StoppedLoad::StepTarget(bool ready) noexcept {
+    if(target_phase_>=5)return; // Completion or explicitly quarantined close.
+    if(!ready){target_facts_.status=BttTargetStatus::Busy;target_phase_=4;return;}
+    if(target_phase_==1) {
+        SdReadScope lease;if(!lease){target_facts_.status=BttTargetStatus::Busy;target_phase_=4;return;}
+        // Same checked existence distinction as the production BTT session reader:
+        // an SD error (including a latched earlier error) is never absence.
+        if(!SD.sdfs.card() || SD.sdfs.card()->errorCode()){target_facts_.status=BttTargetStatus::Io;target_phase_=4;return;}
+        const bool exists=SD.sdfs.exists(path_);
+        if(SD.sdfs.card()->errorCode())target_facts_.status=BttTargetStatus::Io;
+        else if(!exists)target_facts_.status=BttTargetStatus::Absent;
+        else if(!input_.open(path_,O_RDONLY))target_facts_.status=BttTargetStatus::Io;
+        else if(input_.isDirectory())target_facts_.status=BttTargetStatus::Directory;
+        else if(input_.size()<32 || input_.size()>FsBackings::kMaxBytes)target_facts_.status=BttTargetStatus::Invalid;
+        else {bytes_=uint32_t(input_.size());target_facts_.raw_crc=0xffffffffu;target_phase_=2;return;}
+        target_phase_=4;return;
+    }
+    if(target_phase_==2) {
+        const auto n=std::min<uint32_t>(512,bytes_-offset_);
+        if(read(offset_,work_.block.data(),n)!=n){target_facts_.status=BttTargetStatus::Io;target_phase_=4;return;}
+        target_facts_.raw_crc=BttExportCrc(target_facts_.raw_crc,work_.block.data(),n);offset_+=n;
+        if(offset_==bytes_){target_facts_.raw_crc^=0xffffffffu;target_phase_=3;}return;
+    }
+    if(target_phase_==3) {
+        // Existing full validator is synchronous. No second index or file bank.
+        const auto result=Validate(ReaderOwner::Pin(*this),document_,work_);
+        target_facts_.status=result==Result::Ok?BttTargetStatus::Valid:result==Result::Io || result==Result::Backing?BttTargetStatus::Io:BttTargetStatus::Invalid;
+        if(result==Result::Ok){target_facts_.length=document_.saved_bytes;target_facts_.btt_crc=document_.whole_crc;}
+        ReleaseDocument();target_phase_=4;return;
+    }
+    if(target_phase_==4) {
+        if(target_refs_ || !CloseInput()){target_facts_.status=BttTargetStatus::Io;target_phase_=5;}
+        else target_phase_=6;
+        target_reply_=true;
+    }
+}
+unsigned StoppedLoad::TargetReply(char* out,unsigned capacity) noexcept {
+    if(!target_reply_)return 0;
+    if(!target_facts_.id){target_reply_=false;if(target_phase_==6)target_phase_=0;return 0;}
+    const auto n=FormatBttTargetReply(target_facts_,path_,out,capacity);
+    if(n){target_reply_=false;if(target_phase_==6)target_phase_=0;}return n;
+}
 bool StoppedLoad::CanEdit(const RealtimePattern& p) const noexcept {
     if(upload_owned_ || !RetainsTune() || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || SaveRecoveryPending() || PlaybackBlocked() ||
        accepted_generation_==UINT32_MAX || p.active_rows!=edit_pattern_.active_rows ||
@@ -321,6 +383,10 @@ PatternFileResult StoppedLoad::CheckpointNew(WorkingSession& metadata) noexcept 
     return result;
 }
 bool StoppedLoad::Cancel() noexcept {
+    if(TargetActive()) {
+        if(target_phase_==5)return false;
+        target_facts_.status=BttTargetStatus::Busy;target_phase_=4;return true;
+    }
     if(phase_==LoadPhase::Submitted || committed_cleanup_)return false; // No rollback after publication.
     if(!Busy())return true;
     Fail("cancelled");return true;
@@ -338,6 +404,7 @@ void StoppedLoad::Cleanup() noexcept {
     if(committed_cleanup_){committed_cleanup_=false;reason_="ok";}
 }
 void StoppedLoad::Step(bool ready) noexcept {
+    if(TargetActive()){StepTarget(ready);return;}
     if(upload_owned_){ServiceUploadCleanup(ready);return;}
     // Service advances at most one producer action and itself yields to refills.
     (void)sources_.Service();

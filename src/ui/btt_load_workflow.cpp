@@ -132,6 +132,8 @@ bool BringUpSerial::BttLine(uint32_t now){
     }
     if(line=="BTBTT1 NEWCAP 1"){new_tune_supported_=connected_;return true;}
     if(line=="BTBTT1 LOADCAP 1"){btt_cap_=connected_;return true;}
+    if(line=="BTBTT1 TARGETCAP 1"){if(connected_)target_client_.Capability();return true;}
+    if(target_client_.Reply(line))return true;
     if(line=="BTBULK1 UPLOADCAP 1 1 candidate verified"){upload_cap_=connected_;bulk_->AllowVerifiedUpload(upload_cap_);return true;}
     if(line=="BTBULK1 DOWNLOADCAP 1 1 current"){download_cap_=connected_;return true;}
     if(line.rfind("BTBTT1 PRIVATE 1 ",0)==0){
