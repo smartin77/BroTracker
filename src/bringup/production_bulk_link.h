@@ -4,7 +4,8 @@
 #include <cstdio>
 namespace BroTracker {
 // Actual production serial owner, also compiled by focused native tests.
-// Bounded BTT download/VERIFIED-only upload endpoints, sharing the same pump.
+// Bounded BTT download/private upload endpoints, sharing the same pump. Named
+// commit is independently gated by an explicit verified-candidate binding.
 class ProductionBulkLink final:public Bulk::Endpoint {
 public:
     struct Routing {
@@ -100,8 +101,8 @@ public:
     int Source(uint32_t at,uint8_t* p,unsigned n)override{return active_?active_->Source(at,p,n):-1;}
     int Sink(uint32_t at,const uint8_t* p,unsigned n)override{return active_?active_->Sink(at,p,n):-1;}
     Bulk::Outcome Verify(uint32_t total,uint32_t crc)override{return active_?active_->Verify(total,crc):Bulk::Outcome::Failed;}
-    bool CommitSupported()const override{return false;} // This production slice has no COMMIT implementation.
-    Bulk::Outcome Commit()override{return Bulk::Outcome::Failed;}
+    bool CommitSupported()const override{return active_ && active_->CommitSupported();}
+    Bulk::Outcome Commit()override{return active_?active_->Commit():Bulk::Outcome::Failed;}
     Bulk::Outcome Cancel()override{return active_?active_->Cancel():Bulk::Outcome::Failed;}
     void Stop()override{stop_=true;}
     void Text(Bulk::Bytes b)override{text_=b.data;command_size_=b.size;command_=true;}

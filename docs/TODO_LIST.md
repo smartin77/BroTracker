@@ -351,7 +351,7 @@ project directories, sample collection and cache packaging remain deferred.
   link to VERIFIED only: separate candidate capability, immutable host source,
   checked private backing/seal/raw CRC/full schema validation, explicit lease,
   guarded cancellation/disconnect cleanup and quarantine evidence. Reuse loader
-  registry/scratch and frame buffers. COMMIT is Unsupported; no current music,
+  registry/scratch and frame buffers. Unbound COMMIT is Unsupported; no current music,
   destination, session, named-file or saved-revision changes; Save Tune stays
   disabled. Native adapter/fault tests and build/layout evidence: `_backyard/btt-upload`.
 * [x] Add independently capability-gated read-only named BTT target inspection:
@@ -359,7 +359,13 @@ project directories, sample collection and cache packaging remain deferred.
   root/nested SD-relative FAT paths, existing validator/scratch and storage guards,
   checked close/quarantine. No reservation, receipt, commit or UI enablement.
   Native production adapter/fault tests and build/layout evidence: `_backyard/btt-target-inspection`.
-* [ ] Integrate named BTT commit, target/base recheck policy, durable result/query/recovery,
+* [x] Add connection/boot-scoped named commit of a VERIFIED owned BTT candidate:
+  independent capability, correlated explicit target/base binding, checked target
+  rechecks, cooperative exact-byte FsSave copy/validation/comparison and existing
+  promotion/rollback; explicit non-success recovery evidence, owned in-boot cleanup,
+  no automatic commit replay or current/destination/session/UI adoption.
+  Evidence: `_backyard/btt-named-commit/`. Not a durable/reset-safe receipt.
+* [ ] Add durable named-commit intent/result records and recovery/QUERY across reset,
   saved-revision/destination adoption and eventual Save Tune / Save As controls.
   VERIFIED alone is neither named-file durability nor playback/session application.
 * [ ] Complete a production scheduler and lossless Tune Load/Save lifecycle,

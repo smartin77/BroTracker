@@ -87,6 +87,7 @@ struct Fixture {
         DeviceSd::fail_read_path.clear();DeviceSd::fail_sync_path.clear();DeviceSd::fail_remove_path.clear();
         DeviceSd::close_failure_closes_inner=false;DeviceSd::fat_type=32;
         DeviceSd::fail_open_path.clear();DeviceSd::short_read=DeviceSd::short_write=DeviceSd::short_read=0;DeviceSd::max_file_bytes=SIZE_MAX;
+        DeviceSd::fail_exists_path.clear();DeviceSd::card_error=0;
         DeviceSd::rename_calls=DeviceSd::fail_rename=DeviceSd::fail_rename_second=0;DeviceSd::read_open_hook={};
         DevelopmentWavInspection inspection;producer.Prepare(true,pcm,inspection);
         DeviceSd::files["/Samples/a.wav"].bytes=Wav();DeviceSd::files["/Tunes/test.btt"].bytes=Tune();
@@ -98,7 +99,11 @@ struct Fixture {
         DeviceSd::fail_write=false;DeviceSd::fail_close_path.clear();
         DeviceSd::fail_read_path.clear();DeviceSd::fail_sync_path.clear();DeviceSd::fail_remove_path.clear();
         DeviceSd::fail_rename=DeviceSd::fail_rename_second=0;
-        if(load->SaveRecoveryPending())CHECK_EQ(load->Recover(999,load->SavedStatus(1).id,true).status,RecoveryStatus::Cleaned);
+        if(load->NamedFacts().state==BttCommitState::Recovery) {
+            CHECK(load->RetryPrivateCleanup(true));
+            for(unsigned n=0;n<10000 && load->NamedFacts().state==BttCommitState::Pending;++n)load->Step(true);
+            CHECK(!load->SaveRecoveryPending());
+        }else if(load->SaveRecoveryPending())CHECK_EQ(load->Recover(999,load->SavedStatus(1).id,true).status,RecoveryStatus::Cleaned);
         load->ReleaseUpload();if(load->UploadCleanupPending())(void)load->RetryPrivateCleanup(true);
         for(unsigned i=0;i<8 && load->UploadOwned();++i)load->Step(true);
         CHECK(!load->UploadOwned());
@@ -1693,12 +1698,14 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         void Release()override{p.f.load->ReleaseUpload();}
         bool Owned()const override{return p.f.load->UploadOwned();}
         uint32_t Micros()override{return 0;}
+        bool CanCommit()const override{return p.f.load->NamedBound();}
+        bulk::Outcome Commit()override{return p.f.load->CommitNamed(Ready());}
     } upload_storage{*this};
     btt::VerifiedBttUpload upload{upload_storage};
     ProductionBulkLink owner{buffers,text,*this,&endpoint,&upload};
     std::vector<uint8_t> in,out,fault_frame;bulk::Decoder fault_decoder;std::string partial;uint32_t now=1,generation=1;
     bool upload_cap=true,upload_corrupt=false,upload_truncate=false,upload_faulted=false,write_stall=false,output_stall=false;
-    bool target_cap=true;
+    bool target_cap=true,commit_cap=true;
     unsigned device_write_limit=UINT32_MAX;
     bool async_completion=false;unsigned async_pending=0;
     std::vector<uint8_t> upload_frame;
@@ -1776,6 +1783,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         if(hello)ascii.rx+="BTDEVICE1 CAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTBTT1 CONTEXTCAP 1\nBTBTT1 LOADCAP 1\nBTBTT1 NEWCAP 1\n";
         ascii.rx+=std::string("BTDEVICE1 FACTS 1 17681760 ")+export_boot+" initialized bridge\n";
         if(hello && target_cap)Reply("BTBTT1 TARGETCAP 1\n");
+        if(hello && commit_cap)Reply("BTBTT1 COMMITCAP 1 scoped\n");
         if(hello)ascii.rx+="BTMUTE1 CAP 1\nBTINS1 LIVEEDITCAP 1\n";
         if(hello && digest_cap)Reply("BTBTT1 DIGESTCAP 1\n");
         if(hello && boot_cap)Reply("BTBTT1 BOOTCAP 1\n");
@@ -1793,6 +1801,8 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     }
     void MuteState(){const auto state=f.control.Snapshot();ascii.rx+="BTMUTE1 STATE 1 "+std::to_string(state.applied_mute_id)+" "+std::to_string(state.next_mute_id)+" "+std::to_string(state.mute_mask)+"\n";}
     void Dispatch(const std::string& line){
+        {char reply[kPathProtocolCapacity];if(f.load->BindNamed(line,owner.State().Operation(),upload.Describe(),upload.Verified(),
+            !force_playing && !force_paused && f.control.StorageReady(),reply,sizeof(reply))){Reply(reply);return;}}
         {char reply[kPathProtocolCapacity];if(f.load->TargetCommand(line,!force_playing && !force_paused && f.control.StorageReady(),reply,sizeof(reply))){
             ascii.commands.push_back(line);if(reply[0])Reply(reply);return;
         }}
@@ -2005,6 +2015,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     }
     int Read(char* p,unsigned n)override{
         if(stall)return 0;
+        {char reply[kPathProtocolCapacity];if(f.load->NamedReply(reply,sizeof(reply)))Reply(reply);}
         {char reply[kPathProtocolCapacity];if(f.load->TargetReply(reply,sizeof(reply)))Reply(reply);}
         f.Turn();if(loading){if(f.load->phase()==LoadPhase::Ready){f.Commit();if(f.load->NewSessionPending()){auto metadata=SessionMetadata();CHECK_EQ(f.load->CheckpointNew(metadata),PatternFileResult::Ok);}ascii.EnableEditing();loading=false;if(!drop_apply_notice)Status();drop_apply_notice=false;}else if(f.load->phase()==LoadPhase::Failed){loading=false;Status();}}
         owner.Service(*this,*this,now);
@@ -3096,4 +3107,124 @@ TEST_CASE(BttTarget_production_BTX_service_and_old_firmware_gating) {
     CHECK_EQ(DeviceSd::write_calls,writes);CHECK_EQ(DeviceSd::created,created);CHECK_EQ(DeviceSd::removed,removed);CHECK_EQ(DeviceSd::rename_calls,renames);
     app.peer->target_cap=false;app.peer->ascii.healthy=false;app.Pump(1);app.peer->ascii.healthy=true;app.Pump(2000);
     CHECK(!app.serial->BttTargetSupported());CHECK(!app.serial->RequestBttTarget("Tunes/test.btt",app.now));
+}
+
+namespace {
+struct NamedHarness {
+    Fixture f;BttWorkingTune model;BttWorkingSnapshot snapshot;BtxLoadPeer* wire=nullptr;
+    std::unique_ptr<BttBulkTransport> host;uint32_t now=0;
+    std::vector<uint8_t> bytes;
+    decltype(DeviceSd::files) baseline;
+    explicit NamedHarness(bool legacy=false){if(!legacy){CHECK(f.Begin());f.Ready();f.Commit();auto m=SessionMetadata();CHECK_EQ(f.load->Checkpoint(m,true),PatternFileResult::Ok);DrainPrivate(f);}
+        baseline=DeviceSd::files;snapshot=UploadSnapshot(model);bytes=UploadBytes(snapshot.Document().backing);
+        auto p=std::make_unique<BtxLoadPeer>(f);wire=p.get();host=std::make_unique<BttBulkTransport>(std::move(p));
+        CHECK(host->Open(nullptr,nullptr));host->AllowVerifiedUpload(true);host->AllowNamedCommit(true);
+        CHECK(host->Upload(snapshot,export_boot,now));
+        for(unsigned n=0;n<15000 && host->UploadResult()==BttBulkTransport::Result::Pending;++n)Tick();
+        CHECK_EQ(host->UploadResult(),BttBulkTransport::Result::Verified);
+    }
+    void Tick(){wire->now=++now;host->Poll(now);char text[2048];CHECK(host->Read(text,sizeof(text))>=0);}
+    void Finish(){for(unsigned n=0;n<15000;++n){const auto s=host->CommitResult().state;if(s!=BttCommitState::Binding && s!=BttCommitState::Bound && s!=BttCommitState::Pending)break;Tick();}}
+};
+BttTargetFacts Base(const std::vector<uint8_t>& bytes) {
+    btt::Document d;btt::Workspace w;CHECK_EQ(btt::Validate(std::make_shared<SavedBytes>(bytes),d,w),btt::Result::Ok);
+    return {1,BttTargetStatus::Valid,uint32_t(bytes.size()),BttExportCrc(0xffffffffu,bytes.data(),bytes.size())^0xffffffffu,d.whole_crc};
+}
+}
+TEST_CASE(BttNamed_actual_production_commit_exact_bytes_and_faults_keep_context_and_recovery) {
+    for(unsigned mode=0;mode<20;++mode) {
+        NamedHarness h;const std::string target=mode==0?"new.btt":"Other/replace.btt";const std::string file="/"+target;
+        const auto old=Tune(false,false,14444);BttTargetFacts expected{1,BttTargetStatus::Absent};
+        if(mode){DeviceSd::files[file].bytes=old;expected=Base(old);}
+        auto protected_files=h.baseline;
+        const auto backing=h.f.load->AcceptedBacking()->identity();const auto gen=h.f.load->MusicalGeneration(),session=h.f.load->SessionGeneration(),saved=h.f.load->BttGeneration();
+        const std::string path=h.f.load->active_path();
+        if(mode==2)DeviceSd::files[file].bytes=Tune(false,false,12222);
+        if(mode==3)expected={1,BttTargetStatus::Absent};
+        if(mode==4)DeviceSd::files.erase(file);
+        if(mode==5)DeviceSd::files[file].bytes={1,2,3};
+        if(mode==6)DeviceSd::files[file].directory=true;
+        if(mode==7)DeviceSd::files[file+".candidate"].bytes={77};
+        if(mode==8)DeviceSd::files[file+".previous"].bytes={88};
+        if(mode==9)DeviceSd::fail_write_path=file+".candidate";
+        if(mode==10)DeviceSd::fail_sync_path=file+".candidate";
+        if(mode==11)DeviceSd::fail_close_path=file+".candidate";
+        if(mode==12)DeviceSd::fail_rename=DeviceSd::rename_calls+1;
+        if(mode==13 || mode==14){DeviceSd::fail_rename=DeviceSd::rename_calls+2;if(mode==14)DeviceSd::fail_rename_second=DeviceSd::rename_calls+3;}
+        if(mode==15)DeviceSd::fail_remove_path=file+".previous";
+        if(mode==16)DeviceSd::read_open_hook=[file](const std::string& p){if(p==file && DeviceSd::rename_calls>=2)DeviceSd::fail_read_path=file;};
+        if(mode==17)DeviceSd::fail_exists_path=file;
+        if(mode==19)DeviceSd::read_open_hook=[file](const std::string& p){if(p==file+".candidate")DeviceSd::files[file].bytes=Tune(false,false,12222);};
+        const std::string spelling=mode==18?"other/REPLACE.BTT":target;
+        CHECK(h.host->CommitUpload(100+mode,spelling.c_str(),expected,h.now));h.Finish();
+        const auto result=h.host->CommitResult();
+        std::cout<<"Named scenario "<<mode<<" state="<<unsigned(result.state)<<" outcome="<<result.outcome<<" artifacts="<<result.artifacts<<'\n';
+        if(mode==0 || mode==1 || mode==18){CHECK_EQ(result.state,BttCommitState::Saved);CHECK_EQ(DeviceSd::files[file].bytes,h.bytes);
+            CHECK(!h.host->CommitUpload(100+mode,spelling.c_str(),expected,h.now));
+            const auto writes=DeviceSd::write_calls,renames=DeviceSd::rename_calls;
+            char bind[640];CHECK(FormatBttBind(h.f.load->NamedFacts(),spelling.c_str(),bind,sizeof(bind)));std::string duplicate(bind);duplicate.pop_back();h.wire->Dispatch(duplicate);
+            CHECK_EQ(DeviceSd::write_calls,writes);CHECK_EQ(DeviceSd::rename_calls,renames);
+        }else {CHECK(result.state!=BttCommitState::Saved);
+            if(mode>=9 && mode!=17 && mode!=19){const auto canonical=DeviceSd::files.find(file),previous=DeviceSd::files.find(file+".previous");
+                CHECK((canonical!=DeviceSd::files.end() && canonical->second.bytes==old) || (previous!=DeviceSd::files.end() && previous->second.bytes==old));}
+            if(mode==19){CHECK_EQ(DeviceSd::files[file].bytes,Tune(false,false,12222));CHECK(!DeviceSd::files.count(file+".previous"));}
+        }
+        if(mode==7)CHECK_EQ(DeviceSd::files[file+".candidate"].bytes,std::vector<uint8_t>({77}));
+        if(mode==8)CHECK_EQ(DeviceSd::files[file+".previous"].bytes,std::vector<uint8_t>({88}));
+        if(mode==11 || mode==14 || mode==15 || mode==16){CHECK_EQ(result.state,BttCommitState::Recovery);CHECK(result.artifacts);CHECK(!h.f.load->BeginUpload(true));}
+        UploadUnchanged(h.f,protected_files,backing,gen,session,saved,path);
+        DeviceSd::fail_close_path.clear();DeviceSd::fail_remove_path.clear();DeviceSd::fail_read_path.clear();DeviceSd::read_open_hook={};
+    }
+}
+TEST_CASE(BttNamed_binding_checks_candidate_operation_integrity_and_duplicate_payload) {
+    NamedHarness h;BttCommitFacts f;f.id=500;f.operation=h.wire->owner.State().Operation();
+    f.length=h.host->UploadLength();f.raw=h.host->UploadRawCrc();f.btt=h.host->UploadBttCrc();
+    char command[640],reply[640];const auto writes=DeviceSd::write_calls,renames=DeviceSd::rename_calls;
+    const auto request=[&](BttCommitFacts input,const char* path) {
+        CHECK(FormatBttBind(input,path,command,sizeof(command)));std::string line(command);line.pop_back();
+        CHECK(h.f.load->BindNamed(line,h.wire->owner.State().Operation(),h.wire->upload.Describe(),true,true,reply,sizeof(reply)));
+        BttCommitFacts parsed;char target[256];bool bound=false;std::string response(reply);response.pop_back();
+        CHECK(ParseBttCommit(response,parsed,target,sizeof(target),bound));return parsed.state;
+    };
+    auto bad=f;bad.raw^=1;CHECK_EQ(request(bad,"x.btt"),BttCommitState::Rejected);
+    bad=f;bad.operation[0]^=1;CHECK_EQ(request(bad,"x.btt"),BttCommitState::Rejected);
+    CHECK_EQ(request(f,"BroTracker/.btt-load/x.btt"),BttCommitState::Rejected);
+    CHECK_EQ(request(f,"x.btt"),BttCommitState::Bound);
+    CHECK_EQ(request(f,"other.btt"),BttCommitState::Rejected);
+    CHECK_EQ(request(f,"x.btt"),BttCommitState::Bound);
+    CHECK_EQ(DeviceSd::write_calls,writes);CHECK_EQ(DeviceSd::rename_calls,renames);
+}
+TEST_CASE(BttNamed_legacy_current_also_excludes_automatic_session_writer_during_upload_commit) {
+    NamedHarness h(true);CHECK(!h.f.load->RetainsTune());CHECK(!h.f.load->LegacyCheckpointAllowed());
+    CHECK(!DeviceSd::files.count(kSessionPath));const auto before=h.f.control.Snapshot();
+    CHECK(h.host->CommitUpload(1,"x.btt",{1,BttTargetStatus::Absent},h.now));h.Finish();
+    CHECK_EQ(h.host->CommitResult().state,BttCommitState::Saved);CHECK_EQ(DeviceSd::files["/x.btt"].bytes,h.bytes);
+    CHECK(!DeviceSd::files.count(kSessionPath));CHECK(!h.f.load->RetainsTune());CHECK_EQ(h.f.control.Snapshot().tempo,before.tempo);
+    for(unsigned n=0;n<10;++n)h.f.Turn();CHECK(h.f.load->LegacyCheckpointAllowed());
+}
+TEST_CASE(BttNamed_capability_reserved_binding_cancel_and_disconnect_never_fake_saved) {
+    for(unsigned mode=0;mode<7;++mode) {
+        NamedHarness h;BttTargetFacts absent{1,BttTargetStatus::Absent};
+        if(mode==0){h.host->AllowNamedCommit(false);CHECK(!h.host->CommitUpload(1,"x.btt",absent,h.now));continue;}
+        if(mode==1){CHECK(!h.host->CommitUpload(1,"BroTracker/.BTT-LOAD/x.btt",absent,h.now));continue;}
+        CHECK(h.host->CommitUpload(1,"x.btt",absent,h.now));
+        if(mode==2){h.host->ReleaseUpload();for(unsigned n=0;n<1000 && h.host->UploadActive();++n)h.Tick();CHECK(!DeviceSd::files.count("/x.btt"));continue;}
+        if(mode==6){
+            for(unsigned n=0;n<1000 && !h.f.load->NamedBound();++n)h.Tick();CHECK(h.f.load->NamedBound());
+            h.wire->write_stall=true;for(unsigned n=0;n<10;++n)h.Tick();h.now+=16000;h.host->Poll(h.now);
+            CHECK_EQ(h.host->CommitResult().state,BttCommitState::Unconfirmed);CHECK(!DeviceSd::files.count("/x.btt"));h.host->Close();continue;
+        }
+        for(unsigned n=0;n<3000 && h.f.load->NamedFacts().state!=BttCommitState::Pending;++n)h.Tick();
+        CHECK_EQ(h.f.load->NamedFacts().state,BttCommitState::Pending);
+        if(mode==3){h.host->ReleaseUpload();h.Finish();CHECK_EQ(h.host->CommitResult().state,BttCommitState::Saved);}
+        if(mode==4){h.host->Close();CHECK_EQ(h.host->CommitResult().state,BttCommitState::Unconfirmed);
+            for(unsigned n=0;n<10000 && h.f.load->NamedFacts().state==BttCommitState::Pending;++n)h.f.Turn();
+            CHECK_EQ(h.f.load->NamedFacts().state,BttCommitState::Saved);CHECK_EQ(DeviceSd::files["/x.btt"].bytes,h.bytes);
+        }
+        if(mode==5){h.wire->output_stall=true;
+            for(unsigned n=0;n<10000 && h.f.load->NamedFacts().state==BttCommitState::Pending;++n)h.f.Turn();
+            h.now+=16000;h.host->Poll(h.now);CHECK(h.host->CommitResult().state!=BttCommitState::Saved);
+            CHECK_EQ(DeviceSd::files["/x.btt"].bytes,h.bytes);
+        }
+    }
 }

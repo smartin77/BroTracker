@@ -497,8 +497,9 @@ object kinds have separate capabilities. `BTBULK1 CAP 1 512 4` therefore
 advertises the framed link only, not BTT/session upload, download, verification or
 commit support. Production now separately advertises the narrow current-tune
 download and private VERIFIED-only upload capabilities below. Other upload
-selectors, unimplemented objects and named COMMIT return correlated ERROR
-Unsupported (value 7). Existing ASCII/hex EXPORTCAP remains
+selectors and unimplemented objects return correlated ERROR Unsupported (value 7).
+Unbound COMMIT remains Unsupported; separately gated scoped named binding/commit
+is described below. Existing ASCII/hex EXPORTCAP remains
 independent and alone does not enable binary OPEN. Without it, use legacy download export
 and report upload unsupported. New capability discovery never adopts data or
 mutates storage/playback. Old terminals ignore the capability and stay in text
@@ -609,7 +610,7 @@ VERIFIED retains its exclusive private backing and host frozen source until
 release/cancellation/failure. It never replaces current music, destination,
 playback resources, named files, session or a saved revision. Existing pump
 15s inactivity/60s no-progress limits also apply to retained verification work;
-timeout is failure, never Save. COMMIT is explicitly rejected as Unsupported
+timeout is failure, never Save. Unbound COMMIT is explicitly rejected as Unsupported
 before entering the commit barrier, leaving CANCEL possible. SESSION and named
 path uploads are unsupported. No durable intent/receipt or Save As policy is added.
 
@@ -628,7 +629,8 @@ Implementation: `tools/btt/bulk_upload.h`, StoppedLoad's upload lease and cleanu
 ProductionBulkLink, BttBulkTransport and BringUpSerial's explicit backend API.
 Native tests exercise actual host/device adapters and faulted fake SD. Evidence,
 measured firmware layout delta and remaining qualification are under
-`_backyard/btt-upload`. Named commit/recovery and product Save Tune remain future work.
+`_backyard/btt-upload`. The later scoped named commit is described below; durable
+reset-safe recovery and product Save Tune remain future work.
 
 ### Read-only named BTT target inspection (implemented)
 
@@ -683,6 +685,80 @@ allocation. Facts describe only the inspected target during that read-only windo
 A future checked commit must recheck absence/fingerprint and recovery evidence.
 Implementation/evidence: `src/bringup/btt_target_protocol.h`, StoppedLoad inspection,
 production dispatcher and `_backyard/btt-target-inspection/`.
+
+### Checked named BTT commit (connection/boot-scoped backend, implemented)
+
+`BTBTT1 COMMITCAP 1 scoped` independently gates named commit. Upload capability
+alone still means VERIFIED only. Save Tune remains disabled; no current backing,
+accepted destination, playback/session or host saved/adopted revision is updated.
+The host backend is `BttBulkTransport::CommitUpload(id, path, expected, now)` (also
+exposed by BringUpSerial); no UI sends it automatically.
+
+```text
+BTBTT1 BIND 1 <id> <bulk-operation-32hex> <source-length> <source-raw-crc> <source-btt-crc> <present-0-or-1> <base-length> <base-raw-crc> <base-btt-crc> <@hex-target>
+BTBTT1 BOUND 1 <id> <operation> <source-length> <source-raw-crc> <source-btt-crc> <state> <FsSave-outcome> <artifact-mask> <@hex-target>
+BTBTT1 COMMITTED 1 <id> <operation> <source-length> <source-raw-crc> <source-btt-crc> <state> <FsSave-outcome> <artifact-mask> <@hex-target>
+```
+
+BIND travels through existing production command routing/bulk TEXT. It requires
+the matching VERIFIED owned upload and frozen integrity facts, valid SD-relative
+BTT target and existing stopped/settled admission. Absent bases have all three
+base facts zero; present bases require a valid BTT length and both CRCs. IDs are
+strictly increasing for this boot; the current identical binding is repeatable
+without mutations, but a different payload/reused older ID rejects. Rebinding a
+bound candidate to another target is refused. Root/nested destinations, reserved
+paths and FAT alias rules are the same as target inspection. No tune identity or
+title rewrite occurs: named saving copies the complete frozen bytes exactly.
+
+States: 2 Bound, 3 Pending, 4 Saved, 5 Rejected, 6 Failed, 7 Recovery-required.
+Host-local Binding (1) and Unconfirmed (8) are not saved states. FsSave outcome
+numbers retain the existing enum (Saved=1, BackupRetained=2, Invalid=3, Collision=5,
+Failed=6, PromotionFailed=7, RollbackFailed=8, CleanupRequired=9). Artifact bits:
+1 owned candidate, 2 owned previous, 4 open owned wrapper, 8 canonical promoted,
+16 uncertain promoted canonical. Bit 8 is a fact, not deletion authority or success.
+
+Only after matching BOUND does the host queue the existing **binary COMMIT** once.
+The bulk pump's commit barrier is acceptance of that COMMIT, before filesystem
+mutation. CANCEL before it retires the private candidate without named writes;
+after it CANCEL cannot undo the transaction. It finishes or retains owned recovery
+evidence. Disconnect marks the host Unconfirmed and never replays BIND/COMMIT;
+the admitted device transaction continues cooperatively while stopped/settled,
+including after disconnect. Priority STOP retains its existing route.
+
+FsSave owns the same checked writer, temporary/previous paths, promotion and
+rollback primitives as ordinary Save. Its cooperative exact-byte path checks
+target absence or valid schema/length/raw/embedded CRC, checks for unresolved
+siblings, exclusively creates its candidate, copies <=512 bytes per turn, checks
+sync/close/reopen, fully validates and compares exact bytes in <=256-byte chunks,
+rechecks the target and siblings, then uses checked promotion/rollback. The promoted
+canonical is reopened, fully validated and exactly compared before owned previous
+cleanup and success. Changed/invalid/directory targets and unowned siblings are
+never overwritten or deleted. Failed exclusive creation grants no cleanup rights.
+
+The host requires **both** the correlated COMMITTED Saved facts and a matching
+successful binary RESULT. Backup-retained, cleanup/rollback failure, missing result
+or promotion uncertainty are non-success. COMMITTED Saved without binary RESULT
+is not sufficient. Binding/reply IDs, target and candidate integrity are checked;
+the pump independently checks operation/revision/length/raw CRC in RESULT.
+
+Owned recovery blocks conflicting reuse. The existing explicit `BTBTT1 CLEANUP 1`
+may retry this boot's positively owned FsSave cleanup/rollback. After promotion it
+first closes the uncertain wrapper and cooperatively revalidates/recompares the
+canonical against its retained immutable source before removing previous data.
+It never replays promotion or deletes an unowned sibling. No destructor retries
+are used. Ordinary Save recovery IDs cannot commandeer a named transaction.
+
+This is **not reset-safe**: no durable intent/result records, persistent operation
+identity, or recovery/QUERY across reset exists yet. Lost results stay Unconfirmed;
+there is no automatic commit replay or durable-saved claim. A reset loses RAM
+ownership/correlation and leaves recovery siblings for a later explicit design.
+Do not silently remove them to permit reuse.
+
+Each cooperative service turn yields to existing refill/headroom scheduling.
+Full BTT validation, individual FAT lookups/open/read/write/sync/close/delete calls,
+and the existing short rename/rollback sequence remain synchronous. They cannot be
+preempted by a pump budget; no hard realtime latency bound is claimed. Implementation
+and native/build evidence: `_backyard/btt-named-commit/`.
 
 ### Link negotiation, framing and coexistence
 

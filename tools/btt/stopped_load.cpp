@@ -4,6 +4,45 @@
 #include <cstring>
 
 namespace btt::production {
+bool StoppedLoad::BindNamed(std::string_view line,const Bulk::Id& operation,const Bulk::Descriptor& d,bool verified,bool ready,char* reply,unsigned capacity) noexcept {
+    BttCommitFacts request;char path[256];if(!ParseBttBind(line,request,path,sizeof(path)))return false;
+    if(request.id==named_.id && request.operation==named_.operation && !std::strcmp(path,path_) &&
+       request.length==named_.length && request.raw==named_.raw && request.btt==named_.btt &&
+       request.present==named_.present && request.base_length==named_.base_length && request.base_raw==named_.base_raw && request.base_btt==named_.base_btt) {
+        FormatBttCommit("BOUND",named_,path_,reply,capacity);return true;
+    }
+    if(!ready || !verified || !upload_owned_ || upload_release_ || !sealed_ || !save_.CanDestroy() ||
+       request.id<=named_last_ || !ValidBttTarget(path,BTT_BACKING_DIRECTORY) || request.operation!=operation ||
+       request.length!=d.total || request.raw!=d.raw_crc || request.btt!=d.btt_crc || named_.state==BttCommitState::Bound) {
+        request.state=BttCommitState::Rejected;FormatBttCommit("BOUND",request,path,reply,capacity);return true;
+    }
+    named_=request;named_.state=BttCommitState::Bound;named_last_=request.id;named_reply_=false;std::strcpy(path_,path);
+    FormatBttCommit("BOUND",named_,path_,reply,capacity);return true;
+}
+Bulk::Outcome StoppedLoad::CommitNamed(bool ready) noexcept {
+    if(named_.state==BttCommitState::Bound) {
+        if(!save_.BeginExact(sealed_,backings_,upload_token_,path_,{named_.present,named_.base_length,named_.base_raw,named_.base_btt},ready)) {
+            named_.state=BttCommitState::Failed;named_reply_=true;return Bulk::Outcome::Failed;
+        }
+        named_.state=BttCommitState::Pending;
+    }
+    if(named_.state==BttCommitState::Pending)return Bulk::Outcome::Pending;
+    return named_.state==BttCommitState::Saved?Bulk::Outcome::Ok:Bulk::Outcome::Failed;
+}
+void StoppedLoad::StepNamed(bool ready) noexcept {
+    if(named_.state!=BttCommitState::Pending || !ready)return;
+    save_.StepExact(document_,work_,ready);
+    if(save_.ExactActive())return;
+    named_.outcome=uint32_t(save_.outcome());named_.artifacts=save_.Artifacts();
+    named_.state=save_.outcome()==SaveOutcome::Saved && save_.CanDestroy()?BttCommitState::Saved:
+        !save_.CanDestroy() || save_.promoted()?BttCommitState::Recovery:
+        save_.outcome()==SaveOutcome::Invalid || save_.outcome()==SaveOutcome::Collision?BttCommitState::Rejected:BttCommitState::Failed;
+    named_reply_=true;
+}
+unsigned StoppedLoad::NamedReply(char* out,unsigned capacity) noexcept {
+    if(!named_reply_)return 0;
+    const auto n=FormatBttCommit("COMMITTED",named_,path_,out,capacity);if(n)named_reply_=false;return n;
+}
 bool StoppedLoad::TargetCommand(std::string_view line,bool ready,char* reply,unsigned capacity) noexcept {
     uint32_t id=0;char path[256];
     if(!ParseBttTargetRequest(line,id,path,sizeof(path)))return false;
@@ -201,6 +240,7 @@ SaveReport StoppedLoad::Save(uint32_t id,bool ready) noexcept {
 }
 RecoveryReport StoppedLoad::Recover(uint32_t id,uint32_t target,bool ready) noexcept {
     RecoveryReport report{id,target,RecoveryStatus::Rejected,"stale-request"};
+    if(named_.state==BttCommitState::Pending || named_.state==BttCommitState::Recovery){report.reason="named-commit-owned-recovery";return report;}
     if(!id || id<last_recovery_.id)return report;
     if(id==last_recovery_.id) {
         if(target==last_recovery_.target)return last_recovery_;
@@ -404,6 +444,7 @@ void StoppedLoad::Cleanup() noexcept {
     if(committed_cleanup_){committed_cleanup_=false;reason_="ok";}
 }
 void StoppedLoad::Step(bool ready) noexcept {
+    if(named_.state==BttCommitState::Pending){StepNamed(ready);return;}
     if(TargetActive()){StepTarget(ready);return;}
     if(upload_owned_){ServiceUploadCleanup(ready);return;}
     // Service advances at most one producer action and itself yields to refills.
@@ -680,6 +721,8 @@ bool StoppedLoad::Complete(const PatternAppliedRequest& applied,InstrumentDefini
 bool StoppedLoad::BeginUpload(bool ready) noexcept {
     if(!ready || upload_owned_ || Busy() || ExportActive() || PrivateCleanupPending() ||
        private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || session_.RecoveryPending())return false;
+    if(!save_.CanDestroy())return false;
+    named_={};named_reply_=false;
     upload_owned_=true;upload_release_=upload_writer_=upload_cleanup_blocked_=false;
     upload_attempts_=upload_cleanup_phase_=0;upload_token_={};upload_code_=Code::Ok;
     return true;

@@ -2,6 +2,7 @@
 #include "serial_transport.h"
 #include "btt_working_tune.h"
 #include "bulk/bulk.h"
+#include "bringup/btt_commit_protocol.h"
 #include "../../tools/btt/foundation.h"
 #include "../../tools/bulk_usb/host_transport.h"
 #include <string>
@@ -12,7 +13,7 @@
 class BttBulkTransport final:public SerialTransport,private BroTracker::Bulk::Endpoint,
     private BroTracker::Bulk::Transport,private BroTracker::Bulk::Clock {
 public:
-    enum class Result {Idle,Pending,Ready,Verified,Released,Failed};
+    enum class Result {Idle,Pending,Ready,Verified,Released,Failed,Saved};
     explicit BttBulkTransport(std::unique_ptr<SerialTransport>);
     bool Open(FILE*,const char*)override;
     void Close()override;
@@ -24,11 +25,15 @@ public:
     const char* Error()const override{return lost_?error_.c_str():native_->Error();}
     void Poll(uint32_t now);
     bool Download(const char* boot,uint64_t generation,uint32_t now);
-    // Explicit backend-only operation. No named path, COMMIT or document adoption.
+    // Explicit backend-only upload. Naming/commit is separately capability gated;
+    // neither path adopts a document or advances a host saved revision.
     void AllowVerifiedUpload(bool allowed){upload_cap_=allowed;}
     bool Upload(BroTracker::BttWorkingSnapshot snapshot,const char* boot,uint32_t now);
     void ReleaseUpload();
-    bool UploadActive()const{return uploading_ && (opening_ || pump_.Active());}
+    void AllowNamedCommit(bool allowed){commit_cap_=allowed;}
+    bool CommitUpload(uint32_t,const char*,const BroTracker::BttTargetFacts&,uint32_t now);
+    const BroTracker::BttCommitFacts& CommitResult()const{return commit_;}
+    bool UploadActive()const{return uploading_ && (opening_ || pump_.Active() || commit_.state==BroTracker::BttCommitState::Pending);}
     Result UploadResult()const{return uploading_?result_:upload_result_;}
     uint64_t UploadRevision()const{return upload_revision_;}
     uint32_t UploadLength()const{return upload_length_;}
@@ -56,6 +61,12 @@ private:
     bool lost_=false,opening_=false,upload_cap_=false,uploading_=false,cancel_queued_=false;
     Result upload_result_=Result::Idle;
     BroTracker::BttWorkingSnapshot upload_snapshot_;
+    BroTracker::BttCommitFacts commit_;
+    std::string commit_path_,binding_;
+    unsigned binding_at_=0;
+    uint32_t commit_started_=0;
+    bool commit_cap_=false,commit_sent_=false,commit_ack_=false,commit_report_saved_=false;
+    void ConfirmCommit();
     uint64_t upload_revision_=0;
     uint32_t upload_length_=0,upload_raw_=0,upload_btt_=0;
     Result result_=Result::Idle;

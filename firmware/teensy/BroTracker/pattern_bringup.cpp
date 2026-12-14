@@ -364,6 +364,8 @@ namespace
         void Release()override{g_btt_load.ReleaseUpload();}
         bool Owned()const override{return g_btt_load.UploadOwned();}
         uint32_t Micros()override{return micros();}
+        bool CanCommit()const override{return g_btt_load.NamedBound();}
+        Bulk::Outcome Commit()override{return g_btt_load.CommitNamed(BttIdle());}
     } g_upload_storage;
     btt::VerifiedBttUpload g_upload(g_upload_storage);
     ProductionBulkLink g_link(g_link_buffers,g_command_workspace,g_link_route,&g_download,&g_upload);
@@ -476,7 +478,7 @@ namespace
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
         if(advertise_snapshot) {static const char capability[] PROGMEM="BTBTT1 CONTEXTCAP 1\n";(void)QueueLine(capability);}
         static constexpr char btt_caps[] BTT_DIGEST_LITERAL=
-            "BTBTT1 TARGETCAP 1\nBTBTT1 NEWCAP 1\nBTBTT1 SAVECAP 1\nBTBTT1 EXPORTCAP 1 64\nBTBTT1 LOADCAP 1\nBTBTT1 DIGESTCAP 1\nBTBTT1 BOOTCAP 1\nBTBTT1 CURRENTCAP 1\n";
+            "BTBTT1 COMMITCAP 1 scoped\nBTBTT1 TARGETCAP 1\nBTBTT1 NEWCAP 1\nBTBTT1 SAVECAP 1\nBTBTT1 EXPORTCAP 1 64\nBTBTT1 LOADCAP 1\nBTBTT1 DIGESTCAP 1\nBTBTT1 BOOTCAP 1\nBTBTT1 CURRENTCAP 1\n";
         if(advertise_snapshot) (void)QueueLine(btt_caps);
 #endif
         QueueDeviceFacts();
@@ -756,6 +758,10 @@ namespace
     void StorageCommand(const char* line,std::uint32_t now);
     void BttCommand(const char* line) {
         {char reply[kPathProtocolCapacity];
+            if(g_btt_load.BindNamed(line,g_link.State().Operation(),g_upload.Describe(),g_upload.Verified(),
+                g_protocol_connected && BulkSettled() && BttIdle(),reply,sizeof(reply))){(void)QueueLine(reply);return;}
+        }
+        {char reply[kPathProtocolCapacity];
             if(g_btt_load.TargetCommand(line,g_protocol_connected && BulkSettled() && BttIdle(),reply,sizeof(reply))) {
                 if(reply[0])(void)QueueLine(reply);return;
             }
@@ -835,6 +841,7 @@ namespace
         // Active refills were serviced at the start of this foreground turn.
         if(g_streaming.RefillNeeded() || !g_streaming.BackgroundHeadroom())return;
         g_btt_load.Step(BttIdle());
+        {char reply[kPathProtocolCapacity];if(g_btt_load.NamedReply(reply,sizeof(reply)))(void)QueueLine(reply);}
         {char reply[kPathProtocolCapacity];if(g_btt_load.TargetReply(reply,sizeof(reply)))(void)QueueLine(reply);}
         if(g_btt_load.phase()==btt::production::LoadPhase::Ready) {
             InterruptGuard guard;
@@ -848,6 +855,7 @@ namespace
         if(checkpoint || before!=g_btt_load.phase())BttReply();
     }
     BttSerialDisposition BttCommandPolicy(std::string_view line) {
+        if(g_btt_load.NamedFacts().state==BttCommitState::Recovery && line=="BTBTT1 CLEANUP 1")return BttSerialDisposition::Dispatch;
         if(g_btt_load.TargetActive() && (line=="BTTEST1 STOP" || line=="BTBTT1 CLEANUP 1"))return BttSerialDisposition::Dispatch;
         if(g_btt_load.UploadCleanupPending() && line=="BTBTT1 CLEANUP 1")return BttSerialDisposition::Dispatch;
         return BttSerialPolicy(line,g_btt_load.Busy(),g_btt_load.RetainsTune(),g_btt_load.SaveRecoveryPending(),BttIdle(),g_btt_load.ExportActive() || g_btt_load.UploadOwned(),g_btt_load.PlaybackBlocked(),g_btt_load.BinaryExportActive() || g_btt_load.UploadOwned(),g_btt_load.PrivateCleanupActive());
@@ -1967,7 +1975,7 @@ namespace
         if(status.tempo && status.tempo!=g_session_tempo) {g_session_tempo=status.tempo;g_session_save.Changed();}
         if(
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-            !g_btt_load.Busy() && !g_btt_load.RetainsTune() &&
+            g_btt_load.LegacyCheckpointAllowed() &&
 #endif
             (!g_protocol_connected || TxRoom(1)) && g_session_save.Ready(!g_session_recovery_blocked && g_storage_backend.ready && !StorageBlock(true))) {
             g_session.published=g_active_pattern;g_session.published_tempo=g_published_tempo;

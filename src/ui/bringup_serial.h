@@ -285,6 +285,8 @@ public:
     void ReleaseBttUpload(){bulk_->ReleaseUpload();}
     BttBulkTransport::Result BttUploadResult()const{return bulk_->UploadResult();}
     bool BttUploadSupported()const{return upload_cap_;}
+    bool RequestBttCommit(uint32_t id,const char* path,const BroTracker::BttTargetFacts& base,uint32_t now){return connected_ && MidiRecoveryStopped() && bulk_->CommitUpload(id,path,base,now);}
+    const BroTracker::BttCommitFacts& BttCommitResult()const{return bulk_->CommitResult();}
     bool RequestBttTarget(const char*,std::uint32_t now);
     bool BttTargetSupported()const{return target_client_.Supported();}
     const BroTracker::BttTargetFacts& BttTargetResult()const{return target_client_.Facts();}

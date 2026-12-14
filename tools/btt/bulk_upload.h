@@ -19,6 +19,8 @@ public:
         virtual void Release()=0; // Schedule guarded cleanup, never IO in disconnect.
         virtual bool Owned()const=0;
         virtual uint32_t Micros()=0;
+        virtual bool CanCommit()const{return false;}
+        virtual BroTracker::Bulk::Outcome Commit(){return BroTracker::Bulk::Outcome::Failed;}
     };
 private:
     Storage& storage_;
@@ -65,8 +67,8 @@ public:
         } else if(phase_==2) {ok=storage_.Validate(total,descriptor_.btt_crc);if(ok)phase_=3;}
         Timed(start);return !ok?O::Failed:phase_==3?O::Ok:O::Pending;
     }
-    bool CommitSupported()const override{return false;}
-    BroTracker::Bulk::Outcome Commit()override{return BroTracker::Bulk::Outcome::Failed;}
+    bool CommitSupported()const override{return Verified() && storage_.CanCommit();}
+    BroTracker::Bulk::Outcome Commit()override{return storage_.Commit();}
     BTT_FLASHMEM("upload_cancel") BroTracker::Bulk::Outcome Cancel()override {
         storage_.Release();phase_=0;
         return storage_.Owned()?BroTracker::Bulk::Outcome::Pending:BroTracker::Bulk::Outcome::Ok;

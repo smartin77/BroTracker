@@ -19,6 +19,7 @@ public:
 }
 BttBulkTransport::BttBulkTransport(std::unique_ptr<SerialTransport> p):native_(std::move(p)),driver_(*native_){}
 bool BttBulkTransport::Open(FILE* log,const char* device){
+    commit_cap_=commit_sent_=commit_ack_=commit_report_saved_=false;commit_={};binding_.clear();commit_path_.clear();binding_at_=0;
     lost_=opening_=uploading_=upload_cap_=cancel_queued_=false;upload_snapshot_={};upload_result_=Result::Idle;result_=Result::Idle;error_.clear();
     if(!native_->Open(log,device))return false;
     pump_.Reset(true,*this);driver_.at=driver_.size=driver_.pending=0;driver_.frozen=nullptr;
@@ -45,6 +46,13 @@ void BttBulkTransport::Poll(uint32_t now){
     }
     if(mode==Mode::AwaitOk || mode==Mode::Framed){
         pump_.Tick(*this,*this,*this,now);
+        using S=BroTracker::BttCommitState;
+        if(commit_.state==S::Binding && binding_at_<binding_.size()) {
+            const auto n=std::min<unsigned>(512,binding_.size()-binding_at_);
+            if(pump_.TextFragment({reinterpret_cast<const uint8_t*>(binding_.data()+binding_at_),uint16_t(n)}))binding_at_+=n;
+        }
+        if(commit_.state==S::Bound && !pump_.PendingBytes() && pump_.Commit()){commit_sent_=true;commit_.state=S::Pending;}
+        if((commit_.state==S::Binding || commit_.state==S::Bound || commit_.state==S::Pending) && uint32_t(now-commit_started_)>=15000)commit_.state=S::Unconfirmed;
         if(pump_.LinkMode()==Mode::Lost){lost_=true;Fail("Binary link lost; reconnect required");return;}
         if(opening_ && Framed() && !pump_.PendingBytes()){
             opening_=false;auto d=Describe();
@@ -53,6 +61,7 @@ void BttBulkTransport::Poll(uint32_t now){
         }
         if(uploading_ && result_==Result::Pending && pump_.OperationPhase()==Phase::Verified)result_=upload_result_=Result::Verified;
         if(pump_.OperationPhase()==Phase::Retained){
+            if(commit_sent_){if(commit_.state==S::Pending)commit_.state=S::Unconfirmed;return;}
             if(result_==Result::Pending || result_==Result::Verified)Fail("BTT transfer failed; prior host work retained");
             if(!cancel_queued_)cancel_queued_=pump_.Cancel();
         }
@@ -148,11 +157,31 @@ Outcome BttBulkTransport::Verify(uint32_t total,uint32_t raw){
     }catch(const std::exception&){Fail("Host BTT validation allocation failed");return Outcome::Failed;}
 }
 Outcome BttBulkTransport::Cancel(){candidate_.reset();std::vector<uint8_t>{}.swap(bytes_);return Outcome::Ok;}
-void BttBulkTransport::Text(Bytes b){Append(reinterpret_cast<const char*>(b.data),b.size);Append("\n",1);}
+void BttBulkTransport::Text(Bytes b){
+    std::string_view line(reinterpret_cast<const char*>(b.data),b.size);BroTracker::BttCommitFacts f;char path[256];bool bound=false;
+    if(BroTracker::ParseBttCommit(line,f,path,sizeof(path),bound) && f.id==commit_.id && f.operation==commit_.operation &&
+       f.length==commit_.length && f.raw==commit_.raw && f.btt==commit_.btt && commit_path_==path) {
+        using S=BroTracker::BttCommitState;
+        if(bound && commit_.state==S::Binding){commit_.state=f.state==S::Bound?S::Bound:S::Rejected;}
+        if(!bound && commit_sent_ && (commit_.state==S::Pending || commit_.state==S::Unconfirmed)) {
+            commit_.state=f.state;commit_.outcome=f.outcome;commit_.artifacts=f.artifacts;
+            if(f.state==S::Saved){commit_report_saved_=true;commit_.state=S::Pending;}
+            ConfirmCommit();
+        }
+    }
+    Append(reinterpret_cast<const char*>(b.data),b.size);Append("\n",1);
+}
+void BttBulkTransport::ConfirmCommit(){
+    if(commit_ack_ && commit_report_saved_ && commit_.state==BroTracker::BttCommitState::Pending && commit_.outcome==1 && !(commit_.artifacts&~8u)) {
+        commit_.state=BroTracker::BttCommitState::Saved;upload_result_=Result::Saved;upload_snapshot_={};uploading_=false;result_=Result::Idle;
+    }
+}
 void BttBulkTransport::Finished(Outcome result){
+    if(commit_sent_){commit_ack_=result==Outcome::Ok;ConfirmCommit();return;}
     if(uploading_){upload_result_=result_==Result::Failed?Result::Failed:Result::Released;upload_snapshot_={};uploading_=false;result_=Result::Idle;return;}
 if(result==Outcome::Ok && candidate_)result_=Result::Ready;else Fail("BTT download cancelled/rejected; prior host work retained");}
 void BttBulkTransport::Abandoned(){
+    if(commit_sent_ && commit_.state==BroTracker::BttCommitState::Pending)commit_.state=BroTracker::BttCommitState::Unconfirmed;
     if(uploading_){upload_result_=Result::Failed;upload_snapshot_={};uploading_=false;}
     if(result_==Result::Pending || result_==Result::Verified)Fail("BTT transfer disconnected; prior host work retained");
 }
@@ -171,6 +200,7 @@ bool BttBulkTransport::Upload(BroTracker::BttWorkingSnapshot snapshot,const char
     }
     if(!Negotiate(boot,now))return false;
     upload_revision_=snapshot.Revision();upload_length_=d.saved_bytes;upload_btt_=d.whole_crc;upload_raw_=crc^0xffffffffu;
+    commit_={};commit_sent_=commit_ack_=commit_report_saved_=false;binding_.clear();binding_at_=0;
     upload_snapshot_=std::move(snapshot);uploading_=true;cancel_queued_=false;
     error_.clear();result_=upload_result_=Result::Pending;opening_=true;return true;
 }
@@ -181,6 +211,21 @@ int BttBulkTransport::Source(uint32_t at,uint8_t* out,unsigned n) {
 }
 void BttBulkTransport::ReleaseUpload() {
     if(!uploading_)return;
+    if(commit_sent_)return; // Irreversible scoped operation: never fake a cancelled write.
+    binding_.clear();binding_at_=0;commit_.state=BroTracker::BttCommitState::Idle;
     if(pump_.Active()){if(!cancel_queued_)cancel_queued_=pump_.Cancel();}
     else {opening_=false;upload_snapshot_={};uploading_=false;upload_result_=Result::Released;result_=Result::Idle;}
+}
+bool BttBulkTransport::CommitUpload(uint32_t id,const char* path,const BroTracker::BttTargetFacts& base,uint32_t now) {
+    using S=BroTracker::BttTargetStatus;
+    if(!commit_cap_ || !id || !path || !BroTracker::ValidBttTarget(path) || !uploading_ ||
+       UploadResult()!=Result::Verified || commit_.state!=BroTracker::BttCommitState::Idle || text_pending_ ||
+       (base.status!=S::Absent && base.status!=S::Valid))return false;
+    if(base.status==S::Absent?(base.length || base.raw_crc || base.btt_crc):(base.length<32 || base.length>1048576))return false;
+    BroTracker::BttCommitFacts f;f.id=id;f.operation=pump_.Operation();f.length=upload_length_;f.raw=upload_raw_;f.btt=upload_btt_;
+    f.present=base.status==S::Valid;f.base_length=base.length;f.base_raw=base.raw_crc;f.base_btt=base.btt_crc;
+    char command[640];const auto n=BroTracker::FormatBttBind(f,path,command,sizeof(command));if(!n)return false;
+    try {std::string next_path(path),next_binding(command,n);commit_path_=std::move(next_path);binding_=std::move(next_binding);}
+    catch(const std::bad_alloc&){return false;}
+    commit_=f;commit_.state=BroTracker::BttCommitState::Binding;binding_at_=0;commit_started_=now;return true;
 }

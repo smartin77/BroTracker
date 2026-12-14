@@ -8,6 +8,7 @@
 #include "sd_session.h"
 #include "sd_source_service.h"
 #include "bringup/btt_target_protocol.h"
+#include "bringup/btt_commit_protocol.h"
 #include "bringup/instrument_commit.h"
 #include "bringup/pattern_file_store.h"
 #include "bringup/pattern_player_selection.h"
@@ -34,6 +35,9 @@ struct SaveReport {
 enum class RecoveryStatus { Cleaned, Rejected, Required };
 struct RecoveryReport {uint32_t id=0,target=0;RecoveryStatus status=RecoveryStatus::Rejected;const char* reason="none";};
 class StoppedLoad : private Reader,private ReaderControl {
+    BttCommitFacts named_;
+    uint32_t named_last_=0;
+    bool named_reply_=false;
     BttTargetFacts target_facts_;
     uint8_t target_phase_=0,target_refs_=0;
     bool target_reply_=false;
@@ -121,6 +125,12 @@ class StoppedLoad : private Reader,private ReaderControl {
     void UseComparison() noexcept;
     BTT_FLASHMEM("edit_snapshot") bool SnapshotEdits() noexcept;
 public:
+    BTT_FLASHMEM("named_bind") bool BindNamed(std::string_view,const Bulk::Id&,const Bulk::Descriptor&,bool verified,bool ready,char*,unsigned) noexcept;
+    bool NamedBound()const noexcept{return named_.state==BttCommitState::Bound;}
+    BTT_FLASHMEM("named_commit") Bulk::Outcome CommitNamed(bool ready) noexcept;
+    BTT_FLASHMEM("named_step") void StepNamed(bool ready) noexcept;
+    BTT_FLASHMEM("named_reply") unsigned NamedReply(char*,unsigned) noexcept;
+    const BttCommitFacts& NamedFacts()const noexcept{return named_;}
     BTT_FLASHMEM("target_begin") BttTargetStatus InspectTarget(uint32_t,const char*,bool ready) noexcept;
     bool TargetActive()const noexcept{return target_phase_!=0;}
     BttTargetFacts TargetFacts()const noexcept{return target_facts_;}
@@ -138,6 +148,7 @@ public:
     BTT_FLASHMEM("upload_validate") bool ValidateUpload(uint32_t,uint32_t) noexcept;
     void ReleaseUpload() noexcept {if(upload_owned_)upload_release_=true;}
     bool UploadOwned()const noexcept{return upload_owned_;}
+    bool LegacyCheckpointAllowed()const noexcept{return !Busy() && !RetainsTune() && !UploadOwned();}
     bool UploadCleanupPending()const noexcept{return upload_owned_ && upload_release_;}
     Code UploadCode()const noexcept{return upload_code_;}
     // ready must come from control.StorageReady() under interrupt exclusion,
@@ -171,7 +182,12 @@ public:
     bool PrivateCleanupActive()const noexcept{return private_scanning_;}
     Code PrivateCleanupCode()const noexcept{return private_code_;}
     unsigned PrivateRetainedCount()const noexcept{return backings_.SweepKept();}
-    bool RetryPrivateCleanup(bool ready) noexcept {
+    BTT_FLASHMEM("private_retry") bool RetryPrivateCleanup(bool ready) noexcept {
+        if(named_.state==BttCommitState::Recovery) {
+            if(!save_.RetryExact(ready))return false;
+            named_.state=save_.ExactActive()?BttCommitState::Pending:BttCommitState::Failed;
+            named_.artifacts=save_.Artifacts();named_reply_=!save_.ExactActive();return true;
+        }
         if(target_phase_==5){if(!ready || !CloseInput())return false;target_phase_=0;return true;}
         if(!ready || Busy() || ExportActive())return false;
         if(upload_owned_){if(!upload_release_)return false;upload_cleanup_blocked_=false;return true;}
