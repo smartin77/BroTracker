@@ -442,6 +442,14 @@ project directories, sample collection and cache packaging remain deferred.
   no device destination/backing, session, header or Save Tune UI changes. Native
   tests and Windows/ArkOS builds: `_backyard/btt-named-baseline/REPORT.md`.
   Basic Save Tune integration and physical acceptance remain open.
+* [x] Accept the frozen named Tune target in the existing BTX destination only on
+  fully correlated same-document Saved completion, together with the named-save
+  baseline. Failures/uncertainty/stale receipts preserve it; New Tune clears it.
+  Root/nested destinations remain SD-relative. Device active backing/destination,
+  adoption revision and automatic-session lineage/checkpoint consumers are unchanged.
+  Host selection is not persisted into device session context or across fresh context
+  restoration; coordinated destination/session handoff and Save Tune UI remain open.
+  Native regressions and Windows/ArkOS builds: `_backyard/btt-named-destination/REPORT.md`.
 * [x] Implement the pure 512-byte persistent named-save record codec: explicit
   little-endian fields, CRC/strict validation, caller-owned buffers and unchanged
   decode output on failure. Seven focused native tests and Teensy ARM compilation

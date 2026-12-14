@@ -284,7 +284,7 @@ public:
     bool RequestNewTune(std::uint32_t now);
     bool RequestBttUpload(LocalPatternEditor&,std::uint32_t now);
     // Explicit backend only. Saved records the frozen artifact's named baseline,
-    // never device destination adoption, reconciliation or a session checkpoint.
+    // and accepts its BTX named target, never device adoption or a session checkpoint.
     enum class BttSaveState { Idle, Pending, Saved, Rejected, Failed, Unconfirmed };
     struct BttSaveFacts {
         BttSaveState state=BttSaveState::Idle;
@@ -334,6 +334,8 @@ public:
     bool BttMismatch()const{return btt_mismatch_;}
     bool BttLoadInProgress()const{return BttLoading();}
     uint32_t BttPatternId()const{return btt_pattern_;}
+    // BTX accepted named target: initialized by Load/context restoration, then
+    // updated by same-document confirmed Save/As. Not the device's active_path_.
     const std::string& BttDestination()const{return btt_destination_;}
     void CancelBttLoad();
     PatternLoadState PatternLoadResult()const {return pattern_load_state_==PatternLoadState::Pending && startup_failed_?PatternLoadState::Failed:pattern_load_state_;}

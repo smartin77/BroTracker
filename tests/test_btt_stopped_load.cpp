@@ -3288,7 +3288,7 @@ TEST_CASE(BtxSave_workflow_inspect_same_complete_snapshot_commit_without_context
         const auto protected_files=DeviceSd::files;
         const auto backing=app.device.load->AcceptedBacking()->identity();
         const auto gen=app.device.load->MusicalGeneration(),session=app.device.load->SessionGeneration(),saved=app.device.load->BttGeneration();
-        const std::string active=app.device.load->active_path(),destination=app.serial->BttDestination();
+        const std::string active=app.device.load->active_path();
         const auto frozen=app.serial->BttSaveResult();
         BttWorkingSnapshot expected;CHECK_EQ(model.Snapshot(expected),btt::Result::Ok);
         const auto bytes=UploadBytes(expected.Document().backing);
@@ -3302,7 +3302,8 @@ TEST_CASE(BtxSave_workflow_inspect_same_complete_snapshot_commit_without_context
         CHECK_EQ(result.btt_crc,expected.Document().whole_crc);
         CHECK_EQ(expected.Document().bpm,15100u);
         CHECK_EQ(result.base.status,replace?BttTargetStatus::Valid:BttTargetStatus::Absent);
-        CHECK_EQ(DeviceSd::files[file].bytes,bytes);CHECK_EQ(app.serial->BttDestination(),destination);
+        CHECK_EQ(DeviceSd::files[file].bytes,bytes);CHECK_EQ(app.serial->BttDestination(),std::string(target));
+        CHECK(app.serial->BttNamedSaveUnsaved()); // Later edits are not this saved snapshot.
         CHECK(app.serial->BttModelDirty());CHECK(!app.serial->NamedPatternSaveAvailable());
         CHECK(!app.controls->LoadSaveEnabled()[5]);
         auto unchanged=protected_files;unchanged.erase(file);
@@ -3354,7 +3355,7 @@ TEST_CASE(BtxSave_workflow_inspection_upload_commit_failure_and_cancel_preserve_
         if(mode==0)CHECK_EQ(DeviceSd::files[file].bytes,std::vector<uint8_t>({1,2,3}));
         else if(mode==5)CHECK_EQ(DeviceSd::files[file].bytes,Tune(false,false,12222));
         else if(mode!=7)CHECK(!DeviceSd::files.count(file));
-        CHECK(!result.reason.empty());CHECK_EQ(app.serial->BttDestination(),destination);
+        CHECK(!result.reason.empty());CHECK_EQ(app.serial->BttDestination(),mode==7?std::string("Other/failure.btt"):destination);
         UploadUnchanged(app.device,files,backing,gen,session,saved,active);
         DeviceSd::fail_exists_path.clear();DeviceSd::fail_write_path.clear();
     }
@@ -3362,6 +3363,7 @@ TEST_CASE(BtxSave_workflow_inspection_upload_commit_failure_and_cancel_preserve_
 TEST_CASE(BtxSave_workflow_disconnect_after_commit_is_unconfirmed_and_never_replayed) {
     for(bool timeout:{false,true}) {
     BtxApplication app;CHECK(app.Load());app.Pump(200);CHECK(BeginHostSave(app,"uncertain.btt"));
+    const auto destination=app.serial->BttDestination();
     const auto named=app.serial->NamedSaveBaseline();
     PauseHostSaveAt(app,[&]{return app.device.load->NamedFacts().state==BttCommitState::Pending;});
     CHECK_EQ(app.device.load->NamedFacts().state,BttCommitState::Pending);
@@ -3369,13 +3371,20 @@ TEST_CASE(BtxSave_workflow_disconnect_after_commit_is_unconfirmed_and_never_repl
     else app.peer->ascii.healthy=false;
     app.Pump(1);
     CHECK_EQ(app.serial->BttSaveResult().state,SaveState::Unconfirmed);
+    CHECK_EQ(app.serial->BttDestination(),destination);
     CheckNamedBaseline(*app.serial,named);
     const auto revision=app.serial->BttSaveResult().revision;
     for(unsigned n=0;n<10000 && app.device.load->NamedFacts().state==BttCommitState::Pending;++n)app.device.Turn();
     const auto writes=DeviceSd::write_calls,renames=DeviceSd::rename_calls;
     app.Pump(100);CHECK_EQ(app.serial->BttSaveResult().state,SaveState::Unconfirmed);
     CHECK_EQ(app.serial->BttSaveResult().revision,revision);
+    CHECK_EQ(app.serial->BttDestination(),destination);
     CheckNamedBaseline(*app.serial,named);
+    if(timeout) {
+        app.peer->output_stall=false;app.Pump(100); // A late successful wire result cannot adopt after uncertainty.
+        CHECK_EQ(app.serial->BttSaveResult().state,SaveState::Unconfirmed);
+        CHECK_EQ(app.serial->BttDestination(),destination);CheckNamedBaseline(*app.serial,named);
+    }
     CHECK_EQ(DeviceSd::write_calls,writes);CHECK_EQ(DeviceSd::rename_calls,renames);
     CHECK(!app.serial->RequestBttSave(app.editor,"replay.btt",app.now));
     CHECK_EQ(app.serial->BttSaveResult().state,SaveState::Unconfirmed);
@@ -3411,7 +3420,8 @@ TEST_CASE(BtxNamedBaseline_confirmed_snapshot_repeated_Save_and_later_edits_are_
     CHECK(saved.known);CHECK_EQ(saved.target,result.target);CHECK_EQ(saved.revision,result.revision);
     CHECK_EQ(saved.length,result.length);CHECK_EQ(saved.raw_crc,result.raw_crc);CHECK_EQ(saved.btt_crc,result.btt_crc);
     CHECK(!app.serial->BttNamedSaveUnsaved());CHECK(app.serial->BttModelDirty());
-    CHECK_EQ(app.serial->BttDestination(),destination);CHECK(!app.controls->LoadSaveEnabled()[5]);
+    CHECK_EQ(app.serial->BttDestination(),result.target);CHECK_EQ(std::string(app.device.load->active_path()),destination);
+    CHECK(!app.controls->LoadSaveEnabled()[5]);
 
     auto& model=const_cast<BttWorkingTune&>(app.serial->WorkingTune());
     CHECK_EQ(model.EditBpm(18888),btt::Result::Ok);CHECK(app.serial->BttNamedSaveUnsaved());
@@ -3430,7 +3440,8 @@ TEST_CASE(BtxNamedBaseline_confirmed_snapshot_repeated_Save_and_later_edits_are_
     CHECK(!app.serial->BttNamedSaveUnsaved());CHECK(app.serial->BttModelDirty());
     const auto repeated=app.serial->NamedSaveBaseline();
     CHECK(!app.serial->RequestBttSave(app.editor,"SD1/not-a-target.txt",app.now));
-    CheckNamedBaseline(*app.serial,repeated);CHECK_EQ(app.serial->BttDestination(),destination);
+    CheckNamedBaseline(*app.serial,repeated);CHECK_EQ(app.serial->BttDestination(),repeated.target);
+    CHECK_EQ(std::string(app.device.load->active_path()),destination);
 }
 
 TEST_CASE(BtxNamedBaseline_New_and_replacement_Load_establish_separate_document_lifetimes) {
@@ -3441,10 +3452,12 @@ TEST_CASE(BtxNamedBaseline_New_and_replacement_Load_establish_separate_document_
     bool admitted=false;
     for(unsigned n=0;n<200 && !admitted;++n){admitted=app.serial->RequestNewTune(app.now);if(!admitted)app.Pump(1);}
     CHECK(admitted);CheckNamedBaseline(*app.serial,saved); // No early reset on request.
+    CHECK_EQ(app.serial->BttDestination(),saved.target);
     for(unsigned n=0;n<10000 && app.serial->BttLoadInProgress();++n)app.Pump(1);
     app.Pump(200);CHECK_EQ(app.serial->PatternLoadResult(),BringUpSerial::PatternLoadState::Succeeded);
     CHECK(!app.serial->NamedSaveBaseline().known);CHECK(app.serial->NamedSaveBaseline().target.empty());
     CHECK_EQ(app.serial->NamedSaveBaseline().revision,0u);CHECK(app.serial->BttNamedSaveUnsaved());
+    CHECK(app.serial->BttDestination().empty());
     CHECK(!app.serial->BttModelDirty());
 
     // Same embedded tune ID as the first named Load is still a new host lifetime.
@@ -3456,4 +3469,53 @@ TEST_CASE(BtxNamedBaseline_New_and_replacement_Load_establish_separate_document_
     CHECK(replacement.revision>saved.revision);CHECK_EQ(replacement.revision,app.serial->WorkingTune().Revision());
     CHECK_EQ(replacement.length,expected.length);CHECK_EQ(replacement.raw_crc,expected.raw_crc);CHECK_EQ(replacement.btt_crc,expected.btt_crc);
     CHECK(!app.serial->BttNamedSaveUnsaved());CHECK(!app.serial->BttModelDirty());CHECK(!app.serial->BttMismatch());
+}
+
+TEST_CASE(BtxNamedDestination_SaveAs_accepts_root_and_nested_targets_without_device_or_session_adoption) {
+    for(const char* target:{"saved.btt","Nested/With Spaces/saved.btt"}) {
+        BtxApplication app;CHECK(app.Load());app.Pump(200);
+        DeviceSd::files["/Nested"].directory=true;DeviceSd::files["/Nested/With Spaces"].directory=true;
+        const auto files=DeviceSd::files;const auto backing=app.device.load->AcceptedBacking()->identity();
+        const auto generation=app.device.load->MusicalGeneration(),session_generation=app.device.load->SessionGeneration(),saved_generation=app.device.load->BttGeneration();
+        const std::string device_path=app.device.load->active_path(),previous=app.serial->BttDestination();
+        CHECK(BeginHostSave(app,target));CHECK_EQ(app.serial->BttDestination(),previous);
+        FinishHostSave(app);CHECK_EQ(app.serial->BttSaveResult().state,SaveState::Saved);
+        CHECK_EQ(app.serial->BttDestination(),std::string(target));
+        CHECK_EQ(app.serial->NamedSaveBaseline().target,std::string(target));CHECK(!app.serial->BttNamedSaveUnsaved());
+        CHECK(!app.serial->BttModelDirty());CHECK(!app.controls->LoadSaveEnabled()[5]);
+        UploadUnchanged(app.device,files,backing,generation,session_generation,saved_generation,device_path);
+
+        // Exercise the device's existing complete-session checkpoint consumer.
+        // Host destination acceptance must not silently retarget its stored context.
+        DrainPrivate(app.device);
+        auto metadata=SessionMetadata();CHECK_EQ(app.device.load->Checkpoint(metadata,true),PatternFileResult::Ok);
+        SdBttSession stored;BttSessionInfo info;btt::Document document;btt::Workspace work;
+        CHECK_EQ(stored.Open(kSessionPath,info,document,work),PatternFileResult::Ok);
+        CHECK_EQ(std::string(info.destination),device_path);CHECK_EQ(std::string(app.device.load->active_path()),device_path);
+        document.backing.reset();CHECK(stored.FinishRead());
+        CHECK_EQ(app.serial->BttDestination(),std::string(target));CHECK_EQ(app.serial->NamedSaveBaseline().target,std::string(target));
+    }
+}
+
+TEST_CASE(BtxNamedDestination_old_document_completion_cannot_retarget_New_or_its_next_Save) {
+    BtxApplication app;CHECK(app.Load());app.Pump(200);
+    CHECK(BeginHostSave(app,"old.btt"));FinishHostSave(app);
+    const auto old=app.serial->BttSaveResult();CHECK_EQ(old.state,SaveState::Saved);
+    char receipt[640];CHECK(FormatBttCommit("COMMITTED",old.commit,old.target.c_str(),receipt,sizeof(receipt)));
+    bool admitted=false;
+    for(unsigned n=0;n<200 && !admitted;++n){admitted=app.serial->RequestNewTune(app.now);if(!admitted)app.Pump(1);}
+    CHECK(admitted);CHECK_EQ(app.serial->BttDestination(),old.target);
+    for(unsigned n=0;n<10000 && app.serial->BttLoadInProgress();++n)app.Pump(1);
+    app.Pump(200);CHECK_EQ(app.serial->PatternLoadResult(),BringUpSerial::PatternLoadState::Succeeded);
+    CHECK(app.serial->BttDestination().empty());CHECK(!app.serial->NamedSaveBaseline().known);
+    app.peer->ascii.rx+=receipt;app.Pump(20); // Actual framed production TEXT, with old operation/snapshot/target facts.
+    CHECK(app.serial->BttDestination().empty());CHECK(!app.serial->NamedSaveBaseline().known);
+    CHECK(BeginHostSave(app,"fresh.btt"));app.peer->ascii.rx+=receipt;
+    PauseHostSaveAt(app,[&]{return app.device.load->NamedBound();});
+    CHECK_EQ(app.serial->BttSaveResult().state,SaveState::Pending);
+    CHECK(app.serial->BttDestination().empty());CHECK(!app.serial->NamedSaveBaseline().known);
+    app.peer->stall=false;FinishHostSave(app);
+    CHECK_EQ(app.serial->BttSaveResult().state,SaveState::Saved);CHECK_EQ(app.serial->BttDestination(),std::string("fresh.btt"));
+    CHECK_EQ(app.serial->NamedSaveBaseline().target,std::string("fresh.btt"));
+    CHECK(app.device.load->active_path()[0]==0); // New Tune's device context remains unnamed.
 }
