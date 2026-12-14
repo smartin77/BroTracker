@@ -3,10 +3,12 @@
 #include "backing.h"
 #include <sd_access.h>
 
+namespace btt::named_record {class FsSlot;}
 namespace btt::prototype {
 class FsBackend {
     template<class> friend class Backings;
     friend class FsSave;
+    friend class btt::named_record::FsSlot;
     bool ready_;
     class Lease {
         bool write_,held_;
@@ -66,6 +68,17 @@ class FsBackend {
     }
     bool Remove(const char* path) noexcept {Lease lease(true,ready_);return lease && SD.sdfs.remove(path);}
     bool Exists(const char* path) noexcept {Lease lease(false,ready_);return lease && SD.sdfs.exists(path);}
+    Code Probe(const char* path,bool& present) noexcept {
+        Lease lease(false,ready_);if(!lease)return Code::Busy;
+        if(!SD.sdfs.card() || SD.sdfs.card()->errorCode())return Code::Io;
+        present=SD.sdfs.exists(path);return SD.sdfs.card()->errorCode()?Code::Io:Code::Ok;
+    }
+    bool RenameNew(const char* from,const char* to) noexcept {
+        Lease lease(true,ready_);
+        if(!lease || !SD.sdfs.card() || SD.sdfs.card()->errorCode())return false;
+        const bool present=SD.sdfs.exists(to);
+        return !present && !SD.sdfs.card()->errorCode() && SD.sdfs.rename(from,to);
+    }
     bool Regular(Handle& h) const noexcept {return h.isOpen() && !h.isDirectory();}
     // Do not use openNext: it can scan arbitrarily many deleted/LFN records.
     // Inspect exactly one raw FAT/exFAT directory record, then indexed open only

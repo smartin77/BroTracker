@@ -6,10 +6,7 @@
 
 namespace btt::prototype {
 bool FsSave::Rename(const char* from,const char* to) noexcept {
-    Scope lease;
-    if(!lease || !SD.sdfs.card() || SD.sdfs.card()->errorCode())return false;
-    const bool exists=SD.sdfs.exists(to);
-    return !exists && !SD.sdfs.card()->errorCode() && SD.sdfs.rename(from,to);
+    return backend_.RenameNew(from,to);
 }
 bool FsSave::OpenRead(const char* path) noexcept {
     readable_=false;
