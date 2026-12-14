@@ -401,6 +401,9 @@ add_executable(BroTrackerBttFsSaveTests tests/test_main.cpp tests/test_btt_fs_sa
 target_include_directories(BroTrackerBttFsSaveTests PRIVATE tests/stubs/btt_device tests/stubs/sd
     tests tools/btt src libraries/sd_access/src)
 add_test(NAME BroTrackerBttFsSaveTests COMMAND BroTrackerBttFsSaveTests)
+  add_executable(BroTrackerNamedSaveRecordTests tests/test_main.cpp tests/test_named_save_record.cpp tools/btt/named_save_record.cpp)
+  target_include_directories(BroTrackerNamedSaveRecordTests PRIVATE tests tools/btt src libraries/scheduler/src)
+  add_test(NAME BroTrackerNamedSaveRecordTests COMMAND BroTrackerNamedSaveRecordTests)
 
 add_executable(BroTrackerStartupStorageTests tests/test_main.cpp tests/test_startup_storage.cpp
     libraries/scheduler/src/musical_tick_cursor.cpp libraries/scheduler/src/musical_timing.cpp
