@@ -31,6 +31,9 @@ public:
     bool Upload(BroTracker::BttWorkingSnapshot snapshot,const char* boot,uint32_t now);
     void ReleaseUpload();
     void AllowNamedCommit(bool allowed){commit_cap_=allowed;}
+    bool NamedCommitSupported()const{return commit_cap_;}
+    // Conservative host barrier: binary COMMIT has been queued, never replayed.
+    bool CommitSubmitted()const{return commit_sent_;}
     bool CommitUpload(uint32_t,const char*,const BroTracker::BttTargetFacts&,uint32_t now);
     const BroTracker::BttCommitFacts& CommitResult()const{return commit_;}
     bool UploadActive()const{return uploading_ && (opening_ || pump_.Active() || commit_.state==BroTracker::BttCommitState::Pending);}

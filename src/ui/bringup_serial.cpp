@@ -124,6 +124,7 @@ bool BringUpSerial::RequestPatternLoad(std::string_view name,std::uint32_t now,L
     pattern_load_state_=PatternLoadState::Pending;return true;
 }
 bool BringUpSerial::QueueBttReplacement(const std::string& destination,std::uint32_t now,bool fresh) {
+        if(BttSaveInProgress())return false;
         if(!btt_cap_ || !download_cap_ || !device_facts_valid_ || !AudioTransportReady() || !MidiDelayReady() || !MidiRecoveryStopped() || !FileIdle() || FilePending() || PatternListBusy() || BttLoading() || tx_offset_!=tx_size_ || pending_!=Command::None || (tempo_.Supported()&&!tempo_.Synchronized()))return false;
         btt_digest_request_={};
         if(btt_digest_cap_ && !fresh) {
@@ -148,6 +149,7 @@ void BringUpSerial::FailExit(const std::string& reason) {
 }
 void BringUpSerial::BeginExit(std::uint32_t now) {
     if(exit_requested_)return;
+    CancelBttSave();
     bulk_->ReleaseUpload();
     exit_requested_=true;exit_done_=false;exit_requested_at_=now;exit_stage_at_=now;
     if(file_action_==FileAction::PatternSave) {
@@ -171,6 +173,14 @@ void BringUpSerial::BeginExit(std::uint32_t now) {
 void BringUpSerial::ServiceExit(std::uint32_t now) {
     if(!exit_requested_ || exit_done_)return;
     if(!connected_){FailExit("Teensy disconnected; save outcome is unconfirmed.");return;}
+    if(BttSaveInProgress()) {
+        if(now-exit_requested_at_>=15000)FailExit("Named-save completion/cleanup unconfirmed; session SAVE was not sent.");
+        else exit_status_="Waiting for named-save completion or private candidate release...";
+        return;
+    }
+    if(btt_save_.state==BttSaveState::Unconfirmed || btt_save_.commit.state==BroTracker::BttCommitState::Recovery) {
+        FailExit("Named-save outcome requires reconciliation; session SAVE was not sent.");return;
+    }
     // Let a transmitted manual save use its own acknowledgement/timeout budget.
     // Its wait must not consume the subsequent STOP acknowledgement budget.
     if(file_action_==FileAction::PatternSave && pending_==Command::File){exit_stage_at_=now;return;}
@@ -244,6 +254,7 @@ void BringUpSerial::Disconnect(const char* reason)
     btt_context_cap_=btt_restore_pending_=btt_restore_offered_=btt_restore_hold_=false;
     btt_restoring_=false;btt_restore_readiness_=false;btt_private_pending_=true;btt_restore_dirty_=false;btt_restore_snapshot_.Clear();
     btt_cap_=download_cap_=btt_digest_cap_=btt_boot_cap_=btt_current_cap_=false;btt_digest_request_={};btt_boot_request_={};
+    DisconnectBttSave();
     export_receiver_.Disconnect();export_supported_=false;upload_cap_=false;bulk_->AllowVerifiedUpload(false);bulk_->AllowNamedCommit(false);target_client_.Disconnect();
     waveform_.Disconnect();
     waveform_supported_=false;
@@ -1594,6 +1605,18 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
     midi_delay_.Tick(now);
     if (pending_ != Command::None && pending_!=Command::List && pending_!=Command::File && pending_!=Command::Storage && pending_!=Command::StorageReady && now - sent_at_ >= 6000)
     { Disconnect("command/handshake timeout; execution unconfirmed"); return; }
+    ServiceBttSave(now);
+    if(BttSaveInProgress()) {
+        // Keep priority STOP and the existing serial owner; do not interleave
+        // preview/session/file mutations with this explicit named-save workflow.
+        if(pending_==Command::None && tx_offset_==tx_size_) {
+            if(stop_queued_){Send(Command::Stop,now);stop_queued_=false;}
+            else if(target_client_.Active()) {
+                if(const auto n=target_client_.Command(tx_,sizeof(tx_))){tx_size_=n;tx_offset_=0;tx_write_attempted_=false;}
+            }
+        }
+        return;
+    }
     if(export_receiver_.Active() && pending_==Command::None && tx_offset_==tx_size_) {
         if(stop_queued_){Send(Command::Stop,now);stop_queued_=false;}
         else if(const auto n=export_receiver_.Command(tx_,sizeof(tx_),now)){tx_size_=n;tx_offset_=0;}

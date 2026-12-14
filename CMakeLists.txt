@@ -26,6 +26,7 @@ add_library(BroTrackerBringUp STATIC src/ui/bringup_serial.cpp src/ui/bringup_co
 target_sources(BroTrackerBringUp PRIVATE src/ui/btt_working_tune.cpp)
 target_sources(BroTrackerBringUp PRIVATE src/ui/btt_bulk_transport.cpp)
 target_sources(BroTrackerBringUp PRIVATE src/ui/btt_load_workflow.cpp)
+target_sources(BroTrackerBringUp PRIVATE src/ui/btt_save_workflow.cpp)
 
 # Isolated, device-suitable native codec/pump. No production serial linkage.
 add_library(BroTrackerBulk STATIC src/bulk/bulk.cpp)

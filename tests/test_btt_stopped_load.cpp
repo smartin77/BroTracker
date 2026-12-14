@@ -1706,6 +1706,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     std::vector<uint8_t> in,out,fault_frame;bulk::Decoder fault_decoder;std::string partial;uint32_t now=1,generation=1;
     bool upload_cap=true,upload_corrupt=false,upload_truncate=false,upload_faulted=false,write_stall=false,output_stall=false;
     bool target_cap=true,commit_cap=true;
+    std::function<void()> save_service_hook;
     unsigned device_write_limit=UINT32_MAX;
     bool async_completion=false;unsigned async_pending=0;
     std::vector<uint8_t> upload_frame;
@@ -1980,6 +1981,8 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         if(force_playing && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTTEST1 STATE PLAYING\n";
         if(line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"){ascii.rx+="BTMUTE1 CAP 1\nBTINS1 LIVEEDITCAP 1\n";MuteState();}
         if(advertise && upload_cap && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTBULK1 UPLOADCAP 1 1 candidate verified\n";
+        if(advertise && target_cap && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTBTT1 TARGETCAP 1\n";
+        if(advertise && commit_cap && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTBTT1 COMMITCAP 1 scoped\n";
         if(advertise && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTBTT1 LOADCAP 1\nBTBTT1 NEWCAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTSTORE1 CAP 1\nBTSTORE1 SESSIONCAP 2\nBTSESSION1 CAP 1\nBTSTORE1 READYCAP 1\nBTSTORE1 LISTCAP 1\nBTSTORE1 BROWSECAP 1\nBTPATH1 CAP 1 255 8192\n";
 
     }
@@ -2014,6 +2017,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         return int(n);
     }
     int Read(char* p,unsigned n)override{
+        if(save_service_hook)save_service_hook();
         if(stall)return 0;
         {char reply[kPathProtocolCapacity];if(f.load->NamedReply(reply,sizeof(reply)))Reply(reply);}
         {char reply[kPathProtocolCapacity];if(f.load->TargetReply(reply,sizeof(reply)))Reply(reply);}
@@ -3226,5 +3230,142 @@ TEST_CASE(BttNamed_capability_reserved_binding_cancel_and_disconnect_never_fake_
             h.now+=16000;h.host->Poll(h.now);CHECK(h.host->CommitResult().state!=BttCommitState::Saved);
             CHECK_EQ(DeviceSd::files["/x.btt"].bytes,h.bytes);
         }
+    }
+}
+
+namespace {
+using SaveState=BringUpSerial::BttSaveState;
+void FinishHostSave(BtxApplication& app) {
+    for(unsigned n=0;n<20000 && app.serial->BttSaveInProgress();++n)app.Pump(1);
+    CHECK(!app.serial->BttSaveInProgress());
+}
+bool BeginHostSave(BtxApplication& app,const char* path) {
+    // Admission may wait for an already queued read-only status/definition reply.
+    // No mutation is retried: stop immediately once the explicit workflow admits.
+    for(unsigned n=0;n<200;++n) {
+        if(app.serial->RequestBttSave(app.editor,path,app.now))return true;
+        app.Pump(1);
+    }
+    std::cerr<<"Save admission: "<<app.serial->BttSaveResult().reason<<'\n';return false;
+}
+template<class Predicate> void PauseHostSaveAt(BtxApplication& app,Predicate reached) {
+    // Pause the faultable wire exactly at a production endpoint boundary; a
+    // complete serial service can otherwise consume many frames in one Tick.
+    app.peer->save_service_hook=[&]{if(reached())app.peer->stall=true;};
+    for(unsigned n=0;n<1000 && !app.peer->stall;++n)app.Pump(1);
+    CHECK(app.peer->stall);app.peer->save_service_hook={};
+}
+}
+TEST_CASE(BtxSave_workflow_inspect_same_complete_snapshot_commit_without_context_adoption) {
+    for(bool replace:{false,true}) {
+        BtxApplication app;CHECK(app.Load());app.Pump(200);
+        CHECK(app.serial->StepTempo(100));app.Pump(200);
+        auto& model=const_cast<BttWorkingTune&>(app.serial->WorkingTune());
+        CHECK_EQ(model.EditCell(101,1,0,66,33,1),btt::Result::Ok);
+        CHECK(app.editor.Apply(EditorAction::SetValue,69)); // Last edit has not had SyncEditor yet.
+        const char* target="Other/workflow.btt";const std::string file="/Other/workflow.btt";
+        if(replace)DeviceSd::files[file].bytes=Tune(false,false,14444);
+        CHECK(BeginHostSave(app,target));
+        const auto protected_files=DeviceSd::files;
+        const auto backing=app.device.load->AcceptedBacking()->identity();
+        const auto gen=app.device.load->MusicalGeneration(),session=app.device.load->SessionGeneration(),saved=app.device.load->BttGeneration();
+        const std::string active=app.device.load->active_path(),destination=app.serial->BttDestination();
+        const auto frozen=app.serial->BttSaveResult();
+        BttWorkingSnapshot expected;CHECK_EQ(model.Snapshot(expected),btt::Result::Ok);
+        const auto bytes=UploadBytes(expected.Document().backing);
+        CHECK_EQ(model.EditBpm(18888),btt::Result::Ok); // A later edit is not this Save.
+        FinishHostSave(app);
+        const auto result=app.serial->BttSaveResult();
+        if(result.state!=SaveState::Saved)std::cerr<<"Save result: "<<result.reason<<'\n';
+        CHECK_EQ(result.state,SaveState::Saved);CHECK_EQ(result.target,std::string(target));
+        CHECK_EQ(result.revision,frozen.revision);CHECK(model.Revision()>result.revision);
+        CHECK_EQ(result.length,bytes.size());CHECK_EQ(result.raw_crc,Base(bytes).raw_crc);
+        CHECK_EQ(result.btt_crc,expected.Document().whole_crc);
+        CHECK_EQ(expected.Document().bpm,15100u);
+        CHECK_EQ(result.base.status,replace?BttTargetStatus::Valid:BttTargetStatus::Absent);
+        CHECK_EQ(DeviceSd::files[file].bytes,bytes);CHECK_EQ(app.serial->BttDestination(),destination);
+        CHECK(app.serial->BttModelDirty());CHECK(!app.serial->NamedPatternSaveAvailable());
+        CHECK(!app.controls->LoadSaveEnabled()[5]);
+        auto unchanged=protected_files;unchanged.erase(file);
+        UploadUnchanged(app.device,unchanged,backing,gen,session,saved,active);
+    }
+}
+TEST_CASE(BtxSave_workflow_inspection_upload_commit_failure_and_cancel_preserve_context) {
+    for(unsigned mode=0;mode<9;++mode) {
+        BtxApplication app;CHECK(app.Load());app.Pump(200);
+        const std::string file="/Other/failure.btt";
+        const auto files=DeviceSd::files;const auto destination=app.serial->BttDestination();
+        const auto backing=app.device.load->AcceptedBacking()->identity();
+        const auto gen=app.device.load->MusicalGeneration(),session=app.device.load->SessionGeneration(),saved=app.device.load->BttGeneration();
+        const std::string active=app.device.load->active_path();
+        if(mode==0)DeviceSd::files[file].bytes={1,2,3};
+        if(mode==1)DeviceSd::fail_exists_path=file;
+        if(mode==2)app.peer->upload_corrupt=true;
+        if(mode==3)DeviceSd::fail_write_path=file+".candidate";
+        CHECK(BeginHostSave(app,"Other/failure.btt"));
+        if(mode==4)app.serial->CancelBttSave();
+        if(mode==5) {
+            PauseHostSaveAt(app,[&]{return app.device.load->NamedBound();});
+            CHECK(app.device.load->NamedBound());
+            DeviceSd::files[file].bytes=Tune(false,false,12222); // Appeared after inspection.
+            app.peer->stall=false;
+        }
+        if(mode==6) {
+            PauseHostSaveAt(app,[&]{return app.device.load->UploadOwned();});
+            CHECK(app.device.load->UploadOwned());app.serial->CancelBttSave();
+            app.peer->stall=false;
+        }
+        if(mode==7) {
+            PauseHostSaveAt(app,[&]{return app.device.load->NamedFacts().state==BttCommitState::Pending;});
+            CHECK_EQ(app.device.load->NamedFacts().state,BttCommitState::Pending);
+            app.serial->CancelBttSave(); // After barrier, finish rather than fake cancellation.
+            app.peer->stall=false;
+        }
+        if(mode==8) {
+            PauseHostSaveAt(app,[&]{return app.device.load->UploadOwned();});
+            CHECK(app.serial->Stop());app.peer->stall=false;
+        }
+        FinishHostSave(app);const auto result=app.serial->BttSaveResult();
+        std::cout<<"Workflow fault "<<mode<<" state="<<unsigned(result.state)<<" active="<<app.serial->BttSaveInProgress()<<" reason="<<result.reason<<'\n';
+        if(mode==7)CHECK_EQ(result.state,SaveState::Saved);
+        else CHECK(result.state==SaveState::Failed || result.state==SaveState::Rejected);
+        if(mode==0)CHECK_EQ(DeviceSd::files[file].bytes,std::vector<uint8_t>({1,2,3}));
+        else if(mode==5)CHECK_EQ(DeviceSd::files[file].bytes,Tune(false,false,12222));
+        else if(mode!=7)CHECK(!DeviceSd::files.count(file));
+        CHECK(!result.reason.empty());CHECK_EQ(app.serial->BttDestination(),destination);
+        UploadUnchanged(app.device,files,backing,gen,session,saved,active);
+        DeviceSd::fail_exists_path.clear();DeviceSd::fail_write_path.clear();
+    }
+}
+TEST_CASE(BtxSave_workflow_disconnect_after_commit_is_unconfirmed_and_never_replayed) {
+    for(bool timeout:{false,true}) {
+    BtxApplication app;CHECK(app.Load());app.Pump(200);CHECK(BeginHostSave(app,"uncertain.btt"));
+    PauseHostSaveAt(app,[&]{return app.device.load->NamedFacts().state==BttCommitState::Pending;});
+    CHECK_EQ(app.device.load->NamedFacts().state,BttCommitState::Pending);
+    if(timeout){app.peer->stall=false;app.peer->output_stall=true;app.now+=16000;}
+    else app.peer->ascii.healthy=false;
+    app.Pump(1);
+    CHECK_EQ(app.serial->BttSaveResult().state,SaveState::Unconfirmed);
+    const auto revision=app.serial->BttSaveResult().revision;
+    for(unsigned n=0;n<10000 && app.device.load->NamedFacts().state==BttCommitState::Pending;++n)app.device.Turn();
+    const auto writes=DeviceSd::write_calls,renames=DeviceSd::rename_calls;
+    app.Pump(100);CHECK_EQ(app.serial->BttSaveResult().state,SaveState::Unconfirmed);
+    CHECK_EQ(app.serial->BttSaveResult().revision,revision);
+    CHECK_EQ(DeviceSd::write_calls,writes);CHECK_EQ(DeviceSd::rename_calls,renames);
+    CHECK(!app.serial->RequestBttSave(app.editor,"replay.btt",app.now));
+    CHECK_EQ(app.serial->BttSaveResult().state,SaveState::Unconfirmed);
+    }
+}
+TEST_CASE(BtxSave_workflow_capability_gating_invalid_targets_and_busy_do_not_mutate) {
+    for(unsigned mode=0;mode<4;++mode) {
+        BtxApplication app;CHECK(app.Load());app.Pump(200);
+        if(mode<3) {
+            app.peer->upload_cap=mode!=0;app.peer->target_cap=mode!=1;app.peer->commit_cap=mode!=2;
+            app.peer->ascii.healthy=false;app.Pump(1);app.peer->ascii.healthy=true;app.Pump(2000);
+        }
+        const auto writes=DeviceSd::write_calls,renames=DeviceSd::rename_calls;
+        CHECK(!app.serial->RequestBttSave(app.editor,mode==3?"SD1/bad.txt":"gated.btt",app.now));
+        CHECK_EQ(app.serial->BttSaveResult().state,SaveState::Rejected);
+        CHECK_EQ(DeviceSd::write_calls,writes);CHECK_EQ(DeviceSd::rename_calls,renames);
     }
 }

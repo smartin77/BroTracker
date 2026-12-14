@@ -142,6 +142,8 @@
    inspection/upload/checked commit, and explicit success/failure/uncertainty. Append
    `.btt` without duplicating its suffix. VERIFIED is not saved; Save Tune UI stays
    disabled until integration. Recheck inspected target facts before mutation.
+   Shared host orchestration is implemented below; UI/destination integration is
+   still open, so this basic-saving milestone is not complete.
 2. [ ] Coordinate the accepted destination and exact saved snapshot revision with
    current-document context and automatic session persistence. Adopt only confirmed
    success; later edits remain unsaved. Name OK commits text only, not a file Save.
@@ -418,6 +420,16 @@ project directories, sample collection and cache packaging remain deferred.
   Windows/ArkOS/Teensy ARM builds passed; no physical named-file mutation or owner
   acceptance claimed. Evidence: `_backyard/btt-named-commit/`. Not a durable/reset-safe
   receipt; Save Tune UI remains disabled. VERIFIED alone is not saved.
+* [x] Add explicit shared BTX Save Tune orchestration: observe the latest editor,
+  freeze one complete snapshot, inspect the target, upload the same bytes to VERIFIED
+  and bind/checked-commit using existing production APIs. Report Pending, Saved,
+  Rejected, Failed or Unconfirmed with target and exact revision/integrity; never
+  replay a mutation automatically. Pre-commit release and post-barrier recovery
+  ownership remain distinct. Native production-adapter tests and Windows/ArkOS host
+  builds: `_backyard/btt-save-workflow/REPORT.md`. No physical qualification claimed.
+  No accepted destination/current-backing, session or saved/adopted baseline handoff;
+  persistent records remain unwired and Save Tune UI remains disabled. VERIFIED is
+  not saved; Saved describes only the frozen named artifact, not later edits.
 * [x] Implement the pure 512-byte persistent named-save record codec: explicit
   little-endian fields, CRC/strict validation, caller-owned buffers and unchanged
   decode output on failure. Seven focused native tests and Teensy ARM compilation

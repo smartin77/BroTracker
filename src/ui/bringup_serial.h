@@ -282,10 +282,25 @@ public:
     bool RequestPatternLoad(std::string_view name,std::uint32_t now,LoadPath path=LoadPath::LegacyFilename);
     bool RequestNewTune(std::uint32_t now);
     bool RequestBttUpload(LocalPatternEditor&,std::uint32_t now);
+    // Explicit backend only. Saved describes this frozen artifact, never adoption
+    // of a destination, session checkpoint or the current editor's saved baseline.
+    enum class BttSaveState { Idle, Pending, Saved, Rejected, Failed, Unconfirmed };
+    struct BttSaveFacts {
+        BttSaveState state=BttSaveState::Idle;
+        std::string target,reason;
+        uint64_t revision=0;
+        uint32_t length=0,raw_crc=0,btt_crc=0;
+        BroTracker::BttTargetFacts base;
+        BroTracker::BttCommitFacts commit;
+    };
+    bool RequestBttSave(LocalPatternEditor&,const char* target,std::uint32_t now);
+    void CancelBttSave();
+    bool BttSaveInProgress()const{return btt_save_phase_!=BttSavePhase::Idle;}
+    const BttSaveFacts& BttSaveResult()const{return btt_save_;}
     void ReleaseBttUpload(){bulk_->ReleaseUpload();}
     BttBulkTransport::Result BttUploadResult()const{return bulk_->UploadResult();}
     bool BttUploadSupported()const{return upload_cap_;}
-    bool RequestBttCommit(uint32_t id,const char* path,const BroTracker::BttTargetFacts& base,uint32_t now){return connected_ && MidiRecoveryStopped() && bulk_->CommitUpload(id,path,base,now);}
+    bool RequestBttCommit(uint32_t id,const char* path,const BroTracker::BttTargetFacts& base,uint32_t now){return !BttSaveInProgress() && connected_ && MidiRecoveryStopped() && bulk_->CommitUpload(id,path,base,now);}
     const BroTracker::BttCommitFacts& BttCommitResult()const{return bulk_->CommitResult();}
     bool RequestBttTarget(const char*,std::uint32_t now);
     bool BttTargetSupported()const{return target_client_.Supported();}
@@ -411,7 +426,7 @@ public:
     SdAvailability SdStatus() const {return connected_ ? sd_status_ : SdAvailability::Unknown;}
     // Unknown/legacy status is never converted into a card failure.
     bool UserActionsBlocked() const {
-        return target_client_.Active() || bulk_->UploadActive() || btt_restore_pending_ || btt_restore_hold_ || btt_mismatch_ || BttLoading() || export_receiver_.Active() || !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
+        return BttSaveInProgress() || target_client_.Active() || bulk_->UploadActive() || btt_restore_pending_ || btt_restore_hold_ || btt_mismatch_ || BttLoading() || export_receiver_.Active() || !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
             (!startup_selection_enabled_ && !initial_sync_ready_) || !pattern_assembler_.Snapshot() || continuity_pending_;
     }
     bool StopAvailable() const {return connected_ && SdStatus()!=SdAvailability::Unavailable;}
@@ -470,6 +485,16 @@ private:
     std::string btt_pending_path_,btt_destination_;
     BroTracker::BttWorkingTune btt_working_;
     BroTracker::BttTargetClient target_client_;
+    enum class BttSavePhase { Idle, Inspect, Upload, Commit, Release };
+    BttSavePhase btt_save_phase_=BttSavePhase::Idle;
+    BttSaveFacts btt_save_;
+    BroTracker::BttWorkingSnapshot btt_save_snapshot_;
+    std::string btt_save_boot_;
+    bool BttSaveSettled()const;
+    void ServiceBttSave(uint32_t now);
+    void FinishBttSave(BttSaveState,const char*);
+    void FailBttSave(BttSaveState,const char*);
+    void DisconnectBttSave();
     uint64_t btt_adopted_revision_=0;
     btt::ReaderOwner btt_received_;
     BttBulkTransport* bulk_=nullptr;
