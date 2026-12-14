@@ -56,6 +56,8 @@ struct StoragePeer:SerialTransport {
     bool reject_preview=false;std::string preview_reject_reason="unknown-instrument";
     bool hold_preview_response=false;std::string preview_response;
     bool pattern_save_cap=false,simulate_working=false,have_saved=false;
+    bool pattern_path_cap=true;
+    std::string general_subdirectory="development";
     RealtimePattern simulated_working{},saved_pattern{};
     PatternPublication simulated_preview;
     std::uint32_t simulated_revision=0;
@@ -102,6 +104,7 @@ struct StoragePeer:SerialTransport {
         n=std::min(n,write_limit);
         tx.append(p,n);auto end=tx.find('\n');if(end==std::string::npos)return n;
         const auto line=tx.substr(0,end);tx.erase(0,end+1);commands.push_back(line);
+        PatternPathRequest path_request;const bool explicit_pattern=ParsePatternPathRequest(line,path_request);
         if(silent)return n; // No incoming bytes, including periodic STATUS replies.
         if(line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS") {
             rx+="BTTEST1 STATE "+state+"\n";
@@ -117,6 +120,7 @@ struct StoragePeer:SerialTransport {
             if(recovery_publication)rx+="BTPUBLISH1 CAP 1\nBTPUBLISH1 NEXT 1 1\n";
             if(line=="BTTEST1 HELLO" && !boot_session.empty())rx+="BTSTORE1 NEWCAP 1\nBTSTORE1 RESULT 1 session-boot "+boot_session+" 0\n";
             if(line=="BTTEST1 HELLO" && pattern_save_cap)rx+="BTSTORE1 PATTERNSAVECAP 1\n";
+            if(line=="BTTEST1 HELLO" && pattern_path_cap)rx+="BTSTORE1 PATTERNPATHCAP 1\n";
             if(line=="BTTEST1 HELLO" && replace_cap)rx+="BTINS1 REPLACECAP 1\n";
             if(line=="BTTEST1 HELLO" && live_type_cap)rx+="BTINS1 LIVETYPECAP 1\n";
             if(line=="BTTEST1 HELLO" && live_edit_cap)rx+="BTINS1 LIVEEDITCAP 1\n";
@@ -155,7 +159,7 @@ struct StoragePeer:SerialTransport {
                 const auto header="BTSTORE1 WAVDIR 3 "+id+" "+request.directory+"\nBTSTORE1 WAVINFO 3 "+id+" 0\n";
                 if((std::string(request.directory)=="/BoTracker" && !preferred_directory) || std::string(request.directory)=="/Samples")reply="BTSTORE1 WAVERROR 3 "+id+" 1\n";
                 else if(std::string(request.directory)=="/" || std::string(request.directory)=="/BroTracker") {
-                    reply=header+"BTSTORE1 WAVITEM 3 "+id+" D "+(std::string(request.directory)=="/"?"BroTracker":"development")+"\nBTSTORE1 WAVEND 3 "+id+" 32 1 1\n";
+                    reply=header+"BTSTORE1 WAVITEM 3 "+id+" D "+(std::string(request.directory)=="/"?"BroTracker":general_subdirectory)+"\nBTSTORE1 WAVEND 3 "+id+" 32 1 1\n";
                 } else {
                     const auto first=request.offset/32;const auto end=std::min<std::size_t>(files.size(),first+kPatternListPageSize);
                     reply=header;
@@ -207,9 +211,10 @@ struct StoragePeer:SerialTransport {
                 if(hold_preview_response)preview_response+=reply;else rx+=reply;
             }
         }
-        else if(line.rfind("BTSTORE1 PATTERNSAVE 1 ",0)==0) {
+        else if((explicit_pattern && path_request.save) || line.rfind("BTSTORE1 PATTERNSAVE 1 ",0)==0) {
             if(pattern_save_result=="ok") {saved_pattern=simulated_working;have_saved=true;}
-            const auto reply="BTSTORE1 RESULT 1 pattern-save-"+line.substr(sizeof("BTSTORE1 PATTERNSAVE 1 ")-1)+" "+pattern_save_result+" 0\n";
+            char label[40];PatternPathLabel(true,path_request.id,label,sizeof(label));
+            const auto reply="BTSTORE1 RESULT 1 "+(explicit_pattern?std::string(label):"pattern-save-"+line.substr(sizeof("BTSTORE1 PATTERNSAVE 1 ")-1))+" "+pattern_save_result+" 0\n";
             if(hold_pattern_save)pattern_save_reply=reply;else rx+=reply;
         }
         else if(line.rfind("BTINS1 VISIT BEGIN ",0)==0) {
@@ -294,11 +299,15 @@ struct StoragePeer:SerialTransport {
             configured_rows=rows;pattern=0;
             rx+="BTSTORE1 SUBMITTED 1 new 1\nBTSTORE1 RESULT 1 new ok 1\n";
         }
-        else if(line.rfind("BTSTORE1 LOAD 1 ",0)==0 && respond) {
+        else if(((explicit_pattern && !path_request.save) || line.rfind("BTSTORE1 LOAD 1 ",0)==0) && respond) {
             if(real_control)CHECK(control.StorageReady() && !cleanup_busy && !transfer_busy);
-            const auto name=line.substr(16);const auto replacement=name=="none"?0:(name=="patern1" || name=="patern1.btdev")?1:(name=="patern2" || name=="patern2.btdev")?2:(name=="patern3" || name=="patern3.btdev")?3:(name=="patern4" || name=="patern4.btdev")?4:5;std::string reply;
-            if(result=="ok") {pattern=replacement;working_note=0;if(simulate_working) {MakeStoredDevelopmentPattern(simulated_working,replacement);if(have_saved)simulated_working=saved_pattern;simulated_revision=0;}reply+="BTSTORE1 SUBMITTED 1 load-"+name+" 1\n";}
-            reply+="BTSTORE1 RESULT 1 load-"+name+" "+result+" 1\n";
+            const auto path=explicit_pattern?std::string(path_request.path):line.substr(16);
+            const auto name=path.substr(path.find_last_of('/')==path.npos?0:path.find_last_of('/')+1);
+            char path_label[40];PatternPathLabel(false,path_request.id,path_label,sizeof(path_label));
+            const auto label=explicit_pattern?std::string(path_label):"load-"+name;
+            const auto replacement=name=="none"?0:(name=="patern1" || name=="patern1.btdev")?1:(name=="patern2" || name=="patern2.btdev")?2:(name=="patern3" || name=="patern3.btdev")?3:(name=="patern4" || name=="patern4.btdev")?4:5;std::string reply;
+            if(result=="ok") {pattern=replacement;working_note=0;if(simulate_working) {MakeStoredDevelopmentPattern(simulated_working,replacement);if(have_saved)simulated_working=saved_pattern;simulated_revision=0;}reply+="BTSTORE1 SUBMITTED 1 "+label+" 1\n";}
+            reply+="BTSTORE1 RESULT 1 "+label+" "+result+" 1\n";
             if(hold_load)load_reply+=reply;else rx+=reply;
         }else if(line.rfind("BTPATTERN1 GET 2 ",0)==0) {
             RealtimePattern pattern;MakeStoredDevelopmentPattern(pattern,this->pattern==5?0:this->pattern);
@@ -1050,7 +1059,7 @@ TEST_CASE(GeneralBrowserLoadsPatternOnlyAfterConfirmationAndReadback) {
         f.wire->hold_load=true;f.Act(BringUpAction::BrowserConfirm);f.Drive();CHECK(f.controls.BrowserLoading());CHECK_EQ(f.wire->Loads(),1u);
         f.wire->rx+="BTSTORE1 RESULT 1 load-stale.btdev missing 0\n";f.Drive(5);CHECK(f.controls.BrowserLoading());
         f.wire->hold_load=false;f.wire->rx+=f.wire->load_reply;f.wire->load_reply.clear();f.Drive();
-        CHECK(!f.controls.LoadSaveScreen());CHECK_EQ(std::string(f.serial.PatternSource()),name);CHECK(f.serial.MidiRecoveryStopped());
+        CHECK(!f.controls.LoadSaveScreen());CHECK_EQ(std::string(f.serial.PatternSource()),"BroTracker/development/"+name);CHECK(f.serial.MidiRecoveryStopped());
         CHECK_EQ(f.editor.Cursor().row,0u);CHECK_EQ(f.editor.Cursor().channel,0u);
     }
 }
@@ -1140,14 +1149,70 @@ TEST_CASE(GeneralPatternSaveStartsEmptyAndSavesNamedDraftWithoutMovingCursor) {
         f.wire->rx+="BTSTORE1 RESULT 1 pattern-save-stale.btdev ok 0\n";f.Drive(5);CHECK(f.serial.FilePending());
         f.wire->hold_pattern_save=false;f.wire->rx+=f.wire->pattern_save_reply;f.wire->pattern_save_reply.clear();f.Drive();
         CHECK_EQ(f.serial.PatternSaveSucceeded(),std::string(result)=="ok");CHECK_EQ(f.controls.LoadSaveScreen(),std::string(result)!="ok");
-        CHECK_EQ(std::string(f.serial.PatternSource()),std::string(result)=="ok"?"fresh-pattern.btp":"");
+        CHECK_EQ(std::string(f.serial.PatternSource()),std::string(result)=="ok"?"BroTracker/development/fresh-pattern.btp":"");
         CHECK(SamePattern(original,*f.editor.Draft()));CHECK_EQ(f.editor.Cursor().row,9u);CHECK_EQ(f.editor.Cursor().channel,3u);
-        CHECK(std::find(f.wire->commands.begin(),f.wire->commands.end(),"BTSTORE1 PATTERNSAVE 1 fresh-pattern.btp")!=f.wire->commands.end());
+        CHECK(std::any_of(f.wire->commands.begin(),f.wire->commands.end(),[](auto& c){PatternPathRequest r;return ParsePatternPathRequest(c,r) && r.save && std::string(r.path)=="BroTracker/development/fresh-pattern.btp";}));
         if(std::string(result)=="ok") {
             f.Enter();CHECK(f.controls.SaveName().empty());
             CHECK(f.serial.RequestPatternSaveAs("another.btdev",f.tick*20));f.Drive();CHECK_EQ(std::string(f.serial.PatternSource()),"another.btdev");
         }
     }
+}
+TEST_CASE(PatternDirectoryExplicitPathsCorrelateAndPreserveAcceptedDestinationOnFailure) {
+    for(const char* target:{"root.btp","Nested/take.btdev","Nested/With Spaces/my take.btp"}) {
+        GeneralBrowserFixture f;f.Enter();f.wire->hold_pattern_save=true;
+        CHECK(f.serial.RequestPatternSaveAs(target,f.tick*20,BringUpSerial::LoadPath::SdRelative));f.Drive();
+        CHECK(f.serial.FilePending());CHECK(std::string(f.serial.PatternSource()).empty());
+        f.wire->rx+="BTSTORE1 RESULT 1 path-save-999 ok 0\n";f.Drive(5);CHECK(f.serial.FilePending());
+        f.wire->rx+=f.wire->pattern_save_reply;f.wire->pattern_save_reply.clear();f.Drive();
+        CHECK(f.serial.PatternSaveSucceeded());CHECK_EQ(std::string(f.serial.PatternSource()),target);
+        f.wire->pattern_save_result="io";f.wire->hold_pattern_save=false;
+        CHECK(f.serial.RequestPatternSaveAs("other.btp",f.tick*20,BringUpSerial::LoadPath::SdRelative));f.Drive();
+        CHECK(!f.serial.PatternSaveSucceeded());CHECK_EQ(std::string(f.serial.PatternSource()),target);
+        f.wire->hold_load=true;CHECK(f.serial.RequestPatternLoad(target,f.tick*20,BringUpSerial::LoadPath::SdRelative));f.Drive();
+        f.wire->rx+="BTSTORE1 RESULT 1 path-load-999 ok 1\n";f.Drive(5);CHECK_EQ(f.serial.PatternLoadResult(),BringUpSerial::PatternLoadState::Pending);
+        f.wire->rx+=f.wire->load_reply;f.wire->load_reply.clear();f.Drive();
+        CHECK_EQ(f.serial.PatternLoadResult(),BringUpSerial::PatternLoadState::Succeeded);CHECK_EQ(std::string(f.serial.PatternSource()),target);
+        f.wire->pattern_save_result="ok";CHECK(f.serial.RequestFile(BringUpSerial::FileAction::PatternSave,f.tick*20));f.Drive();
+        CHECK(f.serial.PatternSaveSucceeded());CHECK_EQ(std::string(f.serial.PatternSource()),target);
+        CHECK(std::any_of(f.wire->commands.begin(),f.wire->commands.end(),[&](auto& c){PatternPathRequest r;return ParsePatternPathRequest(c,r) && r.save && std::string(r.path)==target;}));
+        if(std::strchr(target,'/'))CHECK(!f.serial.RequestPatternLoad(target,f.tick*20)); // No guessing a path as a legacy selector.
+    }
+}
+TEST_CASE(PatternDirectoryRootBrowserSaveUsesConfirmedLocationAndOldFirmwareGatesPaths) {
+    GeneralBrowserFixture f;f.Enter();f.controls.ChooseLoadSaveAction(7,f.tick*20);
+    // Navigate from the confirmed /BroTracker directory to root, then switch modes.
+    f.controls.CycleBrowserFocus();f.controls.CycleBrowserFocus();f.controls.NavigateFileList(0);f.Act(BringUpAction::BrowserConfirm);f.Drive();
+    CHECK_EQ(f.controls.WavDirectory(),"/");
+    f.controls.ChooseLoadSaveAction(6,f.tick*20);f.controls.ChooseLoadSaveAction(7,f.tick*20);
+    f.Act(BringUpAction::BrowserConfirm);f.controls.EditSaveName("root-save");f.controls.ActivateTextKey({"OK",10});
+    f.controls.SaveNamedPattern(f.tick*20);f.Drive();CHECK(f.serial.PatternSaveSucceeded());CHECK_EQ(std::string(f.serial.PatternSource()),"root-save.btp");
+    for(const char* invalid:{"../bad.btp","/bad.btp","BroTracker/.btt-load/bad.btp","SD1:/bad.btp"}) {
+        CHECK(!f.serial.RequestPatternSaveAs(invalid,f.tick*20,BringUpSerial::LoadPath::SdRelative));
+        CHECK(!f.serial.RequestPatternLoad(invalid,f.tick*20,BringUpSerial::LoadPath::SdRelative));
+    }
+    auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();wire->pattern_save_cap=true;wire->pattern_path_cap=false;
+    BringUpSerial old(nullptr,std::move(peer));LocalPatternEditor editor;old.SetStartupPattern("none");Pump(old,0,90,&editor);
+    CHECK(!old.RequestPatternSaveAs("root.btp",1800,BringUpSerial::LoadPath::SdRelative));
+    CHECK(!old.RequestPatternLoad("root.btp",1800,BringUpSerial::LoadPath::SdRelative));
+    CHECK(old.RequestPatternSaveAs("legacy.btp",1800));
+}
+TEST_CASE(PatternDirectoryBrowserSpacePathSurvivesModeChangesAndLoadsFromSelectedFolder) {
+    GeneralBrowserFixture f;f.wire->general_subdirectory="With Spaces";f.Enter();
+    f.controls.ChooseLoadSaveAction(6,f.tick*20);f.Act(BringUpAction::BrowserConfirm);
+    f.Act(BringUpAction::BrowserDown);f.Act(BringUpAction::BrowserConfirm);f.Drive();
+    CHECK_EQ(f.controls.WavDirectory(),"/BroTracker/With Spaces");
+    const auto commands=f.wire->commands.size();f.controls.ChooseLoadSaveAction(7,f.tick*20);
+    CHECK_EQ(f.controls.WavDirectory(),"/BroTracker/With Spaces");CHECK_EQ(f.wire->commands.size(),commands);
+    f.Act(BringUpAction::BrowserConfirm);f.controls.EditSaveName("space-take");f.controls.ActivateTextKey({"OK",10});
+    f.controls.SaveNamedPattern(f.tick*20);f.Drive();CHECK(f.serial.PatternSaveSucceeded());
+    CHECK_EQ(std::string(f.serial.PatternSource()),"BroTracker/With Spaces/space-take.btp");
+    f.Enter();f.controls.ChooseLoadSaveAction(6,f.tick*20);f.Act(BringUpAction::BrowserConfirm);
+    CHECK_EQ(f.controls.WavDirectory(),"/BroTracker/With Spaces");
+    f.controls.NavigateFileList(1);const auto name=f.controls.BrowserList().names[1];
+    f.Act(BringUpAction::BrowserConfirm);f.Act(BringUpAction::BrowserConfirm);f.Drive();
+    CHECK_EQ(f.serial.PatternLoadResult(),BringUpSerial::PatternLoadState::Succeeded);
+    CHECK_EQ(std::string(f.serial.PatternSource()),"BroTracker/With Spaces/"+name);
 }
 
 TEST_CASE(StartupSessionPrecedesConfigAndMissingInvalidSessionsUseConfiguredFallbackOnce) {
@@ -3477,7 +3542,7 @@ TEST_CASE(SharedTextEntryActivationModalRoutingAndExplicitSave) {
         CHECK(f.controls.GeneralLoadSaveScreen());CHECK(button(SDL_CONTROLLER_BUTTON_B,false));
         button(SDL_CONTROLLER_BUTTON_DPAD_RIGHT,false);
         f.controls.SaveNamedPattern(f.tick*20);f.Drive();CHECK(f.serial.PatternSaveSucceeded());
-        CHECK_EQ(std::string(f.serial.PatternSource()),"new_ake.btp");
+        CHECK_EQ(std::string(f.serial.PatternSource()),"BroTracker/development/new_ake.btp");
     }
 }
 TEST_CASE(SharedTextEntryRawMappingCancelAndExitKeepSessionCoordination) {

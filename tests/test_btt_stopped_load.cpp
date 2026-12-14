@@ -1792,7 +1792,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         MuteState();
         ascii.rx+="BTPATTERN1 POS 2 "+std::to_string(force_playing?1:force_paused?2:0)+" 0 0 0 0 "+std::to_string(f.load->projection().active_rows)+" "+std::to_string(f.load->projection().active_channels)+"\n";
         if(hello){
-            ascii.rx+="BTPATTERN1 SNAPCAP 2\nBTPATTERN1 TRANSPORTCAP 1\nBTPUBLISH1 CAP 1\nBTPREVIEW1 CAP 1\nBTPREVIEW1 DELTACAP 1\nBTSTORE1 CAP 1\nBTSTORE1 SESSIONCAP 2\nBTSESSION1 CAP 1\nBTSESSION1 VIEW 1 1 1 0 0\nBTSTORE1 READYCAP 1\nBTSTORE1 LISTCAP 1\nBTSTORE1 BROWSECAP 1\nBTPATH1 CAP 1 255 8192\n";
+            ascii.rx+="BTPATTERN1 SNAPCAP 2\nBTPATTERN1 TRANSPORTCAP 1\nBTPUBLISH1 CAP 1\nBTPREVIEW1 CAP 1\nBTPREVIEW1 DELTACAP 1\nBTSTORE1 CAP 1\nBTSTORE1 SESSIONCAP 2\nBTSESSION1 CAP 1\nBTSESSION1 VIEW 1 1 1 0 0\nBTSTORE1 READYCAP 1\nBTSTORE1 LISTCAP 1\nBTSTORE1 BROWSECAP 1\nBTSTORE1 PATTERNPATHCAP 1\nBTPATH1 CAP 1 255 8192\n";
             if(!late_state)Status(false);
             ascii.rx+="BTTEMPO1 CAP 1\nBTPUBLISH1 TEMPOCAP 2\n";
         }
@@ -1983,7 +1983,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         if(advertise && upload_cap && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTBULK1 UPLOADCAP 1 1 candidate verified\n";
         if(advertise && target_cap && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTBTT1 TARGETCAP 1\n";
         if(advertise && commit_cap && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTBTT1 COMMITCAP 1 scoped\n";
-        if(advertise && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTBTT1 LOADCAP 1\nBTBTT1 NEWCAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTSTORE1 CAP 1\nBTSTORE1 SESSIONCAP 2\nBTSESSION1 CAP 1\nBTSTORE1 READYCAP 1\nBTSTORE1 LISTCAP 1\nBTSTORE1 BROWSECAP 1\nBTPATH1 CAP 1 255 8192\n";
+        if(advertise && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTBTT1 LOADCAP 1\nBTBTT1 NEWCAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTSTORE1 CAP 1\nBTSTORE1 SESSIONCAP 2\nBTSESSION1 CAP 1\nBTSTORE1 READYCAP 1\nBTSTORE1 LISTCAP 1\nBTSTORE1 BROWSECAP 1\nBTSTORE1 PATTERNPATHCAP 1\nBTPATH1 CAP 1 255 8192\n";
 
     }
     int Write(const char* p,unsigned n)override{

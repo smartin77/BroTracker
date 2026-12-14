@@ -4,6 +4,7 @@
 #include "development_pattern_selection.h"
 #include "pattern_fixture.h"
 #include "pattern_publication.h"
+#include "pattern_target.h"
 
 namespace BroTracker {
 constexpr const char* kDevelopmentPattern1Path="/BroTracker/development/patern1.btdev";
@@ -60,6 +61,19 @@ inline bool StageStoredPattern(PatternPublication& transfer,const RealtimePatter
 // One instance, main context only. No retries, heap, ISR work or unbounded file reads.
 template<class Backend> class PatternFileStore {
 public:
+    BTT_FLASHMEM("pattern_load_relative") PatternFileResult LoadRelative(Backend& b,std::string_view target,RealtimePattern& p,std::uint32_t& tempo) noexcept {
+        if(!ValidPatternTarget(target))return PatternFileResult::Invalid;
+        char path[256];std::snprintf(path,sizeof(path),"/%.*s",int(target.size()),target.data());
+        return Load(b,path,PatternFileKind::Development,p,tempo);
+    }
+    BTT_FLASHMEM("pattern_save_relative") PatternFileResult SaveRelative(Backend& b,std::string_view target,const RealtimePattern& p,std::uint32_t tempo) noexcept {
+        if(!ValidPatternTarget(target))return PatternFileResult::Invalid;
+        char path[256],candidate[256],previous[256];
+        std::snprintf(path,sizeof(path),"/%.*s",int(target.size()),target.data());
+        std::snprintf(candidate,sizeof(candidate),"%s.candidate",path);
+        std::snprintf(previous,sizeof(previous),"%s.previous",path);
+        return Write(b,path,candidate,previous,PatternFileKind::Development,p,tempo,true);
+    }
     PatternFileResult LoadDevelopment(Backend& b,std::string_view stem,RealtimePattern& p,std::uint32_t& tempo) noexcept {
         char path[kDevelopmentPathCapacity];
         if(!BuildDevelopmentPath(stem,path,sizeof(path)))return PatternFileResult::Invalid;
@@ -125,7 +139,7 @@ public:
         if(!BuildDevelopmentPath(name,path,sizeof(path)))return PatternFileResult::Invalid;
         std::snprintf(candidate,sizeof(candidate),"%s.candidate",path);
         std::snprintf(previous,sizeof(previous),"%s.previous",path);
-        return Write(b,path,candidate,previous,PatternFileKind::Development,p,tempo);
+        return Write(b,path,candidate,previous,PatternFileKind::Development,p,tempo,true);
     }
     PatternFileResult SaveDraft(Backend& b,const RealtimePattern& p,std::uint32_t tempo) noexcept {
         return Write(b,"/BroTracker/tune.btdraft","/BroTracker/tune.btdraft.candidate",
@@ -139,14 +153,18 @@ private:
         explicit operator bool() const {return held;}
     };
     PatternFileResult Write(Backend& b,const char* path,const char* candidate,const char* previous,
-        PatternFileKind kind,const RealtimePattern& p,std::uint32_t tempo) noexcept {
+        PatternFileKind kind,const RealtimePattern& p,std::uint32_t tempo,bool existing_parent=false) noexcept {
         std::size_t size=0;
         if(EncodePatternFile(kind,p,tempo,bytes_,sizeof(bytes_),size)!=PatternFileResult::Ok) return PatternFileResult::Invalid;
         Lease lease(b,true); if(!lease) return PatternFileResult::Busy;
         if(!previous && b.Exists(path)) return PatternFileResult::Exists;
         if(b.Exists(candidate) || (previous && b.Exists(previous))) return PatternFileResult::RecoveryRequired;
         if(previous && b.Exists(path) && !b.RegularFile(path)) return PatternFileResult::Io;
-        if(!b.Directory("/BroTracker") || (kind==PatternFileKind::Development && !b.Directory("/BroTracker/development"))) return PatternFileResult::Io;
+        if(existing_parent) {
+            char parent[256];std::strcpy(parent,path);auto* slash=std::strrchr(parent,'/');
+            if(slash==parent)parent[1]=0;else *slash=0;
+            if(!b.ExistingDirectory(parent))return PatternFileResult::Io;
+        }else if(!b.Directory("/BroTracker") || (kind==PatternFileKind::Development && !b.Directory("/BroTracker/development"))) return PatternFileResult::Io;
         // O_EXCL candidate; checked full write, sync and close, then byte-for-byte reopen verification.
         if(!b.WriteNew(candidate,bytes_,size) || !b.Verify(candidate,bytes_,size)) {
             // Only this operation's candidate is removable; never touch canonical/previous on this path.

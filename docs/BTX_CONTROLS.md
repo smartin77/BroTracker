@@ -313,13 +313,22 @@ Load Tune uses existing native BTT validation, selected-pattern admission and
 complete host adoption, retaining the selected SD-relative destination, including
 files at SD root. Explicit browser paths are distinct from legacy bare filenames,
 which retain their development-directory resolution. Load Pattern
-accepts `.btp` and legacy `.btdev` through the existing Pattern operation, restricted to `/BroTracker/development`.
-Save Pattern starts with an empty name every screen visit or action change. In
-that same development directory it accepts a 1?24 character stem (letters, digits,
-underscore and hyphen) and appends `.btp` through the existing atomic writer. Existing `.btdev` files
+accepts `.btp` and legacy `.btdev` through the existing standalone Pattern operation
+at SD root or in nested directories, including supported spaces in paths.
+Save Pattern starts with an empty name every screen visit or action change. It uses
+the last confirmed General browser directory plus the accepted 1–24 character stem
+(letters, digits, underscore and hyphen), appending `.btp` through the existing
+checked atomic writer. The parent must already exist; no directories are created.
+Existing `.btdev` files
 are never renamed or converted automatically.
 No overwrite confirmation is added. Only a confirmed successful save changes the
 acknowledged destination; failed Save As retains the old destination and editor.
+Path operations require `PATTERNPATHCAP 1`; legacy bare-filename callers retain
+their development-directory resolution. Protocol/filesystem paths never include
+the SD1 display prefix. General browser startup/reentry still uses the remembered
+confirmed directory, otherwise `/BroTracker`, with root fallback only on Missing.
+Changing mode or filter does not reset that directory. Retained-BTT Pattern export
+and instrument-reference conversion remain unsupported.
 
 New Tune creates a complete unnamed empty BTT tune (one empty pattern/order entry,
 no instruments, default tempo and configured new-pattern length). It checkpoints

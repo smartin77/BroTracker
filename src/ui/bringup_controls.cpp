@@ -10,7 +10,7 @@ void BringUpControls::Log(const char* message) {
 }
 std::array<bool,8> BringUpControls::LoadSaveEnabled()const {
     return {false,serial_.NewTuneAvailable(),false,false,serial_.FileBrowserAvailable() && serial_.TuneLoadAvailable(),false,
-        serial_.FileBrowserAvailable(),serial_.FileBrowserAvailable() && serial_.NamedPatternSaveAvailable()};
+        serial_.FileBrowserAvailable() && serial_.PatternPathsSupported(),serial_.FileBrowserAvailable() && serial_.PatternPathsSupported() && serial_.NamedPatternSaveAvailable()};
 }
 void BringUpControls::ChooseLoadSaveAction(unsigned action,std::uint32_t now) {
     if(text_entry.active || !GeneralLoadSaveScreen() || action>=8 || BrowserLoading() || browser_confirm_)return;
@@ -63,11 +63,13 @@ void BringUpControls::EditSaveName(std::string_view text,bool backspace) {
 }
 void BringUpControls::SaveNamedPattern(std::uint32_t now) {
     if(text_entry.active || quit_ || exit_after_stop_ || ScreenPending() || serial_.UserActionsBlocked() || !GeneralLoadSaveScreen() || !SaveNameFocused() || BrowserLoading() || BrowserConfirming())return;
-    if(browser_action_!=7 || !LoadSaveEnabled()[7] || file_browser_.Directory()!="/BroTracker/development" || !BroTracker::ValidDevelopmentStem(save_name_)) {
-        screen_status_="Save unavailable: enter a valid name in /BroTracker/development";return;
+    if(browser_action_!=7 || !LoadSaveEnabled()[7] || general_browser_.directory.empty() || !BroTracker::ValidDevelopmentStem(save_name_)) {
+        screen_status_="Save unavailable: confirm a directory and enter a valid name";return;
     }
     serial_.CancelWavDirectory();wav_collecting_=false;
-    browser_saving_=serial_.RequestPatternSaveAs(save_name_+".btp",now);
+    const auto& directory=general_browser_.directory;
+    const auto target=(directory=="/"?std::string{}:directory.substr(1)+"/")+save_name_+".btp";
+    browser_saving_=serial_.RequestPatternSaveAs(target,now,BringUpSerial::LoadPath::SdRelative);
     screen_status_=browser_saving_?"Saving pattern...":"Pattern Save unavailable; synchronize first";
 }
 void BringUpControls::OpenGeneralBrowser(std::uint32_t now) {
@@ -137,8 +139,8 @@ std::string BringUpControls::BrowserText()const {
         case 0:case 2:case 3:return "Project operations are not implemented";
         case 1:return serial_.NewTuneAvailable()?"Create an empty tune and replace the current session":"New Tune requires NEWCAP firmware";
         case 5:return "BTT upload / Save / Save As unavailable";
-        case 7:return file_browser_.Directory()=="/BroTracker/development"?"Enter/A: Edit | Ctrl+S/X: Save .btp":"Pattern Save requires /BroTracker/development";
-        case 6:return file_browser_.Directory()=="/BroTracker/development"?file_browser_.Message():"Pattern Load requires /BroTracker/development";
+        case 7:return "Enter/A: Edit | Ctrl+S/X: Save .btp";
+        case 6:return file_browser_.Message();
         default:return file_browser_.Message();
     }
 
@@ -193,7 +195,7 @@ void BringUpControls::OpenBrowserDirectory(const std::string& path,std::uint32_t
 }
 void BringUpControls::LoadSelected(std::uint32_t now) {
     browser_confirm_=false;
-    if(serial_.RequestPatternLoad(selected_load_path_,now,browser_action_==4?BringUpSerial::LoadPath::SdRelative:BringUpSerial::LoadPath::LegacyFilename)) {
+    if(serial_.RequestPatternLoad(selected_load_path_,now,BringUpSerial::LoadPath::SdRelative)) {
         browser_loading_=true;screen_status_="Loading pattern; please wait";
     } else screen_status_="Pattern Load unavailable: STOP and synchronize first";
 }
@@ -736,11 +738,11 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
         if(!LoadSaveEnabled()[browser_action_])return;
         if(browser_action_==7){screen_status_="Tab to Name; enter a new pattern name";return;}
         if(browser_action_==4 && !BroTracker::BttFilename(filename)){screen_status_="Select a supported .btt tune";return;}
-        if(browser_action_==6 && (file_browser_.Directory()!="/BroTracker/development" || !BroTracker::CompatiblePatternName(filename))) {
-            screen_status_="Select a .btp or .btdev file in /BroTracker/development";return;
+        if(browser_action_==6 && !BroTracker::ValidPatternTarget(path)) {
+            screen_status_="Select a supported .btp or .btdev file";return;
         }
         serial_.CancelWavDirectory();wav_collecting_=false;
-        selected_load_path_=browser_action_==6?filename:path;
+        selected_load_path_=path;
         if(confirm_load_replace_)browser_confirm_=true;else LoadSelected(now);
         return;
     }

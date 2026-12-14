@@ -11,6 +11,48 @@
 #include "bringup/pattern_storage_protocol.h"
 #include <array>
 using namespace BroTracker;
+TEST_CASE(PatternExplicitDirectoriesRoundTripCheckedReplacementAndProtocol) {
+    for(const char* target:{"root.btp","Songs/take.btdev","Songs/With Spaces/my take.BTP"}) {
+        FakePatternSd::Reset();SdPatternFiles backend;backend.ready=true;PatternFileStore<SdPatternFiles> store;
+        const std::string path="/"+std::string(target),parent=path.substr(0,path.find_last_of('/'));
+        FakePatternSd::files[parent.empty()?"/":parent].directory=true;
+        FakePatternSd::files["/unrelated"].bytes={1,2,3};
+        auto p=MakeDevelopmentPattern();
+        CHECK_EQ(store.SaveRelative(backend,target,p,15500),PatternFileResult::Ok);
+        auto out=p;uint32_t tempo=0;CHECK_EQ(store.LoadRelative(backend,target,out,tempo),PatternFileResult::Ok);CHECK_EQ(tempo,15500u);
+        const auto previous=FakePatternSd::files[path].bytes;p.cells[0][0].note=72;
+        FakePatternSd::fail_sync=true;CHECK_EQ(store.SaveRelative(backend,target,p,15000),PatternFileResult::Io);
+        CHECK_EQ(FakePatternSd::files[path].bytes,previous);FakePatternSd::fail_sync=false;
+        CHECK_EQ(store.SaveRelative(backend,target,p,15000),PatternFileResult::Ok);
+        CHECK_EQ(store.LoadRelative(backend,target,out,tempo),PatternFileResult::Ok);CHECK_EQ(out.cells[0][0].note,72u);
+        CHECK_EQ(FakePatternSd::files["/unrelated"].bytes,std::vector<uint8_t>({1,2,3}));
+        char token[512];CHECK(EncodePathToken(target,token,sizeof(token)));
+        for(const auto verb:{"LOAD","PATTERNSAVE"}) {
+            const auto command="BTSTORE1 "+std::string(verb)+" 2 17 "+token;PatternPathRequest parsed;
+            CHECK(ParsePatternPathRequest(command,parsed));CHECK_EQ(std::string(parsed.path),target);CHECK_EQ(parsed.id,17u);
+            CHECK_EQ(ParseStorageOperation(command.c_str()),parsed.save?StorageOperation::SavePattern:StorageOperation::Load);
+        }
+    }
+}
+TEST_CASE(PatternExplicitPathsRejectReservedMalformedAndMissingParentsWithoutCreation) {
+    FakePatternSd::Reset();SdPatternFiles backend;backend.ready=true;PatternFileStore<SdPatternFiles> store;
+    auto p=MakeDevelopmentPattern();uint32_t tempo=0;
+    for(const char* path:{"/root.btp","../root.btp","SD1:/root.btp","A//a.btp","BroTracker/.BTT-load/a.btp","BroTracker/.btt-prototype/a.btdev","a.btt","a.btp.previous","Bad /a.btp"}) {
+        CHECK_EQ(store.SaveRelative(backend,path,p,15500),PatternFileResult::Invalid);
+        CHECK_EQ(store.LoadRelative(backend,path,p,tempo),PatternFileResult::Invalid);
+    }
+    CHECK_EQ(store.SaveRelative(backend,"Absent/take.btp",p,15500),PatternFileResult::Io);
+    CHECK(FakePatternSd::files.empty());
+    CHECK_EQ(store.SaveDevelopment(backend,"legacy.btp",p,15500),PatternFileResult::Io);CHECK(FakePatternSd::files.empty());
+    CHECK(!ValidPatternTarget(std::string(241,'a')+".btp"));CHECK(ValidPatternTarget(std::string(240,'a')+".btp"));
+    PatternPathRequest parsed;
+    CHECK(!ParsePatternPathRequest("BTSTORE1 LOAD 2 0 @612e627470",parsed));
+    CHECK(!ParsePatternPathRequest("BTSTORE1 LOAD 2 1 @zz",parsed));
+    CHECK(!ParsePatternPathRequest("BTSTORE1 LOAD 1 a.btp",parsed));
+    FakePatternSd::files["/BroTracker/development"].directory=true;
+    CHECK_EQ(store.SaveDevelopment(backend,"legacy.btp",p,15500),PatternFileResult::Ok);
+    CHECK(FakePatternSd::files.count("/BroTracker/development/legacy.btp"));CHECK(!FakePatternSd::files.count("/legacy.btp"));
+}
 TEST_CASE(ProductionStorageDispatchAcceptsSnapshotCoordinatesIncludingZeroRow) {
     const char* valid[]={"BTSTORE1 SAVE 2 0 0 0 0","BTSTORE1 SAVE 2 0 7 1 1","BTSTORE1 SAVE 2 19 6 1 0","BTSTORE1 SAVE 2 63 7 1 1"};
     const std::uint32_t expected[][4]={{0,0,0,0},{0,7,1,1},{19,6,1,0},{63,7,1,1}};
@@ -402,6 +444,7 @@ TEST_CASE(PatternSaveDevelopmentRoundTripAndFailedReplacementPreservesOriginal) 
     for(const char* suffix:{".btp",".BtP",".btdev",".bTdEv"})for(unsigned fault=0;fault<5;++fault) {
         const auto name=std::string("original")+suffix;
         FakePatternSd::Reset();SdPatternFiles backend;backend.ready=true;PatternFileStore<SdPatternFiles> store;
+        FakePatternSd::files["/BroTracker/development"].directory=true;
         auto original=MakeDevelopmentPattern();CHECK_EQ(store.SaveDevelopment(backend,name.c_str(),original,12753),PatternFileResult::Ok);
         const std::string path="/BroTracker/development/"+name;const auto bytes=FakePatternSd::files[path].bytes;FakePatternSd::rename_calls=0;
         auto edited=original;edited.cells[5][2]={75,7};edited.note_off_timing[6][2]=NoteOffTiming::EndOfPosition;
@@ -898,7 +941,7 @@ TEST_CASE(WorkingSessionLineageMigratesOnlyAfterDurablePromotion) {
 
 TEST_CASE(PatternSuffixesShareStorageValidationProtocolAndBinaryFormat) {
     FakePatternSd::Reset();SdPatternFiles backend;backend.ready=true;PatternFileStore<SdPatternFiles> store;
-    const auto pattern=Varied();
+    const auto pattern=Varied();FakePatternSd::files["/BroTracker/development"].directory=true;
     CHECK_EQ(store.SaveDevelopment(backend,"take.btp",pattern,12753),PatternFileResult::Ok);
     CHECK_EQ(store.SaveDevelopment(backend,"take.btdev",pattern,12753),PatternFileResult::Ok);
     CHECK(FakePatternSd::files["/BroTracker/development/take.btp"].bytes==FakePatternSd::files["/BroTracker/development/take.btdev"].bytes);

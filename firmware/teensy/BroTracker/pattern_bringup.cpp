@@ -504,7 +504,7 @@ namespace
             (void)QueueLine("BTPREVIEW1 DELTACAP 1\n"); }
         if (advertise_snapshot) (void)QueueLine("BTGAIN1 CAP 1\n");
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
-        if (advertise_snapshot) { (void)QueueLine("BTSTORE1 NEWCAP 1\n"); (void)QueueLine("BTSTORE1 PATTERNSAVECAP 1\n"); (void)QueueLine("BTSTORE1 LISTCAP 1\nBTSTORE1 BROWSECAP 1\n"); (void)QueueLine("BTSTORE1 CAP 1\n"); (void)QueueLine("BTSTORE1 SESSIONCAP 2\n"); (void)QueueLine("BTSESSION1 CAP 1\n");
+        if (advertise_snapshot) { (void)QueueLine("BTSTORE1 NEWCAP 1\n"); (void)QueueLine("BTSTORE1 PATTERNSAVECAP 1\nBTSTORE1 PATTERNPATHCAP 1\n"); (void)QueueLine("BTSTORE1 LISTCAP 1\nBTSTORE1 BROWSECAP 1\n"); (void)QueueLine("BTSTORE1 CAP 1\n"); (void)QueueLine("BTSTORE1 SESSIONCAP 2\n"); (void)QueueLine("BTSESSION1 CAP 1\n");
             char view[80];std::snprintf(view,sizeof(view),"BTSESSION1 VIEW 1 %u %u %u %u\n",g_session.view.row,g_session.view.channel,g_session.view.field,g_session.view.header);(void)QueueLine(view); (void)QueueLine("BTSTORE1 READYCAP 1\n");
             (void)QueueLine("BTSTORE1 SDCAP 1\n");
             (void)QueueLine(g_storage_backend.ready ? "BTSTORE1 SD 1 available\n" : "BTSTORE1 SD 1 unavailable\n");
@@ -1239,10 +1239,13 @@ namespace
         const bool new_pattern=SnapshotFields(line,std::strlen(line),"BTSTORE1 NEW 1 ",&new_rows,1) && (new_rows==16 || new_rows==32 || new_rows==64);
         std::uint32_t view[4]{};
         const bool snapshot=ParseSessionSnapshotSave(line,std::strlen(line),view);
-        const auto op=new_pattern?StorageOperation::Load:ParseStorageOperation(line);
+        PatternPathRequest path_request;const bool explicit_path=ParsePatternPathRequest(line,path_request);
+        const auto op=new_pattern?StorageOperation::Load:explicit_path?
+            (path_request.save?StorageOperation::SavePattern:StorageOperation::Load):ParseStorageOperation(line);
         DevelopmentPattern selection;
         char operation[80];
-        if(op==StorageOperation::Load) {
+        if(explicit_path)PatternPathLabel(path_request.save,path_request.id,operation,sizeof(operation));
+        else if(op==StorageOperation::Load) {
             if(new_pattern)std::strcpy(operation,"new");
             else {(void)ParseStorageLoad(line,selection);std::snprintf(operation,sizeof(operation),"load-%s",selection.stem);}
         } else if(op==StorageOperation::SavePattern) {
@@ -1251,7 +1254,7 @@ namespace
         } else std::snprintf(operation,sizeof(operation),"%s",StorageOperationName(op));
         if(op==StorageOperation::Invalid) {StorageReply(operation,"malformed");return;}
         if(!g_protocol_connected) {StorageReply(operation,"not-connected");return;}
-        if(!(op==StorageOperation::Load && selection.IsNone()) && !g_storage_backend.ready) {StorageReply(operation,"sd-unavailable");return;}
+        if(!(op==StorageOperation::Load && !explicit_path && selection.IsNone()) && !g_storage_backend.ready) {StorageReply(operation,"sd-unavailable");return;}
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
         if(op==StorageOperation::Save && g_btt_load.RetainsTune()) {
             if(g_session_recovery_blocked || !BttIdle()) {StorageReply(operation,g_session_recovery_blocked?"recovery-required":"busy-or-not-ready");return;}
@@ -1279,7 +1282,9 @@ namespace
         if(saving) {
             const auto status=Snapshot();
             const auto& work=g_working.pending_id?g_working.pending:g_working.working;
-            if(op==StorageOperation::SavePattern) result=g_pattern_files.SaveDevelopment(g_storage_backend,selection.stem,work,status.tempo);
+            if(op==StorageOperation::SavePattern) result=explicit_path?
+                g_pattern_files.SaveRelative(g_storage_backend,path_request.path,work,status.tempo):
+                g_pattern_files.SaveDevelopment(g_storage_backend,selection.stem,work,status.tempo);
             else {
                 g_session.published=g_active_pattern;g_session.published_tempo=g_published_tempo;
                 g_session.working=work;g_session.working_tempo=status.tempo;g_session.mute_mask=status.mute_mask;
@@ -1298,10 +1303,11 @@ namespace
             result=g_pattern_files.ReplaceDevelopmentPattern3(g_storage_backend,g_storage_pattern);
         } else {
             std::uint32_t tempo=0;
-            if(op==StorageOperation::Load && selection.IsNone()) {
+            if(op==StorageOperation::Load && !explicit_path && selection.IsNone()) {
                 MakeStoredDevelopmentPattern(g_storage_pattern,0);if(new_pattern)g_storage_pattern.active_rows=new_rows;tempo=kDefaultTempo;result=PatternFileResult::Ok;
             } else if(op==StorageOperation::Restore) result=g_pattern_files.Load(g_storage_backend,kSessionPath,PatternFileKind::Session,g_storage_pattern,tempo);
-            else result=g_pattern_files.LoadDevelopment(g_storage_backend,selection.stem,g_storage_pattern,tempo);
+            else result=explicit_path?g_pattern_files.LoadRelative(g_storage_backend,path_request.path,g_storage_pattern,tempo):
+                g_pattern_files.LoadDevelopment(g_storage_backend,selection.stem,g_storage_pattern,tempo);
             if(result==PatternFileResult::Ok) {
                 if(StorageControlBlock() || !StageStoredPattern(g_publication,g_storage_pattern,tempo,now)) {
                     StorageReply(operation,"busy-or-identity-exhausted");return;

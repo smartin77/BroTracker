@@ -10,6 +10,7 @@
 #include <cstring>
 #include "serial_transport.h"
 #include "bringup/pattern_directory.h"
+#include "bringup/pattern_target.h"
 #include "bringup/wav_directory.h"
 #include "bringup/audio_output_selection.h"
 #include "bringup/device_facts.h"
@@ -323,7 +324,8 @@ public:
     uint32_t BttUploadRawCrc()const{return bulk_->UploadRawCrc();}
     uint32_t BttUploadEmbeddedCrc()const{return bulk_->UploadBttCrc();}
     bool NewTuneAvailable()const{return connected_ && new_tune_supported_ && TuneLoadAvailable();}
-    bool RequestPatternSaveAs(std::string_view name,std::uint32_t now);
+    bool RequestPatternSaveAs(std::string_view name,std::uint32_t now,LoadPath path=LoadPath::LegacyFilename);
+    bool PatternPathsSupported()const{return pattern_path_cap_;}
     bool NamedPatternSaveAvailable()const{return connected_ && pattern_save_supported_ && !btt_working_.Ready();}
     bool TuneLoadAvailable()const{return connected_ && btt_cap_ && download_cap_;}
     bool FileBrowserAvailable()const{return connected_ && file_browser_supported_ && path_supported_;}
@@ -374,7 +376,7 @@ public:
     bool PatternListReady()const{return list_ready_;}
     const BroTracker::PatternDirectoryPage& PatternFiles()const{return list_page_;}
     const char* PatternListStatus()const{return list_status_;}
-    bool RequestFile(FileAction action, std::uint32_t now, bool wait_for_storage=false,const EditCursor* view=nullptr,std::string_view pattern_destination={});
+    bool RequestFile(FileAction action, std::uint32_t now, bool wait_for_storage=false,const EditCursor* view=nullptr,std::string_view pattern_destination={},LoadPath path=LoadPath::LegacyFilename);
     bool Done() const {return connected_ && !std::strcmp(state_,"DONE");}
     void CancelQueuedScreenSave() {if(file_action_==FileAction::Session && pending_!=Command::File && pending_!=Command::StorageReady) {file_action_=FileAction::None;session_save_succeeded_=false;}}
     bool FilePending() const {return file_action_!=FileAction::None;}
@@ -578,6 +580,9 @@ private:
     FileAction file_action_=FileAction::None;
     std::string pattern_source_;
     bool pattern_save_supported_=false,pattern_save_succeeded_=false;
+    bool pattern_path_cap_=false,pattern_load_path_=false,pattern_save_path_=false,pattern_source_path_=false;
+    uint32_t pattern_next_request_=1,pattern_request_=0;
+    std::string pattern_pending_path_;
     bool session_save_succeeded_=false,session_storage_ready_=false,session_ready_required_=false;
     uint32_t session_retry_at_=0;
     char file_status_[160]{};

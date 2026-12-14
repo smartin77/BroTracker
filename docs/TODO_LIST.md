@@ -151,8 +151,8 @@
    separate from automatic current-session persistence.
    A separate host named-save baseline is implemented below; accepted device
    destination/current-context and automatic-session coordination remain open.
-3. [ ] Complete basic Pattern saving: selected-directory support and selected-pattern
-   export from retained BTT, first resolving instrument-reference semantics. Reuse
+3. [ ] Complete basic Pattern saving: standalone selected-directory support is done;
+   selected-pattern export from retained BTT first requires resolving instrument-reference semantics. Reuse
    existing `.btp` saving and `.btdev` compatibility rather than another writer.
 4. [ ] Physically qualify named Save / Save As / reload and session continuation.
    Automated tests and ARM compilation do not establish physical or owner acceptance.
@@ -599,10 +599,20 @@ project directories, sample collection and cache packaging remain deferred.
 * [x] Add Pattern filename entry and explicit `.btp` Save, accepting legacy `.btdev`
   with the existing compatible payload/restrictions; reserve `.btproj` for Project.
   Native save/reload/fault and rendering tests passed; physical `.btp` Save/reload
-  is not qualified. Saving remains restricted to `/BroTracker/development`, with
-  retained-BTT selected-pattern export unsupported. Resolve those gaps in the agreed
+  is not qualified. Later arbitrary-directory support is recorded below;
+  retained-BTT selected-pattern export remains unsupported. Resolve that gap in the agreed
   sequence above. Evidence: `_backyard/file-filters/`, `_backyard/text-entry/`
   and `_backyard/docs-project-naming/`. [File formats](FILE_FORMATS.md)
+* [x] Support existing standalone Pattern Load/Save at SD root and in nested
+  confirmed browser directories, including supported spaces. Save uses accepted
+  Name plus `.btp`; Load accepts `.btp`/`.btdev`. Explicit SD-relative APIs and
+  capability-gated correlated path commands preserve legacy filename routing.
+  Reuse checked atomic replacement; no directory creation or overwrite confirmation.
+  Only confirmed success adopts a Pattern destination. Browser startup/fallback,
+  remembered directory and mode-change policy are unchanged. Native tests and
+  Windows/ArkOS/Teensy builds: `_backyard/pattern-directories/REPORT.md`.
+  No physical verification claimed; retained-BTT export, instrument-reference
+  semantics, Save Tune UI, automatic sessions and persistent recovery are unchanged.
 * [ ] Deferred physical fault qualification: session recovery with interrupted
   writes and card failures; do not automatically expand persistent recovery now.
   Test separately powered USB removal during playback for continuity and retained

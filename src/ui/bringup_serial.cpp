@@ -39,7 +39,7 @@ bool BringUpSerial::FileIdle() const {
     return connected_ && !PublicationBusy() && !TransportPending() &&
         !pattern_assembler_.Active() && (!preview_.Supported() || !preview_.TransferBusy());
 }
-bool BringUpSerial::RequestFile(FileAction action,std::uint32_t now,bool wait_for_storage,const EditCursor* view,std::string_view pattern_destination) {
+bool BringUpSerial::RequestFile(FileAction action,std::uint32_t now,bool wait_for_storage,const EditCursor* view,std::string_view pattern_destination,LoadPath path) {
     diagnostic_now_=now;
     if(btt_mismatch_ || (btt_working_.Ready() && (action==FileAction::PatternSave || action==FileAction::Save))){std::strcpy(file_status_,"Host BTT retained/unsaved; upload/Save or mismatch reconciliation unavailable");return false;}
     if(SdStatus()==SdAvailability::Unavailable)return false;
@@ -48,11 +48,14 @@ bool BringUpSerial::RequestFile(FileAction action,std::uint32_t now,bool wait_fo
     if((!early_test && (!connected_ || !storage_supported_)) || file_action_!=FileAction::None || (!early_test && !StartupPatternReady()) || continuity_pending_) {
         std::strcpy(file_status_,"File action unavailable: connect/synchronize first");Log("File action rejected:",file_status_);return false;
     }
+    const bool relative=pattern_destination.empty()?pattern_source_path_:path==LoadPath::SdRelative;
     if(action==FileAction::PatternSave && (!NamedPatternSaveAvailable() ||
-        (pattern_destination.empty()?!PatternSaveAvailable():!BroTracker::CompatiblePatternName(pattern_destination)) || !MidiRecoveryStopped() || PatternListBusy())) {
+        (relative?(!pattern_path_cap_ || !pattern_next_request_ || !BroTracker::ValidPatternTarget(pattern_destination.empty()?pattern_source_:pattern_destination)):
+        (pattern_destination.empty()?!PatternSaveAvailable():!BroTracker::CompatiblePatternName(pattern_destination))) || !MidiRecoveryStopped() || PatternListBusy())) {
         std::strcpy(file_status_,"Pattern Save unavailable: known source and PATTERNSAVECAP firmware required");return false;
     }
-    if(action==FileAction::PatternSave){pattern_save_succeeded_=false;pattern_save_destination_=pattern_destination.empty()?pattern_source_:std::string(pattern_destination);}
+    if(action==FileAction::PatternSave){pattern_save_succeeded_=false;pattern_save_destination_=pattern_destination.empty()?pattern_source_:std::string(pattern_destination);
+        pattern_save_path_=relative;if(relative)pattern_request_=pattern_next_request_++;}
     if(action==FileAction::Save && draft_deferred_) {
         std::strcpy(file_status_,"Tune Save already pending in device RAM; Pause/Stop to finish");return false;
     }
@@ -68,6 +71,7 @@ bool BringUpSerial::RequestFile(FileAction action,std::uint32_t now,bool wait_fo
         startup_context_cleared_=startup_editor_ready_=false;startup_revision_=0;
         if(action==FileAction::Pattern)startup_stop_sent_=true;
         if(action==FileAction::Load) std::strcpy(load_label_,"draft-load");
+        else if(action==FileAction::Pattern && pattern_load_path_)BroTracker::PatternPathLabel(false,pattern_request_,load_label_,sizeof(load_label_));
         else std::snprintf(load_label_,sizeof(load_label_),"load-%s",BroTracker::DevelopmentPatternName(action==FileAction::Pattern?file_pattern_:startup_pattern_));
         preview_.Suspend(true);
     }
@@ -97,9 +101,9 @@ bool BringUpSerial::RequestWavDirectory(const std::string& path,std::uint32_t of
     wav_request_path_=path;wav_fallback_=fallback;wav_staging_={};wav_dir_received_=wav_info_received_=false;
     wav_error_=BroTracker::WavDirectoryResult::ReadError;return true;
 }
-bool BringUpSerial::RequestPatternSaveAs(std::string_view name,std::uint32_t now) {
-    if(!NamedPatternSaveAvailable() || !BroTracker::CompatiblePatternName(name))return false;
-    return RequestFile(FileAction::PatternSave,now,false,nullptr,name);
+bool BringUpSerial::RequestPatternSaveAs(std::string_view name,std::uint32_t now,LoadPath path) {
+    if(!NamedPatternSaveAvailable() || (path==LoadPath::SdRelative?!BroTracker::ValidPatternTarget(name):!BroTracker::CompatiblePatternName(name)))return false;
+    return RequestFile(FileAction::PatternSave,now,false,nullptr,name,path);
 }
 bool BringUpSerial::RequestNewTune(std::uint32_t now) {
     if(!NewTuneAvailable())return false;
@@ -118,8 +122,13 @@ bool BringUpSerial::RequestPatternLoad(std::string_view name,std::uint32_t now,L
         return QueueBttReplacement(path==LoadPath::LegacyFilename && slash==name.npos?
             std::string(BroTracker::kDevelopmentDirectory+1)+std::string(name):std::string(name),now,false);
     }
-    if(path==LoadPath::SdRelative)return false;
-    if(FilePending() || PatternLoadResult()==PatternLoadState::Pending || !BroTracker::CompatiblePatternName(name) || !MidiRecoveryStopped() || PatternListBusy() || !file_pattern_.Assign(name))return false;
+    if(path==LoadPath::SdRelative) {
+        if(!pattern_path_cap_ || !pattern_next_request_ || !BroTracker::ValidPatternTarget(name))return false;
+    }
+    if(FilePending() || PatternLoadResult()==PatternLoadState::Pending || !MidiRecoveryStopped() || PatternListBusy())return false;
+    if(path==LoadPath::LegacyFilename && (!BroTracker::CompatiblePatternName(name) || !file_pattern_.Assign(name)))return false;
+    pattern_load_path_=path==LoadPath::SdRelative;pattern_pending_path_=name;
+    if(pattern_load_path_)pattern_request_=pattern_next_request_++;
     if(!RequestFile(FileAction::Pattern,now))return false;
     pattern_load_state_=PatternLoadState::Pending;return true;
 }
@@ -270,7 +279,7 @@ void BringUpSerial::Disconnect(const char* reason)
     if(pattern_load_state_==PatternLoadState::Pending)pattern_load_state_=PatternLoadState::Failed;
     new_tune_supported_=false;
     new_pattern_supported_=false;if(!startup_decided_)boot_status_known_=false;
-    pattern_save_supported_=false;pattern_source_.clear();
+    pattern_save_supported_=pattern_path_cap_=false;pattern_source_.clear();pattern_source_path_=false;
     file_browser_supported_=false;pattern_save_destination_.clear();wav_browser_supported_=false;wav_stereo_supported_=false;wav_rates_supported_=false;wav_pcm8_supported_=false;wav_lq_supported_=false;
     wav_supported_=false;
     list_supported_=list_queued_=list_pending_=list_ready_=false;std::strcpy(list_status_,"Disconnected; refresh pattern list after recovery");
@@ -457,8 +466,9 @@ void BringUpSerial::SyncEditor(LocalPatternEditor& editor, std::uint32_t now)
     }
     if(startup_barrier && startup_done_ && !startup_failed_ && editor.Ready() &&
         (!preview_.Supported() || (preview_.Phase()==BroTracker::HostPreviewPhase::Synchronized && !preview_.RecoveredDraft()))) {
+        if(file_action_!=FileAction::Pattern)pattern_source_path_=false;
         if(file_action_==FileAction::Pattern) {
-            pattern_load_state_=PatternLoadState::Succeeded;pattern_source_=file_pattern_.stem;
+            pattern_load_state_=PatternLoadState::Succeeded;pattern_source_=pattern_load_path_?pattern_pending_path_:file_pattern_.stem;pattern_source_path_=pattern_load_path_;
         } else if(startup_fallback_ && file_action_==FileAction::Test && !startup_pattern_.IsNone()) {
             pattern_source_=startup_pattern_.stem;if(!BroTracker::DevelopmentHasExtension(pattern_source_))pattern_source_+=".btdev";
         } else pattern_source_.clear();
@@ -726,14 +736,20 @@ void BringUpSerial::Send(Command command, std::uint32_t now)
         list_queued_=false;list_pending_=true;
     }
     if(command==Command::Storage) {
-        if(startup_fallback_ && file_action_==FileAction::Test && startup_pattern_.IsNone())
+        if(file_action_==FileAction::Pattern && pattern_load_path_) {
+            char token[512];BroTracker::EncodePathToken(pattern_pending_path_.c_str(),token,sizeof(token));
+            tx_size_=std::snprintf(tx_,sizeof(tx_),"BTSTORE1 LOAD 2 %lu %s\n",(unsigned long)pattern_request_,token);
+        }else if(startup_fallback_ && file_action_==FileAction::Test && startup_pattern_.IsNone())
             tx_size_=std::snprintf(tx_,sizeof(tx_),"BTSTORE1 NEW 1 %u\n",startup_blank_rows_);
         else tx_size_=std::snprintf(tx_,sizeof(tx_),file_action_==FileAction::Load?"BTSTORE1 DRAFTLOAD 1\n":"BTSTORE1 LOAD 1 %s\n",BroTracker::DevelopmentPatternName(file_action_==FileAction::Pattern?file_pattern_:startup_pattern_));
         startup_attempted_=true;
     }
     if(command==Command::File) {
         if(exit_requested_ && exit_phase_==ExitPhase::Synchronizing){exit_phase_=ExitPhase::Saving;exit_status_="SAVE sent; waiting for acknowledgement...";}
-        if(file_action_==FileAction::PatternSave)tx_size_=std::snprintf(tx_,sizeof(tx_),"BTSTORE1 PATTERNSAVE 1 %s\n",pattern_save_destination_.c_str());
+        if(file_action_==FileAction::PatternSave && pattern_save_path_) {
+            char token[512];BroTracker::EncodePathToken(pattern_save_destination_.c_str(),token,sizeof(token));
+            tx_size_=std::snprintf(tx_,sizeof(tx_),"BTSTORE1 PATTERNSAVE 2 %lu %s\n",(unsigned long)pattern_request_,token);
+        }else if(file_action_==FileAction::PatternSave)tx_size_=std::snprintf(tx_,sizeof(tx_),"BTSTORE1 PATTERNSAVE 1 %s\n",pattern_save_destination_.c_str());
         else if(file_action_==FileAction::Session && snapshot_metadata_supported_)
             tx_size_=std::snprintf(tx_,sizeof(tx_),"BTSTORE1 SAVE 2 %u %u %u %u\n",save_view_.row,save_view_.channel,unsigned(save_view_.field),unsigned(save_view_.header));
         else tx_size_=std::snprintf(tx_,sizeof(tx_),file_action_==FileAction::Save?"BTSTORE1 DRAFTSAVE 1\n":"BTSTORE1 SAVE 1\n");
@@ -822,6 +838,7 @@ void BringUpSerial::OnLine(std::uint32_t now)
     Log("RX:", line_);
     if(!std::strcmp(line_,"BTSTORE1 NEWCAP 1")){if(connected_)new_pattern_supported_=true;return;}
     if(!std::strcmp(line_,"BTSTORE1 PATTERNSAVECAP 1")){if(connected_)pattern_save_supported_=true;return;}
+    if(!std::strcmp(line_,"BTSTORE1 PATTERNPATHCAP 1")){pattern_path_cap_=connected_;return;}
     if(!std::strcmp(line_,"BTPATH1 CAP 1 255 8192")){
         if(connected_ && !path_supported_){path_supported_=true;identity_ready_=identity_facts_ready_=false;identity_request_=identity_number_>0 && identity_number_<=99;}
         return;
@@ -909,6 +926,8 @@ void BringUpSerial::OnLine(std::uint32_t now)
         }
     }
     char pattern_save_prefix[100];std::snprintf(pattern_save_prefix,sizeof(pattern_save_prefix),"BTSTORE1 RESULT 1 pattern-save-%s ",pattern_save_destination_.c_str());
+    if(pattern_save_path_) {char label[40];BroTracker::PatternPathLabel(true,pattern_request_,label,sizeof(label));
+        std::snprintf(pattern_save_prefix,sizeof(pattern_save_prefix),"BTSTORE1 RESULT 1 %s ",label);}
     const bool pattern_save_result=!pattern_save_destination_.empty() && !std::strncmp(line_,pattern_save_prefix,std::strlen(pattern_save_prefix));
     const bool draft_result=!std::strncmp(line_,"BTSTORE1 RESULT 1 draft-save ",sizeof("BTSTORE1 RESULT 1 draft-save ")-1);
     const bool session_result=!std::strncmp(line_,"BTSTORE1 RESULT 1 save ",sizeof("BTSTORE1 RESULT 1 save ")-1);
@@ -925,7 +944,7 @@ void BringUpSerial::OnLine(std::uint32_t now)
                 pending_=Command::None;session_retry_at_=now+100;
                 std::strcpy(file_status_,"Session checkpoint Busy: waiting for selected recovery cleanup");return;
             }
-            if(pattern_save_result){pattern_save_succeeded_=!std::strncmp(result,"ok ",3);if(pattern_save_succeeded_)pattern_source_=pattern_save_destination_;}
+            if(pattern_save_result){pattern_save_succeeded_=!std::strncmp(result,"ok ",3);if(pattern_save_succeeded_){pattern_source_=pattern_save_destination_;pattern_source_path_=pattern_save_path_;}}
             if(session_result)session_save_succeeded_=!std::strncmp(result,"ok ",3);
             pending_=Command::None;file_action_=FileAction::None;
             if(exit_requested_ && session_result && exit_phase_==ExitPhase::Saving) {

@@ -20,6 +20,10 @@ public:
         if(f) {const bool dir=f.isDirectory();const bool closed=f.close();return dir && closed;}
         return SD.sdfs.mkdir(path);
     }
+    bool ExistingDirectory(const char* path) {
+        auto f=SD.sdfs.open(path,O_RDONLY);if(!f)return false;
+        const bool directory=f.isDirectory();const bool closed=f.close();return directory && closed;
+    }
     PatternFileResult Read(const char* path,std::uint8_t* bytes,std::size_t capacity,std::size_t& size) {
         auto f=SD.sdfs.open(path,O_RDONLY);
         if(!f) return PatternFileResult::Io;

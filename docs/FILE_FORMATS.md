@@ -3570,6 +3570,17 @@ firmware must be uploaded separately to provide this authoritative status.
 validation and directory rules match Pattern Load. The result label includes the
 exact requested filename and suffix, for example `pattern-save-filename.btp`, in the
 existing `BTSTORE1 RESULT 1 label result revision` envelope (revision 0).
+Version 1 filenames retain their `/BroTracker/development` resolution. Separately,
+`BTSTORE1 PATTERNPATHCAP 1` advertises explicit `BTSTORE1 LOAD 2 request @hexpath`
+and `BTSTORE1 PATTERNSAVE 2 request @hexpath`. Request is a nonzero host-monotonic
+32-bit ID; encoded paths are SD-relative `.btp`/`.btdev`, at most 244 bytes, with
+existing FAT/path and private-namespace protections. SD1 is display-only. Results
+use `path-load-request` / `path-save-request` labels in the existing result envelope;
+LOAD uses the same label for SUBMITTED and reports success after audio application;
+the host accepts its destination after readback. The host freezes the requested path
+and matches the request ID.
+No automatic mutation replay. Root/nested parents must exist; named Pattern saves,
+including legacy calls, do not create directories. UI new saves always use `.btp`.
 The host associates a source only after browser Load application and baseline /
 working readback synchronization, and sends Save only after working edits and
 tempo synchronize. Firmware saves its working pattern, not the published baseline,
