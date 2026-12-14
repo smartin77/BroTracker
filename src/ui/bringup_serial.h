@@ -282,8 +282,8 @@ public:
     bool RequestPatternLoad(std::string_view name,std::uint32_t now,LoadPath path=LoadPath::LegacyFilename);
     bool RequestNewTune(std::uint32_t now);
     bool RequestBttUpload(LocalPatternEditor&,std::uint32_t now);
-    // Explicit backend only. Saved describes this frozen artifact, never adoption
-    // of a destination, session checkpoint or the current editor's saved baseline.
+    // Explicit backend only. Saved records the frozen artifact's named baseline,
+    // never device destination adoption, reconciliation or a session checkpoint.
     enum class BttSaveState { Idle, Pending, Saved, Rejected, Failed, Unconfirmed };
     struct BttSaveFacts {
         BttSaveState state=BttSaveState::Idle;
@@ -297,6 +297,18 @@ public:
     void CancelBttSave();
     bool BttSaveInProgress()const{return btt_save_phase_!=BttSavePhase::Idle;}
     const BttSaveFacts& BttSaveResult()const{return btt_save_;}
+    struct BttNamedSaveBaseline {
+        bool known=false;
+        std::string target;
+        uint64_t revision=0;
+        uint32_t length=0,raw_crc=0,btt_crc=0;
+    };
+    // Historical named-file proof for this host document, not adoption/session
+    // state or a fresh check of the file. Observe editor edits via SyncEditor first.
+    const BttNamedSaveBaseline& NamedSaveBaseline()const{return btt_named_save_;}
+    bool BttNamedSaveUnsaved()const {
+        return btt_working_.Ready() && (!btt_named_save_.known || btt_named_save_.revision!=btt_working_.Revision());
+    }
     void ReleaseBttUpload(){bulk_->ReleaseUpload();}
     BttBulkTransport::Result BttUploadResult()const{return bulk_->UploadResult();}
     bool BttUploadSupported()const{return upload_cap_;}
@@ -488,6 +500,8 @@ private:
     enum class BttSavePhase { Idle, Inspect, Upload, Commit, Release };
     BttSavePhase btt_save_phase_=BttSavePhase::Idle;
     BttSaveFacts btt_save_;
+    BttNamedSaveBaseline btt_named_save_;
+    uint64_t btt_document_lifetime_=0,btt_save_lifetime_=0;
     BroTracker::BttWorkingSnapshot btt_save_snapshot_;
     std::string btt_save_boot_;
     bool BttSaveSettled()const;

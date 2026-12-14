@@ -107,6 +107,8 @@ int BttBulkTransport::Write(const char* p,unsigned n){
 }
 bool BttBulkTransport::Download(const char* boot,uint64_t generation,uint32_t now){
     if(result_==Result::Pending||pump_.Active()||text_pending_||!generation||!Parse(boot,boot_))return false;
+    // A prior successful named COMMIT must not consume this download's Finished.
+    commit_={};commit_sent_=commit_ack_=commit_report_saved_=false;binding_.clear();binding_at_=0;
     uploading_=cancel_queued_=false;
     error_.clear();candidate_.reset();bytes_.clear();generation_=generation;offset_=total_=btt_crc_=0;result_=Result::Pending;opening_=true;started_=now;
     try {

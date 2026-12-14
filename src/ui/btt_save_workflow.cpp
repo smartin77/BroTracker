@@ -43,6 +43,7 @@ bool BringUpSerial::RequestBttSave(LocalPatternEditor& editor,const char* target
         crc=BroTracker::BttExportCrc(crc,block,n);at+=n;
     }
     btt_save_.raw_crc=crc^0xffffffffu;btt_save_boot_=device_facts_.boot;
+    btt_save_lifetime_=btt_document_lifetime_;
     if(!target_client_.Request(target,now)) {
         FinishBttSave(BttSaveState::Rejected,"Target inspection admission refused");return false;
     }
@@ -52,6 +53,11 @@ bool BringUpSerial::RequestBttSave(LocalPatternEditor& editor,const char* target
 }
 
 void BringUpSerial::FinishBttSave(BttSaveState state,const char* why) {
+    if(state==BttSaveState::Saved && btt_save_snapshot_ &&
+       btt_save_lifetime_==btt_document_lifetime_) {
+        btt_named_save_={true,btt_save_.target,btt_save_.revision,
+            btt_save_.length,btt_save_.raw_crc,btt_save_.btt_crc};
+    }
     btt_save_.state=state;btt_save_.reason=why;btt_save_phase_=BttSavePhase::Idle;
     btt_save_snapshot_={}; // Keep revision/integrity/result, not another RAM copy.
 }
@@ -92,7 +98,7 @@ void BringUpSerial::ServiceBttSave(uint32_t now) {
     if(btt_save_phase_==BttSavePhase::Commit) {
         btt_save_.commit=bulk_->CommitResult();
         switch(btt_save_.commit.state) {
-        case C::Saved: FinishBttSave(BttSaveState::Saved,"Named artifact validated and saved; current context/session/baseline unchanged");break;
+        case C::Saved: FinishBttSave(BttSaveState::Saved,"Named artifact saved; named baseline recorded, device context/session/adoption unchanged");break;
         case C::Rejected:
             if(bulk_->CommitSubmitted())
                 FinishBttSave(BttSaveState::Rejected,"Checked commit rejected target/base; post-barrier ownership retained, not saved");

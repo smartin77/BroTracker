@@ -149,6 +149,8 @@
    success; later edits remain unsaved. Name OK commits text only, not a file Save.
    Keep embedded tune title distinct from filesystem filename and named-file saving
    separate from automatic current-session persistence.
+   A separate host named-save baseline is implemented below; accepted device
+   destination/current-context and automatic-session coordination remain open.
 3. [ ] Complete basic Pattern saving: selected-directory support and selected-pattern
    export from retained BTT, first resolving instrument-reference semantics. Reuse
    existing `.btp` saving and `.btdev` compatibility rather than another writer.
@@ -427,9 +429,19 @@ project directories, sample collection and cache packaging remain deferred.
   replay a mutation automatically. Pre-commit release and post-barrier recovery
   ownership remain distinct. Native production-adapter tests and Windows/ArkOS host
   builds: `_backyard/btt-save-workflow/REPORT.md`. No physical qualification claimed.
-  No accepted destination/current-backing, session or saved/adopted baseline handoff;
-  persistent records remain unwired and Save Tune UI remains disabled. VERIFIED is
+  This orchestration slice added no destination/current-backing, session or baseline
+  handoff; the later separate host named-save baseline is recorded below.
+  Persistent records remain unwired and Save Tune UI remains disabled. VERIFIED is
   not saved; Saved describes only the frozen named artifact, not later edits.
+* [x] Track a document-scoped host named-save baseline, separate from adoption and
+  reconciliation: target, exact frozen revision and length/raw/embedded CRC facts
+  advance only on confirmed Saved or validated named Load. Later edits remain
+  unsaved; VERIFIED, cancellation and non-success never advance it. New Tune and
+  successful replacement establish a new lifetime; automatic session restoration
+  alone leaves named-file state unknown. Read-only baseline/unsaved accessors only;
+  no device destination/backing, session, header or Save Tune UI changes. Native
+  tests and Windows/ArkOS builds: `_backyard/btt-named-baseline/REPORT.md`.
+  Basic Save Tune integration and physical acceptance remain open.
 * [x] Implement the pure 512-byte persistent named-save record codec: explicit
   little-endian fields, CRC/strict validation, caller-owned buffers and unchanged
   decode output on failure. Seven focused native tests and Teensy ARM compilation
