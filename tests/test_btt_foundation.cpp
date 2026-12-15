@@ -212,6 +212,22 @@ TEST_CASE(foundation_roundtrip_edit_defaults_and_owned_backing) {
     CHECK_EQ(Validate(source,d,w),Result::Ok);Output out(root/"explicit-defaults-copy.btt");
     CHECK_EQ(Rewrite(d,out,w),Result::Ok);CHECK(out.close());File copy(root/"explicit-defaults-copy.btt");CHECK(Same(*source,copy));
 }
+TEST_CASE(foundation_optional_raw_crc_reuses_reads_and_publishes_only_on_success) {
+    const auto sections=Sections(3,2048);const auto bytes=fixture::Envelope(sections);
+    auto source=Fixture(sections);Document ordinary,bound;Workspace work;
+    source->reset();CHECK_EQ(Validate(source,ordinary,work),Result::Ok);
+    const auto calls=source->calls,read_bytes=source->bytes;
+    uint32_t raw=123;source->reset();CHECK_EQ(Validate(source,bound,work,{},&raw),Result::Ok);
+    CHECK_EQ(raw,fixture::CrcStep(0xffffffffu,bytes.data(),bytes.size())^0xffffffffu);
+    CHECK_EQ(source->calls,calls);CHECK_EQ(source->bytes,read_bytes);CHECK(source->maximum<=512u);
+    CHECK_EQ(bound.whole_crc,ordinary.whole_crc);CHECK_EQ(bound.saved_bytes,ordinary.saved_bytes);
+    for(auto at:{uint64_t(1),calls}) {
+        source->reset();source->fail=at;raw=123;
+        CHECK_EQ(Validate(source,bound,work,{},&raw),Result::Io);CHECK_EQ(raw,123u);
+    }
+    auto invalid=sections;PatchTag(invalid[0].bytes,3,0,4);auto invalid_source=Fixture(invalid,"invalid-raw.btt");
+    raw=123;CHECK_EQ(Validate(invalid_source,bound,work,{},&raw),Result::Invalid);CHECK_EQ(raw,123u);
+}
 
 TEST_CASE(foundation_bounded_growth_and_direct_access) {
     std::ofstream fixture_memory(root/"fixture-memory.csv");

@@ -385,7 +385,7 @@ bool StoppedLoad::CloseInput() noexcept {
     LoadWriteScope lease;
     return lease && input_.close();
 }
-bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready,BttLoadIdentity request) noexcept {
+bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready,BttLoadIdentity request,const ExpectedArtifact* expected) noexcept {
     if(upload_owned_ || !ready || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || accepted_generation_==UINT32_MAX || SaveRecoveryPending() || !path || !ValidSamplePath(path))return false;
     // The reserved registry namespace is never an arbitrary input domain.
     // FAT names are case-insensitive; rejecting only literal spelling could
@@ -397,6 +397,7 @@ bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready,Btt
     if(!directory[prefix] && (!path[prefix] || path[prefix]=='/'))return false;
     staging_=active_==0?1:0;
     if(token_live_[staging_] || !owners_[staging_].CanDestroy() || input_.isOpen())return false;
+    expected_artifact_=expected!=nullptr;expected_=expected?*expected:ExpectedArtifact{};
     definitions_.Reset(false);bindings_={};ReleaseDocument();sealed_.reset();UsePattern();
     new_tune_=new_session_pending_=false;
     digest_request_=request;digest_generation_=0;boot_projection_=false;
@@ -504,8 +505,12 @@ void StoppedLoad::Step(bool ready) noexcept {
         if(output_.Finish(sealed_)!=Code::Ok){Fail("snapshot-seal-or-reopen");return;}
         phase_=LoadPhase::Validate;return;
     case LoadPhase::Validate: {
-        const auto result=btt::Validate(sealed_,document_,work_);
+        uint32_t raw_crc=0;
+        const auto result=btt::Validate(sealed_,document_,work_,{},expected_artifact_?&raw_crc:nullptr);
         if(result!=Result::Ok){Fail(result==Result::Capacity?"btt-capacity":result==Result::Unsupported?"btt-required-unsupported":"btt-validation-or-io");return;}
+        if(expected_artifact_ && (document_.saved_bytes!=expected_.length || raw_crc!=expected_.raw_crc || document_.whole_crc!=expected_.btt_crc)) {
+            Fail("expected-artifact-mismatch");return;
+        }
         if(!ValidInteractiveTempo(document_.bpm)){Fail("unsupported-bpm");return;}
         tempo_=document_.bpm;fresh_attempts_=0;phase_=LoadPhase::Scan;return;
     }

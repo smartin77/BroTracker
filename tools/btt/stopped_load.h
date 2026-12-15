@@ -34,6 +34,7 @@ struct SaveReport {
 };
 enum class RecoveryStatus { Cleaned, Rejected, Required };
 struct RecoveryReport {uint32_t id=0,target=0;RecoveryStatus status=RecoveryStatus::Rejected;const char* reason="none";};
+struct ExpectedArtifact {uint32_t length=0,raw_crc=0,btt_crc=0;};
 class StoppedLoad : private Reader,private ReaderControl {
     BttCommitFacts named_;
     uint32_t named_last_=0;
@@ -106,6 +107,8 @@ class StoppedLoad : private Reader,private ReaderControl {
     uint16_t fresh_attempts_=0;
     char path_[kSamplePathMaximum+1]{};
     char active_path_[kSamplePathMaximum+1]{};
+    ExpectedArtifact expected_;
+    bool expected_artifact_=false;
     LoadPhase phase_=LoadPhase::Empty;
     bool new_tune_=false,new_session_pending_=false;unsigned new_rows_=32;uint8_t new_identity_[16]{};
     const char* reason_="none";
@@ -153,7 +156,9 @@ public:
     Code UploadCode()const noexcept{return upload_code_;}
     // ready must come from control.StorageReady() under interrupt exclusion,
     // plus platform storage/audition/legacy-operation exclusion.
-    BTT_FLASHMEM("load_begin") bool Begin(const char* path,uint32_t initial_pattern,bool ready,BttLoadIdentity request={}) noexcept;
+    // Internal-only expected facts are copied at admission and checked against the
+    // sealed private copy before runtime preparation/Submit; no wire API change.
+    BTT_FLASHMEM("load_begin") bool Begin(const char* path,uint32_t initial_pattern,bool ready,BttLoadIdentity request={},const ExpectedArtifact* expected=nullptr) noexcept;
     BTT_FLASHMEM("new_begin") bool BeginNew(unsigned rows,const char* identity,bool ready) noexcept;
     bool NewSessionPending()const noexcept{return new_session_pending_;}
     BTT_FLASHMEM("new_checkpoint") PatternFileResult CheckpointNew(WorkingSession&) noexcept;

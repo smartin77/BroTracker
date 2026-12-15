@@ -3519,3 +3519,60 @@ TEST_CASE(BtxNamedDestination_old_document_completion_cannot_retarget_New_or_its
     CHECK_EQ(app.serial->NamedSaveBaseline().target,std::string("fresh.btt"));
     CHECK(app.device.load->active_path()[0]==0); // New Tune's device context remains unnamed.
 }
+
+TEST_CASE(BttStopped_expected_artifact_matches_copied_backing_and_is_copied_at_admission) {
+    Fixture f;const auto bytes=DeviceSd::files["/Tunes/test.btt"].bytes;const auto facts=Base(bytes);
+    ExpectedArtifact expected{facts.length,facts.raw_crc,facts.btt_crc};
+    CHECK(f.load->Begin("Tunes/test.btt",303,true,{},&expected));
+    expected={1,2,3}; // A caller-owned temporary cannot change the pending binding.
+    f.Ready();CHECK_EQ(f.load->MusicalGeneration(),0u);CHECK_EQ(f.control.Snapshot().tempo,12500u);
+    f.Commit();CHECK_EQ(UploadBytes(f.load->AcceptedBacking()),bytes);
+    CHECK_EQ(std::string(f.load->active_path()),"Tunes/test.btt");CHECK_EQ(f.control.Snapshot().tempo,14500u);
+    DrainPrivate(f);
+    DeviceSd::files["/Tunes/ordinary.btt"].bytes=Tune(false,false,15500);
+    CHECK(f.load->Begin("Tunes/ordinary.btt",303,true));f.Ready();f.Commit();
+    CHECK_EQ(f.control.Snapshot().tempo,15500u); // Ordinary Begin clears the old expected facts.
+}
+
+TEST_CASE(BttStopped_expected_artifact_mismatch_rejects_before_Submit_and_preserves_context) {
+    for(unsigned mode=0;mode<5;++mode) {
+        Fixture f;CHECK(f.Begin());f.Ready();f.Commit();
+        auto metadata=SessionMetadata();CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);DrainPrivate(f);
+        const auto original=Tune(false,false,15500),replacement=Tune(false,false,16666);
+        CHECK_EQ(original.size(),replacement.size());const auto facts=Base(original),other=Base(replacement);
+        CHECK(facts.raw_crc!=other.raw_crc);CHECK(facts.btt_crc!=other.btt_crc);
+        DeviceSd::files["/Tunes/bound.btt"].bytes=original;
+        ExpectedArtifact expected{facts.length,facts.raw_crc,facts.btt_crc};
+        if(mode==0)++expected.length;if(mode==1)expected.raw_crc^=1;if(mode==2)expected.btt_crc^=1;
+        if(mode==3)DeviceSd::files["/Tunes/bound.btt"].bytes=replacement; // Same-size valid file changed since expected facts.
+        bool substituted=false;
+        if(mode==4) {
+            // Only raw CRC differs on the actual sealed copy. A CRC accumulated
+            // from pathname/source-copy bytes would incorrectly accept this case.
+            expected.btt_crc=other.btt_crc;
+            DeviceSd::read_open_hook=[&](const std::string& path){
+                if(!substituted && f.load->phase()==LoadPhase::Seal && path.rfind(BTT_BACKING_DIRECTORY "/",0)==0) {
+                    DeviceSd::files[path].bytes=replacement;substituted=true;
+                }
+            };
+        }
+        const auto files=DeviceSd::files;const auto backing=f.load->AcceptedBacking()->identity();
+        const auto generation=f.load->MusicalGeneration(),session=f.load->SessionGeneration(),saved=f.load->BttGeneration();
+        const auto selected=f.load->AcceptedPattern();
+        const std::string active=f.load->active_path(),lineage=metadata.lineage;
+        const auto music=f.control.Snapshot();const auto projection=f.load->projection();const auto next=f.publication.NextIdentity();
+        CHECK(f.load->Begin("Tunes/bound.btt",101,true,{},&expected)); // Different selection must not leak on rejection.
+        for(unsigned n=0;n<1000 && f.load->Busy();++n)f.Turn();
+        CHECK_EQ(f.load->phase(),LoadPhase::Failed);CHECK_EQ(std::string(f.load->reason()),"expected-artifact-mismatch");
+        CHECK(!f.load->Submit(f.control,f.publication,100));CHECK_EQ(f.publication.NextIdentity(),next);
+        PatternAppliedRequest applied;CHECK(!f.control.TakeApplied(applied));
+        CHECK_EQ(f.control.Snapshot().tempo,music.tempo);CHECK_EQ(f.control.Snapshot().transport,music.transport);
+        CHECK(SamePattern(f.load->projection(),projection));CHECK_EQ(std::string(metadata.lineage),lineage);
+        UploadUnchanged(f,files,backing,generation,session,saved,active);
+        CHECK_EQ(f.load->AcceptedPattern(),selected);
+        CHECK_EQ(DeviceSd::files.size(),files.size()); // Only the owned failed candidate was retired.
+        CHECK_EQ(substituted,mode==4);DeviceSd::read_open_hook={};
+        CHECK(f.load->Begin("Tunes/bound.btt",303,true));f.Ready();f.Commit(); // Optional binding never contaminates ordinary Load.
+        CHECK_EQ(f.control.Snapshot().tempo,mode==3?16666u:15500u);
+    }
+}
