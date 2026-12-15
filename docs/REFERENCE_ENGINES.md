@@ -54,6 +54,22 @@ A modern browser-based tracker using an XM-style, tick-driven playback model. It
 
 - [iTracker](https://tracker.isystem.app/)
 
+### mTrak
+
+An open-source, Rust-based terminal MIDI tracker inspired by FastTracker II. Useful as a reference for MIDI-focused tracker playback and external synthesizer control.
+
+Of particular interest to BroTracker:
+
+- MIDI sequencing and external synthesizer control;
+- MIDI clock and transport synchronization;
+- MIDI note lifecycle management;
+- tracker commands and realtime MIDI effects;
+- separation of playback engine, data and UI.
+
+- [mTrak on GitHub](https://github.com/TheExiledCat/mTrak)
+- [mTrak MIDI sync documentation](https://github.com/TheExiledCat/mTrak/blob/main/docs/SYNC.md)
+- [mTrak MIDI effects documentation](https://github.com/TheExiledCat/mTrak/blob/main/docs/EFFECTS.md)
+
 ## Engine and Runtime References
 
 ### Impulse Tracker
