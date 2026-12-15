@@ -152,6 +152,15 @@
    A separate host named-save baseline and integrity-bound device context handoff
    are implemented. File Saved, device applied and checkpoint confirmed remain
    separate; complete retained-BTT automatic checkpoints reuse the existing scheduler.
+   Startup/STOP follow-up: retained checkpoints now wait for the exact stopped
+   readiness guard, with change-only blocker diagnostics and no per-turn Busy
+   response flood. Untouched/restored instrument visits may retire on disconnect;
+   dirty/in-flight rollback remains owned. Host serial turns are time/byte bounded,
+   explicit framed STOP uses the existing priority lane, and close has one 6.5s
+   overall deadline with explicit not-saved/uncertain results. Automated regressions
+   and production ARM compilation are recorded under `_backyard/startup-blockage-fix`;
+   firmware upload/physical qualification of these fixes remains open. Sample-browser
+   OK/Cancel redesign and supported retained-Tune sample replacement remain deferred.
 3. [ ] Complete basic Pattern saving: selected-directory UI and authoritative
    retained-BTT export reuse production upload and the existing `.btp` checked writer.
    BTDP references current instrument slots, not embedded resources. Unresolved

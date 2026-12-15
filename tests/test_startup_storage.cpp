@@ -2125,8 +2125,8 @@ TEST_CASE(ExitCancelsOnlyWhollyUnsentManualPatternSaveAndPreservesStartedFrames)
             wire->write_limit=UINT32_MAX;for(unsigned end=tick+5;tick<end;)step();
             CHECK(!wire->pattern_save_reply.empty());CHECK(!controls.Quit());CHECK(serial.Paused());
             CHECK(logs().find("Pattern Save transmission started; preserving framing")!=std::string::npos);
-            // The manual save can legitimately outlast the STOP wait budget.
-            while(tick*20<began+7000)step();CHECK(!controls.Quit());
+            // A normal delayed result still completes inside the shared close budget.
+            while(tick*20<began+3000)step();CHECK(!controls.Quit());
             CHECK(std::none_of(wire->commands.begin(),wire->commands.end(),[](const auto& c){return c.rfind("BTSTORE1 SAVE",0)==0;}));
             if(mode!=6){wire->rx+=wire->pattern_save_reply;wire->pattern_save_reply.clear();}
             while(tick*20<began+17000 && !controls.Quit())step();
@@ -2138,7 +2138,8 @@ TEST_CASE(ExitCancelsOnlyWhollyUnsentManualPatternSaveAndPreservesStartedFrames)
                 CHECK(pattern<stop && stop<session);
             }
             CHECK_EQ(serial.PatternSaveSucceeded(),mode!=5 && mode!=6);
-            CHECK(logs().find(mode==6?"Pattern Save outcome uncertain: timed out":mode==5?"Pattern Save: io":"Pattern Save: ok")!=std::string::npos);
+            CHECK(logs().find(mode==6?"Overall close deadline":mode==5?"Pattern Save: io":"Pattern Save: ok")!=std::string::npos);
+            if(mode==6)CHECK(tick*20<=began+6540);
         }
         CHECK(controls.Quit());CHECK_EQ(serial.SessionSaveSucceeded(),mode!=6);CHECK(SamePattern(original,*editor.Draft()));
         CHECK_EQ(std::count_if(wire->commands.begin(),wire->commands.end(),[](const auto& c){return c.rfind("BTSTORE1 SAVE ",0)==0;}),mode==6?0:1);
@@ -3587,3 +3588,24 @@ TEST_CASE(TextEntryRawHatFocusAndHeldKeyboardDoNotEscapeModalBoundary) {
     e={};e.type=SDL_KEYDOWN;e.key.keysym.sym=SDLK_ESCAPE;e.key.keysym.scancode=SDL_SCANCODE_ESCAPE;CHECK(send(e));CHECK(!f.controls.text_entry.active);CHECK(f.controls.SaveName().empty());
 }
 #endif
+
+TEST_CASE(BusyFloodYieldsToHostAndPriorityStopBeforeOtherRequests) {
+    struct CountingPeer:StoragePeer {unsigned read_bytes=0;int Read(char* out,unsigned n)override {const auto count=StoragePeer::Read(out,n);if(count>0)read_bytes+=unsigned(count);return count;}};
+    auto peer=std::make_unique<CountingPeer>();auto* wire=peer.get();wire->transport_cap=true;
+    BringUpSerial serial(nullptr,std::move(peer));LocalPatternEditor editor;Pump(serial,0,100,&editor);
+    CHECK(editor.Ready());const auto draft=*editor.Draft();wire->state="PAUSED";wire->rx+="BTTEST1 STATE PAUSED\n";serial.Tick(2000);
+    CHECK(serial.Stop());wire->rx.clear();for(unsigned i=0;i<10000;++i)wire->rx+="BTSTORE1 RESULT 1 session-auto busy 0\n";
+    wire->read_bytes=0;serial.Tick(2001);CHECK(wire->read_bytes<=64u*256u);CHECK(!wire->rx.empty());
+    serial.Tick(2002);CHECK(std::find(wire->commands.begin(),wire->commands.end(),"BTTEST1 STOP")!=wire->commands.end());
+    CHECK(SamePattern(draft,*editor.Draft()));
+}
+TEST_CASE(WindowCloseUsesOneOverallDeadlineAcrossDelayedStopAndReadiness) {
+    auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();wire->metadata_cap=true;
+    BringUpSerial serial(nullptr,std::move(peer));LocalPatternEditor editor;BringUpControls controls(serial,nullptr);controls.ObserveEditor(editor);
+    Pump(serial,0,100,&editor);const auto draft=*editor.Draft();wire->state="PLAYING";wire->rx+="BTTEST1 STATE PLAYING\n";controls.Tick(2000);
+    wire->hold_stop=true;wire->cleanup_busy=true;controls.Request(BringUpAction::Exit,"overall deadline test",2001);controls.Tick(2002);
+    controls.Tick(8000);CHECK(!controls.Quit());wire->state="IDLE";wire->rx+="BTTEST1 STOPPED\n";controls.Tick(8001);
+    controls.Tick(8501);CHECK(controls.Quit());CHECK(!serial.SessionSaveSucceeded());CHECK(SamePattern(draft,*editor.Draft()));
+    CHECK(controls.ExitStatus().find("Overall close deadline")!=std::string::npos);
+    CHECK(std::none_of(wire->commands.begin(),wire->commands.end(),[](const auto& c){return c.rfind("BTSTORE1 SAVE",0)==0;}));
+}

@@ -960,3 +960,12 @@ TEST_CASE(PatternSuffixesShareStorageValidationProtocolAndBinaryFormat) {
         for(unsigned n=0;n<page.count;++n)listed.push_back(page.names[n]);if(page.done)break;offset=page.next;}
     CHECK(std::find(listed.begin(),listed.end(),"take.btp")!=listed.end());CHECK(std::find(listed.begin(),listed.end(),"take.btdev")!=listed.end());
 }
+
+TEST_CASE(RetainedCheckpointAdmissionDefersPauseVisitAndStorageWithoutBusyAttempts) {
+    SessionSaveSchedule schedule;schedule.Changed();unsigned attempts=0;
+    for(unsigned turn=0;turn<10000;++turn)if(schedule.CheckpointReady(true,true,false))++attempts;
+    CHECK_EQ(attempts,0u);CHECK(schedule.Pending());
+    CHECK(!schedule.CheckpointReady(false,true,true));
+    CHECK(schedule.CheckpointReady(true,false,false)); // Legacy paused saving unchanged.
+    CHECK(schedule.CheckpointReady(true,true,true));schedule.Completed(PatternFileResult::Ok);CHECK(!schedule.Pending());
+}

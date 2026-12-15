@@ -628,11 +628,18 @@ namespace
         return StorageControlBlock(allow_paused);
     }
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-    bool BttIdle() {
-        return g_storage_backend.ready && !g_audition.Busy() && !g_audition.Snapshot().sample &&
-            !g_live_pending && !g_live_preparing && !g_live_visit.Active() && !g_live_browser.Busy() &&
-            !g_storage_ready_wait.Active() && !StorageBlock();
+    const char* BttIdleBlock() {
+        if(!g_storage_backend.ready)return "sd-unavailable";
+        if(g_audition.Busy() || g_audition.Snapshot().sample)return "audition";
+        if(g_live_pending || g_live_preparing)return "instrument-operation";
+        if(g_live_visit.Active())return "instrument-visit";
+        if(g_live_browser.Busy())return "sample-browser";
+        if(g_storage_ready_wait.Active())return "storage-readiness-owner";
+        if(Snapshot().transport==PatternTransportState::Paused)return "paused";
+        if(Snapshot().transport==PatternTransportState::Playing)return "playing";
+        return StorageBlock();
     }
+    bool BttIdle() { return !BttIdleBlock(); }
     void BttReply() {
         char reply[192];
         std::snprintf(reply,sizeof(reply),"BTBTT1 STATE 1 %u %s %lu %lu %u %u\n",
@@ -1819,6 +1826,11 @@ namespace
 #endif
 #endif
             g_telemetry.Clear();
+#ifdef BROTRACKER_PATTERN_VARIABLE_RATE
+            // Rejected/untouched visits own no changed bindings. Dirty or in-flight
+            // visits retain their existing rollback pins and require reconciliation.
+            if(!g_live_pending && !g_live_preparing && g_live_visit.RetireUnedited())g_streaming.UnpinRollback();
+#endif
             g_pattern_transfer.Clear();
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
             g_storage_ready_wait.Cancel();
@@ -1996,8 +2008,21 @@ namespace
 #endif
         if(status.mute_mask!=g_session_mute) {g_session_mute=status.mute_mask;g_session_save.Changed();}
         if(status.tempo && status.tempo!=g_session_tempo) {g_session_tempo=status.tempo;g_session_save.Changed();}
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+        // Readiness must match the endpoint before attempting a pending checkpoint.
+        // Report only blocker transitions; no polling or per-turn Busy response.
+        static const char* checkpoint_block=nullptr;static bool checkpoint_connected=false;
+        if(g_protocol_connected && !checkpoint_connected)checkpoint_block=nullptr;
+        checkpoint_connected=g_protocol_connected;
+        const char* next_checkpoint_block=g_session_save.Pending() && g_btt_load.RetainsTune()?(!g_btt_load.AutomaticCheckpointAllowed()?"storage-ownership-or-recovery":BttIdleBlock()):nullptr;
+        if(next_checkpoint_block!=checkpoint_block && (!g_protocol_connected || TxRoom(1))) {
+            if(g_protocol_connected){char diagnostic[128];std::snprintf(diagnostic,sizeof(diagnostic),"BTSTORE1 CHECKPOINT 1 %s\n",next_checkpoint_block?next_checkpoint_block:"ready-or-idle");(void)QueueLine(diagnostic);}
+            checkpoint_block=next_checkpoint_block;
+        }
+#endif
         if(
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
+            g_session_save.CheckpointReady(true,g_btt_load.RetainsTune(),BttIdle()) &&
             (g_btt_load.LegacyCheckpointAllowed() || g_btt_load.AutomaticCheckpointAllowed()) &&
 #endif
             (!g_protocol_connected || TxRoom(1)) && g_session_save.Ready(!g_session_recovery_blocked && g_storage_backend.ready && !StorageBlock(true))) {
@@ -2007,13 +2032,14 @@ namespace
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
             CaptureSessionDefinitions();
 #endif
+            const auto prior_session_result=g_session_result;
             g_session_result=
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
                 g_btt_load.RetainsTune()?g_btt_load.AutomaticCheckpoint(g_session,g_session_save,BttIdle()):
 #endif
                 g_session_files.Save(g_storage_backend,g_session);
             g_session_save.Completed(g_session_result);if(g_session_result==PatternFileResult::Ok)g_session_saved_valid=true; // Failures are explicit; no unbounded retry loop.
-            if(g_protocol_connected) StorageReply("session-auto",PatternFileResultName(g_session_result));
+            if(g_protocol_connected && (g_session_result!=PatternFileResult::Busy || prior_session_result!=PatternFileResult::Busy)) StorageReply("session-auto",PatternFileResultName(g_session_result));
         }
 #endif
         if(!Serial) return;

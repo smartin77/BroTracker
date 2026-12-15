@@ -23,6 +23,8 @@ public:
     bool AccessDenied()const override{return native_->AccessDenied();}
     // Transport loss and a failed download are independent outcomes.
     const char* Error()const override{return lost_?error_.c_str():native_->Error();}
+    // Existing credit-independent STOP lane; does not replace an owned TEXT write.
+    bool PriorityStop(){return Framed() && pump_.Stop();}
     void Poll(uint32_t now);
     bool Download(const char* boot,uint64_t generation,uint32_t now);
     // Explicit backend-only upload. Naming/commit is separately capability gated;

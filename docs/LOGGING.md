@@ -226,3 +226,31 @@ Automated tests cover overlapping keys/modifiers, repeats/releases, scoped devic
 removal, focus loss, modal raw-event uniqueness, unchanged-state suppression,
 noise omission, parent IDs, control-character escaping and Basic-mode bypass.
 Live device/UI acceptance is separate; tests do not start playback.
+
+
+## Checkpoint and recovery failure follow-up
+
+Teensy may emit `BTSTORE1 CHECKPOINT 1 <blocker>` on a checkpoint-blocker change,
+using the existing reply queue without host polling. Reasons include paused,
+playing, instrument-visit/operation, sample-browser, audition, SD unavailable,
+storage ownership/recovery and existing core/MIDI readiness reasons.
+`ready-or-idle` clears the blocked diagnostic; it is not a persistence receipt.
+Ordinary `session-auto ok` remains the completion report. Temporarily blocked
+checkpoints stay pending and repeated Busy outcomes are not emitted every turn.
+Dirty/in-flight visits keep rollback ownership across disconnect; only untouched
+or fully restored visits can retire and unpin automatically.
+
+Debug `Recovery attempt` records identify connection attempts, startup versus
+retained reconnect, read-only BTT discovery/readback attempts, elapsed/deadline
+facts and abandonment without mutation replay. Existing request/wire IDs and
+result/state records complete the correlation; a connection is not document
+restoration. Explicit framed STOP can use the existing priority control lane
+while another TEXT write remains owned. The queued-control record is not an ACK.
+
+Host serial service yields after a 4ms burst budget (checked between passes) and
+uses a 256-byte RX quantum. Existing OS I/O/log flushing and an individual service
+step can overrun that budget; this is cooperative scheduling, not a hard realtime
+guarantee. Window close uses one 6500ms deadline across all stages, preserving
+partial/uncertain writes and reporting not-saved/uncertain when it expires.
+Normal acknowledged STOP/readiness/session saving may finish earlier. Deadline
+expiry never means a transmitted mutation was undone or safe to replay.

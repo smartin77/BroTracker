@@ -6,7 +6,7 @@ TEST_CASE(WarningCatalogUtf8HardBreaksAndFallback) {
     WarningText text;
     text.Parse(u8"[warnings]\nsd_body=Pr\u00edli\u0161 \u017elt\u00fd k\u00f4\u0148\\n\u013d\u0160\u010c\u0164\u017d\nteensy_heading=TEST\n");
     CHECK_EQ(text.Get(WarningText::SdBody),u8"Pr\u00edli\u0161 \u017elt\u00fd k\u00f4\u0148\n\u013d\u0160\u010c\u0164\u017d");
-    CHECK_EQ(text.Get(WarningText::TeensyBody),"Connect the Teensy board to continue.");
+    CHECK_EQ(text.Get(WarningText::TeensyBody),"Connect or reconnect the Teensy board to continue.");
     text.Parse("[warnings]\nsd_heading=\nmalformed\n");
     CHECK_EQ(text.Get(WarningText::SdHeading),"SD CARD UNAVAILABLE");
     text.Select("not-an-asset-directory","sk");

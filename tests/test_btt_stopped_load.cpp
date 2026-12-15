@@ -3785,3 +3785,33 @@ TEST_CASE(BttStopped_expected_artifact_mismatch_rejects_before_Submit_and_preser
         CHECK_EQ(f.control.Snapshot().tempo,mode==3?16666u:15500u);
     }
 }
+
+TEST_CASE(RetainedTunePauseDefersAutomaticCheckpointUntilStopWithoutFileMutation) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);
+    const auto named=DeviceSd::files["/Tunes/test.btt"].bytes;SessionSaveSchedule schedule;schedule.Changed();WorkingSession metadata;
+    int16_t out[1];PatternAppliedRequest ack;
+    CHECK_EQ(f.control.Submit(PatternRequest::Start),PatternRequestStatus::Accepted);f.control.AudioBlock(out,1,true);CHECK(f.control.TakeApplied(ack));
+    CHECK_EQ(f.control.Submit(PatternRequest::Pause),PatternRequestStatus::Accepted);f.control.AudioBlock(out,1,true);CHECK(f.control.TakeApplied(ack));
+    CHECK(!f.control.StorageReady());unsigned attempts=0;const auto creates=DeviceSd::created;
+    for(unsigned n=0;n<10000;++n)if(schedule.CheckpointReady(true,f.load->RetainsTune(),f.control.StorageReady())){++attempts;(void)f.load->AutomaticCheckpoint(metadata,schedule,f.control.StorageReady());}
+    CHECK_EQ(attempts,0u);CHECK_EQ(DeviceSd::created,creates);CHECK(schedule.Pending());
+    CHECK_EQ(f.control.Submit(PatternRequest::Stop),PatternRequestStatus::Accepted);f.control.AudioBlock(out,1,true);CHECK(f.control.TakeApplied(ack));
+    CHECK(f.control.StorageReady());CHECK(schedule.CheckpointReady(true,true,true));CHECK_EQ(f.load->AutomaticCheckpoint(metadata,schedule,true),PatternFileResult::Ok);
+    CHECK(!schedule.Pending());CHECK_EQ(DeviceSd::files["/Tunes/test.btt"].bytes,named);
+}
+
+TEST_CASE(ProductionHostPriorityStopBypassesOwnedTextWithoutReplacingItsBuffer) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);
+    auto peer=std::make_unique<BtxLoadPeer>(f);auto* wire=peer.get();BttBulkTransport host(std::move(peer));CHECK(host.Open(nullptr,nullptr));
+    CHECK(host.Negotiate(export_boot,0));uint32_t now=0;
+    auto pump=[&]{wire->now=++now;host.Poll(now);char text[512];CHECK(host.Read(text,sizeof(text))>=0);};
+    for(unsigned n=0;n<100 && !host.Framed();++n)pump();CHECK(host.Framed());
+    for(unsigned n=0;n<10;++n)pump();
+    const std::string status="BTTEST1 STATUS\n";
+    CHECK_EQ(host.Write(status.data(),unsigned(status.size())),0); // Owns pending TEXT.
+    CHECK(host.PriorityStop());
+    for(unsigned n=0;n<100 && std::count(wire->ascii.commands.begin(),wire->ascii.commands.end(),"BTTEST1 STOP")==0;++n)pump();
+    CHECK_EQ(std::count(wire->ascii.commands.begin(),wire->ascii.commands.end(),"BTTEST1 STOP"),1);
+    int completion=0;for(unsigned n=0;n<100 && !completion;++n){pump();completion=host.Write(status.data(),unsigned(status.size()));}
+    CHECK_EQ(completion,int(status.size()));CHECK(host.Healthy());
+}

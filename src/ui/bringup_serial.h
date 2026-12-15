@@ -784,6 +784,10 @@ private:
     bool start_cancelled_ = false;
     bool start_unconfirmed_ = false;
     bool start_write_attempted_ = false;
+    bool priority_stop_pending_=false,priority_stop_queued_=false;
+    uint32_t priority_stop_at_=0;
+    unsigned connection_attempt_=0;
+    std::uint32_t connection_first_at_=0;
     std::uint32_t last_attempt_ = 0;
     std::uint32_t sent_at_ = 0;
     bool attempted_ = false;

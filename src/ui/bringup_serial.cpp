@@ -1,4 +1,5 @@
 #include <random>
+#include <chrono>
 #include "bringup_serial.h"
 #include "host_logging.h"
 #include "bringup/instrument_identity.h"
@@ -285,8 +286,13 @@ void BringUpSerial::BeginExit(std::uint32_t now) {
 void BringUpSerial::ServiceExit(std::uint32_t now) {
     if(!exit_requested_ || exit_done_)return;
     if(!connected_){FailExit("Teensy disconnected; save outcome is unconfirmed.");return;}
+    if(now-exit_requested_at_>=6500){
+        if(BttLoading())CancelBttLoad();
+        else if(btt_restore_pending_)FailBttLoad("Exit deadline; current restoration unconfirmed",true);
+        FailExit("Overall close deadline: SAVE was not performed or its outcome is uncertain; retained work is not replayed.");return;
+    }
     if(BttSaveInProgress()) {
-        if(now-exit_requested_at_>=15000)FailExit("Named-save completion/cleanup unconfirmed; session SAVE was not sent.");
+        if(now-exit_requested_at_>=6500)FailExit("Named-save completion/cleanup unconfirmed; session SAVE was not sent.");
         else exit_status_="Waiting for named-save completion or private candidate release...";
         return;
     }
@@ -441,6 +447,7 @@ void BringUpSerial::Disconnect(const char* reason)
     identity_request_=identity_number_!=0 && identity_number_<=99;restore_view_pending_=false;
     stopped_ = false;
     pending_ = Command::None;
+    priority_stop_pending_=priority_stop_queued_=false;
     start_queued_ = stop_queued_ = false;
     tx_size_ = tx_offset_ = used_ = 0;
     tx_write_attempted_=false;
@@ -772,7 +779,8 @@ bool BringUpSerial::Stop()
     if(tx_publication_ && tx_offset_==0 && !tx_write_attempted_ && publication_.Phase()==BroTracker::HostPublicationPhase::Rejected) {
         tx_size_=0; tx_publication_=false; // Whole unattempted line may be dropped, never a partial line.
     }
-    stop_queued_ = true;
+    if(bulk_->Framed()){priority_stop_pending_=true;priority_stop_queued_=false;priority_stop_at_=diagnostic_now_;}
+    else stop_queued_ = true;
     ClearPosition();
     stopped_ = false;
     Log("STOP requested");
@@ -786,7 +794,7 @@ bool BringUpSerial::Stop()
     }
 
 bool BringUpSerial::TransportPending() const
-{ return start_queued_ || stop_queued_ || transport_queued_ != Command::None ||
+{ return priority_stop_pending_ || start_queued_ || stop_queued_ || transport_queued_ != Command::None ||
     pending_ == Command::Start || pending_ == Command::Stop ||
     pending_ == Command::Pause || pending_ == Command::Continue; }
 bool BringUpSerial::Paused() const { return connected_ && !std::strcmp(state_, "PAUSED"); }
@@ -1517,6 +1525,7 @@ void BringUpSerial::OnLine(std::uint32_t now)
     }
     else if (std::strcmp(line_, "BTTEST1 STOPPED") == 0)
     {
+        if(priority_stop_pending_){priority_stop_pending_=priority_stop_queued_=false;stopped_=true;Log("Priority STOP acknowledged; retained TEXT ownership unchanged");}
         channel_meters_.Clear();
         midi_delay_.StopAcknowledged(now);
         ClearPosition();
@@ -1565,10 +1574,11 @@ void BringUpSerial::Tick(std::uint32_t now)
     // Fixed burst: ready transfers do not pay one UI/render interval per cell.
     // Each pass rechecks transport priority and retains partial-line ownership.
     // No waiting for I/O completion; asynchronous/backpressured writes stay pending.
+    const auto service_started=std::chrono::steady_clock::now();
     for (unsigned pass = 0; pass < 64; ++pass) {
         write_backpressure_=false;
         ServiceSerial(now);
-        if (!opened_ || !connected_ || write_backpressure_) break;
+        if (!opened_ || !connected_ || write_backpressure_ || std::chrono::steady_clock::now()-service_started>=std::chrono::milliseconds(4)) break;
     }
 }
 
@@ -1592,7 +1602,11 @@ void BringUpSerial::SnapshotFailed(std::uint32_t now)
 
 void BringUpSerial::ServiceSerial(std::uint32_t now)
 {
+    if(priority_stop_pending_ && !priority_stop_queued_ && bulk_->PriorityStop()) {
+        priority_stop_queued_=true;Log("Priority STOP queued to existing bulk control lane; owned TEXT preserved");
+    }
     bulk_->Poll(now);
+    if(priority_stop_pending_ && now-priority_stop_at_>=6000){Disconnect("priority STOP acknowledgment timeout; execution unconfirmed");return;}
     if(export_receiver_.Tick(now))
         BroTracker::HostLog(log_,BroTracker::HostLogLevel::Basic,"BTT export",export_receiver_.Status().c_str());
     waveform_.Tick(now,Playing());
@@ -1615,7 +1629,10 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
         if (attempted_ && now - last_attempt_ < 1000) return;
         attempted_ = true;
         last_attempt_ = now;
-        if (!transport_->Open(log_, test_device_)) return;
+        if(!connection_attempt_)connection_first_at_=now;
+        ++connection_attempt_;
+        BroTracker::HostLogf(log_,BroTracker::HostLogLevel::Debug,"Recovery attempt","trigger=%s attempt=%u elapsed_ms=%u deadline_ms=6000 operation=connect decision=attempt",btt_working_.Ready()?"retained-host-reconnect":"startup",connection_attempt_,now-connection_first_at_);
+        if (!transport_->Open(log_, test_device_)) {BroTracker::HostLog(log_,BroTracker::HostLogLevel::Debug,"Recovery attempt","operation=connect result=unavailable decision=retry-after-1000ms; no mutation replay");return;}
         opened_ = true;
         Send(Command::Hello, now);
     }
@@ -1670,7 +1687,8 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
     }
     // One full CAP 3 reply fits in this service budget. Framing state
     // survives short reads and the budget boundary.
-    char received[2048];
+    // A small RX quantum also bounds synchronous Debug log work per pass.
+    char received[256];
     for (unsigned remaining = sizeof(received); remaining;) {
         const int count = transport_->Read(received, remaining);
         if (count < 0) { Disconnect(transport_->Error()); return; }
@@ -1796,6 +1814,9 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
             else if(next_refresh_ || now-sent_at_>=1000)Send(Command::Status,now);
         }
         return; // No old preview, BPM, lineage, file or definition writes.
+    }
+    if(connected_ && stop_queued_ && pending_==Command::None && tx_offset_==tx_size_) {
+        Send(Command::Stop,now);stop_queued_=false;return;
     }
     if (pending_ == Command::None && tx_offset_ == tx_size_)
     {

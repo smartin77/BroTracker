@@ -8,6 +8,7 @@ bool BringUpSerial::BttPatternReadback()const{
     return btt_load_==BttLoad::RestoreBaseline || (btt_load_==BttLoad::Readback && !btt_restoring_);
 }
 void BringUpSerial::RequestBttReadback(uint32_t now){
+    BroTracker::HostLogf(log_,BroTracker::HostLogLevel::Debug,"Recovery attempt","operation=btt-readback trigger=%s attempt=%u elapsed_ms=%u deadline_ms=60000 decision=read-only-attempt; LOAD not replayed",btt_restoring_?"restore":"load",btt_readback_retries_+1,now-btt_at_);
     if(!next_snapshot_id_){FailBttLoad("Pattern readback identity exhausted",true);return;}
     btt_readback_retry_pending_=false;
     btt_readback_id_=next_snapshot_id_++;
@@ -26,6 +27,7 @@ void BringUpSerial::BttReadbackFailed(uint32_t now){
     Log("BTT pattern readback incomplete; fresh-ID read-only retry in 1000 ms; LOAD is not replayed");
 }
 void BringUpSerial::FailBttLoad(const char* why,bool mismatch){
+    BroTracker::HostLogf(log_,BroTracker::HostLogLevel::Debug,"Recovery attempt","operation=btt-load-or-restore result=%s elapsed_ms=%u deadline_ms=60000 decision=abandon-retain-host; no mutation replay",why,diagnostic_now_-btt_at_);
     btt_readonly_retry_=false;
     btt_readback_retry_pending_=false;
     if(BttPatternReadback())pattern_assembler_.Cancel();
@@ -56,6 +58,7 @@ void BringUpSerial::ServiceBttRestoreDeadline(uint32_t now){
     }else btt_restore_elapsed_+=elapsed;
 }
 void BringUpSerial::StartBttRestore(uint32_t now){
+    BroTracker::HostLogf(log_,BroTracker::HostLogLevel::Debug,"Recovery attempt","operation=btt-restore trigger=accepted-device-context connection_attempt=%u elapsed_ms=%u deadline_ms=%u decision=read-only-discovery",connection_attempt_,btt_restore_elapsed_,kBttRestoreTimeoutMs);
     btt_restoring_=true;btt_restore_verified_=false;btt_restore_retries_=0;
     btt_boot_matched_=false;btt_boot_request_={};btt_current_check_=false;btt_current_state_={};
     if(btt_boot_cap_ || btt_current_cap_) {

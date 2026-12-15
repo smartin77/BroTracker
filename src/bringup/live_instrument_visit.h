@@ -40,6 +40,11 @@ public:
         return original && original->type==InstrumentType::Sample && !binding_replaced_[slot];
     }
     bool Cancelled(std::uint32_t request)const{return request && request<=cancelled_;}
+    // Only an untouched or fully restored visit can retire without losing rollback.
+    bool RetireUnedited() {
+        if(!Active() || std::any_of(edited_.begin(),edited_.end(),[](bool edited){return edited;}))return false;
+        return End(id_);
+    }
     bool End(std::uint32_t id){if(id!=id_)return false;id_=0;original_definitions_.Reset(false);original_bindings_={};return true;}
     template<class Install> unsigned Restore(unsigned slot,InstrumentDefinitions& definitions,VariableRateSampleBindings& bindings,Install install) {
         const auto* d=original_definitions_.At(slot);if(!Active() || !d || !definitions.At(slot))return 2;
