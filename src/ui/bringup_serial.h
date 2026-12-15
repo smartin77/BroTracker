@@ -283,8 +283,9 @@ public:
     bool RequestPatternLoad(std::string_view name,std::uint32_t now,LoadPath path=LoadPath::LegacyFilename);
     bool RequestNewTune(std::uint32_t now);
     bool RequestBttUpload(LocalPatternEditor&,std::uint32_t now);
-    // Explicit backend only. Saved records the frozen artifact's named baseline,
-    // and accepts its BTX named target, never device adoption or a session checkpoint.
+    // Default mode commits only the named artifact. complete_context additionally
+    // requests integrity-bound same-document Load/ACK/checkpoint; pattern_export
+    // uses the standalone checked Pattern writer. Result facts stay independent.
     enum class BttSaveState { Idle, Pending, Saved, Rejected, Failed, Unconfirmed };
     struct BttSaveFacts {
         BttSaveState state=BttSaveState::Idle;
@@ -293,8 +294,10 @@ public:
         uint32_t length=0,raw_crc=0,btt_crc=0;
         BroTracker::BttTargetFacts base;
         BroTracker::BttCommitFacts commit;
+        bool file_saved=false,device_applied=false,session_persisted=false;
     };
-    bool RequestBttSave(LocalPatternEditor&,const char* target,std::uint32_t now);
+    bool RequestBttSave(LocalPatternEditor&,const char* target,std::uint32_t now,bool complete_context=false,bool pattern_export=false);
+    bool CompleteTuneSaveAvailable()const{return connected_ && handoff_cap_ && upload_cap_ && target_client_.Supported() && bulk_->NamedCommitSupported() && btt_working_.Ready();}
     void CancelBttSave();
     bool BttSaveInProgress()const{return btt_save_phase_!=BttSavePhase::Idle;}
     const BttSaveFacts& BttSaveResult()const{return btt_save_;}
@@ -326,7 +329,7 @@ public:
     bool NewTuneAvailable()const{return connected_ && new_tune_supported_ && TuneLoadAvailable();}
     bool RequestPatternSaveAs(std::string_view name,std::uint32_t now,LoadPath path=LoadPath::LegacyFilename);
     bool PatternPathsSupported()const{return pattern_path_cap_;}
-    bool NamedPatternSaveAvailable()const{return connected_ && pattern_save_supported_ && !btt_working_.Ready();}
+    bool NamedPatternSaveAvailable()const{return connected_ && (btt_working_.Ready()?pattern_export_cap_ && upload_cap_:pattern_save_supported_);}
     bool TuneLoadAvailable()const{return connected_ && btt_cap_ && download_cap_;}
     bool FileBrowserAvailable()const{return connected_ && file_browser_supported_ && path_supported_;}
     const BroTracker::BttWorkingTune& WorkingTune()const{return btt_working_;}
@@ -478,6 +481,7 @@ public:
 private:
     enum class BttLoad {Idle,Waiting,Device,Map,Download,Digest,BootDigest,Readback,Context,RestoreBaseline,RestoreCheck};
     BttLoad btt_load_=BttLoad::Idle;
+    bool btt_readonly_retry_=false;uint32_t btt_readonly_retry_at_=0;
     bool QueueBttReplacement(const std::string& destination,std::uint32_t now,bool fresh);
     bool BttLoading()const{return btt_load_!=BttLoad::Idle;}
     bool new_tune_supported_=false,btt_new_tune_=false;std::string btt_new_identity_;
@@ -501,13 +505,19 @@ private:
     std::string btt_pending_path_,btt_destination_;
     BroTracker::BttWorkingTune btt_working_;
     BroTracker::BttTargetClient target_client_;
-    enum class BttSavePhase { Idle, Inspect, Upload, Commit, Release };
+    enum class BttSavePhase { Idle, Inspect, Upload, Commit, Release, PatternRequest, PatternWait, ContextRequest, ContextWait, HandoffRequest, HandoffWait };
     BttSavePhase btt_save_phase_=BttSavePhase::Idle;
     BttSaveFacts btt_save_;
     BttNamedSaveBaseline btt_named_save_;
     uint64_t btt_document_lifetime_=0,btt_save_lifetime_=0;
     BroTracker::BttWorkingSnapshot btt_save_snapshot_;
     std::string btt_save_boot_;
+    bool handoff_cap_=false,btt_save_complete_=false;
+    bool pattern_export_cap_=false,btt_save_export_=false;
+    uint32_t btt_pattern_export_id_=0;
+    uint32_t btt_save_at_=0,btt_save_context_=0;
+    BroTracker::DevicePatternSnapshot btt_save_pattern_;
+    bool BttSaveLine(uint32_t);
     bool BttSaveSettled()const;
     void ServiceBttSave(uint32_t now);
     void FinishBttSave(BttSaveState,const char*);

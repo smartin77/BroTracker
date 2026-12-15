@@ -61,7 +61,11 @@ void BttBulkTransport::Poll(uint32_t now){
         }
         if(uploading_ && result_==Result::Pending && pump_.OperationPhase()==Phase::Verified)result_=upload_result_=Result::Verified;
         if(pump_.OperationPhase()==Phase::Retained){
-            if(commit_sent_){if(commit_.state==S::Pending)commit_.state=S::Unconfirmed;return;}
+            // A failed binary RESULT can precede its correlated COMMITTED TEXT.
+            // Retained describes device ownership, not a lost connection/result.
+            // Keep the original deadline while that report is still in flight;
+            // never replay COMMIT or cancel post-barrier recovery evidence.
+            if(commit_sent_)return;
             if(result_==Result::Pending || result_==Result::Verified)Fail("BTT transfer failed; prior host work retained");
             if(!cancel_queued_)cancel_queued_=pump_.Cancel();
         }

@@ -299,7 +299,7 @@ void BringUpSerial::Disconnect(const char* reason)
     midi_output_status_[0]=0; midi_output_state_=UINT32_MAX;
     audio_supported_=audio_sent_=audio_confirmed_=audio_failed_=false;
     audio_swap_supported_=audio_request_v2_=false;
-    device_facts_supported_=device_facts_valid_=false;device_facts_={};
+    device_facts_supported_=device_facts_valid_=false;device_facts_={};handoff_cap_=pattern_export_cap_=false;
     midi_delay_.Disconnect();logged_midi_delay_[0]=0;
     audio_failure_reason_="rejected";
     std::strcpy(audio_active_,"unknown");

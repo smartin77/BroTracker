@@ -254,7 +254,7 @@ within that visit. Mouse activation uses the whole checkbox row.
 | Cycle section focus backward (wrapping) | Shift+Tab | No additional handheld binding |
 | Activate action / open directory / confirm load | Enter | A |
 | Edit Name | Enter or typing on Name; click Name | A on Name or Save Pattern opens keyboard |
-| Save named pattern (editor closed, Name focused) | Ctrl+S | X |
+| Save Tune / Save As or Pattern (editor closed, Name focused) | Ctrl+S | X |
 | Toggle Show all files (when focused) | Space / Enter; click checkbox row | A |
 | Cancel replacement confirmation | Escape / Backspace | B |
 | Return focus to actions | Backspace / Ctrl+Left | B / Select+D-pad Left |
@@ -327,18 +327,37 @@ Path operations require `PATTERNPATHCAP 1`; legacy bare-filename callers retain
 their development-directory resolution. Protocol/filesystem paths never include
 the SD1 display prefix. General browser startup/reentry still uses the remembered
 confirmed directory, otherwise `/BroTracker`, with root fallback only on Missing.
-Changing mode or filter does not reset that directory. Retained-BTT Pattern export
-and instrument-reference conversion remain unsupported.
+Changing mode or filter does not reset that directory. From a retained BTT, Save
+Pattern freezes the authoritative selected host pattern, including edits not yet
+published to the device. Standalone BTDP files store current instrument **slot
+indices** (255 means no assignment/inherit), note and OFF timing, dimensions and
+BPM. They contain no instrument definitions or samples: load them with the same
+instrument slot setup. Stable BTT IDs are translated only through the acknowledged
+current slot map. Unresolved references, FX, opaque Pattern fields and geometry
+that the standalone format cannot preserve are rejected explicitly; they are not
+silently stripped or remapped. Other Tune patterns and opaque Tune data are not
+part of standalone Pattern export.
 
 New Tune creates a complete unnamed empty BTT tune (one empty pattern/order entry,
 no instruments, default tempo and configured new-pattern length). It checkpoints
 the previous work, stages and validates the whole replacement, waits for audio
 application, then persists the new current session before reporting success. It
 clears the accepted destination/name; the existing saved BTT file is untouched.
-Project actions and BTT Save/Save As remain visibly disabled because the required
-operations are not implemented. Save Tune displays the accepted tune's
-name when known, or an empty name otherwise. Pattern export from a retained BTT
-is unavailable, preserving the existing storage boundary. The session checkpoint
+Project actions remain disabled. Save Tune requires the complete-save firmware
+capabilities. It displays the accepted filename when known, or an empty name
+otherwise. Confirm Name with OK, then use Ctrl+S/controller X while Name is focused.
+OK alone does not save. Save uses the confirmed browser directory and appends
+`.btt`; a changed name/directory performs Save As with the same tune identity/title.
+No overwrite confirmation is shown. Editing and competing mutations are blocked
+temporarily; STOP remains available. The complete frozen Tune is checked-committed,
+then integrity-bound to the exact copied backing before device audio application,
+then checkpointed as the same document. Host selection/view and mute are retained.
+File saved, device applied and session checkpoint confirmed are separate facts:
+a later handoff/checkpoint failure does not undo a successful named-file write.
+Timeout/disconnect may leave the result unconfirmed; mutations are never replayed
+automatically. Later edits remain unsaved to the named file, while stopped automatic
+checkpoints preserve complete working data under the accepted device context.
+The session checkpoint
 on screen entry remains separate from these file actions and still requires STOP
 acknowledgement and synchronization. Successful Load returns to Pattern stopped.
 

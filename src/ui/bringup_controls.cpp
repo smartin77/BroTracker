@@ -9,7 +9,7 @@ void BringUpControls::Log(const char* message) {
     BroTracker::HostLog(log_,BroTracker::ClassifyHostDiagnostic("Controls",message),"Controls",message);
 }
 std::array<bool,8> BringUpControls::LoadSaveEnabled()const {
-    return {false,serial_.NewTuneAvailable(),false,false,serial_.FileBrowserAvailable() && serial_.TuneLoadAvailable(),false,
+    return {false,serial_.NewTuneAvailable(),false,false,serial_.FileBrowserAvailable() && serial_.TuneLoadAvailable(),serial_.FileBrowserAvailable() && serial_.CompleteTuneSaveAvailable(),
         serial_.FileBrowserAvailable() && serial_.PatternPathsSupported(),serial_.FileBrowserAvailable() && serial_.PatternPathsSupported() && serial_.NamedPatternSaveAvailable()};
 }
 void BringUpControls::ChooseLoadSaveAction(unsigned action,std::uint32_t now) {
@@ -63,14 +63,19 @@ void BringUpControls::EditSaveName(std::string_view text,bool backspace) {
 }
 void BringUpControls::SaveNamedPattern(std::uint32_t now) {
     if(text_entry.active || quit_ || exit_after_stop_ || ScreenPending() || serial_.UserActionsBlocked() || !GeneralLoadSaveScreen() || !SaveNameFocused() || BrowserLoading() || BrowserConfirming())return;
-    if(browser_action_!=7 || !LoadSaveEnabled()[7] || general_browser_.directory.empty() || !BroTracker::ValidDevelopmentStem(save_name_)) {
+    if((browser_action_!=7 && browser_action_!=5) || !LoadSaveEnabled()[browser_action_] || general_browser_.directory.empty() || !BroTracker::ValidDevelopmentStem(save_name_)) {
         screen_status_="Save unavailable: confirm a directory and enter a valid name";return;
     }
     serial_.CancelWavDirectory();wav_collecting_=false;
     const auto& directory=general_browser_.directory;
-    const auto target=(directory=="/"?std::string{}:directory.substr(1)+"/")+save_name_+".btp";
-    browser_saving_=serial_.RequestPatternSaveAs(target,now,BringUpSerial::LoadPath::SdRelative);
-    screen_status_=browser_saving_?"Saving pattern...":"Pattern Save unavailable; synchronize first";
+    const auto target=(directory=="/"?std::string{}:directory.substr(1)+"/")+save_name_+(browser_action_==5?".btt":".btp");
+    if(serial_.WorkingTune().Ready()) {
+        browser_saving_=editor_ && serial_.RequestBttSave(*editor_,target.c_str(),now,browser_action_==5,browser_action_==7);
+        screen_status_=serial_.BttSaveResult().reason;
+    }else {
+        browser_saving_=serial_.RequestPatternSaveAs(target,now,BringUpSerial::LoadPath::SdRelative);
+        screen_status_=browser_saving_?"Saving pattern...":"Pattern Save unavailable; synchronize first";
+    }
 }
 void BringUpControls::OpenGeneralBrowser(std::uint32_t now) {
     browser_initialized_=true;
@@ -736,7 +741,7 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
         if(selection!=2)return;
         const auto slash=path.rfind('/');const auto filename=slash==path.npos?path:path.substr(slash+1);
         if(!LoadSaveEnabled()[browser_action_])return;
-        if(browser_action_==7){screen_status_="Tab to Name; enter a new pattern name";return;}
+        if(browser_action_==7 || browser_action_==5){screen_status_="Tab to Name; confirm a name, then Ctrl+S or controller X to save";return;}
         if(browser_action_==4 && !BroTracker::BttFilename(filename)){screen_status_="Select a supported .btt tune";return;}
         if(browser_action_==6 && !BroTracker::ValidPatternTarget(path)) {
             screen_status_="Select a supported .btp or .btdev file";return;
@@ -915,7 +920,14 @@ void BringUpControls::Tick(std::uint32_t now) {
     if(load_save_screen_ && !recovery_screen_) {
         if(wav_picker_) {}
         else if(browser_saving_) {
-            if(!serial_.FilePending()) {
+            if(serial_.WorkingTune().Ready()) {
+                screen_status_=serial_.BttSaveResult().reason;
+                if(!serial_.BttSaveInProgress()) {
+                    browser_saving_=false;
+                    const auto& result=serial_.BttSaveResult();
+                    if(result.state==BringUpSerial::BttSaveState::Saved && (browser_action_==7 || result.session_persisted))load_save_screen_=false;
+                }
+            }else if(!serial_.FilePending()) {
                 browser_saving_=false;
                 if(serial_.PatternSaveSucceeded()) {load_save_screen_=false;screen_status_=std::string("Pattern saved: ")+serial_.PatternSource();}
                 else screen_status_="Pattern Save failed/uncertain; working pattern retained; see device status";

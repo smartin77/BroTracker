@@ -9,6 +9,9 @@
 #include "sd_source_service.h"
 #include "bringup/btt_target_protocol.h"
 #include "bringup/btt_commit_protocol.h"
+#include "bringup/btt_handoff_protocol.h"
+#include "bringup/btt_pattern_export_protocol.h"
+#include "bringup/session_save_schedule.h"
 #include "bringup/instrument_commit.h"
 #include "bringup/pattern_file_store.h"
 #include "bringup/pattern_player_selection.h"
@@ -109,6 +112,13 @@ class StoppedLoad : private Reader,private ReaderControl {
     char active_path_[kSamplePathMaximum+1]{};
     ExpectedArtifact expected_;
     bool expected_artifact_=false;
+    BttHandoff handoff_;
+    uint32_t named_context_=0;
+    uint32_t upload_context_=0;
+    uint32_t handoff_generation_=0,handoff_publication_=0;
+    uint8_t handoff_phase_=0; // 1 waiting for upload retirement, 2 Load, 3 ACK/checkpoint, 4 receipt.
+    uint8_t handoff_result_=0; // 1 rejected before apply, 2 applied/checkpoint failed, 3 applied/persisted.
+    uint8_t handoff_checkpoint_=unsigned(PatternFileResult::Busy);
     LoadPhase phase_=LoadPhase::Empty;
     bool new_tune_=false,new_session_pending_=false;unsigned new_rows_=32;uint8_t new_identity_[16]{};
     const char* reason_="none";
@@ -128,6 +138,19 @@ class StoppedLoad : private Reader,private ReaderControl {
     void UseComparison() noexcept;
     BTT_FLASHMEM("edit_snapshot") bool SnapshotEdits() noexcept;
 public:
+    using PatternWriter=PatternFileResult(*)(void*,const char*,const RealtimePattern&,uint32_t);
+    BTT_FLASHMEM("pattern_export") bool PatternExportCommand(std::string_view,const Bulk::Id&,const Bulk::Descriptor&,
+        bool verified,bool ready,RealtimePattern&,void*,PatternWriter,char*,unsigned) noexcept;
+    BTT_FLASHMEM("handoff_begin") bool HandoffCommand(std::string_view,bool ready,char*,unsigned) noexcept;
+    BTT_FLASHMEM("handoff_service") unsigned ServiceHandoff(WorkingSession&,bool ready,char*,unsigned,SessionSaveSchedule* schedule=nullptr) noexcept;
+    bool HandoffActive()const noexcept{return handoff_phase_>0 && handoff_phase_<4;}
+    bool SameDocumentHandoff()const noexcept{return handoff_phase_==2 || handoff_phase_==3;}
+    BTT_FLASHMEM("automatic_allowed") bool AutomaticCheckpointAllowed()const noexcept{return RetainsTune() && !Busy() && !UploadOwned() &&
+        !HandoffActive() && !ExportActive() && !PrivateCleanupPending() && !PrivateCleanupActive() && !PlaybackBlocked();}
+    BTT_FLASHMEM("automatic_checkpoint") PatternFileResult AutomaticCheckpoint(WorkingSession& metadata,SessionSaveSchedule& schedule,bool ready) noexcept {
+        if(!schedule.Ready(ready && AutomaticCheckpointAllowed()))return PatternFileResult::Busy;
+        const auto result=Checkpoint(metadata,ready);schedule.Completed(result);return result;
+    }
     BTT_FLASHMEM("named_bind") bool BindNamed(std::string_view,const Bulk::Id&,const Bulk::Descriptor&,bool verified,bool ready,char*,unsigned) noexcept;
     bool NamedBound()const noexcept{return named_.state==BttCommitState::Bound;}
     BTT_FLASHMEM("named_commit") Bulk::Outcome CommitNamed(bool ready) noexcept;
@@ -206,6 +229,10 @@ public:
     }
     void ExportDisconnect() noexcept {
         export_.NewConnection();
+        // Request counters are connection scoped. Keep the actual transaction,
+        // artifact/recovery ownership and operation identity; never replay it.
+        named_last_=0;
+        if(handoff_phase_>=4)handoff_phase_=0;
         if(TargetActive()){target_facts_.id=0;target_reply_=false;if(target_phase_!=5)target_phase_=4;}
     }
     BTT_FLASHMEM("load_export") const char* ExportCommand(const BroTracker::BttExportRequest& r,const char* boot,bool ready,uint32_t now,char* reply) noexcept {

@@ -140,20 +140,23 @@
 1. [ ] Integrate basic Save Tune / Save As in small reviewed slices: accepted Name
    plus confirmed browser directory, a complete current BTX snapshot, existing target
    inspection/upload/checked commit, and explicit success/failure/uncertainty. Append
-   `.btt` without duplicating its suffix. VERIFIED is not saved; Save Tune UI stays
-   disabled until integration. Recheck inspected target facts before mutation.
-   Shared host orchestration is implemented below; UI/destination integration is
-   still open, so this basic-saving milestone is not complete.
+   `.btt` without duplicating its suffix. VERIFIED is not saved. Recheck inspected
+   target facts before mutation. UI/orchestration and same-document session handoff
+   are now implemented; see `_backyard/save-completion/REPORT.md` for validation
+   and qualification limits. Owner physical/listening/visual acceptance stays open.
 2. [ ] Coordinate the accepted destination and exact saved snapshot revision with
    current-document context and automatic session persistence. Adopt only confirmed
    success; later edits remain unsaved. Name OK commits text only, not a file Save.
    Keep embedded tune title distinct from filesystem filename and named-file saving
    separate from automatic current-session persistence.
-   A separate host named-save baseline is implemented below; accepted device
-   destination/current-context and automatic-session coordination remain open.
-3. [ ] Complete basic Pattern saving: standalone selected-directory support is done;
-   selected-pattern export from retained BTT first requires resolving instrument-reference semantics. Reuse
-   existing `.btp` saving and `.btdev` compatibility rather than another writer.
+   A separate host named-save baseline and integrity-bound device context handoff
+   are implemented. File Saved, device applied and checkpoint confirmed remain
+   separate; complete retained-BTT automatic checkpoints reuse the existing scheduler.
+3. [ ] Complete basic Pattern saving: selected-directory UI and authoritative
+   retained-BTT export reuse production upload and the existing `.btp` checked writer.
+   BTDP references current instrument slots, not embedded resources. Unresolved
+   references, FX/opaque Pattern fields and unsupported geometry reject without loss.
+   Legacy `.btdev` compatibility remains. Owner qualification remains open.
 4. [ ] Physically qualify named Save / Save As / reload and session continuation.
    Automated tests and ARM compilation do not establish physical or owner acceptance.
 
@@ -393,8 +396,8 @@ project directories, sample collection and cache packaging remain deferred.
   checked private backing/seal/raw CRC/full schema validation, explicit lease,
   guarded cancellation/disconnect cleanup and quarantine evidence. Reuse loader
   registry/scratch and frame buffers. Unbound COMMIT is Unsupported; no current music,
-  destination, session, named-file or saved-revision changes; Save Tune stays
-  disabled. Native adapter/fault tests and build/layout evidence: `_backyard/btt-upload`.
+  destination, session, named-file or saved-revision changes in that slice; Save Tune
+  stayed disabled then. Native adapter/fault tests and layout evidence: `_backyard/btt-upload`.
 * [x] Physically qualify the production Windows upload-to-VERIFIED path: three
   complete uploads/releases and reuse, plus mid-transfer CANCEL and priority STOP.
   Current BTT bytes, accepted destination and available runtime/session facts matched
@@ -421,7 +424,7 @@ project directories, sample collection and cache packaging remain deferred.
   Preserve uploaded tune identity/title. Native production-adapter/fault tests and
   Windows/ArkOS/Teensy ARM builds passed; no physical named-file mutation or owner
   acceptance claimed. Evidence: `_backyard/btt-named-commit/`. Not a durable/reset-safe
-  receipt; Save Tune UI remains disabled. VERIFIED alone is not saved.
+  receipt; Save Tune UI was disabled in that backend slice. VERIFIED alone is not saved.
 * [x] Add explicit shared BTX Save Tune orchestration: observe the latest editor,
   freeze one complete snapshot, inspect the target, upload the same bytes to VERIFIED
   and bind/checked-commit using existing production APIs. Report Pending, Saved,
@@ -431,7 +434,7 @@ project directories, sample collection and cache packaging remain deferred.
   builds: `_backyard/btt-save-workflow/REPORT.md`. No physical qualification claimed.
   This orchestration slice added no destination/current-backing, session or baseline
   handoff; the later separate host named-save baseline is recorded below.
-  Persistent records remain unwired and Save Tune UI remains disabled. VERIFIED is
+  Persistent records remain unwired; that slice left Save Tune UI disabled. VERIFIED is
   not saved; Saved describes only the frozen named artifact, not later edits.
 * [x] Track a document-scoped host named-save baseline, separate from adoption and
   reconciliation: target, exact frozen revision and length/raw/embedded CRC facts
@@ -441,15 +444,28 @@ project directories, sample collection and cache packaging remain deferred.
   alone leaves named-file state unknown. Read-only baseline/unsaved accessors only;
   no device destination/backing, session, header or Save Tune UI changes. Native
   tests and Windows/ArkOS builds: `_backyard/btt-named-baseline/REPORT.md`.
-  Basic Save Tune integration and physical acceptance remain open.
+  That slice left basic Save Tune integration open; owner acceptance remains open.
 * [x] Accept the frozen named Tune target in the existing BTX destination only on
   fully correlated same-document Saved completion, together with the named-save
   baseline. Failures/uncertainty/stale receipts preserve it; New Tune clears it.
   Root/nested destinations remain SD-relative. Device active backing/destination,
   adoption revision and automatic-session lineage/checkpoint consumers are unchanged.
   Host selection is not persisted into device session context or across fresh context
-  restoration; coordinated destination/session handoff and Save Tune UI remain open.
+  restoration in that slice; the following integration now supplies the handoff/UI.
   Native regressions and Windows/ArkOS builds: `_backyard/btt-named-destination/REPORT.md`.
+* [x] Wire accepted Name/confirmed General directory to complete Save Tune / Save As
+  and authoritative selected-Pattern export. Reuse production inspection/upload/
+  checked commit and immutable integrity-bound stopped Load/ACK/checkpoint. Keep
+  host document/history/view/selection, same-document lineage and mute; distinguish
+  file saved, device applied and session persisted. Hold edits/competing mutations
+  during Save, retain STOP, and never replay uncertain mutations. Complete retained
+  BTT automatic checkpoints reuse the existing scheduler. Standalone BTDP keeps
+  current slot references and external resources; FX/opaque PATT/unresolved-slot
+  cases reject explicitly. Fix the binary-failure/TEXT-result ordering race with a
+  delayed-report regression. Full native suite and Windows/ArkOS packages plus
+  Teensy build/physical evidence: `_backyard/save-completion/REPORT.md`.
+  Physical/listening/visual acceptance remains with the owner. Persistent record
+  integration, reset reconciliation and power-loss qualification stay deferred.
 * [x] Implement the pure 512-byte persistent named-save record codec: explicit
   little-endian fields, CRC/strict validation, caller-owned buffers and unchanged
   decode output on failure. Seven focused native tests and Teensy ARM compilation
@@ -608,8 +624,8 @@ project directories, sample collection and cache packaging remain deferred.
   with the existing compatible payload/restrictions; reserve `.btproj` for Project.
   Native save/reload/fault and rendering tests passed; physical `.btp` Save/reload
   is not qualified. Later arbitrary-directory support is recorded below;
-  retained-BTT selected-pattern export remains unsupported. Resolve that gap in the agreed
-  sequence above. Evidence: `_backyard/file-filters/`, `_backyard/text-entry/`
+  that slice did not export selected patterns from retained BTT. The integration
+  above now supplies that export with explicit BTDP limits. Evidence: `_backyard/file-filters/`, `_backyard/text-entry/`
   and `_backyard/docs-project-naming/`. [File formats](FILE_FORMATS.md)
 * [x] Support existing standalone Pattern Load/Save at SD root and in nested
   confirmed browser directories, including supported spaces. Save uses accepted
@@ -619,8 +635,9 @@ project directories, sample collection and cache packaging remain deferred.
   Only confirmed success adopts a Pattern destination. Browser startup/fallback,
   remembered directory and mode-change policy are unchanged. Native tests and
   Windows/ArkOS/Teensy builds: `_backyard/pattern-directories/REPORT.md`.
-  No physical verification claimed; retained-BTT export, instrument-reference
-  semantics, Save Tune UI, automatic sessions and persistent recovery are unchanged.
+  That slice claimed no physical verification and left retained-BTT export,
+  Save Tune UI and sessions unchanged. Current integration/qualification is above;
+  persistent recovery expansion remains deferred.
 * [ ] Deferred physical fault qualification: session recovery with interrupted
   writes and card failures; do not automatically expand persistent recovery now.
   Test separately powered USB removal during playback for continuity and retained

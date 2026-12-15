@@ -26,6 +26,7 @@ void BringUpSerial::BttReadbackFailed(uint32_t now){
     Log("BTT pattern readback incomplete; fresh-ID read-only retry in 1000 ms; LOAD is not replayed");
 }
 void BringUpSerial::FailBttLoad(const char* why,bool mismatch){
+    btt_readonly_retry_=false;
     btt_readback_retry_pending_=false;
     if(BttPatternReadback())pattern_assembler_.Cancel();
     if(btt_restoring_ || btt_restore_pending_) {btt_restore_pending_=false;btt_restore_hold_=true;btt_restoring_=false;mismatch=true;}
@@ -72,6 +73,17 @@ void BringUpSerial::StartBttRestore(uint32_t now){
 }
 bool BringUpSerial::BttLine(uint32_t now){
     const std::string_view line(line_,used_);
+    if(line=="BTBTT1 HANDOFFCAP 1"){handoff_cap_=connected_;return true;}
+    if(line=="BTBTT1 PEXPORTCAP 1"){pattern_export_cap_=connected_;return true;}
+    if(BttSaveLine(now))return true;
+    if(line=="BTTEST1 ERROR command-busy" && btt_status_pending_ &&
+       (btt_load_==BttLoad::Map || btt_load_==BttLoad::Context || btt_load_==BttLoad::RestoreCheck ||
+        btt_load_==BttLoad::BootDigest || btt_load_==BttLoad::Digest)) {
+        // Explicit non-execution of a read-only query. Never retry LOAD or a
+        // mutation here; retain the existing overall Load/restore deadline.
+        btt_status_pending_=false;btt_readonly_retry_=true;btt_readonly_retry_at_=now;
+        return true;
+    }
     if(line.rfind("BTBTT1 ",0)==0)Log("RX BTT:",line_);
     if(line=="BTBTT1 CONTEXTCAP 1"){btt_context_cap_=connected_;return true;}
     if(btt_restoring_ && btt_load_==BttLoad::Readback && line.rfind("BTPREVIEW1 ",0)==0){
@@ -214,6 +226,10 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
     }
     if(btt_restoring_ && btt_load_==BttLoad::Readback && btt_restore_snapshot_.Tick(now)==BroTracker::SnapshotAssemblyStatus::Timeout){FailBttLoad("Current BTT readback timed out",true);return;}
     if(now-btt_at_>=60000){CancelBttLoad();return;}
+    if(btt_readonly_retry_) {
+        if(now-btt_readonly_retry_at_<250)return;
+        btt_readonly_retry_=false;
+    }
     if(tx_offset_!=tx_size_ || pending_!=Command::None)return;
     if(BttPatternReadback() && btt_readback_retry_pending_){
         if(now-btt_readback_retry_at_>=1000)RequestBttReadback(now);
@@ -440,7 +456,7 @@ void BringUpSerial::AdoptBtt(const btt::Document& document){
     }else {preview_session_=false;preview_.FileLoaded();}
     preview_.Suspend(false);
     snapshot_requested_=true;snapshot_failed_=false;tempo_.Refresh();next_refresh_=true;collection_request_=true;collection_ready_=false;
-    std::snprintf(file_status_,sizeof(file_status_),"BTT %s | pattern %u | host RAM | Save/upload unavailable",restored?"restored":"loaded",btt_pattern_);
+    std::snprintf(file_status_,sizeof(file_status_),"BTT %s | pattern %u | host RAM",restored?"restored":"loaded",btt_pattern_);
     char evidence[180];std::snprintf(evidence,sizeof(evidence),"bytes=%u raw_crc=%u embedded_crc=%u generation=%u pattern=%u patterns=%u instruments=%u",bytes,bulk_->VerifiedRawCrc(),crc,btt_generation_,btt_pattern_,unsigned(btt_working_.PatternIds().size()),unsigned(btt_working_.InstrumentIds().size()));Log(restored?"BTT current context restored:":"BTT host adoption validated:",evidence);
 }
 bool BringUpSerial::ModelEdits(const LocalPatternEditor& editor){

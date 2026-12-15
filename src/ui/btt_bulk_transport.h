@@ -42,6 +42,7 @@ public:
     uint32_t UploadLength()const{return upload_length_;}
     uint32_t UploadRawCrc()const{return upload_raw_;}
     uint32_t UploadBttCrc()const{return upload_btt_;}
+    BroTracker::Bulk::Id UploadOperation()const{return pump_.Operation();}
     bool Negotiate(const char* boot,uint32_t now);
     void CancelDownload();
     Result DownloadResult()const{return result_;}
