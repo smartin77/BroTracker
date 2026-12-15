@@ -1,3 +1,4 @@
+#include "ui/sdl/dev_input_trace.h"
 #include "ui/sdl/btt_export_mode.h"
 // BroTracker Terminal: Windows presentation/input client; Teensy is the engine.
 #include <SDL.h>
@@ -110,6 +111,8 @@ int main(int argc, char* argv[]) try {
     BroTracker::HostLogf(log_file,BroTracker::HostLogLevel::Debug,"Controls", "Controls: Space START/PAUSE/CONTINUE when supported (legacy START/RESTART); Enter STOP/reset (stay); Ctrl+X/window close EXIT; Ctrl+Left/Right Load / Save; capability-gated automatic preview\n");
     WindowsHeaderInput header_input;
     bool display_failed = false;
+    DevInputTrace dev_input_trace;
+    BroTracker::SetHostTraceFile(log_file);
     while (!controls.Quit()) {
         controls.Tick(SDL_GetTicks());
         warning_presentation.ObserveConnection(serial.Connected());
@@ -123,6 +126,7 @@ int main(int argc, char* argv[]) try {
         if(serial.UserActionsBlocked() || controls.PatternInputBlocked()) {editor_input.Cancel();tempo_input.Cancel();}
         SDL_Event event;
         while (!controls.Quit() && SDL_PollEvent(&event)) {
+            DevInputEvent input_event(dev_input_trace,log_file,event,controls);
             text_controller.Observe(event);
             if(event.type==SDL_KEYUP && event.key.keysym.sym==SDLK_LEFT)
                 controls.ReleaseInstrumentFineTune(BringUpAction::InstrumentDecrease);
@@ -135,7 +139,7 @@ int main(int argc, char* argv[]) try {
             if(mapped_screen_action==BringUpAction::Exit) {
                 serial.SyncEditor(editor,SDL_GetTicks());controls.ObserveEditor(editor);
                 const char* source=event.type==SDL_QUIT?"window close":"Ctrl+X";
-                WindowsDiagnostic(log_file,"Transport input",source);controls.Request(BringUpAction::Exit,source,SDL_GetTicks());continue;
+                input_event.Decision("Exit");WindowsDiagnostic(log_file,"Transport input",source);controls.Request(BringUpAction::Exit,source,SDL_GetTicks());continue;
             }
             if(controls.text_entry.active) {
                 editor_input=WindowsEditorInput(host_config.config.value_step_direction);
@@ -143,8 +147,9 @@ int main(int argc, char* argv[]) try {
             }
             if(browser_input.Handle(event,controls,SDL_GetTicks(),[&](int x,int y,int& fx,int& fy) {
                 return display.MouseEventToFramebuffer(x,y,fx,fy);
-            }))continue;
+            })){input_event.Decision("shared browser/modal","handled-or-filtered");continue;}
             if(serial.UserActionsBlocked() || controls.PatternInputBlocked()) {
+                input_event.Decision("serial/screen readiness barrier","blocked");
                 editor_input.Cancel();tempo_input.Cancel();
                 // Track physical releases/presses against an unready sink; never mutate the retained editor.
                 LocalPatternEditor blocked_editor;
@@ -175,8 +180,9 @@ int main(int argc, char* argv[]) try {
             const bool mouse=event.type==SDL_MOUSEBUTTONDOWN || event.type==SDL_MOUSEBUTTONUP;
             const bool mapped=mouse && display.MouseEventToFramebuffer(event.button.x,event.button.y,mouse_x,mouse_y);
             const int header=header_input.Handle(event,mouse_x,mouse_y,mapped,&editor);
-            if(header>=0) {if(editor.SelectHeader(unsigned(header))) (void)serial.ToggleChannelMute(unsigned(header));continue;}
+            if(header>=0) {input_event.Decision("header/mute");if(editor.SelectHeader(unsigned(header))) (void)serial.ToggleChannelMute(unsigned(header));continue;}
             if(tempo_input.Handle(event,SDL_GetTicks(),serial.TempoAvailable())) {
+                input_event.Decision("tempo");
                 if(const auto step=tempo_input.TakeStep()) (void)serial.StepTempo(step);
                 continue;
             }
@@ -184,14 +190,14 @@ int main(int argc, char* argv[]) try {
             if(screen_action==BringUpAction::ScreenLeft || screen_action==BringUpAction::ScreenRight || screen_action==BringUpAction::ScreenUp || screen_action==BringUpAction::ScreenDown) {
                 (void)editor_input.Handle(event,SDL_GetTicks(),editor);editor_input.Cancel();tempo_input.Cancel();
                 serial.SyncEditor(editor,SDL_GetTicks());controls.ObserveEditor(editor);
-                controls.Request(screen_action,"Ctrl+Left/Right",SDL_GetTicks());continue;
+                input_event.Decision("screen navigation");controls.Request(screen_action,"Ctrl+Left/Right",SDL_GetTicks());continue;
             }
-            if (editor_input.Handle(event, SDL_GetTicks(), editor)) continue;
+            if (editor_input.Handle(event, SDL_GetTicks(), editor)) {input_event.Decision("editor");continue;}
             const auto action = mapped_screen_action;
             if (action != BringUpAction::None) {
                 const char* source = event.type == SDL_QUIT ? "window close" :
                     action == BringUpAction::PatternToggle ? "Space" : action == BringUpAction::ResetStop ? "Enter" : "Ctrl+X";
-                WindowsDiagnostic(log_file, "Transport input", source);
+                input_event.Decision("transport");WindowsDiagnostic(log_file, "Transport input", source);
                 controls.Request(action, source, SDL_GetTicks());
             }
         }

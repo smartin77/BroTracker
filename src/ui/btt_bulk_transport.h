@@ -51,6 +51,7 @@ public:
     bool Framed()const{return pump_.LinkMode()==BroTracker::Bulk::Mode::Framed;}
     uint32_t VerifiedRawCrc()const{return raw_crc_;}
 private:
+    FILE* trace_log_=nullptr;
     std::unique_ptr<SerialTransport> native_;
     BroTracker::BulkDiagnostic::HostDriver driver_;
     BroTracker::Bulk::Buffers buffers_;

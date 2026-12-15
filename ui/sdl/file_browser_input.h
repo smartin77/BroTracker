@@ -24,6 +24,9 @@ public:
     template<class MapPoint>
     bool Handle(const SDL_Event& incoming,BringUpControls& controls,std::uint32_t now,MapPoint map) {
         SDL_Event event=incoming;
+        const auto trace_filter=[](const char* reason){
+            if(BroTracker::HostDebugLogging())BroTracker::HostLog(BroTracker::HostTraceFile(),BroTracker::HostLogLevel::Debug,"Trace input filter",reason);
+        };
         // Normalize only the explicitly selected, verified raw stream.
         if(raw_ && (event.type==SDL_JOYBUTTONDOWN || event.type==SDL_JOYBUTTONUP) && event.jbutton.which==device_) {
             for(int i=0;i<SDL_CONTROLLER_BUTTON_MAX;++i)if(bindings_[i].bindType==SDL_CONTROLLER_BINDTYPE_BUTTON && bindings_[i].value.button==event.jbutton.button) {
@@ -54,12 +57,12 @@ public:
             if(event.cbutton.which!=device_ || event.cbutton.button>=SDL_CONTROLLER_BUTTON_MAX)return controls.text_entry.active;
             const int b=event.cbutton.button;const bool down=event.type==SDL_CONTROLLERBUTTONDOWN;
             const bool duplicate=held_[b]==down;held_[b]=down;
-            if(!down){const bool blocked=blocked_[b];blocked_[b]=false;if(blocked)return true;}
-            if(down && (duplicate || blocked_[b] || !focused_))return true;
+            if(!down){const bool blocked=blocked_[b];blocked_[b]=false;if(blocked){trace_filter("consumed controller release clearing modal barrier");return true;}}
+            if(down && (duplicate || blocked_[b] || !focused_)){trace_filter(duplicate?"blocked duplicate controller down":blocked_[b]?"blocked modal-release controller barrier":"blocked controller while unfocused");return true;}
         }
-        if(swallow_double_click_ && event.type==SDL_MOUSEBUTTONUP)return true;
+        if(swallow_double_click_ && event.type==SDL_MOUSEBUTTONUP){trace_filter("consumed mouse release after modal confirmation");return true;}
         if(swallow_double_click_ && event.type==SDL_MOUSEBUTTONDOWN) {
-            if(event.button.clicks>1)return true;
+            if(event.button.clicks>1){trace_filter("blocked post-confirmation double click");return true;}
             swallow_double_click_=false;
         }
         const bool keyboard=event.type==SDL_KEYDOWN || event.type==SDL_KEYUP;
@@ -67,9 +70,9 @@ public:
         if(keyboard && scan>0 && scan<SDL_NUM_SCANCODES)held_keys_[scan]=event.type==SDL_KEYDOWN;
         if(keyboard && scan>0 && scan<SDL_NUM_SCANCODES && blocked_keys_[scan]) {
             if(event.type==SDL_KEYUP)blocked_keys_[scan]=false;
-            return true;
+            trace_filter("blocked keyboard modal-release barrier");return true;
         }
-        if(!focused_ && (button || keyboard || event.type==SDL_TEXTINPUT))return controls.text_entry.active;
+        if(!focused_ && (button || keyboard || event.type==SDL_TEXTINPUT)){trace_filter("unfocused input filtered by browser; see outer route");return controls.text_entry.active;}
         if(controls.LoadSaveScreen() && button && held_[SDL_CONTROLLER_BUTTON_LEFTSHOULDER] && event.cbutton.button==SDL_CONTROLLER_BUTTON_START && event.type==SDL_CONTROLLERBUTTONUP) {
             controls.Request(BringUpAction::Exit,"L1+Start",now);return true;
         }

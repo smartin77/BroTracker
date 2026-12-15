@@ -7,6 +7,28 @@ namespace BroTracker {
 enum class HostLogLevel { Basic, Debug };
 void ConfigureHostLogging(HostLogMode mode) noexcept;
 bool HostDebugLogging() noexcept;
+// Development-only correlation; zero means automatic/unattributed. No wire IDs.
+std::uint64_t NextHostTraceId() noexcept;
+std::uint64_t HostTraceCause() noexcept;
+std::uint64_t HostTraceRequestCount() noexcept;
+FILE* HostTraceFile() noexcept;
+void SetHostTraceFile(FILE*) noexcept;
+class HostTraceScope {
+    std::uint64_t previous_=0;bool enabled_=false;
+public:
+    explicit HostTraceScope(std::uint64_t id) noexcept;
+    ~HostTraceScope();
+};
+class DevTraceRequest {
+    FILE* file_=nullptr;const char* name_;std::uint64_t id_=0,parent_=0;
+    HostTraceScope scope_;bool finished_=false;
+public:
+    DevTraceRequest(FILE*,const char*) noexcept;
+    void Detail(const char* format,...) noexcept;
+    void Result(bool accepted,const char* reason="") noexcept;
+    ~DevTraceRequest();
+    std::uint64_t Id()const noexcept{return id_;}
+};
 HostLogLevel ClassifyHostDiagnostic(std::string_view source, std::string_view message) noexcept;
 // Host observation only, outside audio processing. Serialized for host workers.
 void HostLog(FILE* file, HostLogLevel level, const char* source, const char* message) noexcept;

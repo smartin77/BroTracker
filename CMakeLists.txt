@@ -70,7 +70,7 @@ add_executable(BroTrackerUIPreview
     src/renderer/framebuffer.cpp
 )
 
-target_link_libraries(BroTrackerUIPreview PRIVATE BroTrackerCore BroTrackerHostSvg)
+target_link_libraries(BroTrackerUIPreview PRIVATE BroTrackerCore BroTrackerHostSvg BroTrackerBringUp)
 target_include_directories(BroTrackerUIPreview PRIVATE src)
 
 if(BROTRACKER_BUILD_ARKOS_UI OR BROTRACKER_BUILD_WINDOWS_TERMINAL)
@@ -206,6 +206,11 @@ if(BROTRACKER_BUILD_WINDOWS_TERMINAL)
 endif()
 
 if(BROTRACKER_SDL2_TARGET)
+    add_executable(BroTrackerDevInputTraceTests tests/test_main.cpp tests/test_dev_input_trace.cpp src/ui/serial_unavailable.cpp)
+    target_include_directories(BroTrackerDevInputTraceTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} tests)
+    target_link_libraries(BroTrackerDevInputTraceTests PRIVATE BroTrackerBringUp ${BROTRACKER_SDL2_TARGET})
+    target_compile_definitions(BroTrackerDevInputTraceTests PRIVATE SDL_MAIN_HANDLED)
+    add_test(NAME BroTrackerDevInputTraceTests COMMAND BroTrackerDevInputTraceTests)
     add_executable(BroTrackerArkOSInputTests tests/test_main.cpp tests/test_arkos_input.cpp)
     target_include_directories(BroTrackerArkOSInputTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} tests)
     target_link_libraries(BroTrackerArkOSInputTests PRIVATE BroTrackerBringUp ${BROTRACKER_SDL2_TARGET})
@@ -466,7 +471,7 @@ if(BROTRACKER_BUILD_ARKOS_UI OR BROTRACKER_BUILD_WINDOWS_TERMINAL OR BROTRACKER_
     add_executable(BroTrackerSampleBrowserTests tests/test_main.cpp tests/test_sample_browser.cpp tests/test_text_entry.cpp
         src/ui/pattern_screen.cpp src/ui/font.cpp src/ui/text_renderer.cpp src/renderer/framebuffer.cpp
         libraries/sd_access/src/sd_access.cpp)
-    target_link_libraries(BroTrackerSampleBrowserTests PRIVATE BroTrackerCore BroTrackerHostSvg)
+    target_link_libraries(BroTrackerSampleBrowserTests PRIVATE BroTrackerCore BroTrackerHostSvg BroTrackerBringUp)
     target_include_directories(BroTrackerSampleBrowserTests PRIVATE tests/stubs/sd tests src
         libraries/sd_access/src libraries/scheduler/src ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_definitions(BroTrackerSampleBrowserTests PRIVATE BROTRACKER_BROWSER_SCREENSHOTS="${CMAKE_CURRENT_SOURCE_DIR}/_backyard/sample-browser-screenshots")

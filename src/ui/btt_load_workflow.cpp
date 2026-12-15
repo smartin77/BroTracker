@@ -35,6 +35,7 @@ void BringUpSerial::FailBttLoad(const char* why,bool mismatch){
     preview_.Suspend(btt_mismatch_);
 }
 void BringUpSerial::CancelBttLoad(){
+    BroTracker::DevTraceRequest trace(log_,"CancelBttLoad");
     if(!BttLoading())return;
     bulk_->CancelDownload();
     // A transmitted LOAD is never replayed/rolled back. Its cancellation may
@@ -84,7 +85,7 @@ bool BringUpSerial::BttLine(uint32_t now){
         btt_status_pending_=false;btt_readonly_retry_=true;btt_readonly_retry_at_=now;
         return true;
     }
-    if(line.rfind("BTBTT1 ",0)==0)Log("RX BTT:",line_);
+    if(!BroTracker::HostDebugLogging() && line.rfind("BTBTT1 ",0)==0)Log("RX BTT:",line_);
     if(line=="BTBTT1 CONTEXTCAP 1"){btt_context_cap_=connected_;return true;}
     if(btt_restoring_ && btt_load_==BttLoad::Readback && line.rfind("BTPREVIEW1 ",0)==0){
         if(line.rfind("BTPREVIEW1 READ ",0)==0){

@@ -71,6 +71,9 @@ bool BringUpSerial::BttSaveSettled()const {
 }
 
 bool BringUpSerial::RequestBttSave(LocalPatternEditor& editor,const char* target,uint32_t now,bool complete_context,bool pattern_export) {
+        BroTracker::DevTraceRequest trace(log_,"RequestBttSave");
+        trace.Detail("target=%s complete_context=%u pattern_export=%u",target?target:"(null)",unsigned(complete_context),unsigned(pattern_export));
+        const bool trace_result=[&]() -> bool {
     if(BttSaveInProgress() || btt_save_.state==BttSaveState::Unconfirmed ||
        btt_save_.commit.state==BroTracker::BttCommitState::Recovery ||
        (btt_save_.commit.id && bulk_->UploadActive()))return false;
@@ -148,7 +151,13 @@ bool BringUpSerial::RequestBttSave(LocalPatternEditor& editor,const char* target
     btt_save_.base=target_client_.Facts();
     btt_save_.state=BttSaveState::Pending;btt_save_.reason="Inspecting target for frozen snapshot";
     btt_save_phase_=BttSavePhase::Inspect;return true;
-}
+
+        }();
+        if(!trace_result)TraceRejectionFlags();
+        trace.Result(trace_result,btt_save_.reason.c_str());
+        if(trace_result && BroTracker::HostDebugLogging())TraceAdmitted("RequestBttSave",trace.Id());
+        return trace_result;
+    }
 
 void BringUpSerial::FinishBttSave(BttSaveState state,const char* why) {
     if(!btt_save_export_ && (state==BttSaveState::Saved || btt_save_.file_saved) && btt_save_snapshot_ &&
@@ -184,6 +193,7 @@ void BringUpSerial::DisconnectBttSave() {
     }
 }
 void BringUpSerial::CancelBttSave() {
+    BroTracker::DevTraceRequest trace(log_,"CancelBttSave");
     if(!BttSaveInProgress() || btt_save_phase_==BttSavePhase::Release)return;
     if(btt_save_phase_==BttSavePhase::PatternWait){btt_save_.reason="Pattern writer requested; waiting for actual checked result";return;}
     if(btt_save_.file_saved){btt_save_.reason="File saved; waiting for actual device/session handoff outcome";return;}

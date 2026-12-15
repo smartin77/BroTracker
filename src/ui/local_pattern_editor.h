@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include "host_logging.h"
 #include "bringup/instrument_definition.h"
 #include "live_playback_view.h"
 #include "pattern_edit_history.h"
@@ -10,6 +11,30 @@ enum class EditField { Note, Instrument };
 using LocalNoteOffTiming = BroTracker::NoteOffTiming; // Compatibility name, core metadata only.
 enum class EditorAction { None, Up, Down, Left, Right, NextChannel, PreviousChannel, Increment,
     Decrement, NoteOff, Clear, Restore, SetValue, Undo, Redo, PreviousBeat, NextBeat, AssignInstrument, CancelInstrumentSelection };
+
+inline const char* TraceEditorActionName(EditorAction action) {
+    switch(action){
+    case EditorAction::None:return "None";
+    case EditorAction::Up:return "Up";
+    case EditorAction::Down:return "Down";
+    case EditorAction::Left:return "Left";
+    case EditorAction::Right:return "Right";
+    case EditorAction::NextChannel:return "NextChannel";
+    case EditorAction::PreviousChannel:return "PreviousChannel";
+    case EditorAction::Increment:return "Increment";
+    case EditorAction::Decrement:return "Decrement";
+    case EditorAction::NoteOff:return "NoteOff";
+    case EditorAction::Clear:return "Clear";
+    case EditorAction::Restore:return "Restore";
+    case EditorAction::SetValue:return "SetValue";
+    case EditorAction::Undo:return "Undo";
+    case EditorAction::Redo:return "Redo";
+    case EditorAction::PreviousBeat:return "PreviousBeat";
+    case EditorAction::NextBeat:return "NextBeat";
+    case EditorAction::AssignInstrument:return "AssignInstrument";
+    case EditorAction::CancelInstrumentSelection:return "CancelInstrumentSelection";
+    }return "unknown";
+}
 struct EditCursor { unsigned row = 0, channel = 0; EditField field = EditField::Note; bool header=false; };
 constexpr unsigned kEditableInstrumentMaximum = 98; // Displayed 99; wire IDs remain unrestricted.
 
@@ -118,6 +143,10 @@ public:
     }
     // Record resulting data only; navigation/no-ops do not enter history.
     bool Apply(EditorAction action, unsigned value = 0) noexcept {
+        BroTracker::DevTraceRequest trace(BroTracker::HostTraceFile(),"editor.Apply");
+        if(BroTracker::HostDebugLogging())trace.Detail("resolved_action=%s",TraceEditorActionName(action));
+        trace.Detail("action=%u value=%u row=%u channel=%u field=%u locked=%u",unsigned(action),value,cursor_.row,cursor_.channel,unsigned(cursor_.field),unsigned(locked_));
+        const bool trace_result=[&]() -> bool {
         if(action==EditorAction::Undo) return Undo();
         if(action==EditorAction::Redo) return Redo();
         if(!ready_) return false;
@@ -131,6 +160,11 @@ public:
                 instrument_cycle_empty_=false;
         }
         return success;
+
+        }();
+        if(BroTracker::HostDebugLogging() && ready_)trace.Detail("after row=%u channel=%u field=%u header=%u note=%u instrument=%u off=%u",cursor_.row,cursor_.channel,unsigned(cursor_.field),unsigned(cursor_.header),unsigned(draft_.cells[cursor_.row][cursor_.channel].note),unsigned(draft_.cells[cursor_.row][cursor_.channel].instrument),unsigned(draft_.note_off_timing[cursor_.row][cursor_.channel]));
+        trace.Result(trace_result,trace_result?"applied/navigation":"unready/locked/no-op; no mutation confirmed");
+        return trace_result;
     }
     bool TakeCapturedCell(unsigned index,BroTracker::SparsePreviewCell& output) noexcept {
         if(index>=BroTracker::kSparsePreviewCellCapacity || !captured_valid_[index]) return false;

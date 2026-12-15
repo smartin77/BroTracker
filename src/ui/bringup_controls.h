@@ -61,7 +61,7 @@ public:
     bool ShowAllFiles()const{return show_all_files_;}
     void ToggleShowAllFiles();
     TextEntry text_entry;
-    void ActivateTextKey(const TextEntry::Key& key){text_entry.Activate(key,save_name_);}
+    void ActivateTextKey(const TextEntry::Key& key);
     void BeginNameEdit(TextEntry::Source source);
     void SaveNamedPattern(std::uint32_t now);
     void EditSaveName(std::string_view text,bool backspace=false);
@@ -88,7 +88,11 @@ public:
     bool StopPending() const { return stop_pending_; }
     bool Exiting() const { return exit_after_stop_; }
     bool RestartPending() const { return restart_pending_; }
+    std::string TraceSnapshot()const;
+    std::string TraceInputContext()const;
+    bool TraceTransition(const char* cause);
 private:
+    std::string trace_state_;
     void Log(const char* message);
     void FinishInstrumentVisit();
     void CloseInstrumentView();
