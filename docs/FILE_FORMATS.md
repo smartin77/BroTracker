@@ -4,16 +4,30 @@ The [native instrument-file foundation](INSTRUMENT_FILE_FOUNDATION.md) is a focu
 draft for standalone presets and shared BTT definitions with engine-scoped
 parameters. It introduces no implemented format or change to existing BTT tags.
 
-BroTracker uses three related formats for tunes, projects and project distribution.
+The current naming decision is:
 
-The BTT/BTP/BTM sections are a **BTT Foundation documentation draft** refining
+| Name / extension | Role and status |
+| --- | --- |
+| BTT / `.btt` | BroTracker Tune |
+| BTP / `.btp` | Standalone BroTracker Pattern; current BTDP encoding |
+| `.btdev` | Supported development/legacy Pattern file; same BTDP encoding |
+| `.btproj` | Reserved BroTracker Project designation/extension; precise representation open |
+| BTX | Terminal/UI host name |
+| BTM | Future portable module/container |
+
+`.btproj` replaces the former BTP project designation and the proposed `.btx`
+Project extension. The current Project browser filter still uses `.btx`; changing
+it to `.btproj` is a required code follow-up, not implemented by this documentation
+update. Project actions remain unavailable.
+
+The BTT, `.btproj` and BTM sections are a **BTT Foundation documentation draft** refining
 [D0032](ARCHITECTURE_DECISIONS.md#d0032---brotracker-file-and-container-formats).
 The corrected Teensy SD session ownership contract below is authoritative product scope;
 the BTT v1 wire/layout proposal below still awaits review.
 The primary developer firmware has a narrow stopped-only load projection;
 see [the production transaction](#stopped-only-developer-btt-load-2026-11-27).
 Its layout and limits remain provisional; developer loading is experimental. The isolated
-host validator/rewriter subset below is implemented; BTP/ZIP BTM
+host validator/rewriter subset below is implemented; `.btproj`/ZIP BTM
 details remain open. Existing working-session formats below retain their
 separately documented behavior.
 
@@ -482,8 +496,10 @@ advertises proposed `BTBULK1 CAP 1 512 4` only when the complete framed link wor
 object kinds have separate capabilities. `BTBULK1 CAP 1 512 4` therefore
 advertises the framed link only, not BTT/session upload, download, verification or
 commit support. Production now separately advertises the narrow current-tune
-download capability below. Upload and unimplemented objects/selectors return
-correlated ERROR Unsupported (value 7). Existing ASCII/hex EXPORTCAP remains
+download and private VERIFIED-only upload capabilities below. Other upload
+selectors and unimplemented objects return correlated ERROR Unsupported (value 7).
+Unbound COMMIT remains Unsupported; separately gated scoped named binding/commit
+is described below. Existing ASCII/hex EXPORTCAP remains
 independent and alone does not enable binary OPEN. Without it, use legacy download export
 and report upload unsupported. New capability discovery never adopts data or
 mutates storage/playback. Old terminals ignore the capability and stay in text
@@ -497,7 +513,8 @@ not a claim that the controller has no endpoint capacity.
 Normal firmware additionally advertises `BTBULK1 DOWNLOADCAP 1 1 current` with a
 valid cached boot identity: capability version 1, object kind 1 (BTT), exact
 logical selector `current`. This describes implemented support, not guaranteed
-availability of a retained tune. There is no binary upload or session capability.
+availability of a retained tune. The separate VERIFIED-only private BTT upload capability is described below; there
+is no session upload or named-file commit capability.
 Discovery is read-only and existing BTX editor routing stays unchanged.
 
 After LINK_OK, OPEN has download direction (flags 0), a fresh nonzero operation
@@ -505,8 +522,8 @@ ID, object 1, options/reserved 0, revision/total/raw CRC/embedded CRC/base field
 all zero, path length 7 and exact ASCII bytes `current`. This field is a selection
 of the same retained accepted tune as legacy `BTBTT1 EXPORT`, **never an SD path**;
 there is no filesystem browsing or arbitrary path read. Unsupported selectors,
-object kinds and upload direction return ERROR Unsupported (7), without acquiring
-a lease. A well-formed competing/repeated OPEN receives correlated STATUS Busy
+object kinds return ERROR Unsupported (7), without acquiring a lease. Upload
+direction is dispatched only to the separate private-candidate receiver below. A well-formed competing/repeated OPEN receives correlated STATUS Busy
 (9) first, preserving the active operation and its deadlines. Pending framed
 output can also yield Busy. A host may explicitly submit a fresh-ID request after
 that known rejection and draining output; after ACCEPT, uncertainty must not replay
@@ -556,9 +573,207 @@ storage success or BTX adoption. Evidence: `build/production-bulk-download/REPOR
 Physical ArkOS, dirty-acquisition timing and loaded audio/MIDI/refill qualification
 remain separate. No previous full-pattern-copy migration is implemented here.
 
+### Implemented production BTT candidate upload to VERIFIED (2026-12-13)
+
+Production advertises `BTBULK1 UPLOADCAP 1 1 candidate verified` only alongside the
+framed link capability and valid boot identity. This is object 1, exact logical
+selector `candidate`, and **VERIFIED-only**, not named Save or session capability.
+Old firmware/link-only/download-only peers cannot enable the host upload API.
+Save Tune remains disabled and there is no UI activation or automatic upload.
+
+The shared BTX backend observes the current editor, creates a validated immutable
+`BttWorkingSnapshot`, and freezes its host revision, length, raw-file CRC and
+embedded BTT CRC. OPEN uses upload direction, nonzero revision, 32..1,048,576 bytes,
+both CRCs, no base fields and exact `candidate` selector. It grants no pathname
+or playback authority. Existing framing, 512-byte chunks, cumulative credits,
+3,200-byte frame storage, partial-I/O ownership and priority STOP/CANCEL are reused.
+One operation owns upload/download resources at a time.
+
+Admission uses stopped/settled core, MIDI, publication, audition and storage
+exclusion and refuses LOAD, export, private/session recovery/retirement or another
+candidate. The receiver borrows the existing StoppedLoad registry, Output, sealed
+pin, Document and Workspace; there is no second registry, Document bank or complete
+RAM tune. Exclusive acquisition uses at most one existing CreateFreshStep per
+sink turn, at most 256 positive-collision attempts; failed exclusive open is never
+replayed or permission to remove another file. DATA writes are <=512 bytes.
+
+After END, distinct verification turns seal via checked sync/close/reopen, reread
+one <=512-byte raw-CRC block per turn, then run the shared complete BTT validator
+and compare embedded CRC/length. Only then is VERIFIED returned. This verifies
+schema/storage integrity, not playback/resource admission or durable named saving.
+Seal (sync/close/reopen) and full schema validation remain synchronous bounded-file
+operations in the existing facilities; the latter can perform multiple SD reads
+in one callback. The 100us codec budget cannot preempt them. `max-step-us` below
+measures endpoint work separately; no hardware latency bound is claimed.
+
+VERIFIED retains its exclusive private backing and host frozen source until
+release/cancellation/failure. It never replaces current music, destination,
+playback resources, named files, session or a saved revision. Existing pump
+15s inactivity/60s no-progress limits also apply to retained verification work;
+timeout is failure, never Save. Unbound COMMIT is explicitly rejected as Unsupported
+before entering the commit barrier, leaving CANCEL possible. SESSION and named
+path uploads are unsupported. No durable intent/receipt or Save As policy is added.
+
+CANCEL schedules guarded cleanup and confirms CANCELLED only after owned writer/
+pin close and discard succeed. Disconnect marks cleanup without filesystem work
+in the disconnect callback. The coordinator services cleanup while stopped;
+close/remove/quarantine failures latch explicit ownership and block reuse, without
+blind retries. Existing `BTBTT1 CLEANUP 1` explicitly retries only that owned cleanup.
+`BTBTT1 STATUS` additionally returns `BTBTT1 UPLOADSTATE 1 <owned> <cleanup-pending>
+<backing-code> <verified> <max-step-us>`. Code 5 is I/O; no successful Save is implied.
+Safe status/STOP and framed CANCEL remain available while candidate ownership
+excludes musical/storage mutations. A reset loses operation identity; existing
+private-file retention/sweep policy applies, not a durable upload receipt.
+
+Implementation: `tools/btt/bulk_upload.h`, StoppedLoad's upload lease and cleanup,
+ProductionBulkLink, BttBulkTransport and BringUpSerial's explicit backend API.
+Native tests exercise actual host/device adapters and faulted fake SD. Evidence,
+measured firmware layout delta and remaining qualification are under
+`_backyard/btt-upload`. The later scoped named commit is described below; durable
+reset-safe recovery and product Save Tune remain future work.
+
+### Read-only named BTT target inspection (implemented)
+
+`BTBTT1 TARGETCAP 1` independently gates the explicit BTX backend
+`BringUpSerial::RequestBttTarget(path, now)`. It does not enable Save Tune.
+The existing production command route (legacy lines or negotiated bulk TEXT) accepts:
+
+```text
+BTBTT1 TARGETGET 1 <nonzero-request-id> <@hex-sd-relative-target>
+BTBTT1 TARGET 1 <request-id> <status> <exists> <length> <raw-crc32> <btt-crc32> <@hex-target>
+```
+
+Status: 2 absent, 3 valid BTT, 4 invalid/unsupported/capacity-exceeding file,
+5 directory, 6 Busy, 7 I/O, 8 rejected path. Existence is 0 for absent, 1 for
+valid/invalid/directory and 2 (unknown) otherwise. Integrity numbers are nonzero
+only as applicable to a **valid** BTT (CRC32 itself may legitimately be zero);
+all three numbers are zero for other statuses. The reply echoes the exact decoded
+target and request ID; hosts ignore stale IDs, other targets and malformed facts.
+Malformed protocol grammar has the existing generic command error, not an absence
+result. Host timeout/disconnect is locally Unconfirmed; no reconnect replay occurs.
+Disconnect invalidates cached host facts and retires an unfinished read-only
+inspection through checked close; its response is discarded across connections.
+
+Root `name.btt` and nested `directory/name.btt` use SD-relative paths without a
+leading slash or `SD1:` display prefix. Existing conservative FAT path validation,
+245-byte destination limit, BttFilename stem/extension limits and case-insensitive
+private namespace protections apply. FAT/exFAT resolves case aliases through its
+ordinary lookup; inspection does not rename files. Recovery siblings are untouched
+and do not imply that a later save is permitted.
+
+Admission requires the existing stopped/settled core, MIDI/publication/audition and
+storage boundaries, no upload/export/load, private cleanup or session/save recovery,
+and an available borrowed input handle/index/workspace. Busy is a correlated reply.
+Accepted inspection excludes competing musical/storage operations until checked
+close and reply. STOP and existing cancel remain available. No current document,
+accepted destination, session or saved/adopted revision is updated.
+
+Existence follows the production BTT-session reader's checked SD-error contract:
+an unsuccessful lookup with card error is I/O, never absence; an existing target
+that cannot open/read is I/O. Reads use the shared SD guard. Probe, each raw-CRC
+block (at most 512 bytes), full schema validation and checked close use separate
+foreground turns. The shared validator is **synchronous**, may make multiple reads
+in one turn, and is not preempted by a pump budget. Path lookup, open, SD reads and
+close can also stall synchronously. No hard realtime latency bound is claimed.
+Close failure emits I/O and retains the read-only handle/quarantine, blocking reuse
+until explicit `BTBTT1 CLEANUP 1` retries that close; inspection never deletes files.
+
+The coordinator borrows the existing input handle, Document, Workspace and path.
+There is no second validator, file writer, full-file buffer or immutable backing
+allocation. Facts describe only the inspected target during that read-only window:
+**inspection is not a reservation, overwrite authorization, commit or saved receipt**.
+A future checked commit must recheck absence/fingerprint and recovery evidence.
+Implementation/evidence: `src/bringup/btt_target_protocol.h`, StoppedLoad inspection,
+production dispatcher and `_backyard/btt-target-inspection/`.
+
+### Checked named BTT commit (connection/boot-scoped backend, implemented)
+
+`BTBTT1 COMMITCAP 1 scoped` independently gates named commit. Upload capability
+alone still means VERIFIED only. Save Tune remains disabled; no current backing,
+accepted destination, playback/session or host saved/adopted revision is updated.
+The host backend is `BttBulkTransport::CommitUpload(id, path, expected, now)` (also
+exposed by BringUpSerial); no UI sends it automatically.
+
+```text
+BTBTT1 BIND 1 <id> <bulk-operation-32hex> <source-length> <source-raw-crc> <source-btt-crc> <present-0-or-1> <base-length> <base-raw-crc> <base-btt-crc> <@hex-target>
+BTBTT1 BOUND 1 <id> <operation> <source-length> <source-raw-crc> <source-btt-crc> <state> <FsSave-outcome> <artifact-mask> <@hex-target>
+BTBTT1 COMMITTED 1 <id> <operation> <source-length> <source-raw-crc> <source-btt-crc> <state> <FsSave-outcome> <artifact-mask> <@hex-target>
+```
+
+BIND travels through existing production command routing/bulk TEXT. It requires
+the matching VERIFIED owned upload and frozen integrity facts, valid SD-relative
+BTT target and existing stopped/settled admission. Absent bases have all three
+base facts zero; present bases require a valid BTT length and both CRCs. IDs are
+strictly increasing for this boot; the current identical binding is repeatable
+without mutations, but a different payload/reused older ID rejects. Rebinding a
+bound candidate to another target is refused. Root/nested destinations, reserved
+paths and FAT alias rules are the same as target inspection. No tune identity or
+title rewrite occurs: named saving copies the complete frozen bytes exactly.
+
+States: 2 Bound, 3 Pending, 4 Saved, 5 Rejected, 6 Failed, 7 Recovery-required.
+Host-local Binding (1) and Unconfirmed (8) are not saved states. FsSave outcome
+numbers retain the existing enum (Saved=1, BackupRetained=2, Invalid=3, Collision=5,
+Failed=6, PromotionFailed=7, RollbackFailed=8, CleanupRequired=9). Artifact bits:
+1 owned candidate, 2 owned previous, 4 open owned wrapper, 8 canonical promoted,
+16 uncertain promoted canonical. Bit 8 is a fact, not deletion authority or success.
+
+Only after matching BOUND does the host queue the existing **binary COMMIT** once.
+The bulk pump's commit barrier is acceptance of that COMMIT, before filesystem
+mutation. CANCEL before it retires the private candidate without named writes;
+after it CANCEL cannot undo the transaction. It finishes or retains owned recovery
+evidence. Disconnect marks the host Unconfirmed and never replays BIND/COMMIT;
+the admitted device transaction continues cooperatively while stopped/settled,
+including after disconnect. Priority STOP retains its existing route.
+
+FsSave owns the same checked writer, temporary/previous paths, promotion and
+rollback primitives as ordinary Save. Its cooperative exact-byte path checks
+target absence or valid schema/length/raw/embedded CRC, checks for unresolved
+siblings, exclusively creates its candidate, copies <=512 bytes per turn, checks
+sync/close/reopen, fully validates and compares exact bytes in <=256-byte chunks,
+rechecks the target and siblings, then uses checked promotion/rollback. The promoted
+canonical is reopened, fully validated and exactly compared before owned previous
+cleanup and success. Changed/invalid/directory targets and unowned siblings are
+never overwritten or deleted. Failed exclusive creation grants no cleanup rights.
+
+The host requires **both** the correlated COMMITTED Saved facts and a matching
+successful binary RESULT. Backup-retained, cleanup/rollback failure, missing result
+or promotion uncertainty are non-success. COMMITTED Saved without binary RESULT
+is not sufficient. Binding/reply IDs, target and candidate integrity are checked;
+the pump independently checks operation/revision/length/raw CRC in RESULT.
+
+Owned recovery blocks conflicting reuse. The existing explicit `BTBTT1 CLEANUP 1`
+may retry this boot's positively owned FsSave cleanup/rollback. After promotion it
+first closes the uncertain wrapper and cooperatively revalidates/recompares the
+canonical against its retained immutable source before removing previous data.
+It never replays promotion or deletes an unowned sibling. No destructor retries
+are used. Ordinary Save recovery IDs cannot commandeer a named transaction.
+
+This is **not reset-safe**: no durable intent/result records, persistent operation
+identity, or recovery/QUERY across reset exists yet. Lost results stay Unconfirmed;
+there is no automatic commit replay or durable-saved claim. A reset loses RAM
+ownership/correlation and leaves recovery siblings for a later explicit design.
+Do not silently remove them to permit reuse.
+
+Each cooperative service turn yields to existing refill/headroom scheduling.
+Full BTT validation, individual FAT lookups/open/read/write/sync/close/delete calls,
+and the existing short rename/rollback sequence remain synchronous. They cannot be
+preempted by a pump budget; no hard realtime latency bound is claimed. Implementation
+and native/build evidence: `_backyard/btt-named-commit/`.
+
 ### Link negotiation, framing and coexistence
 
+Production command admission owns one bounded 640-byte NUL-terminated command
+independently of codec scratch while reply capacity is unavailable. Deferred
+commands dispatch exactly once; a full slot explicitly rejects the new unadmitted
+request. Priority STOP cancels unexecuted deferred START/CONTINUE/PAUSE, with
+`BTTEST1 REJECTED 1 <verb> cancelled-by-stop`; it does not replay mutations.
+Read-only MIDI GET full-slot rejection uses existing `BTMIDIDELAY1 ERROR 1 <id> 3`
+(Busy), preserving correlation and bounded GET-only retry. STATUS rejection is
+`BTTEST1 STATUSREJECTED 1 <reason>`; neither response is a transport ACK, save
+receipt or durable transaction record. These are connection-scoped outcomes.
+
 Proposed entry exchange (not existing commands): host
+
 `BTBULK1 ENTER 1 <fresh-128-bit-link-nonce-as-32-hex>`; device
 `BTBULK1 READY 1 <same-nonce> <device-boot> 512 4`. Enter at confirmed IDLE,
 settled edits/readiness, with no other file operation/export or partial protocol
@@ -1440,7 +1655,7 @@ logs and diagnostic evidence retain their documented paths; see
 This workspace decision does not imply that the Teensy SD card is mounted as a
 host drive or that file browsing and module/tune saving are implemented. Existing
 SD WAV inspection/preparation and the [explicit working-session foundation](#working-session-separate-from-tunesprojects)
-are separate bounded operations. BTT/BTP/BTM descriptions below remain design
+are separate bounded operations. BTT/Project/BTM descriptions below remain design
 contracts, not proof of implemented tune/project persistence.
 
 ## BTT — BroTracker Tune
@@ -1694,12 +1909,12 @@ Resource tag 2 is one uint8 base followed by the remaining UTF-8 path/reference
 bytes, without NUL. Base 0 is SD-workspace-root-relative: e.g.
 `Samples/Kick.wav` resolves from `/` on the Teensy SD workspace, independent of
 the BTT's folder. Base 1 is project-relative: `Samples/Kick.wav` resolves from
-the parent directory of the BTT inside its BTP directory. That directory is the
+the parent directory of the BTT inside its project directory. That directory is the
 project root; nesting the BTT elsewhere is not inferred or searched upwards.
 Thus base is stored per reference, not guessed from extension, host cwd or a
 mounted host path. Standalone writers use base 0; project collection explicitly
 copies samples and rewrites selected references to base 1. Moving a standalone
-BTT does not rewrite base-0 references. Base-1 references require an explicit BTP
+BTT does not rewrite base-0 references. Base-1 references require an explicit project
 load context; opening them standalone reports an unavailable base.
 
 Paths must resolve within their declared base. Runtime rejects leading slash,
@@ -1965,7 +2180,7 @@ the device; a screen-entry check alone cannot guard a later operation.
 
 | Operation | Playback boundary |
 | --- | --- |
-| Tune / Project / Module Load or Save | Stopped only; future requirement for BTT/BTP/ZIP BTM, not implemented support |
+| Tune / Project / Module Load or Save | Stopped only; future requirement for BTT/Project/ZIP BTM, not implemented support |
 | Sample loading / instrument loading | May continue playback only through supported live operations and their existing guards; no blanket permission for preset formats not yet implemented |
 | Sample saving | Unavailable while Playing; future requirement, no standalone Sample Save operation implemented |
 | Instrument saving | During-playback permission remains open pending processing, snapshot consistency and SD I/O cost analysis; no standalone preset Save implemented |
@@ -1998,9 +2213,9 @@ Current code review (static inspection, not a runtime test):
   source-capacity and refill/headroom guards. Failure retains the old binding.
   Keep updates session intent; it is not a standalone instrument-file Save.
 
-[BTX Controls](BTX_CONTROLS.md#pattern-loadsave) describes the existing Pattern
+[BTX Controls](BTX_CONTROLS.md#load--save) describes the existing Pattern
 screen and [live Instrument controls](BTX_CONTROLS.md#instrument) describe the
-playback exception. Neither promises BTT/BTP/ZIP BTM loading. The general
+playback exception. Neither promises BTT/Project/ZIP BTM loading. The general
 screen-entry wording in [UI screen map](UI_SCREEN_MAP.md) must be read with its
 live Instrument exception and the shortcuts above. D0030 in
 [Architecture Decisions](ARCHITECTURE_DECISIONS.md#d0030---loading-a-new-tune-during-playback)
@@ -2081,7 +2296,7 @@ results. A later minor version survives unchanged when required schema is known.
 `Status` separately reports unsupported saved interpretation, unresolved pattern
 and instrument IDs, and unchecked resources. No resource is resolved through the
 host filesystem, and unchecked does not mean located or playable. Missing Sample
-bindings, SD/BTP context, resource validation and effective runtime defaults need
+bindings, SD/project context, resource validation and effective runtime defaults need
 a future resource layer. Unknown FX numbers are retained in all three slots,
 including FX-only cells and explicit zero operands; no FX command registry or
 execution meaning is assigned here. Unsupported BPM/tuning/type values and
@@ -2861,15 +3076,25 @@ recovery. Codec/ID-width choices and profile limits still await review. The boun
 Before production integration, resolve candidate path/source coexistence and
 measure physical stack/heap peaks; UI, playback and recovery remain separate.
 
-## BTP — BroTracker Project
+## BTP — BroTracker Pattern
 
-BTP is the native BroTracker project format.
+`.btp` names a standalone BroTracker Pattern. The current Pattern writer appends
+`.btp` to the entered stem; `.btdev` remains accepted as the development/legacy
+Pattern extension. Both use the same BTDP bytes and validators, with the current
+directory restrictions and atomic-write behavior unchanged. See the
+[implemented suffix handling](#pattern-suffixes-and-general-browser-filters-2026-12-13).
 
-A BTP project is a directory containing its BTT, copies of all samples used by
-the project, and a separate project waveform cache. BTP does not imply a second
-standalone project file alongside the BTT.
+## .btproj — BroTracker Project
 
-A typical project may look like:
+`.btproj` is reserved as the BroTracker Project designation/extension. The precise
+representation remains to be specified. The reservation defines no manifest,
+codec, project-directory suffix or packaging layout.
+
+A project remains a directory containing its BTT, collected copies of all samples
+used by the project, and a separate rebuildable project waveform cache.
+
+The existing illustration below is conceptual, not a specified layout or a
+requirement to suffix the directory with `.btproj`:
 
 ```text
 MyTune/
@@ -2903,8 +3128,8 @@ project cache. Its application preferences remain outside BTT.
 
 ### Addressable File Structure
 
-BTP's BTT shall support addressable tune data. The following is a conceptual
-loading goal, not a separate BTP file layout or a binary schema.
+The project's BTT shall support addressable tune data. The following is a conceptual
+loading goal, not a separate Project file layout or a binary schema.
 
 The tune data should be organized so that the information required for normal operation can be loaded first.
 
@@ -2930,7 +3155,7 @@ Optional information may be read independently from the TF card when required.
 
 ### Descriptive Metadata
 
-BTP's BTT may contain descriptive metadata such as:
+The project's BTT may contain descriptive metadata such as:
 
 - tune description;
 - instrument description;
@@ -2969,7 +3194,7 @@ The format should remain flexible enough to support different state mechanisms w
 
 ## BTM — BroTracker Module
 
-Future BTM is a single-file container for a complete BTP project.
+Future BTM is a single-file container for a complete project.
 
 BTM uses ZIP as its container format.
 
@@ -2992,7 +3217,7 @@ MyTune.btm
               +-- WaveformCache/ (rebuildable; packaging policy open)
 ```
 
-A BTM therefore contains a complete BTP project.
+A BTM therefore contains a complete project.
 
 Whether derived waveform caches are included in the future package remains
 open; they are not required to recover the tune and its collected samples.
@@ -3005,11 +3230,11 @@ BTM does not introduce a separate playback representation. It is a portable cont
 - distribution;
 - archiving.
 
-A BTM should be extractable into a normal BTP project directory without changing the project's musical or runtime data.
+A BTM should be extractable into a normal project directory without changing the project's musical or runtime data.
 
 ## Format Relationship
 
-The three formats serve different purposes:
+The roles serve different purposes:
 
 ```text
 BTT
@@ -3017,14 +3242,18 @@ BTT
 External asset references; assets are not embedded
 
 
-BTP
-Native project directory
-BTT + copied samples with project-relative references + separate waveform cache
+BTP / .btp
+Standalone Pattern; .btdev remains supported for development/legacy Patterns
+
+
+.btproj (reserved)
+Project directory: BTT + collected samples + rebuildable waveform cache
+Precise representation remains to be specified
 
 
 BTM
 Future portable module container
-ZIP containing complete BTP project; derived-cache packaging policy open
+ZIP containing complete .btproj project; derived-cache packaging policy open
 ```
 
 The BroTracker realtime core does not depend on any of these external container formats directly. File loading and conversion are responsible for producing the internal data representation required by the core.
@@ -3032,7 +3261,7 @@ The BroTracker realtime core does not depend on any of these external container 
 ## Future Specification
 
 The BTT v1 layout, versioning, encodings and integrity rules above are a proposal
-awaiting review, not a finalized specification. BTP/ZIP BTM packaging details
+awaiting review, not a finalized specification. `.btproj` representation and future ZIP BTM packaging details
 and runtime implementation remain open. The temporary session layouts below do
 not specify these future formats.
 
@@ -3173,16 +3402,50 @@ voice phase, playback position, gain or external instrument state is persisted.
 The legacy tooling-only `RESTORE` command remains single-BTSS-only; normal UI restore
 is boot plus authoritative readback, not that retired command.
 
-### Standalone Pattern contract (future import/export)
+### Standalone Pattern contract (retained-Tune import, 2026-12-18)
 
 A standalone Pattern carries notes, timing and instrument slot numbers. BPM and
-definitions belong to the destination project. Import keeps a reference whenever
-that destination slot is defined, even if its instrument differs or its Sample WAV
-is unavailable. If the destination slot is undefined (including the sole trailing
-undefined slot), clear **only** the instrument reference. Preserve notes and timing,
-and use the destination project's BPM. No instrument matching, substitution or
-creation is implied. Standalone Pattern import/export is not implemented here;
-existing development `.btdev` operations retain their temporary behavior.
+definitions belong to the destination Tune. Import resolves each stored slot through
+the acknowledged current instrument map to a stable BTT ID. Undefined slots reject
+the complete import explicitly, including the trailing undefined slot; no reference
+is cleared or substituted. This supersedes the earlier proposed undefined-slot
+clearing rule. Byte 255 remains no assignment/inherit. The destination Tune's BPM
+is retained; the BTDP tempo is validated but never applied to a retained Tune.
+
+After the existing replacement confirmation, BTX reads `.btp` or `.btdev` from
+the selected SD-relative root/nested browser path. `PIMPORTCAP 1` gates this route.
+`BTBTT1 PREAD 1 <id> <path-token>` uses the existing checked reader/BTDP decoder
+and snapshot sender, without applying music on Teensy. Correlated
+`PREADERROR 1 <id> <reason>` settles read rejection immediately.
+The sender grants 16 cells at a time; BTX acknowledges the exact consumed cursor
+with `BTBTT1 PREADNEXT 1 <id> <cells-received>`. No later batch is emitted before
+that acknowledgment. This bounds the read-only text burst while reusing the
+snapshot codec; it adds no device Tune model. `PREADCANCEL 1 <id>` releases only
+that matching windowed sender and finishes any already-partial output line.
+
+BTX replaces the selected stable Pattern definition in a private working snapshot
+using the existing lossless rewriter. Rows may change within 1..64; the channel
+count must match the Tune-wide channel count. All imported cells replace the old
+cells (including clearing their FX); Pattern TLVs absent from BTDP remain preserved.
+Other patterns, order, stable IDs, Tune settings/title and instrument/resource
+definitions survive the ordinary rewrite, including its existing absent Sample
+tuning-default insertion. Resource preparation may reject an unavailable required
+sample; that preserves the previous Tune, rather than altering its assignment.
+
+The existing verified complete-snapshot upload feeds
+`BTBTT1 PADOPT 1 <id> <generation> <pattern> <length> <raw-crc> <btt-crc> <view> <mute>`.
+The stopped loader consumes that sealed registry owner, validates/prepares it and
+uses the existing publication/audio-ACK and same-document session checkpoint.
+It checks the accepted generation, selected identity, exact artifact and unchanged
+instrument map. `PADOPTED` has the existing `HANDED` receipt fields/outcomes:
+1 rejected before application, 2 applied/checkpoint failed, 3 applied/persisted.
+No named file is written, destination/lineage remain unchanged and explicit Tune
+Save is still required. Cancellation before adoption preserves current work;
+after submission BTX waits for the checked outcome, never attempts a speculative
+rollback. Timeout/disconnect after submission requires reconciliation.
+
+The earlier device-only development `.btdev` operation retains its temporary
+behavior outside a retained Tune; its retained-Tune guard remains in force.
 
 ### Legacy working-session envelope
 
@@ -3352,6 +3615,17 @@ firmware must be uploaded separately to provide this authoritative status.
 validation and directory rules match Pattern Load. The result label includes the
 exact requested filename and suffix, for example `pattern-save-filename.btp`, in the
 existing `BTSTORE1 RESULT 1 label result revision` envelope (revision 0).
+Version 1 filenames retain their `/BroTracker/development` resolution. Separately,
+`BTSTORE1 PATTERNPATHCAP 1` advertises explicit `BTSTORE1 LOAD 2 request @hexpath`
+and `BTSTORE1 PATTERNSAVE 2 request @hexpath`. Request is a nonzero host-monotonic
+32-bit ID; encoded paths are SD-relative `.btp`/`.btdev`, at most 244 bytes, with
+existing FAT/path and private-namespace protections. SD1 is display-only. Results
+use `path-load-request` / `path-save-request` labels in the existing result envelope;
+LOAD uses the same label for SUBMITTED and reports success after audio application;
+the host accepts its destination after readback. The host freezes the requested path
+and matches the request ID.
+No automatic mutation replay. Root/nested parents must exist; named Pattern saves,
+including legacy calls, do not create directories. UI new saves always use `.btp`.
 The host associates a source only after browser Load application and baseline /
 working readback synchronization, and sends Save only after working edits and
 tempo synchronize. Firmware saves its working pattern, not the published baseline,
@@ -3621,8 +3895,9 @@ patterns/order, three FX lanes, instrument settings/paths and opaque sections st
 in that complete model. Existing selected-pattern note/assignment/OFF edits and BPM
 update it before acknowledged device publication. Rejected playback edits remain
 unsaved in RAM; BPM differences are explicit. Original SD destination is retained
-separately. Native BTT upload/Save is unavailable, including original Save; the
-session checkpoint is separate and is not a complete host-draft Save.
+separately. Native named BTT Save remains unavailable, including original Save;
+the later VERIFIED-only private upload backend does not change this. The session
+checkpoint is separate and is not a complete host-draft Save.
 
 The transient received candidate is released after adoption/failure/cancellation.
 There are no new disk candidates, cache paths or temporary files on Windows or
@@ -3744,3 +4019,10 @@ its existing retained entries by caller configuration: Tune `.btt`, Pattern
 Show all files is an unchecked-by-default UI option, not a validation override.
 Toggling only republishes the visible names; it neither restarts enumeration nor
 adds firmware-side persistent browser buffers. Instrument browsing is unchanged.
+
+
+Naming decision follow-up: `.btproj` is now the reserved Project designation and
+extension, replacing the former BTP project designation and proposed `.btx`
+Project extension. The `.btx` filter recorded above is still the current
+implementation; it must be changed to `.btproj` in a separate code task. Project
+actions remain disabled. This documentation update changes no browser code.

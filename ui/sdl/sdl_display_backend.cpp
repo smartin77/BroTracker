@@ -69,13 +69,17 @@ bool SdlDisplayBackend::Initialize(
     video_initialized_ = true;
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
 
+    auto visibility = SDL_WINDOW_SHOWN;
+#ifdef _WIN32
+    if(before_show_)visibility=SDL_WINDOW_HIDDEN;
+#endif
     window_ = SDL_CreateWindow(
         title_,
         SDL_WINDOWPOS_CENTERED,
         SDL_WINDOWPOS_CENTERED,
         static_cast<int>(width),
         static_cast<int>(height),
-        SDL_WINDOW_SHOWN | (fullscreen_ ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
+        visibility | (fullscreen_ ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
 
     if (window_ == nullptr)
     {
@@ -130,6 +134,9 @@ bool SdlDisplayBackend::Initialize(
 
     width_ = width;
     height_ = height;
+#ifdef _WIN32
+    if(before_show_) {before_show_(window_,placement_context_);SDL_ShowWindow(window_);}
+#endif
     return true;
 }
 

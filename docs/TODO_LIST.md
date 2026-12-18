@@ -76,9 +76,9 @@
   STOP/CANCEL with partial TEXT, Busy isolation, delimiter recovery and rollover.
   Fixed buffer/state guards, no-pump-heap checks, focused Debug/optimized Release
   tests and Windows/ArkOS compilation: `build/btt-bulk-codec/REPORT.md`.
-  Production storage capability, real SD verification/commit, durable receipts,
-  session migration, editor routing and physical timing/throughput remain pending;
-  the proposal's remaining qualification gates are unchanged.
+  This isolated slice did not provide production storage or physical qualification;
+  later upload/inspection/scoped-commit milestones are recorded below. Durable
+  receipts, session/editor integration and loaded realtime qualification remain open.
 * [x] Add isolated generated-data CDC diagnostic firmware and Windows/ArkOS client
   with real link negotiation, bounded admission/host batching and focused adapter/
   legacy checks. No SD or production dispatch. Evidence and memory inventory:
@@ -96,20 +96,21 @@
   after blocking boot work and bounded low-priority foreground polling. Reuse the
   diagnostic source/policy without caches/buffers; verify stable reconnect and new
   identity on controlled restart, leaving normal firmware IDLE and serial closed.
-  `build/production-boot-identity/REPORT.md`. No production bulk integration.
+  `build/production-boot-identity/REPORT.md`. This identity slice added no bulk integration.
 * [x] Integrate link-only binary CDC ownership in normal firmware: guarded explicit
   negotiation with cached valid boot identity, framed existing-parser TEXT and real
   STOP, nonblocking single-writer output, unsupported OPEN without storage work,
   fresh reconnect without replay. Reuse 640-byte command workspace; measured target
   RAM1 +480 and RAM2 +3,200 bytes, unchanged ITCM bank allocation. Focused native
   and stopped Windows physical evidence: `build/production-bulk-link/REPORT.md`.
-  Production bulk storage/session/editor integration, physical ArkOS and loaded
-  audio/MIDI/refill qualification remain separate gates.
+  Later production storage milestones are recorded below; session/editor integration,
+  physical ArkOS and loaded audio/MIDI/refill qualification remain separate gates.
 * [x] Add stopped-only binary current-retained-BTT download over the production CDC
   owner: separate object/selector discovery, existing immutable export lease,
   frozen generation/length/CRCs, bounded <=512-byte source steps and checked host
   validation. Preserve single-operation Busy, priority STOP/cancel and no replay;
-  upload/session/editor integration remain unimplemented. Target RAM1 +32 bytes,
+  later VERIFIED-only upload and scoped named commit are recorded below; session
+  and editor Save integration remain open. This download slice used RAM1 +32 bytes,
   RAM2 unchanged, fixed pump buffers/window unchanged. Windows physical bytes
   match legacy export and verified private fixture; SD read measured up to 138 us,
   so filled slots survive polling-budget yields. `build/production-bulk-download/REPORT.md`.
@@ -121,10 +122,10 @@
 * [ ] Design reconnect reconciliation among BTX working state, bounded device
   playback and SD-durable generations; no automatic START/CONTINUE or cache
   overwrite. Another terminal needs no previous-terminal files.
-* [ ] Design bounded instrument preparation; implement the proposed complete
-  snapshot upload and checked SD completion only after its framing slice. Preserve
-  playback priority, stopped Load/Save, settled-edit/readiness and successful
-  session-save activation barriers.
+* [ ] Design bounded instrument preparation and coordinate the completed snapshot
+  upload/checked-commit backend with working-model ownership. Preserve playback
+  priority, stopped Load/Save, settled-edit/readiness and successful session-save
+  activation barriers; do not duplicate the existing transfer/storage implementation.
 * [ ] Move full editing/arrangement and portable UI composition to BTX, with
   verified complete BTT/session snapshots on Teensy SD. Host RAM/cache and unsent
   or uncheckpointed edits are unsaved. BTT is music only; session adds portable UI;
@@ -133,6 +134,140 @@
   editor coordination, retained edit/projection copies, legacy session buffers
   and duplicated foreground scratch. Prove transfer/audio/rollback lifetimes;
   do not promise recovery of the whole 38,720-byte coordinator reservation.
+
+### Save/Pattern qualification and agreed next sequence
+
+* [x] Implement Tune Save/Save As, checked destination/session handoff and selected
+  Pattern export. Actual root/replacement/nested saves, root Tune reload and
+  session continuation passed within the [qualification scope](../_backyard/save-owner-qualification/REPORT.md).
+  Listening, nested reload and unavailable Undo/Redo were not passed by substitution.
+* [x] Complete retained-Tune Pattern import using read-only PREAD, checked slot
+  mapping and complete snapshot adoption. Actual export - edit - import, session
+  continuation and subsequent Tune Save/reload passed. This supersedes the earlier
+  retained-policy Pattern Load rejection; the surrounding close failure remains
+  [BTX-001](#btx-001). [Completion evidence](../_backyard/pattern-load-completion/REPORT.md)
+* [x] Qualify post-STOP restart on installed production firmware; owner witnessed
+  and accepted transport. Do not request a redundant owner transport check.
+  [Fix and acceptance](../_backyard/post-stop-restart-fix/REPORT.md)
+* [ ] Resolve the current issues below and plan the separate
+  [reusable Windows suites](TESTING.md#planned-reusable-windows-ui-suites).
+  Broad qualification and physical fault/power-loss checks remain open.
+
+1. Owner merges current work into master.
+2. Start the basic Amiga MOD importer in a separate Codex thread.
+3. Address UI in batches alongside importer work.
+4. Keep known bugs visible; link regressions and fixes to stable IDs below.
+
+`.btproj` and `.btm` remain deferred. No merge or framework implementation is
+part of this documentation task.
+
+### Current known bugs (2026-12-18)
+
+IDs are permanent: retain them when resolved and cite them in fixes/regressions.
+Report closure means the reporting task ended, not that every observed defect is
+fixed. Evidence under `_backyard` is local/ignored and must remain available for
+review; it is not a tracked deliverable. Unknown causes below are not diagnoses.
+
+#### BTX-001
+
+**Open, confirmed - close/checkpoint timeout after Tune reload.** Reproduce:
+Save a test Tune, reload it through the UI, then close immediately. Close reaches
+its overall deadline and reports not-saved/uncertain; later restoration does not
+prove that checkpoint succeeded. Impact: no confirmed exit persistence receipt.
+Cause unconfirmed. [Evidence](../_backyard/pattern-load-completion/REPORT.md#actual-ui-qualification).
+Done when repeated saved-script reload - close runs receive the exact session
+Save ACK within the existing overall bound and restored complete bytes/context
+match; retain explicit uncertainty on injected failure.
+
+#### BTX-002
+
+**Open observation - direct Close during playback is slower than Enter - Close.**
+Reproduce both routes from the same playing Tune/state. Impact: visible exit delay;
+no established timing distribution, cause or universal timeout claim. Track the
+owner-reported comparison separately from BTX-001. Existing close design has one
+6500 ms overall deadline ([design/fix evidence](../_backyard/startup-blockage-fix/REPORT.md#implemented-fix));
+[successful transport/exit evidence](../_backyard/post-stop-restart-fix/REPORT.md)
+does not measure this comparison. Done when the Transport suite records input ?
+STOP ACK - checkpoint ACK - process-exit timings for both routes over repeated
+matched runs, and direct Close has no unexplained additional wait and meets an
+explicitly agreed latency bound. Preserve honest failure outcomes.
+
+#### BTX-003
+
+**Open, confirmed intermittent - startup Pattern readback incomplete.** Reproduce:
+fresh GUI restoration can exhaust three readback attempts; later ordinary Tune
+Load recovers. Impact: startup cannot adopt a usable document. Missing legacy
+snapshot cell records were captured; the discard/transport cause is unconfirmed.
+[Initial failure](../_backyard/save-owner-qualification/REPORT.md#concrete-defects-and-limits),
+[later missing-record evidence](../_backyard/pattern-load-completion/REPORT.md#failed-attempts-and-concrete-limits).
+Windowed Pattern import passed but did not change legacy startup readback. Done
+when repeated fresh-start/reconnect scripts validate every expected cell and
+complete bytes without manual Load; missing-record injection must fail explicitly
+and recover within bounded retries without partial adoption.
+
+#### BTX-004
+
+**Open, confirmed - sample admission/cancellation conflicts with retained-Tune policy.**
+Reproduce: during playback visit Instrument 6, select another WAV, press P, then
+Enter twice to confirm replacement; Escape requests cancellation. PLAY/EDIT are
+rejected with `retained-tune-or-load-busy`; host pending/rollback can outlast its
+normal timeout, leaving Unknown/Waveform unavailable and blocking return/clean
+checkpoint. Impact: no audition/replacement and delayed cancellation/uncertain
+close. [Valid sample reproduction and preservation evidence](../_backyard/save-owner-qualification/REPORT.md#case-results),
+[policy analysis](../_backyard/transport-after-upload/ANALYSIS.md#concrete-code-findings-and-confidence).
+Done when UI availability matches supported policy and correlated rejection/
+Cancel settle promptly within documented bounds, preserve original assignment and
+release only safely completed ownership. Supported retained-Tune sample mutation
+and browser OK/Cancel redesign remain separately scoped/deferred; do not bypass
+ownership guards to obtain a pass.
+
+#### BTX-005
+
+**Open, confirmed occurrence - MIDI completion stall blocks checkpoint admission.**
+Reproduce context: playback with live edits in the Save qualification; fault 8,
+cleanup pending and `midi-transfer` checkpoint rejection blocked immediate
+Load/Save entry. Deterministic trigger/cause unconfirmed; Save is not established
+as the cause. Impact: workflow blocked, completion/persistence unconfirmed until
+recovery. [Evidence](../_backyard/save-owner-qualification/REPORT.md#concrete-defects-and-limits).
+Later healthy telemetry/close does not close this occurrence. Done when a captured
+trigger has a regression and repeated UI playback/edit/STOP/checkpoint runs settle
+MIDI cleanup and exact checkpoint ACK within bounded waits, without reconnect;
+fault injection must retain safe explicit failure.
+
+### Resolved incidents and feature gaps
+
+* **BTX-006 - resolved:** paused/startup automatic-checkpoint Busy flood and host
+  service starvation. [Incident](../_backyard/btx-startup-2043/ANALYSIS.md),
+  [readiness/STOP/close fix](../_backyard/startup-blockage-fix/REPORT.md), and
+  [post-upload zero-flood evidence](../_backyard/transport-after-upload/ANALYSIS.md).
+  Do not carry the old flood forward as current startup readback BTX-003.
+* **BTX-007 - resolved, owner accepted:** deferred command loss after STOP and
+  rejected STATUS remaining pending caused blocked restart/false connection loss.
+  [Production fix and eight actual UI cycles](../_backyard/post-stop-restart-fix/REPORT.md).
+  This does not close MIDI completion BTX-005 or sample BTX-004.
+* **BTX-008 - resolved:** retained-Tune standalone Pattern Load policy rejection
+  and delayed failure from the earlier Save qualification. Replaced with checked
+  read/import/adoption; [actual UI completion](../_backyard/pattern-load-completion/REPORT.md).
+  Undefined slots and differing channel counts deliberately reject atomically.
+* **Feature gaps, not regressions:** Undo/Redo have no mapped UI actions
+  ([controls](BTX_CONTROLS.md#pattern)); native API capability does not qualify a
+  UI workflow. No second-Pattern editing route was found in the qualification.
+  Broader arrangement, supported sample replacement and Project/Module operations
+  remain unavailable/deferred, distinct from misleading admission in BTX-004.
+
+### After basic saving: MOD import and initial effects
+
+* [ ] Analyze owner-supplied Amiga MOD examples, then implement the importer in BTX:
+  convert naturally supported data into the native model and extract samples into a
+  normal development folder alongside `.btt`. Report unsupported features rather
+  than expanding the realtime engine for full legacy compatibility. BTX owns import,
+  editing and composition; Teensy executes realtime playback.
+* [ ] Use those examples to prioritize separately scoped nondestructive effects:
+  volume, pan/balance, sample start offset and others as justified. Assess order
+  sequencing, tempo changes and sample loops as dependencies, reusing the open
+  sequencing/timing and Sample-loop tasks below. Final `.btproj` representation and
+  operations and `.btm` packaging remain deferred; a normal development folder is
+  sufficient initially.
 
 ### Current implementation record (older Teensy model)
 
@@ -172,6 +307,7 @@ project directories, sample collection and cache packaging remain deferred.
   BTP sample collection and project waveform cache boundaries. This is a draft,
   not implemented persistence. [File formats](FILE_FORMATS.md#btt--brotracker-tune)
   [D0032](ARCHITECTURE_DECISIONS.md#d0032---brotracker-file-and-container-formats)
+  Historical project name BTP above; the current reserved designation is `.btproj`.
 * [ ] BTT v1 format proposal — awaiting review: stable tune/pattern/instrument
   identity, order list, addressable binary envelope, lossless saved fields,
   reference bases, bounded loading and recoverable saves. Review proposed limits,
@@ -314,8 +450,9 @@ project directories, sample collection and cache packaging remain deferred.
   recovery siblings or legacy session files appeared. Same current normal image,
   initialized IDLE, empty loader and matching media verified; serial closed.
   This is separate-helper file export, not direct card-reader byte inspection.
-  Evidence (including failed preflights): `build/btt-stopped-save/`. Save As/copy
-  identity and product UI/edit lifecycle remain separate, undecided work; runtime
+  Evidence (including failed preflights): `build/btt-stopped-save/`. Later scoped
+  Save As backend preserves tune identity/title; new-copy identity and product
+  UI/edit lifecycle remain open. Runtime
   resource admission and interrupted-write/power-loss qualification remain open.
 * [x] Fix production loader reuse of an existing backing directory after real
   SdFat rejected repeated mkdir. Validate/open/checked-close the namespace with
@@ -345,6 +482,108 @@ project directories, sample collection and cache packaging remain deferred.
   quarantine. Evidence: `build/btt-private-file-retirement/`. This does not reclaim
   or close the separate TODO for superseded Teensy RAM pattern copies during
   BTX ownership migration. Power-loss and loaded realtime/listening remain open.
+* [x] Add production complete BTX BTT snapshot upload through the existing bulk
+  link to VERIFIED only: separate candidate capability, immutable host source,
+  checked private backing/seal/raw CRC/full schema validation, explicit lease,
+  guarded cancellation/disconnect cleanup and quarantine evidence. Reuse loader
+  registry/scratch and frame buffers. Unbound COMMIT is Unsupported; no current music,
+  destination, session, named-file or saved-revision changes in that slice; Save Tune
+  stayed disabled then. Native adapter/fault tests and layout evidence: `_backyard/btt-upload`.
+* [x] Physically qualify the production Windows upload-to-VERIFIED path: three
+  complete uploads/releases and reuse, plus mid-transfer CANCEL and priority STOP.
+  Current BTT bytes, accepted destination and available runtime/session facts matched
+  before/after; no named Save or playback start. Transfers measured 250–276 ms;
+  endpoint max step reached 19,940 us, including synchronous SD/schema work, not a
+  hard realtime bound. Bounded integrity checks did not hash all samples or named
+  files. Evidence, including failed attempts: `_backyard/btt-upload-physical/REPORT.md`.
+* [x] Fix Windows asynchronous-write completion ordering exposed during physical
+  upload. Production transport regression tests and the subsequent hardware uploads
+  passed; preserve the failed attempt and scope of verification in
+  `_backyard/btt-upload-physical/REPORT.md`.
+* [x] Add independently capability-gated read-only named BTT target inspection:
+  correlated absence/valid integrity/invalid/directory/Busy/I/O/path rejection,
+  root/nested SD-relative FAT paths, existing validator/scratch and storage guards,
+  checked close/quarantine. No reservation, receipt, commit or UI enablement.
+  Native production adapter/fault tests, Windows/ArkOS builds and Teensy ARM
+  compilation passed; no physical target-inspection qualification claimed.
+  Evidence: `_backyard/btt-target-inspection`.
+* [x] Add connection/boot-scoped named commit of a VERIFIED owned BTT candidate:
+  independent capability, correlated explicit target/base binding, checked target
+  rechecks, cooperative exact-byte FsSave copy/validation/comparison and existing
+  promotion/rollback; explicit non-success recovery evidence, owned in-boot cleanup,
+  no automatic commit replay or current/destination/session/UI adoption.
+  Preserve uploaded tune identity/title. Native production-adapter/fault tests and
+  Windows/ArkOS/Teensy ARM builds passed; no physical named-file mutation or owner
+  acceptance claimed. Evidence: `_backyard/btt-named-commit/`. Not a durable/reset-safe
+  receipt; Save Tune UI was disabled in that backend slice. VERIFIED alone is not saved.
+* [x] Add explicit shared BTX Save Tune orchestration: observe the latest editor,
+  freeze one complete snapshot, inspect the target, upload the same bytes to VERIFIED
+  and bind/checked-commit using existing production APIs. Report Pending, Saved,
+  Rejected, Failed or Unconfirmed with target and exact revision/integrity; never
+  replay a mutation automatically. Pre-commit release and post-barrier recovery
+  ownership remain distinct. Native production-adapter tests and Windows/ArkOS host
+  builds: `_backyard/btt-save-workflow/REPORT.md`. No physical qualification claimed.
+  This orchestration slice added no destination/current-backing, session or baseline
+  handoff; the later separate host named-save baseline is recorded below.
+  Persistent records remain unwired; that slice left Save Tune UI disabled. VERIFIED is
+  not saved; Saved describes only the frozen named artifact, not later edits.
+* [x] Track a document-scoped host named-save baseline, separate from adoption and
+  reconciliation: target, exact frozen revision and length/raw/embedded CRC facts
+  advance only on confirmed Saved or validated named Load. Later edits remain
+  unsaved; VERIFIED, cancellation and non-success never advance it. New Tune and
+  successful replacement establish a new lifetime; automatic session restoration
+  alone leaves named-file state unknown. Read-only baseline/unsaved accessors only;
+  no device destination/backing, session, header or Save Tune UI changes. Native
+  tests and Windows/ArkOS builds: `_backyard/btt-named-baseline/REPORT.md`.
+  That slice left basic Save Tune integration open; owner acceptance remains open.
+* [x] Accept the frozen named Tune target in the existing BTX destination only on
+  fully correlated same-document Saved completion, together with the named-save
+  baseline. Failures/uncertainty/stale receipts preserve it; New Tune clears it.
+  Root/nested destinations remain SD-relative. Device active backing/destination,
+  adoption revision and automatic-session lineage/checkpoint consumers are unchanged.
+  Host selection is not persisted into device session context or across fresh context
+  restoration in that slice; the following integration now supplies the handoff/UI.
+  Native regressions and Windows/ArkOS builds: `_backyard/btt-named-destination/REPORT.md`.
+* [x] Import standalone `.btp`/legacy `.btdev` into the selected stable Pattern
+  in BTX's retained Tune. Keep destination BPM, reject undefined current-slot
+  references, compose with the existing lossless model/rewriter and consume the
+  verified private upload through stopped publication/adoption/session checkpoint.
+  Named Tune Save remains explicit. Root/nested path, preservation, rejection,
+  cancellation, dirty-state and session regressions plus actual Windows/Teensy UI
+  qualification: `_backyard/pattern-load-completion/REPORT.md`. Tune-wide channel
+  mismatch is rejected; legacy unwindowed readback and one post-Tune-reload close
+  deadline remain concrete qualification limitations recorded there.
+* [x] Wire accepted Name/confirmed General directory to complete Save Tune / Save As
+  and authoritative selected-Pattern export. Reuse production inspection/upload/
+  checked commit and immutable integrity-bound stopped Load/ACK/checkpoint. Keep
+  host document/history/view/selection, same-document lineage and mute; distinguish
+  file saved, device applied and session persisted. Hold edits/competing mutations
+  during Save, retain STOP, and never replay uncertain mutations. Complete retained
+  BTT automatic checkpoints reuse the existing scheduler. Standalone BTDP keeps
+  current slot references and external resources; FX/opaque PATT/unresolved-slot
+  cases reject explicitly. Fix the binary-failure/TEXT-result ordering race with a
+  delayed-report regression. Full native suite and Windows/ArkOS packages plus
+  Teensy build/physical evidence: `_backyard/save-completion/REPORT.md`.
+  Physical/listening/visual acceptance remains with the owner. Persistent record
+  integration, reset reconciliation and power-loss qualification stay deferred.
+* [x] Implement the pure 512-byte persistent named-save record codec: explicit
+  little-endian fields, CRC/strict validation, caller-owned buffers and unchanged
+  decode output on failure. Seven focused native tests and Teensy ARM compilation
+  passed. No filesystem or runtime integration, physical verification or durability
+  claim. Evidence: `_backyard/named-save-record-codec/REPORT.md`.
+* [x] Implement the standalone record-slot storage adapter using checked
+  canonical/candidate/previous metadata replacement, exact readback, same-transaction
+  increasing sequence and explicit Absent/Valid/Corrupt/Conflict/I/O results. Preserve
+  ambiguous evidence; no automatic repair or retirement. Three affected native test
+  targets (23 cases) and Teensy ARM compilation passed; no device verification.
+  No production namespace creation/reservation. Codec/storage are NOT wired into
+  COMMIT, startup or recovery. Evidence: `_backyard/named-save-record-storage/REPORT.md`.
+* [ ] Deferred/open: durable COMMIT intent/result integration, reset reconciliation
+  and recovery/QUERY, record retirement and power-loss qualification. Preserve the
+  existing proposal, codec, storage adapter and recovery evidence; do not schedule
+  further persistent recovery expansion automatically. Design evidence:
+  `_backyard/btt-named-commit/PERSISTENT-RECORD-PROPOSAL.md`. Basic destination/revision
+  and UI integration follow the agreed sequence above, not a durability claim.
 * [ ] Complete a production scheduler and lossless Tune Load/Save lifecycle,
   including dirty ownership/recovery and stronger source-change enforcement.
   Physical SD timing and production namespace/media policy remain separate. Validate
@@ -405,17 +644,31 @@ project directories, sample collection and cache packaging remain deferred.
 
 ## Controls and tracker workflow
 
-* [ ] Implement shared text entry for Tune Name, Save As and future instrument
-  names: physical-keyboard input on desktop/handheld and during the controller
-  overlay, draft/OK/whole-edit Cancel, orange key focus separate from insertion
-  position. Accepted initial on-screen repertoire: ABC/abc, digits 0–9, Space,
-  `- _ . ( ) ! & + = @ # $ %`. Accepted bindings: D-pad navigation, A activation,
-  Y Backspace and B whole-edit Cancel. Keep physical-keyboard character acceptance,
-  per-field length limits, overlay layout, insertion controls and filename edge
-  cases open; keep
-  title and editable filename separate with filename validation and automatic
-  `.btt` handling. This separate task does not block the host-only BTT validator.
-  [Text-entry proposal](UI_SCREEN_MAP.md#shared-text-entry-proposal)
+* [x] Implement general Load/Save UI, the shared browser, Tune/Pattern filters and
+  Show All Files, plus independent BTX General and Sample location ownership.
+  Remember confirmed directories without cross-screen leakage; preserve errors and
+  selection during filtering. Native controls/browser/input tests and Windows/ArkOS
+  builds/packages passed. Bounded physical browser listing/filtering was verified;
+  broader physical navigation acceptance is not implied. Evidence:
+  `_backyard/load-save-ui/`, `_backyard/load-save-ui-followup/`, `_backyard/file-filters/`
+  and `_backyard/browser-location/`. Project actions remain unsupported.
+* [x] Implement the reusable BTX draft editor and QWERTY/ABCD on-screen keyboard
+  on Windows/ArkOS; integrate Load/Save Name with activation-source presentation,
+  explicit validated OK and whole-edit Cancel, independent caret/key focus,
+  SDL text input, horizontal scrolling, mouse controls and modal release barriers.
+  Existing Pattern filename limits remain; OK never saves. Explicit Pattern Save
+  remains Ctrl+S / X with Name focused and editor closed. Tests cover draft rules,
+  layouts/case, routing/leakage, raw controller mapping, session exit, placement,
+  compact fallback and frame padding. Native/rendering checks and Windows/ArkOS
+  builds/packages passed. Owner accepted the shared editor visuals, including the
+  square orange key selector and OK/Cancel fill-only focus treatment; this does not
+  establish named-save physical/listening acceptance. Evidence: `_backyard/text-entry`,
+  `_backyard/text-entry-visual/` and `_backyard/text-entry-fills/`.
+  [Shared text entry](UI_SCREEN_MAP.md#shared-text-entry-implemented-for-loadsave-name)
+* [ ] Integrate future Tune title and instrument-name editor callers with
+  field-specific limits/validation. Keep title distinct from filename. Save Tune /
+  Save As and remaining Pattern workflow follow the agreed sequence above;
+  Project/Module saving stays deferred. Acceptance of future callers remains open.
 * [ ] Move handheld L1+D-pad actions to an ergonomic R1-based layout. Resolve
   collisions with R1+Up/Down beat navigation and R1+Left/Right BPM before changing
   bindings. [Pattern controls](BTX_CONTROLS.md#pattern)
@@ -445,20 +698,48 @@ project directories, sample collection and cache packaging remain deferred.
 
 ## Storage, recovery and terminal runtime
 
-* [ ] Follow BTT Foundation with BTT Load/Save, preserving tune-owned instrument
-  parameters and unresolved references/settings through loading, playback and
-  ordinary saves. [File formats](FILE_FORMATS.md#btt--brotracker-tune)
+* [ ] Complete BTT Load/Save product integration using the existing working-model,
+  Load and checked storage backends, following the basic-saving sequence above.
+  Preserve tune-owned instrument parameters and unresolved references/settings;
+  ordinary device Save must not be assumed to include every current BTX edit.
+  [File formats](FILE_FORMATS.md#btt--brotracker-tune)
 * [ ] Add unavailable-reference display and explicit relinking for missing/invalid
   samples and unavailable external instruments. Show original paths and saved
   values, failures/unsupported settings, and any effective fallback distinctly.
   [BTT preservation contract](FILE_FORMATS.md#btt--brotracker-tune)
-* [ ] Follow BTT Foundation with BTP sample collection, project-relative sample
+* [ ] Deferred: `.btproj` Project sample collection, project-relative sample
   references and separate rebuildable project waveform caching. Design Project
   Load/Save and establish durable lineage at the project transition boundary.
-  [Project format](FILE_FORMATS.md#btp--brotracker-project)
+  [Project format](FILE_FORMATS.md#btproj--brotracker-project)
   [Cache policy](INSTRUMENT_FOUNDATION.md#persistent-terminal-waveform-cache)
-* [ ] Add Pattern Save As and filename entry. [File formats](FILE_FORMATS.md)
-* [ ] Qualify session recovery with physical interrupted writes and card failures.
+* [ ] Deferred: specify the precise `.btproj` Project representation without assuming a
+  manifest, codec, directory suffix or packaging layout. Preserve the directory
+  containing its BTT, collected samples and rebuildable waveform cache.
+  [Project designation](FILE_FORMATS.md#btproj--brotracker-project)
+* [ ] In later Project UI work, change the browser filter from `.btx` to reserved `.btproj`.
+  Keep unsupported Project actions disabled; this documentation-only decision
+  does not implement Project persistence. BTX remains the terminal/UI host name.
+  [Current controls and follow-up](BTX_CONTROLS.md#load--save)
+* [x] Add Pattern filename entry and explicit `.btp` Save, accepting legacy `.btdev`
+  with the existing compatible payload/restrictions; reserve `.btproj` for Project.
+  Native save/reload/fault and rendering tests passed; physical `.btp` Save/reload
+  is not qualified. Later arbitrary-directory support is recorded below;
+  that slice did not export selected patterns from retained BTT. The integration
+  above now supplies that export with explicit BTDP limits. Evidence: `_backyard/file-filters/`, `_backyard/text-entry/`
+  and `_backyard/docs-project-naming/`. [File formats](FILE_FORMATS.md)
+* [x] Support existing standalone Pattern Load/Save at SD root and in nested
+  confirmed browser directories, including supported spaces. Save uses accepted
+  Name plus `.btp`; Load accepts `.btp`/`.btdev`. Explicit SD-relative APIs and
+  capability-gated correlated path commands preserve legacy filename routing.
+  Reuse checked atomic replacement; no directory creation or overwrite confirmation.
+  Only confirmed success adopts a Pattern destination. Browser startup/fallback,
+  remembered directory and mode-change policy are unchanged. Native tests and
+  Windows/ArkOS/Teensy builds: `_backyard/pattern-directories/REPORT.md`.
+  That slice claimed no physical verification and left retained-BTT export,
+  Save Tune UI and sessions unchanged. Current integration/qualification is above;
+  persistent recovery expansion remains deferred.
+* [ ] Deferred physical fault qualification: session recovery with interrupted
+  writes and card failures; do not automatically expand persistent recovery now.
   Test separately powered USB removal during playback for continuity and retained
   edits. Verify detection/recovery if the device reboots without an observed
   disconnect; boot facts and durable session lineage already exist.

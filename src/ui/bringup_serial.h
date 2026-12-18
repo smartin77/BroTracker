@@ -1,14 +1,17 @@
 #pragma once
 #include "channel_meters.h"
 #include "bringup/btt_runtime_digest.h"
+#include "bringup/btt_target_protocol.h"
 #include "bringup/session_lineage.h"
 #include "host_wall_clock.h"
+#include "host_logging.h"
 
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include "serial_transport.h"
 #include "bringup/pattern_directory.h"
+#include "bringup/pattern_target.h"
 #include "bringup/wav_directory.h"
 #include "bringup/audio_output_selection.h"
 #include "bringup/device_facts.h"
@@ -42,7 +45,7 @@ public:
     void Tick(std::uint32_t now);
     bool BttExportSupported()const {return connected_ && export_supported_;}
     bool RequestBttExport(std::uint32_t now,const std::filesystem::path& root=BttCandidateReceiver::UserPath());
-    void CancelBttExport(){export_receiver_.Cancel();}
+    void CancelBttExport(){ BroTracker::DevTraceRequest trace(log_,"CancelBttExport");export_receiver_.Cancel();}
     bool BttExportActive()const{return export_receiver_.Active();}
     const std::string& BttExportStatus()const{return export_receiver_.Status();}
     const btt::ReaderOwner& BttCandidate()const{return export_receiver_.Candidate();}
@@ -104,6 +107,9 @@ public:
     bool InspectedSample(unsigned number)const{return connected_ && identity_number_==number && identity_facts_ready_ && identity_type_==1;}
     bool RelinkSupported()const{return connected_ && relink_supported_;}
     bool RelinkInstrument(unsigned number,const char* resource,std::uint32_t now) {
+        BroTracker::DevTraceRequest trace(log_,"RelinkInstrument");
+        trace.Detail("number=%u resource=%s",number,resource?resource:"-");
+        const bool trace_result=[&]() -> bool {
         if(!ResourceWireAvailable(resource))return false;
         if(define_reconcile_required_ || !RelinkSupported() || !InspectedSample(number) || !InstrumentCollectionKnown() || number>collection_count_ ||
            UserActionsBlocked() || !MidiRecoveryStopped() || FilePending() || PublicationBusy() || TransportPending() || define_pending_ || define_id_==UINT32_MAX) {
@@ -113,6 +119,12 @@ public:
         define_preserves_source_=false;
         std::snprintf(define_resource_,sizeof(define_resource_),"%s",resource);
         define_pending_=define_queued_=true;define_success_=false;define_started_=now;define_error_.clear();return true;
+
+        }();
+        if(!trace_result)TraceRejectionFlags();
+        trace.Result(trace_result,define_error_.c_str());
+        if(trace_result && BroTracker::HostDebugLogging())TraceAdmitted("RelinkInstrument",trace.Id());
+        return trace_result;
     }
     // Zero holds navigation/confirmation until this connection supplies its count.
     // Older firmware retains the original 01-99 selector after snapshot readback.
@@ -123,6 +135,9 @@ public:
         return !connected_?0:collection_supported_?(collection_ready_?BroTracker::InstrumentSelectionMaximum(collection_count_):0):pattern_assembler_.Snapshot()?99:0;
     }
     bool CommitInstrument(unsigned type,const char* resource,std::uint32_t now) {
+        BroTracker::DevTraceRequest trace(log_,"CommitInstrument");
+        trace.Detail("type=%u resource=%s",type,resource?resource:"-");
+        const bool trace_result=[&]() -> bool {
         if(type==1 && !ResourceWireAvailable(resource))return false;
         if(define_reconcile_required_) {
             define_error_="Definition commit unconfirmed; reconnect for a fresh collection count before retry";return false;
@@ -135,8 +150,17 @@ public:
         define_preserves_source_=false;
         std::snprintf(define_resource_,sizeof(define_resource_),"%s",resource?resource:"-");
         define_pending_=define_queued_=true;define_success_=false;define_started_=now;define_error_.clear();return true;
+
+        }();
+        if(!trace_result)TraceRejectionFlags();
+        trace.Result(trace_result,define_error_.c_str());
+        if(trace_result && BroTracker::HostDebugLogging())TraceAdmitted("CommitInstrument",trace.Id());
+        return trace_result;
     }
     bool ReplaceInstrument(unsigned number,unsigned type,const char* resource,std::uint32_t now) {
+        BroTracker::DevTraceRequest trace(log_,"ReplaceInstrument");
+        trace.Detail("number=%u type=%u resource=%s",number,type,resource?resource:"-");
+        const bool trace_result=[&]() -> bool {
         if(type==1 && !ResourceWireAvailable(resource))return false;
         if(define_reconcile_required_ || !ReplaceSupported() || !InspectedType(number) || !InstrumentCollectionKnown() || number>collection_count_ ||
            UserActionsBlocked() || !MidiRecoveryStopped() || FilePending() || PublicationBusy() || TransportPending() || define_pending_ || define_id_==UINT32_MAX) {
@@ -147,6 +171,12 @@ public:
         define_preserves_source_=false;
         std::snprintf(define_resource_,sizeof(define_resource_),"%s",type==1?resource:"-");
         define_pending_=define_queued_=true;define_success_=false;define_started_=now;define_error_.clear();return true;
+
+        }();
+        if(!trace_result)TraceRejectionFlags();
+        trace.Result(trace_result,define_error_.c_str());
+        if(trace_result && BroTracker::HostDebugLogging())TraceAdmitted("ReplaceInstrument",trace.Id());
+        return trace_result;
     }
     bool InstrumentCommitPending() const {return define_pending_;}
     bool LiveTypeSupported()const{return connected_ && live_type_supported_;}
@@ -155,19 +185,30 @@ public:
     bool InstrumentVisitActive()const{return visit_id_!=0;}
     const std::string& InstrumentVisitError()const{return visit_error_;}
     bool BeginInstrumentVisit(std::uint32_t now) {
+        BroTracker::DevTraceRequest trace(log_,"BeginInstrumentVisit");
+        const bool trace_result=[&]() -> bool {
         if(!LiveEditSupported() || UserActionsBlocked())return false;
         if(visit_id_)return true;
         if(visit_sequence_==UINT32_MAX)return false;
         visit_source_changed_.fill(false);visit_error_.clear();
         visit_id_=++visit_sequence_;visit_established_=visit_ready_=false;visit_begin_queued_=true;visit_end_queued_=visit_ending_=false;visit_sent_at_=now;return true;
+
+        }();
+        if(!trace_result)TraceRejectionFlags();
+        trace.Result(trace_result,define_error_.c_str());
+        if(trace_result && BroTracker::HostDebugLogging())TraceAdmitted("BeginInstrumentVisit",trace.Id());
+        return trace_result;
     }
-    void EndInstrumentVisit(){if(visit_id_){visit_ending_=true;visit_end_queued_=true;}}
-    void CancelLiveDefinition(){if(define_pending_ && define_edit_){cancel_live_id_=define_id_;cancel_live_queued_=true;}}
+    void EndInstrumentVisit(){ BroTracker::DevTraceRequest trace(log_,"EndInstrumentVisit");if(visit_id_){visit_ending_=true;visit_end_queued_=true;}}
+    void CancelLiveDefinition(){ BroTracker::DevTraceRequest trace(log_,"CancelLiveDefinition");if(define_pending_ && define_edit_){cancel_live_id_=define_id_;cancel_live_queued_=true;}}
     bool InstrumentCommitCancelled()const{return define_cancelled_;}
     unsigned InstrumentCommitResult()const{return define_result_;}
     bool InstrumentCommitPreservesSource()const{return define_preserves_source_;}
     bool ReplaceLiveDefinition(unsigned number,unsigned type,const char* resource,std::uint32_t now,bool restore=false,unsigned midi_channel=0,
         BroTracker::SampleTuning tuning={}) {
+        BroTracker::DevTraceRequest trace(log_,"ReplaceLiveDefinition");
+        trace.Detail("number=%u type=%u resource=%s restore=%u midi=%u root=%u cents=%u",number,type,resource?resource:"-",unsigned(restore),midi_channel,tuning.root,tuning.cents);
+        const bool trace_result=[&]() -> bool {
         if(tuning.root && (type!=1 || !SampleTuningSupported() || !tuning.Valid() || restore))return false;
         if(type==1 && !tuning.root && !restore && !ResourceWireAvailable(resource))return false;
         if(!InstrumentVisitReady() || visit_ending_ || (define_reconcile_required_ && !restore) || !number || number>collection_count_ ||
@@ -182,8 +223,17 @@ public:
         define_preserves_source_=tuning.Valid() || (restore && type==1 && !visit_source_changed_[define_slot_]);
         std::snprintf(define_resource_,sizeof(define_resource_),"%s",type==1 && resource?resource:"-");
         define_pending_=define_queued_=true;define_success_=false;define_started_=now;define_error_.clear();return true;
+
+        }();
+        if(!trace_result)TraceRejectionFlags();
+        trace.Result(trace_result,define_error_.c_str());
+        if(trace_result && BroTracker::HostDebugLogging())TraceAdmitted("ReplaceLiveDefinition",trace.Id());
+        return trace_result;
     }
     bool ReplaceLiveType(unsigned number,unsigned type,std::uint32_t now) {
+        BroTracker::DevTraceRequest trace(log_,"ReplaceLiveType");
+        trace.Detail("number=%u type=%u",number,type);
+        const bool trace_result=[&]() -> bool {
         if(!LiveTypeSupported() || define_reconcile_required_ || !InstrumentCollectionKnown() || !number || number>collection_count_ ||
             (type!=2 && type!=3) || UserActionsBlocked() || FilePending() || PublicationBusy() || TransportPending() || define_pending_ || define_id_==UINT32_MAX) {
             define_error_="Live Type update unavailable: synchronize/reconnect with LIVETYPECAP firmware";return false;
@@ -192,6 +242,12 @@ public:
         define_preserves_source_=false;
         define_relink_=false;define_replace_=true;std::strcpy(define_resource_,"-");
         define_pending_=define_queued_=true;define_success_=false;define_started_=now;define_error_.clear();return true;
+
+        }();
+        if(!trace_result)TraceRejectionFlags();
+        trace.Result(trace_result,define_error_.c_str());
+        if(trace_result && BroTracker::HostDebugLogging())TraceAdmitted("ReplaceLiveType",trace.Id());
+        return trace_result;
     }
     bool InstrumentCommitSucceeded() const {return define_success_;}
     unsigned InstrumentCommitMidiChannel() const {return define_success_ && define_edit_?define_applied_channel_:0;}
@@ -235,7 +291,16 @@ public:
     }
     // Shared explicit request API. No editor, UI, dirty state or history mutation.
     bool VolumeAvailable() const {return !UserActionsBlocked() && volume_.Available();}
-    bool StepVolume(int direction) {return !UserActionsBlocked() && volume_.Step(direction);}
+    bool StepVolume(int direction) {
+        BroTracker::DevTraceRequest trace(log_,"StepVolume");
+        trace.Detail("direction=%d",direction);
+        const bool trace_result=[&]() -> bool {return !UserActionsBlocked() && volume_.Step(direction);
+        }();
+        if(!trace_result)TraceRejectionFlags();
+        trace.Result(trace_result,file_status_);
+        if(trace_result && BroTracker::HostDebugLogging())TraceAdmitted("StepVolume",trace.Id());
+        return trace_result;
+    }
     const char* VolumeStatus() const {
         if(!connected_)return "Vol --";
         if(!volume_.Supported())return "Vol -- (unsupported)";
@@ -244,20 +309,54 @@ public:
     }
     bool TempoAvailable() const { return !UserActionsBlocked() && tempo_.Available() && !PublicationBusy() && !TransportPending(); }
     bool StepTempo(int amount) {
+        BroTracker::DevTraceRequest trace(log_,"StepTempo");
+        trace.Detail("amount=%d",amount);
+        const bool trace_result=[&]() -> bool {
         if(!TempoAvailable())return false;
         const auto desired=BroTracker::StepTempo(tempo_.Desired(),amount);
         if(btt_working_.Ready() && btt_working_.EditBpm(desired)!=btt::Result::Ok)return false;
         return tempo_.Request(desired);
+
+        }();
+        if(!trace_result)TraceRejectionFlags();
+        trace.Result(trace_result,file_status_);
+        if(trace_result && BroTracker::HostDebugLogging())TraceAdmitted("StepTempo",trace.Id());
+        return trace_result;
     }
     bool RestoreTempo() {
+        BroTracker::DevTraceRequest trace(log_,"RestoreTempo");
+        const bool trace_result=[&]() -> bool {
         const auto* published=pattern_assembler_.Snapshot();
         return TempoAvailable() && published && (!btt_working_.Ready() || btt_working_.EditBpm(published->tempo_hundredths)==btt::Result::Ok) && tempo_.Request(published->tempo_hundredths);
+
+        }();
+        if(!trace_result)TraceRejectionFlags();
+        trace.Result(trace_result,file_status_);
+        if(trace_result && BroTracker::HostDebugLogging())TraceAdmitted("RestoreTempo",trace.Id());
+        return trace_result;
     }
     const BroTracker::HostTempo& Tempo() const { return tempo_; }
-    bool ToggleChannelMute(unsigned channel) { return !UserActionsBlocked() && mute_.Toggle(channel); }
+    bool ToggleChannelMute(unsigned channel) {
+        BroTracker::DevTraceRequest trace(log_,"ToggleChannelMute");
+        trace.Detail("channel=%u",channel);
+        const bool trace_result=[&]() -> bool { return !UserActionsBlocked() && mute_.Toggle(channel);
+        }();
+        if(!trace_result)TraceRejectionFlags();
+        trace.Result(trace_result,file_status_);
+        if(trace_result && BroTracker::HostDebugLogging())TraceAdmitted("ToggleChannelMute",trace.Id());
+        return trace_result;
+    }
     bool MuteAvailable() const {return !UserActionsBlocked() && mute_.Available();}
     bool RequestChannelGains(const BroTracker::Pcm16ChannelGains& gains) {
+        BroTracker::DevTraceRequest trace(log_,"RequestChannelGains");
+        const bool trace_result=[&]() -> bool {
         return !UserActionsBlocked() && gains_.Request(gains);
+
+        }();
+        if(!trace_result)TraceRejectionFlags();
+        trace.Result(trace_result,file_status_);
+        if(trace_result && BroTracker::HostDebugLogging())TraceAdmitted("RequestChannelGains",trace.Id());
+        return trace_result;
     }
     bool ChannelGainsSupported() const { return connected_ && gains_.Supported(); }
     bool ChannelGainsAvailable() const { return connected_ && gains_.Available(); }
@@ -280,9 +379,54 @@ public:
     enum class LoadPath { LegacyFilename, SdRelative };
     bool RequestPatternLoad(std::string_view name,std::uint32_t now,LoadPath path=LoadPath::LegacyFilename);
     bool RequestNewTune(std::uint32_t now);
+    bool RequestBttUpload(LocalPatternEditor&,std::uint32_t now);
+    // Default mode commits only the named artifact. complete_context additionally
+    // requests integrity-bound same-document Load/ACK/checkpoint; pattern_export
+    // uses the standalone checked Pattern writer. Result facts stay independent.
+    enum class BttSaveState { Idle, Pending, Saved, Rejected, Failed, Unconfirmed };
+    struct BttSaveFacts {
+        BttSaveState state=BttSaveState::Idle;
+        std::string target,reason;
+        uint64_t revision=0;
+        uint32_t length=0,raw_crc=0,btt_crc=0;
+        BroTracker::BttTargetFacts base;
+        BroTracker::BttCommitFacts commit;
+        bool file_saved=false,device_applied=false,session_persisted=false;
+    };
+    bool RequestBttSave(LocalPatternEditor&,const char* target,std::uint32_t now,bool complete_context=false,bool pattern_export=false);
+    bool CompleteTuneSaveAvailable()const{return connected_ && handoff_cap_ && upload_cap_ && target_client_.Supported() && bulk_->NamedCommitSupported() && btt_working_.Ready();}
+    void CancelBttSave();
+    bool BttSaveInProgress()const{return btt_save_phase_!=BttSavePhase::Idle;}
+    const BttSaveFacts& BttSaveResult()const{return btt_save_;}
+    struct BttNamedSaveBaseline {
+        bool known=false;
+        std::string target;
+        uint64_t revision=0;
+        uint32_t length=0,raw_crc=0,btt_crc=0;
+    };
+    // Historical named-file proof for this host document, not adoption/session
+    // state or a fresh check of the file. Observe editor edits via SyncEditor first.
+    const BttNamedSaveBaseline& NamedSaveBaseline()const{return btt_named_save_;}
+    bool BttNamedSaveUnsaved()const {
+        return btt_working_.Ready() && (!btt_named_save_.known || btt_named_save_.revision!=btt_working_.Revision());
+    }
+    void ReleaseBttUpload(){bulk_->ReleaseUpload();}
+    BttBulkTransport::Result BttUploadResult()const{return bulk_->UploadResult();}
+    bool BttUploadSupported()const{return upload_cap_;}
+    bool RequestBttCommit(uint32_t id,const char* path,const BroTracker::BttTargetFacts& base,uint32_t now){return !BttSaveInProgress() && connected_ && MidiRecoveryStopped() && bulk_->CommitUpload(id,path,base,now);}
+    const BroTracker::BttCommitFacts& BttCommitResult()const{return bulk_->CommitResult();}
+    bool RequestBttTarget(const char*,std::uint32_t now);
+    bool BttTargetSupported()const{return target_client_.Supported();}
+    const BroTracker::BttTargetFacts& BttTargetResult()const{return target_client_.Facts();}
+    const char* BttTargetPath()const{return target_client_.Path();}
+    uint64_t BttUploadRevision()const{return bulk_->UploadRevision();}
+    uint32_t BttUploadLength()const{return bulk_->UploadLength();}
+    uint32_t BttUploadRawCrc()const{return bulk_->UploadRawCrc();}
+    uint32_t BttUploadEmbeddedCrc()const{return bulk_->UploadBttCrc();}
     bool NewTuneAvailable()const{return connected_ && new_tune_supported_ && TuneLoadAvailable();}
-    bool RequestPatternSaveAs(std::string_view name,std::uint32_t now);
-    bool NamedPatternSaveAvailable()const{return connected_ && pattern_save_supported_ && !btt_working_.Ready();}
+    bool RequestPatternSaveAs(std::string_view name,std::uint32_t now,LoadPath path=LoadPath::LegacyFilename);
+    bool PatternPathsSupported()const{return pattern_path_cap_;}
+    bool NamedPatternSaveAvailable()const{return connected_ && (btt_working_.Ready()?pattern_export_cap_ && upload_cap_:pattern_save_supported_);}
     bool TuneLoadAvailable()const{return connected_ && btt_cap_ && download_cap_;}
     bool FileBrowserAvailable()const{return connected_ && file_browser_supported_ && path_supported_;}
     const BroTracker::BttWorkingTune& WorkingTune()const{return btt_working_;}
@@ -290,17 +434,29 @@ public:
     bool BttMismatch()const{return btt_mismatch_;}
     bool BttLoadInProgress()const{return BttLoading();}
     uint32_t BttPatternId()const{return btt_pattern_;}
+    // BTX accepted named target: initialized by Load/context restoration, then
+    // updated by same-document confirmed Save/As. Not the device's active_path_.
     const std::string& BttDestination()const{return btt_destination_;}
     void CancelBttLoad();
     PatternLoadState PatternLoadResult()const {return pattern_load_state_==PatternLoadState::Pending && startup_failed_?PatternLoadState::Failed:pattern_load_state_;}
+    const char* PatternLoadStatus()const{return file_status_;}
     bool RequestPatternList(std::uint32_t offset,std::uint32_t now,bool wav=false);
     bool RequestWavAudition(const std::string& path) {
+        BroTracker::DevTraceRequest trace(log_,"RequestWavAudition");
+        trace.Detail("path=%s",path.c_str());
+        const bool trace_result=[&]() -> bool {
         if(!ResourceWireAvailable(path.c_str()) || !connected_ || !audition_supported_ || (!MidiRecoveryStopped() && !(audition_live_supported_ && (Playing() || Paused()))) || UserActionsBlocked() ||
             FilePending() || PublicationBusy() || TransportPending() || InstrumentCommitPending() ||
             !BroTracker::InstrumentDefinitions::ValidResource(path.c_str()) || audition_id_==UINT32_MAX)return false;
         ++audition_id_;audition_path_=path;audition_queued_=true;audition_cancel_=false;audition_error_.clear();return true;
+
+        }();
+        if(!trace_result)TraceRejectionFlags();
+        trace.Result(trace_result,file_status_);
+        if(trace_result && BroTracker::HostDebugLogging())TraceAdmitted("RequestWavAudition",trace.Id());
+        return trace_result;
     }
-    void CancelWavAudition() {
+    void CancelWavAudition() { BroTracker::DevTraceRequest trace(log_,"CancelWavAudition");
         audition_queued_=false;audition_path_.clear();audition_error_.clear();
         if(audition_supported_ && audition_id_)audition_cancel_=true;
     }
@@ -318,7 +474,7 @@ public:
         return path_supported_?(wav_lq_supported_?8:wav_pcm8_supported_?7:wav_rates_supported_?6:wav_stereo_supported_?5:4):3;
     }
     bool WavPickerAvailable()const{return connected_ && wav_browser_supported_;}
-    void CancelWavDirectory() {
+    void CancelWavDirectory() { BroTracker::DevTraceRequest trace(log_,"CancelWavDirectory");
         if(!list_browser_)return;
         list_queued_=list_pending_=list_ready_=false;
         if(pending_==Command::List)pending_=Command::None;
@@ -332,9 +488,9 @@ public:
     bool PatternListReady()const{return list_ready_;}
     const BroTracker::PatternDirectoryPage& PatternFiles()const{return list_page_;}
     const char* PatternListStatus()const{return list_status_;}
-    bool RequestFile(FileAction action, std::uint32_t now, bool wait_for_storage=false,const EditCursor* view=nullptr,std::string_view pattern_destination={});
+    bool RequestFile(FileAction action, std::uint32_t now, bool wait_for_storage=false,const EditCursor* view=nullptr,std::string_view pattern_destination={},LoadPath path=LoadPath::LegacyFilename);
     bool Done() const {return connected_ && !std::strcmp(state_,"DONE");}
-    void CancelQueuedScreenSave() {if(file_action_==FileAction::Session && pending_!=Command::File && pending_!=Command::StorageReady) {file_action_=FileAction::None;session_save_succeeded_=false;}}
+    void CancelQueuedScreenSave() { BroTracker::DevTraceRequest trace(log_,"CancelQueuedScreenSave");if(file_action_==FileAction::Session && pending_!=Command::File && pending_!=Command::StorageReady) {file_action_=FileAction::None;session_save_succeeded_=false;}}
     bool FilePending() const {return file_action_!=FileAction::None;}
     const char* PatternSource()const{return pattern_source_.c_str();}
     bool PatternSaveAvailable()const{return !btt_working_.Ready() && pattern_save_supported_ && !pattern_source_.empty();}
@@ -396,7 +552,7 @@ public:
     SdAvailability SdStatus() const {return connected_ ? sd_status_ : SdAvailability::Unknown;}
     // Unknown/legacy status is never converted into a card failure.
     bool UserActionsBlocked() const {
-        return btt_restore_pending_ || btt_restore_hold_ || btt_mismatch_ || BttLoading() || export_receiver_.Active() || !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
+        return BttSaveInProgress() || target_client_.Active() || bulk_->UploadActive() || btt_restore_pending_ || btt_restore_hold_ || btt_mismatch_ || BttLoading() || export_receiver_.Active() || !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
             (!startup_selection_enabled_ && !initial_sync_ready_) || !pattern_assembler_.Snapshot() || continuity_pending_;
     }
     bool StopAvailable() const {return connected_ && SdStatus()!=SdAvailability::Unavailable;}
@@ -430,12 +586,31 @@ public:
     std::optional<LivePlaybackView> PlaybackView(std::uint32_t now) const;
 
 private:
-    enum class BttLoad {Idle,Waiting,Device,Map,Download,Digest,BootDigest,Readback,Context,RestoreBaseline,RestoreCheck};
+    std::uint64_t dev_intents_[8]{},dev_tx_id_=0,dev_tx_completed_id_=0;
+    bool dev_tx_blocked_=false;
+    void TraceAdmitted(const char*,std::uint64_t);
+    void TraceRejectionFlags();
+    void TraceTxBegin();
+    void TraceTxProgress(int);
+    enum class BttLoad {Idle,Waiting,Device,Map,Download,Digest,BootDigest,Readback,Context,RestoreBaseline,RestoreCheck,PatternImport};
+    enum class PatternImport {Context,Read,Upload,Adopt,Wait};
+    PatternImport pattern_import_phase_=PatternImport::Read;
+    bool pattern_import_cap_=false;
+    uint32_t pattern_import_id_=0;
+    unsigned pattern_import_next_=0,pattern_import_cells_=0;
+    uint32_t pattern_import_cancel_=0;
+    BroTracker::PatternSnapshotAssembler pattern_import_read_;
+    BroTracker::BttWorkingSnapshot pattern_import_snapshot_;
+    BroTracker::DevicePatternSnapshot pattern_import_runtime_;
+    bool RequestPatternImport(std::string_view,uint32_t);
+    void ServicePatternImport(uint32_t);
+    bool PatternImportLine(std::string_view,uint32_t);
     BttLoad btt_load_=BttLoad::Idle;
+    bool btt_readonly_retry_=false;uint32_t btt_readonly_retry_at_=0;
     bool QueueBttReplacement(const std::string& destination,std::uint32_t now,bool fresh);
     bool BttLoading()const{return btt_load_!=BttLoad::Idle;}
     bool new_tune_supported_=false,btt_new_tune_=false;std::string btt_new_identity_;
-    bool btt_cap_=false,download_cap_=false,btt_mismatch_=false,btt_submitted_=false,btt_status_pending_=false,btt_editor_install_=false;
+    bool btt_cap_=false,download_cap_=false,upload_cap_=false,btt_mismatch_=false,btt_submitted_=false,btt_status_pending_=false,btt_editor_install_=false;
     mutable char btt_status_[160]{};
     bool btt_private_pending_=true,btt_restore_readiness_=false;
     bool btt_context_cap_=false,btt_restore_pending_=false,btt_restore_offered_=false;
@@ -454,6 +629,25 @@ private:
     std::array<uint32_t,99> btt_map_{};
     std::string btt_pending_path_,btt_destination_;
     BroTracker::BttWorkingTune btt_working_;
+    BroTracker::BttTargetClient target_client_;
+    enum class BttSavePhase { Idle, Inspect, Upload, Commit, Release, PatternRequest, PatternWait, ContextRequest, ContextWait, HandoffRequest, HandoffWait };
+    BttSavePhase btt_save_phase_=BttSavePhase::Idle;
+    BttSaveFacts btt_save_;
+    BttNamedSaveBaseline btt_named_save_;
+    uint64_t btt_document_lifetime_=0,btt_save_lifetime_=0;
+    BroTracker::BttWorkingSnapshot btt_save_snapshot_;
+    std::string btt_save_boot_;
+    bool handoff_cap_=false,btt_save_complete_=false;
+    bool pattern_export_cap_=false,btt_save_export_=false;
+    uint32_t btt_pattern_export_id_=0;
+    uint32_t btt_save_at_=0,btt_save_context_=0;
+    BroTracker::DevicePatternSnapshot btt_save_pattern_;
+    bool BttSaveLine(uint32_t);
+    bool BttSaveSettled()const;
+    void ServiceBttSave(uint32_t now);
+    void FinishBttSave(BttSaveState,const char*);
+    void FailBttSave(BttSaveState,const char*);
+    void DisconnectBttSave();
     uint64_t btt_adopted_revision_=0;
     btt::ReaderOwner btt_received_;
     BttBulkTransport* bulk_=nullptr;
@@ -523,6 +717,9 @@ private:
     FileAction file_action_=FileAction::None;
     std::string pattern_source_;
     bool pattern_save_supported_=false,pattern_save_succeeded_=false;
+    bool pattern_path_cap_=false,pattern_load_path_=false,pattern_save_path_=false,pattern_source_path_=false;
+    uint32_t pattern_next_request_=1,pattern_request_=0;
+    std::string pattern_pending_path_;
     bool session_save_succeeded_=false,session_storage_ready_=false,session_ready_required_=false;
     uint32_t session_retry_at_=0;
     char file_status_[160]{};
@@ -600,6 +797,10 @@ private:
     bool start_cancelled_ = false;
     bool start_unconfirmed_ = false;
     bool start_write_attempted_ = false;
+    bool priority_stop_pending_=false,priority_stop_queued_=false;
+    uint32_t priority_stop_at_=0;
+    unsigned connection_attempt_=0;
+    std::uint32_t connection_first_at_=0;
     std::uint32_t last_attempt_ = 0;
     std::uint32_t sent_at_ = 0;
     bool attempted_ = false;

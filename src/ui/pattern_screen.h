@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "text_entry.h"
 #include "core/tune.h"
 #include "core/sample_tuning.h"
 #include "row_number_display.h"
@@ -49,6 +50,7 @@ struct HostPanelInformation
     LoadSaveSection load_save_focus=LoadSaveSection::Actions;
     bool load_save_show_all=false;
     std::string load_save_name;
+    const TextEntry* text_entry=nullptr;
     bool sample_browser_confirmation=false;
     bool load_save_screen=false,sample_picker=false,instrument_load_available=false;
     std::string pattern_browser_text{};

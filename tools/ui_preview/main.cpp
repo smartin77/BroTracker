@@ -65,6 +65,17 @@ int main(int argc, char* argv[])
 
     const bool instrument=(argc==5 || argc==6) && std::string(argv[1])=="--instrument-preview";
     HostPanelInformation host;
+    TextEntry entry;
+    const bool text_preview=argc>=3 && std::string(argv[1])=="--text-entry";
+    if(text_preview) {
+        host.load_save_screen=true;host.load_save_action=7;host.load_save_enabled[7]=true;
+        host.load_save_name_visible=true;host.load_save_focus=LoadSaveSection::Name;
+        entry.Begin("Pattern_01",argc>3 && std::string(argv[3])=="ordinary"?TextEntry::Source::Keyboard:TextEntry::Source::Controller,{24,[](char c){return (c>='A' && c<='Z') || (c>='a' && c<='z') || (c>='0' && c<='9') || c=='_' || c=='-';},{}});
+        entry.abcd=argc>3 && std::string(argv[3])=="abcd";
+        entry.lower=argc>3 && std::string(argv[3])=="lower";
+        if(argc>3 && std::string(argv[3])=="invalid")entry.error="Enter 1-24 letters, digits, underscore or hyphen";
+        host.text_entry=&entry;
+    }
     if(instrument) {
         host.instrument_number=std::stoul(argv[3]);host.instrument_identity=argv[4];
         host.instrument_original_number=host.instrument_number;
@@ -88,7 +99,7 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    const std::filesystem::path output_path = (beat_fixture || instrument) ? argv[2] : "assets/ui_main_screen.bmp";
+    const std::filesystem::path output_path = (beat_fixture || instrument || text_preview) ? argv[2] : "assets/ui_main_screen.bmp";
 
     if (!framebuffer.SaveBMP(output_path))
     {

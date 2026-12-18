@@ -38,7 +38,7 @@ public:
         if(input) {std::ostringstream data;data<<input.rdbuf();Parse(data.str());}
     }
 private:
-    void Reset() {values_={"TEENSY BOARD NOT CONNECTED","Connect the Teensy board to continue.","SD CARD UNAVAILABLE","The application cannot continue without an SD card.","Instrument","Type","Name","Load","Save","Fine Tune","unavailable","Sample","MIDI","Sine Synth"};}
+    void Reset() {values_={"TEENSY BOARD NOT CONNECTED","Connect or reconnect the Teensy board to continue.","SD CARD UNAVAILABLE","The application cannot continue without an SD card.","Instrument","Type","Name","Load","Save","Fine Tune","unavailable","Sample","MIDI","Sine Synth"};}
     inline static constexpr std::array<const char*,Count> keys_{"teensy_heading","teensy_body","sd_heading","sd_body","instrument","instrument_type","instrument_name","instrument_load","instrument_save","instrument_fine_tune","instrument_unavailable","instrument_sample","instrument_midi","instrument_sine_synth"};
     std::array<std::string,Count> values_;
 };

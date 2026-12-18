@@ -48,6 +48,11 @@ public:
         if(enabled!=instrument_transport_)instrument_start_=false;
         instrument_transport_=enabled;
     }
+    // Shared modal input owns these presses/releases; discard old chord/repeat state.
+    void ResetForTextEntry() noexcept {
+        Cancel();for(auto& pressed:pressed_)pressed=false;
+        blocked_=0;start_pending_=chord_used_=instrument_start_=false;
+    }
     SDL_JoystickID Device() const noexcept { return id_; }
     void SelectController(SDL_GameController* controller, ArkOSInputStream stream) noexcept {
         SDL_GameControllerButtonBind bindings[SDL_CONTROLLER_BUTTON_MAX]{};

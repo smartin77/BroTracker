@@ -1,3 +1,4 @@
+#include "ui/sdl/dev_input_trace.h"
 #include "ui/sdl/btt_export_mode.h"
 // BroTracker Terminal: Windows presentation/input client; Teensy is the engine.
 #include <SDL.h>
@@ -22,6 +23,7 @@
 #include "ui/host_warning.h"
 #include "ui/text_renderer.h"
 #include "ui/sdl/sdl_display_backend.h"
+#include "window_placement.h"
 
 namespace {
 int ReportFailure(FILE* log, const std::string& detail, const std::string& log_path) {
@@ -41,7 +43,8 @@ int main(int argc, char* argv[]) try {
     HostWarningPresentation warning_presentation(SDL_GetTicks());
     char* preference_path = SDL_GetPrefPath("BroTracker", "BroTracker Terminal");
     if (!preference_path) return ReportFailure(nullptr, std::string("No writable log location: ") + SDL_GetError(), "");
-    const std::filesystem::path log_path = std::filesystem::u8path(preference_path) / "brotracker-terminal.log";
+    const auto preference_directory = std::filesystem::u8path(preference_path);
+    const std::filesystem::path log_path = preference_directory / "brotracker-terminal.log";
     SDL_free(preference_path);
     const auto config_path=RuntimeConfigPath();
     const auto host_config=BroTracker::LoadHostConfig(config_path,BroTracker::UseSafeConfig(argc,argv));
@@ -76,12 +79,18 @@ int main(int argc, char* argv[]) try {
     WarningRenderer warning_renderer(warning_assets);
     WarningText warning_text;warning_text.Select(warning_assets,host_config.config.language);
     Framebuffer framebuffer(SCREEN_WIDTH, SCREEN_HEIGHT);
+    BroTracker::WindowsWindowPlacement placement(preference_directory/"windows-window.state",log_file,
+        !BroTracker::UseSafeConfig(argc,argv));
 #if BROTRACKER_WINDOWS_EMPTY_TITLE
     SdlDisplayBackend display("", false);
 #else
     SdlDisplayBackend display("BroTracker Terminal", false);
 #endif
+    display.BeforeShow([](SDL_Window* window,void* context){
+        static_cast<BroTracker::WindowsWindowPlacement*>(context)->BeforeShow(window);
+    },&placement);
     if (!display.Initialize(640, 480)) return failure("SDL initialization failed");
+    placement.Observe(display.Window());
     LogSdlHostDiagnostics(log_file);
     std::unique_ptr<WindowsAudioBridge> audio;
     try { audio = std::make_unique<WindowsAudioBridge>(log_file); }
@@ -103,11 +112,15 @@ int main(int argc, char* argv[]) try {
     LocalPatternEditor editor;
     WindowsScreenInput screen_input;
     WindowsEditorInput editor_input(host_config.config.value_step_direction);
+    FileBrowserInput browser_input;
+    TextEntryController text_controller(browser_input);
     BringUpControls controls(serial, log_file);
     controls.SetConfirmLoadReplace(host_config.config.confirm_load_replace);
     BroTracker::HostLogf(log_file,BroTracker::HostLogLevel::Debug,"Controls", "Controls: Space START/PAUSE/CONTINUE when supported (legacy START/RESTART); Enter STOP/reset (stay); Ctrl+X/window close EXIT; Ctrl+Left/Right Load / Save; capability-gated automatic preview\n");
     WindowsHeaderInput header_input;
     bool display_failed = false;
+    DevInputTrace dev_input_trace;
+    BroTracker::SetHostTraceFile(log_file);
     while (!controls.Quit()) {
         controls.Tick(SDL_GetTicks());
         warning_presentation.ObserveConnection(serial.Connected());
@@ -121,6 +134,11 @@ int main(int argc, char* argv[]) try {
         if(serial.UserActionsBlocked() || controls.PatternInputBlocked()) {editor_input.Cancel();tempo_input.Cancel();}
         SDL_Event event;
         while (!controls.Quit() && SDL_PollEvent(&event)) {
+            if(event.type==SDL_WINDOWEVENT && event.window.windowID==SDL_GetWindowID(display.Window()) &&
+               (event.window.event==SDL_WINDOWEVENT_MOVED || event.window.event==SDL_WINDOWEVENT_SIZE_CHANGED ||
+                event.window.event==SDL_WINDOWEVENT_RESTORED))placement.Observe(display.Window());
+            DevInputEvent input_event(dev_input_trace,log_file,event,controls);
+            text_controller.Observe(event);
             if(event.type==SDL_KEYUP && event.key.keysym.sym==SDLK_LEFT)
                 controls.ReleaseInstrumentFineTune(BringUpAction::InstrumentDecrease);
             if(event.type==SDL_KEYUP && event.key.keysym.sym==SDLK_RIGHT)
@@ -132,12 +150,17 @@ int main(int argc, char* argv[]) try {
             if(mapped_screen_action==BringUpAction::Exit) {
                 serial.SyncEditor(editor,SDL_GetTicks());controls.ObserveEditor(editor);
                 const char* source=event.type==SDL_QUIT?"window close":"Ctrl+X";
-                WindowsDiagnostic(log_file,"Transport input",source);controls.Request(BringUpAction::Exit,source,SDL_GetTicks());continue;
+                input_event.Decision("Exit");WindowsDiagnostic(log_file,"Transport input",source);controls.Request(BringUpAction::Exit,source,SDL_GetTicks());continue;
             }
-            if(HandleFileBrowserInput(event,controls,SDL_GetTicks(),[&](int x,int y,int& fx,int& fy) {
+            if(controls.text_entry.active) {
+                editor_input=WindowsEditorInput(host_config.config.value_step_direction);
+                tempo_input=WindowsTempoInput{};
+            }
+            if(browser_input.Handle(event,controls,SDL_GetTicks(),[&](int x,int y,int& fx,int& fy) {
                 return display.MouseEventToFramebuffer(x,y,fx,fy);
-            }))continue;
+            })){input_event.Decision("shared browser/modal","handled-or-filtered");continue;}
             if(serial.UserActionsBlocked() || controls.PatternInputBlocked()) {
+                input_event.Decision("serial/screen readiness barrier","blocked");
                 editor_input.Cancel();tempo_input.Cancel();
                 // Track physical releases/presses against an unready sink; never mutate the retained editor.
                 LocalPatternEditor blocked_editor;
@@ -168,8 +191,9 @@ int main(int argc, char* argv[]) try {
             const bool mouse=event.type==SDL_MOUSEBUTTONDOWN || event.type==SDL_MOUSEBUTTONUP;
             const bool mapped=mouse && display.MouseEventToFramebuffer(event.button.x,event.button.y,mouse_x,mouse_y);
             const int header=header_input.Handle(event,mouse_x,mouse_y,mapped,&editor);
-            if(header>=0) {if(editor.SelectHeader(unsigned(header))) (void)serial.ToggleChannelMute(unsigned(header));continue;}
+            if(header>=0) {input_event.Decision("header/mute");if(editor.SelectHeader(unsigned(header))) (void)serial.ToggleChannelMute(unsigned(header));continue;}
             if(tempo_input.Handle(event,SDL_GetTicks(),serial.TempoAvailable())) {
+                input_event.Decision("tempo");
                 if(const auto step=tempo_input.TakeStep()) (void)serial.StepTempo(step);
                 continue;
             }
@@ -177,14 +201,14 @@ int main(int argc, char* argv[]) try {
             if(screen_action==BringUpAction::ScreenLeft || screen_action==BringUpAction::ScreenRight || screen_action==BringUpAction::ScreenUp || screen_action==BringUpAction::ScreenDown) {
                 (void)editor_input.Handle(event,SDL_GetTicks(),editor);editor_input.Cancel();tempo_input.Cancel();
                 serial.SyncEditor(editor,SDL_GetTicks());controls.ObserveEditor(editor);
-                controls.Request(screen_action,"Ctrl+Left/Right",SDL_GetTicks());continue;
+                input_event.Decision("screen navigation");controls.Request(screen_action,"Ctrl+Left/Right",SDL_GetTicks());continue;
             }
-            if (editor_input.Handle(event, SDL_GetTicks(), editor)) continue;
+            if (editor_input.Handle(event, SDL_GetTicks(), editor)) {input_event.Decision("editor");continue;}
             const auto action = mapped_screen_action;
             if (action != BringUpAction::None) {
                 const char* source = event.type == SDL_QUIT ? "window close" :
                     action == BringUpAction::PatternToggle ? "Space" : action == BringUpAction::ResetStop ? "Enter" : "Ctrl+X";
-                WindowsDiagnostic(log_file, "Transport input", source);
+                input_event.Decision("transport");WindowsDiagnostic(log_file, "Transport input", source);
                 controls.Request(action, source, SDL_GetTicks());
             }
         }
@@ -222,7 +246,7 @@ int main(int argc, char* argv[]) try {
         panel.pattern_browser_list=controls.BrowserList();
         panel.load_save_action=controls.LoadSaveAction();panel.load_save_enabled=controls.LoadSaveEnabled();
         panel.load_save_name_visible=controls.SaveNameVisible();panel.load_save_focus=controls.LoadSaveFocus();panel.load_save_show_all=controls.ShowAllFiles();
-        panel.load_save_name=controls.SaveName();
+        panel.load_save_name=controls.SaveName();panel.text_entry=&controls.text_entry;
         if(controls.RecoveryScreen())panel.sample_browser_confirmation=true;
         panel.transport_hints=controls.LoadSaveScreen()?std::string("Up/Down: select | Enter: Select/Confirm | ")+
             (controls.BrowserConfirming()?"Backspace / Ctrl+Left: Cancel | Esc: Cancel":"Backspace / Ctrl+Left: Back | Esc: Cancel")+" | Ctrl+Right: Pattern | Ctrl+X: EXIT":
@@ -259,6 +283,7 @@ int main(int argc, char* argv[]) try {
         }
     }
     if (audio) audio->Stop(); // Join the host audio worker before the shared log closes.
+    if(!display_failed){placement.Observe(display.Window());placement.Save();}
     BroTracker::HostLog(log_file,BroTracker::HostLogLevel::Basic,"Terminal","BroTracker Terminal clean shutdown");
     // Serial worker is destroyed (and handle closed) before the shared FILE.
     return display_failed ? ReportFailure(log_file, "Presentation failed; terminal closed; device playback may continue", log_path.u8string()) : 0;

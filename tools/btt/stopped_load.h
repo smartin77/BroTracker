@@ -7,6 +7,11 @@
 #include "export.h"
 #include "sd_session.h"
 #include "sd_source_service.h"
+#include "bringup/btt_target_protocol.h"
+#include "bringup/btt_commit_protocol.h"
+#include "bringup/btt_handoff_protocol.h"
+#include "bringup/btt_pattern_export_protocol.h"
+#include "bringup/session_save_schedule.h"
 #include "bringup/instrument_commit.h"
 #include "bringup/pattern_file_store.h"
 #include "bringup/pattern_player_selection.h"
@@ -32,10 +37,31 @@ struct SaveReport {
 };
 enum class RecoveryStatus { Cleaned, Rejected, Required };
 struct RecoveryReport {uint32_t id=0,target=0;RecoveryStatus status=RecoveryStatus::Rejected;const char* reason="none";};
-class StoppedLoad {
+struct ExpectedArtifact {uint32_t length=0,raw_crc=0,btt_crc=0;};
+class StoppedLoad : private Reader,private ReaderControl {
+    BttCommitFacts named_;
+    uint32_t named_last_=0;
+    bool named_reply_=false;
+    BttTargetFacts target_facts_;
+    uint8_t target_phase_=0,target_refs_=0;
+    bool target_reply_=false;
+    void retain() noexcept override {++target_refs_;}
+    void release() noexcept override {--target_refs_;}
+    const Reader* reader() const noexcept override {return target_phase_?this:nullptr;}
+    uint32_t count() const noexcept override {return target_refs_;}
+    uint32_t size() const override {return bytes_;}
+    const void* identity() const override {return this;}
+    BTT_FLASHMEM("target_read") unsigned read(uint32_t,void*,unsigned) const override;
+    BTT_FLASHMEM("target_step") void StepTarget(bool ready) noexcept;
     FsBackend backend_{true};
     FsBackings backings_{backend_};
     FsBackings::Output output_;
+    FsBackings::Token upload_token_{};
+    uint16_t upload_attempts_=0;
+    bool upload_owned_=false,upload_release_=false,upload_writer_=false,upload_cleanup_blocked_=false;
+    uint8_t upload_cleanup_phase_=0;
+    Code upload_code_=Code::Ok;
+    BTT_FLASHMEM("upload_cleanup") void ServiceUploadCleanup(bool ready) noexcept;
     FsBackings::Token tokens_[2]{};
     bool token_live_[2]{};
     // Candidates release source leases during destruction; service outlives them.
@@ -84,6 +110,16 @@ class StoppedLoad {
     uint16_t fresh_attempts_=0;
     char path_[kSamplePathMaximum+1]{};
     char active_path_[kSamplePathMaximum+1]{};
+    ExpectedArtifact expected_;
+    bool expected_artifact_=false;
+    BttHandoff handoff_;
+    uint32_t named_context_=0;
+    uint32_t upload_context_=0;
+    uint32_t handoff_generation_=0,handoff_publication_=0;
+    uint8_t handoff_phase_=0; // 1 waiting for upload retirement, 2 Load, 3 ACK/checkpoint, 4 receipt.
+    uint8_t handoff_result_=0; // 1 rejected before apply, 2 applied/checkpoint failed, 3 applied/persisted.
+    bool pattern_adoption_=false;
+    uint8_t handoff_checkpoint_=unsigned(PatternFileResult::Busy);
     LoadPhase phase_=LoadPhase::Empty;
     bool new_tune_=false,new_session_pending_=false;unsigned new_rows_=32;uint8_t new_identity_[16]{};
     const char* reason_="none";
@@ -103,13 +139,51 @@ class StoppedLoad {
     void UseComparison() noexcept;
     BTT_FLASHMEM("edit_snapshot") bool SnapshotEdits() noexcept;
 public:
+    using PatternWriter=PatternFileResult(*)(void*,const char*,const RealtimePattern&,uint32_t);
+    BTT_FLASHMEM("pattern_export") bool PatternExportCommand(std::string_view,const Bulk::Id&,const Bulk::Descriptor&,
+        bool verified,bool ready,RealtimePattern&,void*,PatternWriter,char*,unsigned) noexcept;
+    BTT_FLASHMEM("handoff_begin") bool HandoffCommand(std::string_view,bool ready,char*,unsigned) noexcept;
+    BTT_FLASHMEM("pattern_adopt") bool PatternAdoptCommand(std::string_view,const Bulk::Descriptor&,bool verified,bool ready,char*,unsigned) noexcept;
+    BTT_FLASHMEM("handoff_service") unsigned ServiceHandoff(WorkingSession&,bool ready,char*,unsigned,SessionSaveSchedule* schedule=nullptr) noexcept;
+    bool HandoffActive()const noexcept{return handoff_phase_>0 && handoff_phase_<4;}
+    bool SameDocumentHandoff()const noexcept{return handoff_phase_==2 || handoff_phase_==3;}
+    BTT_FLASHMEM("automatic_allowed") bool AutomaticCheckpointAllowed()const noexcept{return RetainsTune() && !Busy() && !UploadOwned() &&
+        !HandoffActive() && !ExportActive() && !PrivateCleanupPending() && !PrivateCleanupActive() && !PlaybackBlocked();}
+    BTT_FLASHMEM("automatic_checkpoint") PatternFileResult AutomaticCheckpoint(WorkingSession& metadata,SessionSaveSchedule& schedule,bool ready) noexcept {
+        if(!schedule.Ready(ready && AutomaticCheckpointAllowed()))return PatternFileResult::Busy;
+        const auto result=Checkpoint(metadata,ready);schedule.Completed(result);return result;
+    }
+    BTT_FLASHMEM("named_bind") bool BindNamed(std::string_view,const Bulk::Id&,const Bulk::Descriptor&,bool verified,bool ready,char*,unsigned) noexcept;
+    bool NamedBound()const noexcept{return named_.state==BttCommitState::Bound;}
+    BTT_FLASHMEM("named_commit") Bulk::Outcome CommitNamed(bool ready) noexcept;
+    BTT_FLASHMEM("named_step") void StepNamed(bool ready) noexcept;
+    BTT_FLASHMEM("named_reply") unsigned NamedReply(char*,unsigned) noexcept;
+    const BttCommitFacts& NamedFacts()const noexcept{return named_;}
+    BTT_FLASHMEM("target_begin") BttTargetStatus InspectTarget(uint32_t,const char*,bool ready) noexcept;
+    bool TargetActive()const noexcept{return target_phase_!=0;}
+    BttTargetFacts TargetFacts()const noexcept{return target_facts_;}
+    BTT_FLASHMEM("target_reply") unsigned TargetReply(char* out,unsigned capacity) noexcept;
+    BTT_FLASHMEM("target_command") bool TargetCommand(std::string_view,bool ready,char*,unsigned) noexcept;
     explicit StoppedLoad(SdSampleStreaming& producer) noexcept:sources_(producer){}
     ~StoppedLoad() {if(comparing_)buffers_.comparison.~Document();else buffers_.pattern.~Pattern();}
     StoppedLoad(const StoppedLoad&)=delete;
     StoppedLoad& operator=(const StoppedLoad&)=delete;
+    // Backend-only candidate lease: reuses output_/sealed_/document_/work_. No current-model mutation.
+    BTT_FLASHMEM("upload_begin") bool BeginUpload(bool ready) noexcept;
+    BTT_FLASHMEM("upload_write") int WriteUpload(uint32_t,const uint8_t*,unsigned) noexcept;
+    BTT_FLASHMEM("upload_seal") bool SealUpload() noexcept;
+    BTT_FLASHMEM("upload_crc") bool RawUploadStep(uint32_t,unsigned,uint32_t&) noexcept;
+    BTT_FLASHMEM("upload_validate") bool ValidateUpload(uint32_t,uint32_t) noexcept;
+    void ReleaseUpload() noexcept {if(upload_owned_)upload_release_=true;}
+    bool UploadOwned()const noexcept{return upload_owned_;}
+    bool LegacyCheckpointAllowed()const noexcept{return !Busy() && !RetainsTune() && !UploadOwned();}
+    bool UploadCleanupPending()const noexcept{return upload_owned_ && upload_release_;}
+    Code UploadCode()const noexcept{return upload_code_;}
     // ready must come from control.StorageReady() under interrupt exclusion,
     // plus platform storage/audition/legacy-operation exclusion.
-    BTT_FLASHMEM("load_begin") bool Begin(const char* path,uint32_t initial_pattern,bool ready,BttLoadIdentity request={}) noexcept;
+    // Internal-only expected facts are copied at admission and checked against the
+    // sealed private copy before runtime preparation/Submit; no wire API change.
+    BTT_FLASHMEM("load_begin") bool Begin(const char* path,uint32_t initial_pattern,bool ready,BttLoadIdentity request={},const ExpectedArtifact* expected=nullptr) noexcept;
     BTT_FLASHMEM("new_begin") bool BeginNew(unsigned rows,const char* identity,bool ready) noexcept;
     bool NewSessionPending()const noexcept{return new_session_pending_;}
     BTT_FLASHMEM("new_checkpoint") PatternFileResult CheckpointNew(WorkingSession&) noexcept;
@@ -132,25 +206,39 @@ public:
         const RealtimePattern& published,const RealtimePattern& working,uint32_t published_tempo,
         const PatternBringUpStatus&,const InstrumentDefinitions&,const VariableRateSampleBindings&,
         uint32_t& digest) const noexcept;
-    bool Busy() const noexcept {return phase_>=LoadPhase::Open && phase_<=LoadPhase::Cleanup;}
+    bool Busy() const noexcept {return TargetActive() || (phase_>=LoadPhase::Open && phase_<=LoadPhase::Cleanup);}
     bool ExportActive() const noexcept {return export_.Active();}
-    bool PrivateCleanupPending()const noexcept{return private_pending_ || SaveRecoveryPending() || session_.RecoveryPending() || backings_.RetirementPending();}
+    bool PrivateCleanupPending()const noexcept{return UploadCleanupPending() || private_pending_ || SaveRecoveryPending() || session_.RecoveryPending() || backings_.RetirementPending();}
     bool PrivateCleanupActive()const noexcept{return private_scanning_;}
     Code PrivateCleanupCode()const noexcept{return private_code_;}
     unsigned PrivateRetainedCount()const noexcept{return backings_.SweepKept();}
-    bool RetryPrivateCleanup(bool ready) noexcept {
+    BTT_FLASHMEM("private_retry") bool RetryPrivateCleanup(bool ready) noexcept {
+        if(named_.state==BttCommitState::Recovery) {
+            if(!save_.RetryExact(ready))return false;
+            named_.state=save_.ExactActive()?BttCommitState::Pending:BttCommitState::Failed;
+            named_.artifacts=save_.Artifacts();named_reply_=!save_.ExactActive();return true;
+        }
+        if(target_phase_==5){if(!ready || !CloseInput())return false;target_phase_=0;return true;}
         if(!ready || Busy() || ExportActive())return false;
+        if(upload_owned_){if(!upload_release_)return false;upload_cleanup_blocked_=false;return true;}
         private_pending_=true;private_restart_=true;private_code_=Code::Busy;return true;
     }
     bool BinaryExportActive()const noexcept{return export_.BinaryActive();}
     Export& ExportLease()noexcept{return export_;}
     BTT_FLASHMEM("load_binary_export") bool AcquireBinaryExport(bool ready) noexcept {
-        if(!ready || Busy() || private_scanning_ || private_code_==Code::Io || ExportActive() || SaveRecoveryPending() || !RetainsTune() || !SnapshotEdits())return false;
+        if(upload_owned_ || !ready || Busy() || private_scanning_ || private_code_==Code::Io || ExportActive() || SaveRecoveryPending() || !RetainsTune() || !SnapshotEdits())return false;
         return export_.AcquireBinary(AcceptedBacking(),accepted_generation_,AcceptedCrc());
     }
-    void ExportDisconnect() noexcept {export_.NewConnection();}
+    void ExportDisconnect() noexcept {
+        export_.NewConnection();
+        // Request counters are connection scoped. Keep the actual transaction,
+        // artifact/recovery ownership and operation identity; never replay it.
+        named_last_=0;
+        if(handoff_phase_>=4)handoff_phase_=0;
+        if(TargetActive()){target_facts_.id=0;target_reply_=false;if(target_phase_!=5)target_phase_=4;}
+    }
     BTT_FLASHMEM("load_export") const char* ExportCommand(const BroTracker::BttExportRequest& r,const char* boot,bool ready,uint32_t now,char* reply) noexcept {
-        if(private_scanning_ || private_code_==Code::Io)ready=false;
+        if(upload_owned_ || private_scanning_ || private_code_==Code::Io)ready=false;
         if(r.verb==BttExportVerb::Begin && ready && !Busy() && !ExportActive() && !SaveRecoveryPending() && !SnapshotEdits())ready=false;
         return export_.Command(r,AcceptedBacking(),accepted_generation_,
             AcceptedCrc(),boot,ready && !Busy() && !SaveRecoveryPending(),now,reply);

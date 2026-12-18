@@ -4,6 +4,26 @@
 refer to the selected controller mapping: D-pad, A/B/X/Y, L1/R1, Select and Start.
 Release and press again after changing screens or losing focus.
 
+## Windows window placement
+
+Windows remembers the last normal window position on normal close. The next
+startup restores it on the same monitor before showing the window, retaining the
+existing window mode and 640×480 client size. Placement uses monitor interface
+identity and offsets from its usable desktop area, including negative desktop
+coordinates. Missing/ambiguous monitor identity, invalid preferences, or a window
+that no longer fits wholly in that monitor's usable area use the existing centered
+default. Display rearrangement preserves the offsets where they still fit.
+
+Minimized, maximized and fullscreen geometry never replaces the remembered normal
+position. Movement updates memory only; one checked preference replacement happens
+on normal close. State is Windows-local `windows-window.state` under the same SDL
+per-user preference directory as the log, normally
+`%APPDATA%/BroTracker/BroTracker Terminal/`. It does not rewrite `config/config.ini`
+or store musical/session data. `--safe-config` ignores and does not update placement.
+Deleting this state file restores default placement. Display/DPI combinations have
+not all been physically qualified; restoration validates the actual outer window
+size against the current usable bounds.
+
 ## Pattern
 
 | Visible action | Windows | Handheld |
@@ -224,7 +244,11 @@ focus. Operation/confirmation guards still prevent focus changes while blocked.
 
 The browser reserves one existing 18px row at the bottom for an unchecked
 **Show all files** checkbox. Unchecked, Tune Load/Save shows `.btt`, Pattern
-Load/Save shows `.btp` and legacy `.btdev`, and future Project actions show `.btx`.
+Load/Save shows standalone Pattern `.btp` and supported development/legacy
+Pattern `.btdev`. The current Project filter still uses `.btx`; the owner's
+reserved Project designation/extension is now `.btproj`. Updating that filter
+is a required follow-up; no code is changed by this naming decision. BTX remains
+the terminal/UI host name. See [D0032](ARCHITECTURE_DECISIONS.md#d0032---brotracker-file-and-container-formats).
 Suffixes match case-insensitively; directories and `..` always remain visible.
 Project actions remain unavailable. Checked shows all enumerated files without
 weakening load/save validation. Filtering happens in BTX over the existing
@@ -249,12 +273,38 @@ within that visit. Mouse activation uses the whole checkbox row.
 | Cycle section focus forward (wrapping) | Tab / Right | D-pad Right |
 | Cycle section focus backward (wrapping) | Shift+Tab | No additional handheld binding |
 | Activate action / open directory / confirm load | Enter | A |
-| Enter save name | Keyboard text; Backspace deletes | External keyboard; virtual keyboard deferred |
-| Save named pattern | Enter on Name | A on Name |
+| Edit Name | Enter or typing on Name; click Name | A on Name or Save Pattern opens keyboard |
+| Save Tune / Save As or Pattern (editor closed, Name focused) | Ctrl+S | X |
 | Toggle Show all files (when focused) | Space / Enter; click checkbox row | A |
 | Cancel replacement confirmation | Escape / Backspace | B |
 | Return focus to actions | Backspace / Ctrl+Left | B / Select+D-pad Left |
 | Return to Pattern | Escape / Ctrl+Right | B from actions / Select+D-pad Right |
+
+Name edits a separate draft. Physical keyboard/mouse activation shows OK/Cancel;
+controller activation shows the shared QWERTY/ABCD keyboard. Physical typing uses
+SDL text events in both modes. Tab selects OK/Cancel; Enter activates the selected
+control. Only OK validates and commits Name; it does not save a file. Cancel,
+Escape or B rolls back the entire edit. Invalid input stays editable with a reason.
+The existing 1-24 letter/digit/underscore/hyphen Pattern-stem restriction remains;
+other character keys, including Space, are dimmed and inactive for this caller.
+Unsupported Tune/Project saves remain disabled.
+
+While the keyboard is open, D-pad moves key focus, A activates and Y backspaces.
+Physical Left/Right, Home/End, Backspace/Delete and the equivalent on-screen keys
+move/edit at the independent insertion caret. Case changes letters only; changing
+case or QWERTY/ABCD preserves draft/caret. Click a key to activate it, or click in
+Name to position the caret. Long drafts scroll to keep the caret visible. Modal
+input consumes navigation and Save bindings; held controls must be released after
+closing. B cancels even with other buttons held. Ctrl+X, L1+Start and window close
+discard the draft and preserve normal exit/session saving.
+
+The overlay uses Terminus 8x14 Bold and rounded turquoise key outlines, with a
+square-cornered orange selected frame separated by one empty pixel. OK/Cancel
+use rectangular muted teal action buttons with white labels: default RGB
+(0,40,40), focused (0,106,106). Their fill distinguishes focus; neither receives
+an orange outline. The overlay stays below or above Name;
+compact Terminus 6x12 metrics are used if the large panel cannot fit either region.
+See [shared text entry](UI_SCREEN_MAP.md#shared-text-entry-implemented-for-loadsave-name).
 
 The shared browser identifies the mounted built-in Teensy SDIO card as **SD1**,
 for example `SD1: /BroTracker/`. The prefix is presentation only; USB directory and
@@ -283,23 +333,58 @@ Load Tune uses existing native BTT validation, selected-pattern admission and
 complete host adoption, retaining the selected SD-relative destination, including
 files at SD root. Explicit browser paths are distinct from legacy bare filenames,
 which retain their development-directory resolution. Load Pattern
-accepts `.btp` and legacy `.btdev` through the existing Pattern operation, restricted to `/BroTracker/development`.
-Save Pattern starts with an empty name every screen visit or action change. In
-that same development directory it accepts a 1?24 character stem (letters, digits,
-underscore and hyphen) and appends `.btp` through the existing atomic writer. Existing `.btdev` files
+accepts `.btp` and legacy `.btdev` through the existing standalone Pattern operation
+at SD root or in nested directories, including supported spaces in paths.
+Save Pattern starts with an empty name every screen visit or action change. It uses
+the last confirmed General browser directory plus the accepted 1–24 character stem
+(letters, digits, underscore and hyphen), appending `.btp` through the existing
+checked atomic writer. The parent must already exist; no directories are created.
+Existing `.btdev` files
 are never renamed or converted automatically.
 No overwrite confirmation is added. Only a confirmed successful save changes the
 acknowledged destination; failed Save As retains the old destination and editor.
+Path operations require `PATTERNPATHCAP 1`; legacy bare-filename callers retain
+their development-directory resolution. Protocol/filesystem paths never include
+the SD1 display prefix. General browser startup/reentry still uses the remembered
+confirmed directory, otherwise `/BroTracker`, with root fallback only on Missing.
+Changing mode or filter does not reset that directory. From a retained BTT, Save
+Pattern freezes the authoritative selected host pattern, including edits not yet
+published to the device. Standalone BTDP files store current instrument **slot
+indices** (255 means no assignment/inherit), note and OFF timing, dimensions and
+BPM. They contain no instrument definitions or samples. Into a retained Tune,
+Load Pattern replaces the currently selected Pattern's cells/rows, preserving its
+stable identity, order references and the surrounding Tune. The destination Tune's
+BPM is retained, and slot references resolve against its current acknowledged map.
+Undefined slots reject the whole import. Different Tune-wide channel counts are
+rejected explicitly. Import applies while stopped through complete-snapshot
+adoption and checkpoints the automatic session; the named Tune remains unsaved
+until explicit Save. Cancel before application preserves current work; after
+application is requested, the UI waits for its checked outcome. Stable BTT IDs are translated only through the acknowledged
+current slot map. Unresolved references, FX, opaque Pattern fields and geometry
+that the standalone format cannot preserve are rejected explicitly; they are not
+silently stripped or remapped. Other Tune patterns and opaque Tune data are not
+part of standalone Pattern export.
 
 New Tune creates a complete unnamed empty BTT tune (one empty pattern/order entry,
 no instruments, default tempo and configured new-pattern length). It checkpoints
 the previous work, stages and validates the whole replacement, waits for audio
 application, then persists the new current session before reporting success. It
 clears the accepted destination/name; the existing saved BTT file is untouched.
-Project actions and BTT Save/Save As remain visibly disabled because the required
-operations are not implemented. Save Tune displays the accepted tune's
-name when known, or an empty name otherwise. Pattern export from a retained BTT
-is unavailable, preserving the existing storage boundary. The session checkpoint
+Project actions remain disabled. Save Tune requires the complete-save firmware
+capabilities. It displays the accepted filename when known, or an empty name
+otherwise. Confirm Name with OK, then use Ctrl+S/controller X while Name is focused.
+OK alone does not save. Save uses the confirmed browser directory and appends
+`.btt`; a changed name/directory performs Save As with the same tune identity/title.
+No overwrite confirmation is shown. Editing and competing mutations are blocked
+temporarily; STOP remains available. The complete frozen Tune is checked-committed,
+then integrity-bound to the exact copied backing before device audio application,
+then checkpointed as the same document. Host selection/view and mute are retained.
+File saved, device applied and session checkpoint confirmed are separate facts:
+a later handoff/checkpoint failure does not undo a successful named-file write.
+Timeout/disconnect may leave the result unconfirmed; mutations are never replayed
+automatically. Later edits remain unsaved to the named file, while stopped automatic
+checkpoints preserve complete working data under the accepted device context.
+The session checkpoint
 on screen entry remains separate from these file actions and still requires STOP
 acknowledgement and synchronization. Successful Load returns to Pattern stopped.
 
@@ -362,7 +447,9 @@ BTT title changes only on validated adoption and remains across navigation,
 failed/cancelled LOAD and reconnect with the retained model. Private/candidate
 names and highlighted browser entries never supply the title. Full identity is
 retained; only proportional glyph rendering is clipped before BPM/PAT/POS.
-This title policy also applies to the general Load / Save screen; Project persistence remains unavailable (future `.btx`).
+This title policy also applies to the general Load / Save screen. Project
+persistence remains unavailable; `.btproj` is reserved and its precise
+representation is open.
 
 Open Load / Save with Ctrl+Left / Select+D-pad Left, choose Load Tune, select a
 `.btt` entry and confirm replacement using the existing Enter / A controls.

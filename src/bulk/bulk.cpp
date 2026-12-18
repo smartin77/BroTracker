@@ -357,6 +357,8 @@ BROTRACKER_BULK_FLASH void Pump::Dispatch(const Header& h,Bytes body,Endpoint& e
            (flags_&(kCancel|kCancelSent)) || (recovery_&kCancelOutstanding)) {
             Status(Kind::Status,id_,direction_,phase_==Phase::Committing?4:7);return;
         }
+        // A VERIFIED-only receiver never crosses the commit barrier. Keep CANCEL legal.
+        if(!endpoint.CommitSupported()){Status(Kind::Error,id_,direction_,uint32_t(Fault::Unsupported));return;}
         recovery_|=kCommitBarrier;phase_=Phase::Committing;Progress(now);return;
     }
     if(h.kind==Kind::Status || h.kind==Kind::Error || h.kind==Kind::Result) {

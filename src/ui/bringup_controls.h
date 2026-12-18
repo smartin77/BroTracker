@@ -1,6 +1,7 @@
 #pragma once
 #include "bringup_serial.h"
 #include "file_list.h"
+#include "text_entry.h"
 #include "wav_browser.h"
 #include "instrument_navigation.h"
 #include <array>
@@ -59,6 +60,10 @@ public:
     void CycleBrowserFocus(bool reverse=false);
     bool ShowAllFiles()const{return show_all_files_;}
     void ToggleShowAllFiles();
+    TextEntry text_entry;
+    void ActivateTextKey(const TextEntry::Key& key);
+    void BeginNameEdit(TextEntry::Source source);
+    void SaveNamedPattern(std::uint32_t now);
     void EditSaveName(std::string_view text,bool backspace=false);
 
     std::string BrowserDisplayDirectory()const{return file_browser_.DisplayDirectory();}
@@ -83,7 +88,11 @@ public:
     bool StopPending() const { return stop_pending_; }
     bool Exiting() const { return exit_after_stop_; }
     bool RestartPending() const { return restart_pending_; }
+    std::string TraceSnapshot()const;
+    std::string TraceInputContext()const;
+    bool TraceTransition(const char* cause);
 private:
+    std::string trace_state_;
     void Log(const char* message);
     void FinishInstrumentVisit();
     void CloseInstrumentView();

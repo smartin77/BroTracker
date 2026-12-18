@@ -9,6 +9,49 @@
 #include <string>
 #include <vector>
 using namespace BroTracker;
+TEST_CASE(Pattern_import_snapshot_windows_wait_for_exact_consumption_and_cancel_without_partial_line_loss) {
+    RealtimePattern pattern;pattern.active_rows=64;pattern.active_channels=8;
+    PatternSnapshotSender sender(pattern,15500);PatternSnapshotAssembler receiver;
+    CHECK(receiver.Request(77,0,2));CHECK(sender.Begin(77,0,2,false,16));
+    unsigned cells=0,windows=0;uint32_t now=0;
+    while(sender.HasData() && now<600) {
+        size_t n;const auto* data=sender.Data(n);
+        if(!n) {
+            CHECK_EQ(cells%16,0u);CHECK(!sender.Continue(78,cells,now));CHECK(!sender.Continue(77,cells+1,now));
+            CHECK(sender.Continue(77,cells,now));++windows;
+        }else {
+            SnapshotMessage message;CHECK(ParseSnapshotMessage(data,n-1,message));
+            if(message.kind==SnapshotMessageKind::Cell)++cells;
+            CHECK(receiver.Accept(data,n-1,now)!=SnapshotAssemblyStatus::Rejected);sender.Consume(n);
+        }
+        ++now;
+    }
+    CHECK_EQ(cells,512u);CHECK_EQ(windows,31u);CHECK(!sender.HasData());CHECK(receiver.Snapshot()!=nullptr);
+    CHECK(sender.Begin(88,1000,2,false,16));size_t n;sender.Data(n);sender.Consume(1);
+    CHECK(!sender.CancelWindow(77));CHECK(sender.CancelWindow(88));CHECK(sender.Partial());
+    sender.Data(n);sender.Consume(n);CHECK(!sender.HasData());
+}
+TEST_CASE(Pattern_import_read_and_verified_candidate_adoption_have_narrow_admission) {
+    constexpr auto read="BTBTT1 PREAD 1 77 @4e65737465642f702e627470";
+    constexpr auto adopt="BTBTT1 PADOPT 1 77 4 303 4472 123 456 0 8";
+    CHECK_EQ(ClassifyBttSerialCommand(read),BttSerialCommand::PatternRead);
+    CHECK_EQ(BttSerialPolicy(read,false,true),BttSerialDisposition::Dispatch);
+    CHECK_EQ(ClassifyBttSerialCommand(adopt),BttSerialCommand::CandidateAdopt);
+    CHECK_EQ(BttSerialPolicy(adopt,false,true,false,true,true,false,true),BttSerialDisposition::Dispatch);
+    CHECK_EQ(BttSerialPolicy(adopt,true,true,false,true,true,false,true),BttSerialDisposition::Reject);
+    CHECK_EQ(BttSerialPolicy(adopt,false,true,false,false,true,false,true),BttSerialDisposition::Reject);
+    CHECK_EQ(BttSerialPolicy(adopt,false,true,true,true,true,false,true),BttSerialDisposition::Reject);
+    CHECK_EQ(BttSerialPolicy("BTSTORE1 LOAD 2 77 @702e627470",false,true),BttSerialDisposition::Reject);
+    char reply[160];CHECK(FormatBttSerialRejection(adopt,reply,sizeof(reply))>0);
+    CHECK_EQ(std::string(reply),std::string("BTBTT1 PADOPTED 1 77 1 0 0 0 4472 123 456 5\n"));
+}
+TEST_CASE(BttTarget_complete_query_grammar_remains_dispatchable_under_storage_exclusion) {
+    constexpr auto query="BTBTT1 TARGETGET 1 77 @726f6f742e627474";
+    CHECK_EQ(ClassifyBttSerialCommand(query),BttSerialCommand::Query);
+    for(bool busy:{false,true})for(bool recovery:{false,true})for(bool exporting:{false,true})
+        CHECK_EQ(BttSerialPolicy(query,busy,true,recovery,false,exporting,false,true,true),BttSerialDisposition::Dispatch);
+    CHECK_EQ(ClassifyBttSerialCommand("BTBTT1 TARGETGET 1 77 @zz"),BttSerialCommand::Unknown);
+}
 namespace {
 using D=BttSerialDisposition;
 const char* queries[]={"BTTEST1 STATUS","BTDEVICE1 GET 1","BTTEMPO1 GET 1","BTMUTE1 GET 1",

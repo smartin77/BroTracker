@@ -9,6 +9,7 @@
 
 #include "pattern_screen.h"
 #include "bringup_controls.h"
+#include "text_entry_render.h"
 #include "core/tempo.h"
 
 #include <algorithm>
@@ -998,6 +999,7 @@ static void RenderPatternScreen(
                 focus==LoadSaveSection::Filter?LoadSaveFilterFocusBounds():LoadSaveNameBounds();
             framebuffer.Rectangle(bounds.x-1,bounds.y-1,bounds.width+2,bounds.height+2,editing_frame);
         }
+        if(host.text_entry)DrawTextEntry(framebuffer,*host.text_entry,LoadSaveNameBounds());
         return;
     } else DrawPattern(
         framebuffer,

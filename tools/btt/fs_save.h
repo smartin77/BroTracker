@@ -7,7 +7,9 @@ enum class SaveOutcome {
     Idle, Saved, BackupRetained, Invalid, Busy, Collision, Failed,
     PromotionFailed, RollbackFailed, CleanupRequired
 };
-// Synchronous foreground-only adapter; NOT a transport/UI entry point.
+struct TargetBase {bool present=false;uint32_t length=0,raw=0,btt=0;};
+// Shared foreground-only adapter: synchronous ordinary Run, cooperative exact
+// candidate StepExact. Neither is a UI entry point.
 // Caller guarantees confirmed stopped/settled transport, no pending publication,
 // audition, legacy storage work or concurrent pathname mutation throughout Run
 // and Cleanup. Never call in audio callbacks/interrupts. Each SD action uses the
@@ -26,6 +28,12 @@ class FsSave final:private Writer,private Store,private Reader,private ReaderCon
     SaveOutcome outcome_=SaveOutcome::Idle;
     SaveOutcome cause_=SaveOutcome::Idle;
     Result detail_=Result::Ok;
+    ReaderOwner exact_source_;
+    TargetBase base_;
+    uint32_t exact_at_=0,exact_crc_=0;
+    uint8_t exact_phase_=0;
+    bool exact_copied_=false,exact_uncertain_=false;
+    BTT_FLASHMEM("fs_exact_fail") void ExactFail(SaveOutcome outcome,Document&,bool quarantine=false) noexcept;
     class Scope {
         bool held_=BroTracker::SdAccess::AcquireWrite();
     public:
@@ -57,7 +65,14 @@ public:
     // Retries only owned artifacts. Failed rollback restores previous first;
     // never deletes the sole previous valid copy. Does not change outcome history.
     BTT_FLASHMEM("fs_save_cleanup") bool Cleanup(bool stopped_settled) noexcept;
-    bool CanDestroy() const noexcept {return !refs_ && !file_.isOpen() && !candidate_ && !previous_;}
+    // VERIFIED immutable bytes: no Rewrite, title or identity changes. Same
+    // checked IO/promotion/rollback owner as Run; one cooperative action per Step.
+    BTT_FLASHMEM("fs_exact_begin") bool BeginExact(ReaderOwner,FsBackings&,FsBackings::Token,const char*,TargetBase,bool ready) noexcept;
+    BTT_FLASHMEM("fs_exact_step") void StepExact(Document&,Workspace&,bool ready) noexcept;
+    BTT_FLASHMEM("fs_exact_retry") bool RetryExact(bool ready) noexcept;
+    bool ExactActive()const noexcept{return exact_phase_ && exact_phase_!=255;}
+    unsigned Artifacts()const noexcept{return unsigned(candidate_) | (unsigned(previous_)<<1) | (unsigned(file_.isOpen())<<2) | (unsigned(promoted_)<<3) | (unsigned(exact_uncertain_)<<4);}
+    bool CanDestroy() const noexcept {return !ExactActive() && !exact_uncertain_ && !refs_ && !file_.isOpen() && !candidate_ && !previous_;}
     SaveOutcome outcome() const noexcept {return outcome_;}
     SaveOutcome cause() const noexcept {return cause_;} // Before cleanup masks a promotion failure.
     Result detail() const noexcept {return detail_;}

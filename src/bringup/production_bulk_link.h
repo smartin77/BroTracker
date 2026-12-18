@@ -1,10 +1,12 @@
 #pragma once
 #include "bulk/bulk.h"
+#include "midi_note_delay_protocol.h"
 #include <cstring>
 #include <cstdio>
 namespace BroTracker {
 // Actual production serial owner, also compiled by focused native tests.
-// Optional bounded download endpoint; no upload or additional command/frame queue.
+// Bounded BTT download/private upload endpoints, sharing the same pump. Named
+// commit is independently gated by an explicit verified-candidate binding.
 class ProductionBulkLink final:public Bulk::Endpoint {
 public:
     struct Routing {
@@ -13,14 +15,24 @@ public:
         virtual void Command(Bulk::Bytes)=0;
         virtual void Stop()=0;
         virtual void Reply(const char*)=0;
+        // False means no bounded reply ownership: poison the link, never drop a command silently.
+        virtual bool Reject(Bulk::Bytes line,const char* reason) {
+            char reply[128];ProductionBulkLink::Rejection(line,reason,reply,sizeof(reply));Reply(reply);return true;
+        }
+        virtual void Trace(const char*,Bulk::Bytes) {}
+
     };
 private:
     Bulk::Buffers& buffers_;Routing& route_;
     Bulk::Pump pump_;
     Bulk::Endpoint* download_;
+    Bulk::Endpoint* upload_;
+    Bulk::Endpoint* active_=nullptr;
     uint32_t generation_=0,entry_at_=0;
     uint16_t ready_size_=0,ready_at_=0,command_size_=0;
-    bool connected_=false,command_=false,stop_=false,reject_=false;
+    bool connected_=false,command_=false,stop_=false,deferred_=false,rejection_failed_=false;
+    std::array<uint8_t,640> command_bytes_{}; // One owned logical command, independent of codec scratch.
+
     static bool Id(const char* s,Bulk::Id& id) {
         if(std::strlen(s)!=32)return false;
         for(unsigned i=0;i<16;++i){unsigned v=0;for(unsigned j=0;j<2;++j){char c=s[i*2+j];if(c<'0'||(c>'9'&&c<'a')||c>'f')return false;v=v*16+(c<='9'?c-'0':c-'a'+10);}id[i]=uint8_t(v);}
@@ -28,7 +40,7 @@ private:
         return false;
     }
 public:
-    ProductionBulkLink(Bulk::Buffers& b,Bulk::TextStorage& t,Routing& r,Bulk::Endpoint* download=nullptr):buffers_(b),route_(r),pump_(Bulk::Role::Device,b,t),download_(download){}
+    ProductionBulkLink(Bulk::Buffers& b,Bulk::TextStorage& t,Routing& r,Bulk::Endpoint* download=nullptr,Bulk::Endpoint* upload=nullptr):buffers_(b),route_(r),pump_(Bulk::Role::Device,b,t),download_(download),upload_(upload){}
     static bool Capable(const char* boot){Bulk::Id id;return Id(boot,id);}
     bool Legacy()const{return pump_.LinkMode()==Bulk::Mode::Legacy&&!ready_size_;}
     bool Framed()const{return pump_.LinkMode()==Bulk::Mode::Framed;}
@@ -38,7 +50,7 @@ public:
     bool Observe(bool live,uint32_t generation) {
         bool reset=false;
         if(generation!=generation_||(!live&&connected_)){
-            reset=true;pump_.Reset(true,*this);ready_size_=ready_at_=command_size_=0;command_=stop_=reject_=false;
+            reset=true;pump_.Reset(true,*this);ready_size_=ready_at_=command_size_=0;command_=stop_=deferred_=rejection_failed_=false;
         }
         connected_=live;generation_=generation;return reset;
     }
@@ -81,24 +93,57 @@ public:
         pump_.Tick(io,*this,clock,now,{1024,100});
         if(stop_){stop_=false;route_.Stop();} // Real command submission outside codec budget.
         if(pump_.LinkMode()==Bulk::Mode::Lost){command_=false;return;}
-        if(command_){command_=false;if(route_.CommandRoom())route_.Command({text_,command_size_});else reject_=true;}
-        if(reject_&&route_.CommandRoom()){reject_=false;route_.Reply("BTTEST1 ERROR command-busy\n");}
+        if(rejection_failed_){pump_.Disconnect(*this);command_=false;return;}
+        if(command_) {
+            const Bulk::Bytes pending{command_bytes_.data(),command_size_};
+            if(route_.CommandRoom()) {route_.Trace("dispatch",pending);command_=deferred_=false;route_.Command(pending);}
+            else if(!deferred_){deferred_=true;route_.Trace("deferred",pending);}
+        }
     }
-    // Only borrowed command pointer, stable until Service dispatches it after Tick.
-    const uint8_t* text_=nullptr;
-    bool Open(const Bulk::Descriptor& d,bool sender)override{return download_ && download_->Open(d,sender);}
-    Bulk::Fault OpenFailure()const override{return download_?download_->OpenFailure():Bulk::Fault::Unsupported;}
+    static unsigned Rejection(Bulk::Bytes line,const char* reason,char* out,unsigned capacity) {
+        const std::string_view text(reinterpret_cast<const char*>(line.data),line.size);
+        MidiDelayRequest request;
+        if(ParseMidiDelayRequest(text.data(),text.size(),request) && !request.set)
+            return std::snprintf(out,capacity,"BTMIDIDELAY1 ERROR 1 %lu 3\n",(unsigned long)request.id);
+        if(text=="BTTEST1 STATUS")return std::snprintf(out,capacity,"BTTEST1 STATUSREJECTED 1 %s\n",reason);
+        for(const auto verb:{"START","CONTINUE","PAUSE"}) {
+            const auto prefix=std::string_view("BTTEST1 ");
+            if(text.substr(0,prefix.size())==prefix && text.substr(prefix.size())==verb)
+                return std::snprintf(out,capacity,"BTTEST1 REJECTED 1 %s %s\n",verb,reason);
+        }
+        return std::snprintf(out,capacity,"BTTEST1 ERROR command-%s\n",reason);
+    }
+    bool Open(const Bulk::Descriptor& d,bool sender)override {
+        auto* endpoint=sender?download_:upload_;
+        if(!endpoint){active_=nullptr;return false;}
+        active_=endpoint;return endpoint->Open(d,sender);
+    }
+    Bulk::Fault OpenFailure()const override{return active_?active_->OpenFailure():Bulk::Fault::Unsupported;}
     bool DeferredText()const override{return true;}
-    Bulk::Descriptor Describe()const override{return download_?download_->Describe():Bulk::Descriptor{};}
+    Bulk::Descriptor Describe()const override{return active_?active_->Describe():Bulk::Descriptor{};}
     bool Accepted(const Bulk::Descriptor&)override{return false;}
-    int Source(uint32_t at,uint8_t* p,unsigned n)override{return download_?download_->Source(at,p,n):-1;}
-    int Sink(uint32_t,const uint8_t*,unsigned)override{return -1;}
-    Bulk::Outcome Verify(uint32_t,uint32_t)override{return Bulk::Outcome::Failed;}
-    Bulk::Outcome Commit()override{return Bulk::Outcome::Failed;}
-    Bulk::Outcome Cancel()override{return download_?download_->Cancel():Bulk::Outcome::Failed;}
-    void Stop()override{stop_=true;}
-    void Text(Bulk::Bytes b)override{text_=b.data;command_size_=b.size;command_=true;}
-    void Finished(Bulk::Outcome result)override{if(download_)download_->Finished(result);}
-    void Abandoned()override{command_=false;stop_=false;if(download_)download_->Abandoned();}
+    int Source(uint32_t at,uint8_t* p,unsigned n)override{return active_?active_->Source(at,p,n):-1;}
+    int Sink(uint32_t at,const uint8_t* p,unsigned n)override{return active_?active_->Sink(at,p,n):-1;}
+    Bulk::Outcome Verify(uint32_t total,uint32_t crc)override{return active_?active_->Verify(total,crc):Bulk::Outcome::Failed;}
+    bool CommitSupported()const override{return active_ && active_->CommitSupported();}
+    Bulk::Outcome Commit()override{return active_?active_->Commit():Bulk::Outcome::Failed;}
+    Bulk::Outcome Cancel()override{return active_?active_->Cancel():Bulk::Outcome::Failed;}
+    void Stop()override{
+        stop_=true;
+        const std::string_view pending(reinterpret_cast<const char*>(command_bytes_.data()),command_size_);
+        if(command_ && (pending=="BTTEST1 START" || pending=="BTTEST1 CONTINUE" || pending=="BTTEST1 PAUSE")) {
+            const Bulk::Bytes line{command_bytes_.data(),command_size_};route_.Trace("cancelled-before-dispatch",line);
+            rejection_failed_|=!route_.Reject(line,"cancelled-by-stop");command_=deferred_=false;
+        }
+    }
+    void Text(Bulk::Bytes b)override{
+        if(!b.size)return; // STOP LF boundary is framing, not an empty application request.
+        if(b.size>=command_bytes_.size()){route_.Trace("rejected-oversized",b);rejection_failed_|=!route_.Reject(b,"oversized");return;}
+        if(command_){route_.Trace("rejected-full",b);rejection_failed_|=!route_.Reject(b,"busy");return;}
+        std::memcpy(command_bytes_.data(),b.data,b.size);command_bytes_[b.size]=0;command_size_=b.size;command_=true;deferred_=false;
+        route_.Trace("admitted",{command_bytes_.data(),command_size_});
+    }
+    void Finished(Bulk::Outcome result)override{if(active_)active_->Finished(result);}
+    void Abandoned()override{command_=false;stop_=false;if(active_)active_->Abandoned();}
 };
 }

@@ -2,18 +2,113 @@
 #include "editor_repeat.h"
 #include "host_logging.h"
 #include <algorithm>
+#include <sstream>
+#include <iomanip>
 namespace {
+const char* TraceActionName(BringUpAction action) {
+    switch(action){
+    case BringUpAction::None:return "None";
+    case BringUpAction::Start:return "Start";
+    case BringUpAction::Stop:return "Stop";
+    case BringUpAction::StopExit:return "StopExit";
+    case BringUpAction::Exit:return "Exit";
+    case BringUpAction::PatternToggle:return "PatternToggle";
+    case BringUpAction::ResetStop:return "ResetStop";
+    case BringUpAction::ScreenLeft:return "ScreenLeft";
+    case BringUpAction::ScreenRight:return "ScreenRight";
+    case BringUpAction::ScreenUp:return "ScreenUp";
+    case BringUpAction::ScreenDown:return "ScreenDown";
+    case BringUpAction::BrowserUp:return "BrowserUp";
+    case BringUpAction::BrowserDown:return "BrowserDown";
+    case BringUpAction::BrowserAudition:return "BrowserAudition";
+    case BringUpAction::BrowserConfirm:return "BrowserConfirm";
+    case BringUpAction::BrowserCancel:return "BrowserCancel";
+    case BringUpAction::BrowserBack:return "BrowserBack";
+    case BringUpAction::BrowserFocus:return "BrowserFocus";
+    case BringUpAction::InstrumentCancel:return "InstrumentCancel";
+    case BringUpAction::InstrumentSample:return "InstrumentSample";
+    case BringUpAction::InstrumentMidi:return "InstrumentMidi";
+    case BringUpAction::InstrumentSynth:return "InstrumentSynth";
+    case BringUpAction::InstrumentTypeNext:return "InstrumentTypeNext";
+    case BringUpAction::InstrumentPreviousField:return "InstrumentPreviousField";
+    case BringUpAction::InstrumentNextField:return "InstrumentNextField";
+    case BringUpAction::InstrumentIncrease:return "InstrumentIncrease";
+    case BringUpAction::InstrumentDecrease:return "InstrumentDecrease";
+    case BringUpAction::InstrumentActivate:return "InstrumentActivate";
+    }return "unknown";
+}
 constexpr std::array<const char*,3> kSampleBrowserStartupRoots{{"/Samples","/BroTracker","/"}};
+class ControlTraceState {
+    BringUpControls& controls_;const char* cause_;
+public:
+    ControlTraceState(BringUpControls& c,const char* why):controls_(c),cause_(why){}
+    ~ControlTraceState(){controls_.TraceTransition(cause_);}
+};
+class ControlTraceAction {
+    BringUpControls& controls_;BroTracker::DevTraceRequest request_;std::string before_;
+public:
+    ControlTraceAction(BringUpControls& c,FILE* log,const char* name):controls_(c),request_(log,name) {
+        if(BroTracker::HostDebugLogging())before_=c.TraceSnapshot();
+    }
+    BroTracker::DevTraceRequest& Request(){return request_;}
+    ~ControlTraceAction(){if(BroTracker::HostDebugLogging()){
+        const auto after=controls_.TraceSnapshot();controls_.TraceTransition("action completion");
+        BroTracker::HostLogf(BroTracker::HostTraceFile(),BroTracker::HostLogLevel::Debug,"Trace action","id=%llu observation=%s status=%s; admission belongs to child request or explicit input filter",(unsigned long long)request_.Id(),after==before_?"no-observable-change":"changed",controls_.ScreenStatus());
+    }}
+};
+}
+std::string BringUpControls::TraceSnapshot()const {
+    if(!BroTracker::HostDebugLogging())return {};
+    const auto& view=file_browser_.View();std::ostringstream s;
+    s<<"screen="<<(wav_picker_?"sample-browser":load_save_screen_?"load-save":instrument_screen_?"instrument":"pattern")
+     <<" modal(text,replace,browser,recovery)="<<text_entry.active<<','<<replace_prompt_<<','<<browser_confirm_<<','<<recovery_confirm_
+     <<" screen_phase="<<unsigned(screen_phase_)<<" browser_focus="<<unsigned(browser_focus_)<<" action="<<browser_action_
+     <<" directory="<<std::quoted(file_browser_.Directory())<<" selection="<<view.selected<<'/'<<view.names.size();
+    if(view.selected<view.names.size())s<<" selected="<<std::quoted(view.names[view.selected]);
+    s<<" accepted_name="<<std::quoted(save_name_)<<" text(draft,caret,key,error)="<<std::quoted(text_entry.draft)<<','<<text_entry.caret<<','<<text_entry.selected<<','<<std::quoted(text_entry.error)
+     <<" keyboard(overlay,lower,abcd)="<<text_entry.overlay<<','<<text_entry.lower<<','<<text_entry.abcd
+     <<" instrument(slot,field,focus,type)="<<instrument_number_<<','<<instrument_field_<<','<<InstrumentFocus()<<','<<InstrumentDraftTypeCode()
+     <<" candidate="<<std::quoted(InstrumentDraftResource())<<" live(confirm,rollback,closing)="<<assignment_confirm_<<','<<assignment_rollback_<<','<<visit_closing_
+     <<" status="<<std::quoted(screen_status_)<<" connected="<<serial_.Connected()<<" transport="<<(serial_.Playing()?"playing":serial_.Paused()?"paused":"stopped/unknown")
+     <<" blocked="<<serial_.UserActionsBlocked()<<" transport_pending="<<serial_.TransportPending()<<" file_pending="<<serial_.FilePending()
+     <<" document_revision="<<serial_.WorkingTune().Revision()<<" pattern="<<serial_.BttPatternId()<<" bpm="<<serial_.WorkingTune().Bpm()
+     <<" load="<<unsigned(serial_.PatternLoadResult())<<" save="<<unsigned(serial_.BttSaveResult().state)<<':'<<std::quoted(serial_.BttSaveResult().reason)
+     <<" destination="<<std::quoted(serial_.BttDestination())<<" instrument_pending="<<serial_.InstrumentCommitPending()<<" instrument_error="<<std::quoted(serial_.InstrumentCommitError())
+     <<" visit(active,ready,error)="<<serial_.InstrumentVisitActive()<<','<<serial_.InstrumentVisitReady()<<','<<std::quoted(serial_.InstrumentVisitError())
+     <<" session(lineage,persisted,saved)="<<std::quoted(std::string(serial_.SessionLineage()))<<','<<serial_.SessionLineagePersisted()<<','<<serial_.SessionSaveSucceeded()
+     <<" audition_error="<<std::quoted(serial_.WavAuditionError())<<" exit="<<std::quoted(serial_.ExitStatus());
+    if(editor_ && editor_->Ready()) {const auto c=editor_->Cursor();s<<" cursor(row,channel,field,header)="<<c.row<<','<<c.channel<<','<<unsigned(c.field)<<','<<c.header<<" editor_locked="<<editor_->Locked();}
+    return s.str();
+}
+void BringUpControls::ActivateTextKey(const TextEntry::Key& key) {
+    ControlTraceAction trace(*this,log_,"ActivateTextKey");trace.Request().Detail("label=%s action=%d character=%u",key.label.c_str(),key.action,unsigned(uint8_t(key.character)));
+    text_entry.Activate(key,save_name_);
+}
+std::string BringUpControls::TraceInputContext()const {
+    if(!BroTracker::HostDebugLogging())return {};
+    std::ostringstream s;s<<"screen="<<(wav_picker_?"sample-browser":load_save_screen_?"load-save":instrument_screen_?"instrument":"pattern")
+        <<" focus(browser,instrument)="<<unsigned(browser_focus_)<<','<<InstrumentFocus()<<" text_modal="<<text_entry.active
+        <<" confirmation="<<(browser_confirm_||replace_prompt_||recovery_confirm_)<<" blocked(serial,screen)="<<serial_.UserActionsBlocked()<<','<<PatternInputBlocked();return s.str();
+}
+bool BringUpControls::TraceTransition(const char* cause) {
+    if(!BroTracker::HostDebugLogging())return false;
+    auto state=TraceSnapshot();if(state==trace_state_)return false;
+    const auto change=BroTracker::NextHostTraceId();
+    for(size_t at=0;at<state.size();at+=1000)BroTracker::HostLogf(log_,BroTracker::HostLogLevel::Debug,"Trace state","change=%llu cause=%s part=%u/%u state=%.*s",
+        (unsigned long long)change,cause,unsigned(at/1000+1),unsigned((state.size()+999)/1000),int(std::min<size_t>(1000,state.size()-at)),state.data()+at);
+    trace_state_=std::move(state);return true;
 }
 void BringUpControls::Log(const char* message) {
     BroTracker::HostLog(log_,BroTracker::ClassifyHostDiagnostic("Controls",message),"Controls",message);
 }
 std::array<bool,8> BringUpControls::LoadSaveEnabled()const {
-    return {false,serial_.NewTuneAvailable(),false,false,serial_.FileBrowserAvailable() && serial_.TuneLoadAvailable(),false,
-        serial_.FileBrowserAvailable(),serial_.FileBrowserAvailable() && serial_.NamedPatternSaveAvailable()};
+    return {false,serial_.NewTuneAvailable(),false,false,serial_.FileBrowserAvailable() && serial_.TuneLoadAvailable(),serial_.FileBrowserAvailable() && serial_.CompleteTuneSaveAvailable(),
+        serial_.FileBrowserAvailable() && serial_.PatternPathsSupported(),serial_.FileBrowserAvailable() && serial_.PatternPathsSupported() && serial_.NamedPatternSaveAvailable()};
 }
 void BringUpControls::ChooseLoadSaveAction(unsigned action,std::uint32_t now) {
-    if(!GeneralLoadSaveScreen() || action>=8 || BrowserLoading() || browser_confirm_)return;
+    ControlTraceAction trace(*this,log_,"ChooseLoadSaveAction");
+    trace.Request().Detail("action=%u",action);
+    if(text_entry.active || !GeneralLoadSaveScreen() || action>=8 || BrowserLoading() || browser_confirm_)return;
     if(action!=browser_action_) {
         browser_action_=action;save_name_.clear();
         if(action==5) {
@@ -28,7 +123,9 @@ void BringUpControls::ChooseLoadSaveAction(unsigned action,std::uint32_t now) {
     if(!browser_initialized_)OpenGeneralBrowser(now);
 }
 void BringUpControls::CycleBrowserFocus(bool reverse) {
-    if(!GeneralLoadSaveScreen() || BrowserLoading() || browser_confirm_)return;
+    ControlTraceAction trace(*this,log_,"CycleBrowserFocus");
+    trace.Request().Detail("reverse=%u",unsigned(reverse));
+    if(text_entry.active || !GeneralLoadSaveScreen() || BrowserLoading() || browser_confirm_)return;
     const std::array<LoadSaveSection,4> sections=SaveNameVisible()?
         std::array<LoadSaveSection,4>{LoadSaveSection::Actions,LoadSaveSection::Name,LoadSaveSection::Browser,LoadSaveSection::Filter}:
         std::array<LoadSaveSection,4>{LoadSaveSection::Actions,LoadSaveSection::Browser,LoadSaveSection::Filter};
@@ -43,15 +140,47 @@ void BringUpControls::ConfigureBrowserFilter() {
     file_browser_.ConfigureFilter(filter,show_all_files_);
 }
 void BringUpControls::ToggleShowAllFiles() {
-    if(!GeneralLoadSaveScreen() || BrowserLoading() || browser_confirm_ ||
+    ControlTraceAction trace(*this,log_,"ToggleShowAllFiles");
+    trace.Request().Detail("toggle-filter");
+    if(text_entry.active || !GeneralLoadSaveScreen() || BrowserLoading() || browser_confirm_ ||
        (serial_.UserActionsBlocked() && !(serial_.BttMismatch() && !serial_.BttLoadInProgress())))return;
     show_all_files_=!show_all_files_;ConfigureBrowserFilter();
 }
+void BringUpControls::BeginNameEdit(TextEntry::Source source) {
+    ControlTraceAction trace(*this,log_,"BeginNameEdit");
+    trace.Request().Detail("source=%u",unsigned(source));
+    if(text_entry.active || quit_ || exit_after_stop_ || ScreenPending() || serial_.UserActionsBlocked() || !GeneralLoadSaveScreen() || !SaveNameVisible() || BrowserLoading() || BrowserConfirming() || !LoadSaveEnabled()[browser_action_])return;
+    browser_focus_=LoadSaveSection::Name;
+    text_entry.Begin(save_name_,source,{BroTracker::kDevelopmentStemMaximum,
+        [](char c){return (c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') || c=='_' || c=='-';},
+        [](const std::string& value){return BroTracker::ValidDevelopmentStem(value)?std::string{}:std::string("Enter 1-24 letters, digits, underscore or hyphen");},
+        "Use letters, digits, underscore or hyphen"});
+}
 void BringUpControls::EditSaveName(std::string_view text,bool backspace) {
-    if(!GeneralLoadSaveScreen() || !SaveNameVisible() || !SaveNameFocused() || BrowserLoading())return;
-    if(backspace){if(!save_name_.empty())save_name_.pop_back();return;}
-    for(char c:text)if(save_name_.size()<BroTracker::kDevelopmentStemMaximum &&
-        ((c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') || c=='_' || c=='-'))save_name_+=c;
+    ControlTraceAction trace(*this,log_,"EditSaveName");
+    trace.Request().Detail("text=%.*s backspace=%u",int(text.size()),text.data(),unsigned(backspace));
+    if(!SaveNameFocused())return;
+    if(!text_entry.active)BeginNameEdit(TextEntry::Source::Keyboard);
+    if(!text_entry.active)return;
+    if(backspace)text_entry.Backspace();else text_entry.Insert(text);
+}
+void BringUpControls::SaveNamedPattern(std::uint32_t now) {
+    ControlTraceAction trace(*this,log_,"SaveNamedPattern");
+    trace.Request().Detail("accepted-name-save");
+    if(text_entry.active || quit_ || exit_after_stop_ || ScreenPending() || serial_.UserActionsBlocked() || !GeneralLoadSaveScreen() || !SaveNameFocused() || BrowserLoading() || BrowserConfirming())return;
+    if((browser_action_!=7 && browser_action_!=5) || !LoadSaveEnabled()[browser_action_] || general_browser_.directory.empty() || !BroTracker::ValidDevelopmentStem(save_name_)) {
+        screen_status_="Save unavailable: confirm a directory and enter a valid name";return;
+    }
+    serial_.CancelWavDirectory();wav_collecting_=false;
+    const auto& directory=general_browser_.directory;
+    const auto target=(directory=="/"?std::string{}:directory.substr(1)+"/")+save_name_+(browser_action_==5?".btt":".btp");
+    if(serial_.WorkingTune().Ready()) {
+        browser_saving_=editor_ && serial_.RequestBttSave(*editor_,target.c_str(),now,browser_action_==5,browser_action_==7);
+        screen_status_=serial_.BttSaveResult().reason;
+    }else {
+        browser_saving_=serial_.RequestPatternSaveAs(target,now,BringUpSerial::LoadPath::SdRelative);
+        screen_status_=browser_saving_?"Saving pattern...":"Pattern Save unavailable; synchronize first";
+    }
 }
 void BringUpControls::OpenGeneralBrowser(std::uint32_t now) {
     browser_initialized_=true;
@@ -73,10 +202,12 @@ FileListView BringUpControls::BrowserList()const {
     return file_browser_.View();
 }
 bool BringUpControls::FileListNavigationAvailable()const {
-    if(quit_ || exit_after_stop_ || (serial_.UserActionsBlocked() && !(serial_.BttMismatch() && !serial_.BttLoadInProgress() && load_save_screen_ && !wav_picker_)))return false;
+    if(text_entry.active || quit_ || exit_after_stop_ || (serial_.UserActionsBlocked() && !(serial_.BttMismatch() && !serial_.BttLoadInProgress() && load_save_screen_ && !wav_picker_)))return false;
     return (wav_picker_ || (load_save_screen_ && !recovery_screen_ && browser_focus_==LoadSaveSection::Browser && !BrowserLoading() && !browser_confirm_)) && !replace_prompt_ && !file_browser_.Loading();
 }
 void BringUpControls::NavigateFileList(std::int64_t steps) {
+    ControlTraceAction trace(*this,log_,"NavigateFileList");
+    trace.Request().Detail("steps=%lld",(long long)steps);
     if(!FileListNavigationAvailable() || !steps)return;
     const auto previous=file_browser_.View().selected;
     if(browser_owner_==BrowserOwner::General)general_browser_.choice.clear();
@@ -84,6 +215,9 @@ void BringUpControls::NavigateFileList(std::int64_t steps) {
     if(file_browser_.View().selected!=previous)audition_feedback_.clear();
 }
 void BringUpControls::ClickFileList(int x,int y,bool confirm,std::uint32_t now) {
+    ControlTraceAction trace(*this,log_,"ClickFileList");
+    trace.Request().Detail("x=%d y=%d confirm=%u",x,y,unsigned(confirm));
+    if(text_entry.active)return;
     if(GeneralLoadSaveScreen() && !BrowserLoading() && !browser_confirm_) {
         if(LoadSaveActionsBounds().Contains(x,y)) {
             browser_focus_=LoadSaveSection::Actions;
@@ -92,7 +226,7 @@ void BringUpControls::ClickFileList(int x,int y,bool confirm,std::uint32_t now) 
                y>=kLoadSaveActionTop && action<8 && (y-kLoadSaveActionTop)%kLoadSaveActionStep<kLoadSaveActionHeight)ChooseLoadSaveAction(action,now);
             return;
         }
-        if(SaveNameVisible() && LoadSaveNameBounds().Contains(x,y)){browser_focus_=LoadSaveSection::Name;return;}
+        if(SaveNameVisible() && LoadSaveNameBounds().Contains(x,y)){browser_focus_=LoadSaveSection::Name;BeginNameEdit(TextEntry::Source::Mouse);return;}
         if(LoadSaveFilterBounds().Contains(x,y)) {browser_focus_=LoadSaveSection::Filter;if(!confirm)ToggleShowAllFiles();return;}
         if(LoadSaveBrowserBounds().Contains(x,y))browser_focus_=LoadSaveSection::Browser;
     }
@@ -119,13 +253,15 @@ std::string BringUpControls::BrowserText()const {
         case 0:case 2:case 3:return "Project operations are not implemented";
         case 1:return serial_.NewTuneAvailable()?"Create an empty tune and replace the current session":"New Tune requires NEWCAP firmware";
         case 5:return "BTT upload / Save / Save As unavailable";
-        case 7:return file_browser_.Directory()=="/BroTracker/development"?"Enter a name; Enter saves .btp":"Pattern Save requires /BroTracker/development";
-        case 6:return file_browser_.Directory()=="/BroTracker/development"?file_browser_.Message():"Pattern Load requires /BroTracker/development";
+        case 7:return "Enter/A: Edit | Ctrl+S/X: Save .btp";
+        case 6:return file_browser_.Message();
         default:return file_browser_.Message();
     }
 
 }
 void BringUpControls::OpenSampleBrowser(std::uint32_t now) {
+    ControlTraceAction trace(*this,log_,"OpenSampleBrowser");
+    trace.Request().Detail("sample-browser-open");
     auto directory=sample_browser_.directory;
     if(directory.empty()) {
         const auto resource=SavedInstrumentPath();
@@ -167,6 +303,8 @@ void BringUpControls::FailBrowserDirectory(BroTracker::WavDirectoryResult result
     DisableBrowserStartupFallback();wav_collecting_=false;file_browser_.Fail(result);
 }
 void BringUpControls::OpenBrowserDirectory(const std::string& path,std::uint32_t now) {
+    ControlTraceAction trace(*this,log_,"OpenBrowserDirectory");
+    trace.Request().Detail("path=%s",path.c_str());
     serial_.CancelWavDirectory();
     audition_feedback_.clear();
     const bool samples=browser_owner_==BrowserOwner::Sample;
@@ -174,8 +312,10 @@ void BringUpControls::OpenBrowserDirectory(const std::string& path,std::uint32_t
     if(!wav_collecting_)FailBrowserDirectory(BroTracker::WavDirectoryResult::Busy);
 }
 void BringUpControls::LoadSelected(std::uint32_t now) {
+    ControlTraceAction trace(*this,log_,"LoadSelected");
+    trace.Request().Detail("load-selected");
     browser_confirm_=false;
-    if(serial_.RequestPatternLoad(selected_load_path_,now,browser_action_==4?BringUpSerial::LoadPath::SdRelative:BringUpSerial::LoadPath::LegacyFilename)) {
+    if(serial_.RequestPatternLoad(selected_load_path_,now,BringUpSerial::LoadPath::SdRelative)) {
         browser_loading_=true;screen_status_="Loading pattern; please wait";
     } else screen_status_="Pattern Load unavailable: STOP and synchronize first";
 }
@@ -301,6 +441,8 @@ void BringUpControls::CloseInstrumentView() {
     sample_browser_.directory.clear();
 }
 void BringUpControls::FinishInstrumentVisit() {
+    ControlTraceAction trace(*this,log_,"FinishInstrumentVisit");
+    trace.Request().Detail("finish-visit");
     if(serial_.InstrumentVisitActive()) {
         serial_.EndInstrumentVisit();visit_closing_=true;screen_status_="Finishing Instrument visit; retaining sources until device acknowledgement";return;
     }
@@ -379,6 +521,8 @@ void BringUpControls::ReleaseInstrumentFineTune(BringUpAction action) {
     if(action==BringUpAction::None || action==fine_tune_held_)fine_tune_held_=BringUpAction::None;
 }
 void BringUpControls::StepSampleTuning(BringUpAction action,std::uint32_t now) {
+    ControlTraceAction trace(*this,log_,"StepSampleTuning");
+    trace.Request().Detail("action=%u",unsigned(action));
     if(!CaptureLiveDefinition()) {
         screen_status_="Waiting for confirmed Sample tuning";
         return;
@@ -402,7 +546,10 @@ bool BringUpControls::InstrumentLoadAvailable()const {
         !serial_.UserActionsBlocked() && !serial_.FilePending() && !serial_.TransportPending() && !serial_.PublicationBusy();
 }
 void BringUpControls::Request(BringUpAction action, const char* source, std::uint32_t now) {
-    if(load_save_screen_ && browser_loading_ && action==BringUpAction::BrowserCancel){serial_.CancelBttLoad();browser_loading_=false;screen_status_="BTT LOAD cancelled; prior host draft retained";return;}
+    ControlTraceAction trace(*this,log_,"Request");
+    trace.Request().Detail("action=%s(%u) source=%s",TraceActionName(action),unsigned(action),source?source:"none");
+    if(text_entry.active){if(action==BringUpAction::Exit)text_entry.Cancel();else return;}
+    if(load_save_screen_ && browser_loading_ && action==BringUpAction::BrowserCancel){serial_.CancelBttLoad();browser_loading_=serial_.BttLoadInProgress();screen_status_=serial_.PatternLoadStatus();return;}
     if (action == BringUpAction::None || quit_) return;
     if(action==BringUpAction::Exit && (wav_picker_ || load_save_screen_)) {serial_.CancelWavDirectory();wav_collecting_=false;}
     if(action==BringUpAction::Exit)serial_.CancelWavAudition();
@@ -709,26 +856,19 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
         }
         if(action==BringUpAction::BrowserUp || action==BringUpAction::BrowserDown){screen_status_.clear();NavigateFileList(action==BringUpAction::BrowserUp?-1:1);return;}
         if(action!=BringUpAction::BrowserConfirm)return;
-        if(SaveNameFocused()) {
-            if(browser_action_!=7 || !LoadSaveEnabled()[7] || file_browser_.Directory()!="/BroTracker/development" || !BroTracker::ValidDevelopmentStem(save_name_)) {
-                screen_status_="Save unavailable: enter a valid name in /BroTracker/development";return;
-            }
-            serial_.CancelWavDirectory();wav_collecting_=false;
-            browser_saving_=serial_.RequestPatternSaveAs(save_name_+".btp",now);
-            screen_status_=browser_saving_?"Saving pattern...":"Pattern Save unavailable; synchronize first";return;
-        }
+        if(SaveNameFocused()) {BeginNameEdit(TextEntry::Source::Keyboard);return;}
         std::string path;const auto selection=file_browser_.Select(path);
         if(selection==1){general_browser_.choice.clear();DisableBrowserStartupFallback();screen_status_.clear();OpenBrowserDirectory(path,now);return;}
         if(selection!=2)return;
         const auto slash=path.rfind('/');const auto filename=slash==path.npos?path:path.substr(slash+1);
         if(!LoadSaveEnabled()[browser_action_])return;
-        if(browser_action_==7){screen_status_="Tab to Name; enter a new pattern name";return;}
+        if(browser_action_==7 || browser_action_==5){screen_status_="Tab to Name; confirm a name, then Ctrl+S or controller X to save";return;}
         if(browser_action_==4 && !BroTracker::BttFilename(filename)){screen_status_="Select a supported .btt tune";return;}
-        if(browser_action_==6 && (file_browser_.Directory()!="/BroTracker/development" || !BroTracker::CompatiblePatternName(filename))) {
-            screen_status_="Select a .btp or .btdev file in /BroTracker/development";return;
+        if(browser_action_==6 && !BroTracker::ValidPatternTarget(path)) {
+            screen_status_="Select a supported .btp or .btdev file";return;
         }
         serial_.CancelWavDirectory();wav_collecting_=false;
-        selected_load_path_=browser_action_==6?filename:path;
+        selected_load_path_=path;
         if(confirm_load_replace_)browser_confirm_=true;else LoadSelected(now);
         return;
     }
@@ -815,6 +955,7 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
     }
 }
 void BringUpControls::Tick(std::uint32_t now) {
+    ControlTraceState trace(*this,"automatic tick/result");
     serial_.Tick(now);
     if(fine_tune_held_!=BringUpAction::None) {
         if(instrument_field_!=FineTuneField || !InstrumentSampleTuningEditable() || serial_.UserActionsBlocked() ||
@@ -901,7 +1042,14 @@ void BringUpControls::Tick(std::uint32_t now) {
     if(load_save_screen_ && !recovery_screen_) {
         if(wav_picker_) {}
         else if(browser_saving_) {
-            if(!serial_.FilePending()) {
+            if(serial_.WorkingTune().Ready()) {
+                screen_status_=serial_.BttSaveResult().reason;
+                if(!serial_.BttSaveInProgress()) {
+                    browser_saving_=false;
+                    const auto& result=serial_.BttSaveResult();
+                    if(result.state==BringUpSerial::BttSaveState::Saved && (browser_action_==7 || result.session_persisted))load_save_screen_=false;
+                }
+            }else if(!serial_.FilePending()) {
                 browser_saving_=false;
                 if(serial_.PatternSaveSucceeded()) {load_save_screen_=false;screen_status_=std::string("Pattern saved: ")+serial_.PatternSource();}
                 else screen_status_="Pattern Save failed/uncertain; working pattern retained; see device status";
@@ -909,9 +1057,9 @@ void BringUpControls::Tick(std::uint32_t now) {
         } else if(browser_loading_) {
             const auto result=serial_.PatternLoadResult();
             if(result==BringUpSerial::PatternLoadState::Succeeded) {
-                browser_loading_=false;load_save_screen_=false;screen_status_=serial_.WorkingTune().Ready()?"BTT loaded into host RAM; playback stopped":"Pattern loaded; playback stopped";
+                browser_loading_=false;load_save_screen_=false;screen_status_=serial_.PatternLoadStatus();
             } else if(result==BringUpSerial::PatternLoadState::Failed) {
-                browser_loading_=false;screen_status_="Pattern Load failed/uncertain; current editor retained; see device status";
+                browser_loading_=false;screen_status_=serial_.PatternLoadStatus();
             }
         } else if(!browser_initialized_)OpenGeneralBrowser(now);
     }

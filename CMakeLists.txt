@@ -26,6 +26,7 @@ add_library(BroTrackerBringUp STATIC src/ui/bringup_serial.cpp src/ui/bringup_co
 target_sources(BroTrackerBringUp PRIVATE src/ui/btt_working_tune.cpp)
 target_sources(BroTrackerBringUp PRIVATE src/ui/btt_bulk_transport.cpp)
 target_sources(BroTrackerBringUp PRIVATE src/ui/btt_load_workflow.cpp)
+target_sources(BroTrackerBringUp PRIVATE src/ui/btt_save_workflow.cpp)
 
 # Isolated, device-suitable native codec/pump. No production serial linkage.
 add_library(BroTrackerBulk STATIC src/bulk/bulk.cpp)
@@ -69,7 +70,7 @@ add_executable(BroTrackerUIPreview
     src/renderer/framebuffer.cpp
 )
 
-target_link_libraries(BroTrackerUIPreview PRIVATE BroTrackerCore BroTrackerHostSvg)
+target_link_libraries(BroTrackerUIPreview PRIVATE BroTrackerCore BroTrackerHostSvg BroTrackerBringUp)
 target_include_directories(BroTrackerUIPreview PRIVATE src)
 
 if(BROTRACKER_BUILD_ARKOS_UI OR BROTRACKER_BUILD_WINDOWS_TERMINAL)
@@ -130,7 +131,7 @@ endif()
 if(BROTRACKER_BUILD_WINDOWS_TERMINAL)
     find_package(Threads REQUIRED)
     add_executable(BroTrackerTerminal WIN32
-        ui/windows/main.cpp ui/windows/serial_transport.cpp ui/windows/audio_bridge.cpp
+        ui/windows/main.cpp ui/windows/serial_transport.cpp ui/windows/audio_bridge.cpp ui/windows/window_placement.cpp
         ui/sdl/sdl_display_backend.cpp
         src/ui/font.cpp src/ui/text_renderer.cpp src/ui/pattern_screen.cpp
         src/renderer/framebuffer.cpp)
@@ -143,6 +144,12 @@ if(BROTRACKER_BUILD_WINDOWS_TERMINAL)
 endif()
 
 enable_testing()
+if(BROTRACKER_BUILD_WINDOWS_TERMINAL)
+    add_executable(BroTrackerWindowsWindowPlacementTests tests/test_main.cpp tests/test_windows_window_placement.cpp ui/windows/window_placement.cpp)
+    target_include_directories(BroTrackerWindowsWindowPlacementTests PRIVATE src tests ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(BroTrackerWindowsWindowPlacementTests PRIVATE BroTrackerBringUp ${BROTRACKER_SDL2_TARGET})
+    add_test(NAME BroTrackerWindowsWindowPlacementTests COMMAND BroTrackerWindowsWindowPlacementTests)
+endif()
 add_executable(BroTrackerBulkTests tests/test_bulk.cpp)
 target_include_directories(BroTrackerBulkTests PRIVATE tests)
 target_link_libraries(BroTrackerBulkTests PRIVATE BroTrackerBulk)
@@ -205,6 +212,11 @@ if(BROTRACKER_BUILD_WINDOWS_TERMINAL)
 endif()
 
 if(BROTRACKER_SDL2_TARGET)
+    add_executable(BroTrackerDevInputTraceTests tests/test_main.cpp tests/test_dev_input_trace.cpp src/ui/serial_unavailable.cpp)
+    target_include_directories(BroTrackerDevInputTraceTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} tests)
+    target_link_libraries(BroTrackerDevInputTraceTests PRIVATE BroTrackerBringUp ${BROTRACKER_SDL2_TARGET})
+    target_compile_definitions(BroTrackerDevInputTraceTests PRIVATE SDL_MAIN_HANDLED)
+    add_test(NAME BroTrackerDevInputTraceTests COMMAND BroTrackerDevInputTraceTests)
     add_executable(BroTrackerArkOSInputTests tests/test_main.cpp tests/test_arkos_input.cpp)
     target_include_directories(BroTrackerArkOSInputTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} tests)
     target_link_libraries(BroTrackerArkOSInputTests PRIVATE BroTrackerBringUp ${BROTRACKER_SDL2_TARGET})
@@ -401,6 +413,14 @@ add_executable(BroTrackerBttFsSaveTests tests/test_main.cpp tests/test_btt_fs_sa
 target_include_directories(BroTrackerBttFsSaveTests PRIVATE tests/stubs/btt_device tests/stubs/sd
     tests tools/btt src libraries/sd_access/src)
 add_test(NAME BroTrackerBttFsSaveTests COMMAND BroTrackerBttFsSaveTests)
+  add_executable(BroTrackerNamedSaveRecordTests tests/test_main.cpp tests/test_named_save_record.cpp tools/btt/named_save_record.cpp)
+  target_include_directories(BroTrackerNamedSaveRecordTests PRIVATE tests tools/btt src libraries/scheduler/src)
+  add_test(NAME BroTrackerNamedSaveRecordTests COMMAND BroTrackerNamedSaveRecordTests)
+  add_executable(BroTrackerNamedSaveRecordStorageTests tests/test_main.cpp tests/test_named_save_record_storage.cpp
+      tools/btt/named_save_record_storage.cpp tools/btt/named_save_record.cpp libraries/sd_access/src/sd_access.cpp)
+  target_include_directories(BroTrackerNamedSaveRecordStorageTests PRIVATE tests/stubs/btt_device tests/stubs/sd
+      tests tools/btt src libraries/sd_access/src libraries/scheduler/src)
+  add_test(NAME BroTrackerNamedSaveRecordStorageTests COMMAND BroTrackerNamedSaveRecordStorageTests)
 
 add_executable(BroTrackerStartupStorageTests tests/test_main.cpp tests/test_startup_storage.cpp
     libraries/scheduler/src/musical_tick_cursor.cpp libraries/scheduler/src/musical_timing.cpp
@@ -454,10 +474,10 @@ endforeach()
 
 # Shared Sample Browser layout + real firmware metadata adapter, on isolated fake SD.
 if(BROTRACKER_BUILD_ARKOS_UI OR BROTRACKER_BUILD_WINDOWS_TERMINAL OR BROTRACKER_BUILD_FONT_PREVIEW)
-    add_executable(BroTrackerSampleBrowserTests tests/test_main.cpp tests/test_sample_browser.cpp
+    add_executable(BroTrackerSampleBrowserTests tests/test_main.cpp tests/test_sample_browser.cpp tests/test_text_entry.cpp
         src/ui/pattern_screen.cpp src/ui/font.cpp src/ui/text_renderer.cpp src/renderer/framebuffer.cpp
         libraries/sd_access/src/sd_access.cpp)
-    target_link_libraries(BroTrackerSampleBrowserTests PRIVATE BroTrackerCore BroTrackerHostSvg)
+    target_link_libraries(BroTrackerSampleBrowserTests PRIVATE BroTrackerCore BroTrackerHostSvg BroTrackerBringUp)
     target_include_directories(BroTrackerSampleBrowserTests PRIVATE tests/stubs/sd tests src
         libraries/sd_access/src libraries/scheduler/src ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_definitions(BroTrackerSampleBrowserTests PRIVATE BROTRACKER_BROWSER_SCREENSHOTS="${CMAKE_CURRENT_SOURCE_DIR}/_backyard/sample-browser-screenshots")
@@ -531,7 +551,7 @@ endif()
 
 # Actual production link owner with bounded fake CDC; no SD/device globals.
 add_executable(BroTrackerProductionBulkLinkTests tests/test_main.cpp tests/test_production_bulk_link.cpp)
-target_include_directories(BroTrackerProductionBulkLinkTests PRIVATE tests)
+target_include_directories(BroTrackerProductionBulkLinkTests PRIVATE tests libraries/scheduler/src)
 target_link_libraries(BroTrackerProductionBulkLinkTests PRIVATE BroTrackerBulk)
 add_test(NAME BroTrackerProductionBulkLinkTests COMMAND BroTrackerProductionBulkLinkTests)
 

@@ -1490,3 +1490,14 @@ TEST_CASE(CooperativeGeneralBrowserReusesBoundedJobWithoutWavInspection) {
     }while(batches<20);
     CHECK(batches>1);CHECK_EQ(browser.SamplesRead(),80u);CHECK_EQ(browser.View().names.front(),"..");
 }
+
+TEST_CASE(DisconnectedVisitRetiresOnlyUntouchedOrSuccessfullyRestoredRollback) {
+    InstrumentDefinitions definitions;auto bindings=SelectDevelopmentFixture({}).bindings;LiveInstrumentVisit visit;
+    CHECK(visit.Begin(1,definitions,bindings));CHECK(visit.RetireUnedited());CHECK(!visit.Active());
+    CHECK(visit.Begin(2,definitions,bindings));visit.MarkEdited(0);
+    CHECK(!visit.RetireUnedited());CHECK(visit.Active());CHECK_EQ(visit.Identity(),2u);
+    CHECK_EQ(visit.Restore(0,definitions,bindings,[](unsigned,const auto*){return false;}),5u);
+    CHECK(!visit.RetireUnedited());
+    CHECK_EQ(visit.Restore(0,definitions,bindings,[](unsigned,const auto*){return true;}),0u);
+    CHECK(visit.RetireUnedited());CHECK(!visit.Active());
+}

@@ -32,15 +32,16 @@ public:
         } return true;
     }
 };
-Result Crc(const Reader& r,uint32_t at,uint32_t length,Workspace& w,uint32_t& value,bool whole=false) {
-    uint32_t c=0xffffffffu;
+Result Crc(const Reader& r,uint32_t at,uint32_t length,Workspace& w,uint32_t& value,bool whole=false,uint32_t* raw_crc=nullptr) {
+    uint32_t c=0xffffffffu,raw=0xffffffffu;
     while(length) {
         const auto n=std::min<uint32_t>(512u,length);
         if(!Read(r,at,w.block.data(),n))return Result::Io;
+        if(raw_crc)raw=Step(raw,w.block.data(),n);
         if(whole && at==0) { c=Step(c,w.block.data(),20); c=Step(c,w.block.data()+24,n-24); }
         else c=Step(c,w.block.data(),n);
         at+=n; length-=n;
-    } value=c^0xffffffffu; return Result::Ok;
+    } value=c^0xffffffffu;if(raw_crc)*raw_crc=raw^0xffffffffu;return Result::Ok;
 }
 Result Check(const Reader& r,const Entry& e,Workspace& w) {
     uint32_t crc=0; const auto result=Crc(r,e.offset,e.length,w,crc);
@@ -155,7 +156,7 @@ const Entry* Find(const Document& d,const char* type,uint32_t id) {
     for(unsigned i=0;i<d.count;++i)if(d.entries[i].id==id && Type(d.entries[i],type))return &d.entries[i];
     return nullptr;
 }
-Result Validate(ReaderOwner source,Document& d,Workspace& w,Limits limits) {
+Result Validate(ReaderOwner source,Document& d,Workspace& w,Limits limits,uint32_t* raw_crc) {
     d.accepted=false;d.backing=std::move(source);d.count=0;d.status={};
     if(!d.backing || !d.backing->identity())return Result::Backing;
     const auto& r=*d.backing;uint8_t h[32];
@@ -168,7 +169,7 @@ Result Validate(ReaderOwner source,Document& d,Workspace& w,Limits limits) {
     d.saved_bytes=r.size();d.whole_crc=LE(h+20,4);
     if(LE(h+8,4)!=32 || LE(h+14,2)!=24 || LE(h+16,4)!=r.size() || LE(h+28,4) || !count)return Result::Invalid;
     if(count>256 || count>limits.entries)return Result::Capacity;
-    uint32_t crc;auto result=Crc(r,0,r.size(),w,crc,true);if(result!=Result::Ok)return result;
+    uint32_t crc,raw=0;auto result=Crc(r,0,r.size(),w,crc,true,raw_crc?&raw:nullptr);if(result!=Result::Ok)return result;
     if(crc!=LE(h+20,4))return Result::Invalid;
     uint32_t end=32+count*24;unsigned patterns=0,instruments=0,tunes=0,orders=0;
     for(unsigned i=0;i<count;++i) {
@@ -240,7 +241,7 @@ Result Validate(ReaderOwner source,Document& d,Workspace& w,Limits limits) {
             }
         }
     }
-    d.accepted=true;return Result::Ok;
+    d.accepted=true;if(raw_crc)*raw_crc=raw;return Result::Ok;
 }
 
 Result Materialize(const Document& d,uint32_t id,Pattern& p,Workspace& w,unsigned capacity) {
@@ -299,7 +300,8 @@ BTT_FLASHMEM("emit") Result Emit(const Document& d,const Entry& e,Workspace& w,u
     if(pattern && Type(e,"PATT") && e.id==pattern_id) {
         Status status;auto result=Fields(r,e,w,status);if(result!=Result::Ok)return result;
         uint32_t rows=0;if((result=Scalar(r,w.fields[1],rows))!=Result::Ok)return result;
-        if(!pattern->ready || pattern->rows!=rows || pattern->channels!=d.channels)return Result::Invalid;
+        if(!pattern->ready || !pattern->rows || pattern->rows>64 || pattern->channels!=d.channels)return Result::Invalid;
+        rows=pattern->rows;
         // Preserve all TLVs and their order. Only cells and their codec change.
         for(uint32_t at=e.offset;at<e.offset+e.length;) {
             uint8_t h[8];if(!Read(r,at,h,8))return Result::Io;
@@ -312,7 +314,8 @@ BTT_FLASHMEM("emit") Result Emit(const Document& d,const Entry& e,Workspace& w,u
                     for(unsigned f=0;f<3;++f){Put(b+6+f*3,c.fx[f],2);b[8+f*3]=c.values[f];}
                     if(!sink.bytes(b,15))return Result::Io;
                 }
-            } else if(tag==3) {uint8_t b[2]={3,0};if(!sink.bytes(b,2))return Result::Io;}
+            } else if(tag==1) {uint8_t b[4];Put(b,rows,n);if(!sink.bytes(b,n))return Result::Io;}
+            else if(tag==3) {uint8_t b[2]={3,0};if(!sink.bytes(b,2))return Result::Io;}
             else if((result=Copy(r,at,n,w,sink))!=Result::Ok)return result;
             at+=n;
         }

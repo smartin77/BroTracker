@@ -67,7 +67,7 @@ Closing BTX does not confirm assignment.
   Previous Item / Next Item actions within the relevant collection.
 - Use abstract Navigate, Select, Edit, Confirm, Back, Preview and Import actions.
   Current Left/Right and implemented Up bindings are distinguished in
-  [BTX Controls](BTX_CONTROLS.md#instrument-entry). Other bindings remain
+  [BTX Controls](BTX_CONTROLS.md#instrument). Other bindings remain
   undecided. LOAD/SAVE entry reuses automatic STOP/acknowledged IDLE and successful
   session persistence. Current live Instrument entry uses a RAM visit without STOP
   or entry-time save; future MIX allows playback to continue. Return preserves
@@ -87,61 +87,73 @@ Closing BTX does not confirm assignment.
   value may be informational without being editable. Controls require supported
   commands, validation and acknowledged results before becoming actionable.
 
-### Shared text entry (proposal)
+### Shared text entry (implemented for Load/Save Name)
 
-Use one text-entry design for Tune Name, the Save As filename and future
-instrument names. This is documentation only; implementing text entry is a
-separate task and does not block the host-only BTT validator.
+BTX owns one reusable ASCII draft editor and keyboard on Windows and ArkOS.
+Callers supply character acceptance, a byte limit and final validation. Load/Save
+Name is its first caller: existing Pattern stems remain 1-24 ASCII letters,
+digits, underscore or hyphen. The backend still appends `.btp` and restricts
+Pattern Save to `/BroTracker/development`. Symbols on the keyboard do not expand
+storage support; unsupported character keys (including Space here) are dimmed and
+inactive. Rejected physical text or validation leaves an actionable reason.
+Tune Save, Project/Module operations and future title/instrument callers remain
+unimplemented. Tune titles and filenames remain separate concepts.
 
-Choose the initial presentation from the input that activates the field:
-physical-keyboard activation starts normal text editing; controller activation
-opens an on-screen keyboard overlay. Support normal physical-keyboard text input
-on both desktop and handheld hosts, including while the overlay is open. Do not
-infer input mode solely from the host platform or from an earlier unrelated input.
+The activating input determines presentation for each edit. Enter on Name or the
+Save Pattern action, physical typing with Name focused, and mouse activation use
+ordinary editing with explicit OK/Cancel controls. Controller A opens the full
+keyboard. Neither platform nor earlier input selects presentation. SDL text events
+supply characters, including physical typing while the overlay is open. Mouse
+clicks activate overlay controls and position the caret inside Name.
 
-Edit a draft text value while retaining the original value. The overlay uses the
-existing orange focus frame to identify the selected character key or action.
-Character-key focus is separate from the text's insertion position: moving the
-frame must not move the insertion position or change the draft. Character
-activation and physical typing insert at that position; Backspace removes the
-preceding character. Exact insertion-position navigation remains to be designed.
+Original value, draft and insertion position are separate. OK (click, A, or Enter
+on the selected OK control) validates and commits Name only. Cancel, Escape or B
+restores the original value and closes the edit. Invalid OK keeps editing open.
+Ordinary editing starts with OK selected; Tab selects OK/Cancel without opening
+the character grid. Modal input cannot navigate sections, browser, Pattern or
+screens, or save a file. Held controls are blocked until release after closing;
+B cancels even with other controls held. Global window close, Ctrl+X and L1+Start
+retain exit/session coordination and discard an active draft. Automatic session
+saving is unchanged. After closing the editor, Ctrl+S or controller X on focused
+Name invokes the existing explicit Pattern save; activation/OK never invokes it.
+Unsupported save actions remain disabled.
 
-The accepted initial on-screen keyboard has no diacritics. Provide A–Z and a–z through an
-`ABC/abc` toggle, digits `0–9`, a `Space` key, and these symbols:
+D-pad moves key focus independently of the caret; A activates and Y backspaces.
+Physical arrows/Home/End/Backspace/Delete edit the text. On-screen Left/Right,
+Home/End, Backspace and Delete provide the same caret operations. Backspace deletes
+before the caret; Delete deletes after it. Long drafts scroll horizontally to keep
+the caret visible. Case/layout toggles retain draft and caret. Enter activates the
+selected control; Tab jumps between OK and Cancel in either presentation.
+
+The ten-column layouts are:
 
 ```text
-- _ . ( ) ! & + = @ # $ %
+QWERTY                         ABCD
+1 2 3 4 5 6 7 8 9 0           1 2 3 4 5 6 7 8 9 0
+Q W E R T Y U I O P           A B C D E F G H I J
+A S D F G H J K L BS          K L M N O P Q R S T
+Z X C V B N M . _ -           U V W X Y Z . _ - BS
+
+! & + = @ # $ % ( )
+ABC/abc | QWERTY/ABCD | Space | Left | Right
+Home | End | Delete | OK | Cancel
 ```
 
-Provide explicit `Backspace`, `OK` and `Cancel` actions alongside the character
-keys. The accepted controller bindings are:
-
-| Input | Accepted action |
-| --- | --- |
-| D-pad | Move the orange focus frame between keys/actions |
-| A | Activate the selected character key, case toggle or action |
-| Y | Quick Backspace |
-| B | Cancel the entire edit and leave the original value unchanged |
-
-Only explicit `OK` commits the draft after field-specific validation. `Cancel`
-has the same whole-edit rollback behavior as B; it does not merely close the
-keyboard while retaining changes. Physical typing remains available without
-requiring a switch away from the overlay. Invalid input keeps the draft editable
-and reports the reason. Committing a field edit is distinct from durably saving
-the tune or file.
-
-Keep the tune title separate from the filesystem filename. Save As may derive
-an editable filename from the title, but editing or validating that filename
-does not silently rename the tune. Validate the filename explicitly against
-storage rules before saving, with automatic `.btt` extension handling that
-avoids duplicate extensions. A title valid as tune text need not be a valid
-filename; do not silently sanitize it into an unreviewed save destination.
-
-The initial on-screen character repertoire and controller bindings above are
-accepted design. Physical-keyboard character acceptance, per-field length limits,
-exact overlay layout, insertion-position controls and filename/suffix edge cases
-remain open design details. This design does not expand the current backend's
-filename or path support; text entry is not yet implemented.
+`BS` is Backspace. Case affects letters only; no diacritics or Random action.
+The large keyboard uses Terminus 8x14 Bold, 28x24 character keys, 6px spacing
+and a calculated 342x234 panel, with measured function widths. Keys have a 1px
+turquoise rounded outline (radius about 15% of the shorter side). The orange
+selected frame is rectangular with square corners and sits two pixels outside
+the key outline, leaving exactly one empty pixel. OK/Cancel use rectangular teal
+action buttons with white labels: default RGB (0,40,40), focused RGB (0,106,106).
+These owner-selected fixed constants preserve the muted teal hue without
+per-frame color calculations. The original Load/Save fill is unchanged. Neither
+button ever receives an orange frame.
+The panel appears below the input, or above if needed, without covering the input,
+caret or prompt. When neither large region fits, Terminus 6x12 and compact metrics
+are used. Load/Save's header, Name/browser geometry and underlying browsing remain
+unchanged. Renderer fixtures and verification evidence are under
+`_backyard/text-entry`; physical, listening and visual acceptance remain with owner.
 
 ## Screen responsibilities
 
@@ -329,9 +341,14 @@ responsibilities:
 
 - BTT: lightweight tune/instrument definitions with external sample references;
   retain missing instrument definitions/parameters and mark samples **not located**.
-- BTP: native project directory containing project data and copies of used samples;
-  renaming coordinates the project name and associated directory.
-- BTM: ZIP container of a complete BTP for transfer/backup/distribution, not another
+- BTP / `.btp`: standalone BroTracker Pattern; `.btdev` remains a supported
+  development/legacy Pattern file.
+- `.btproj` (reserved): project directory containing its BTT, collected samples
+  and rebuildable waveform cache; renaming coordinates the project name and
+  associated directory. Precise representation remains to be specified; the
+  designation defines no manifest, codec, directory suffix or packaging layout.
+- BTX: terminal/UI host name.
+- BTM: future ZIP container of a complete project for transfer/backup/distribution, not another
   playback representation. Packaging is later work, not currently available Save.
 
 Distinguish local draft/live working state, volatile device-applied preview,
@@ -403,7 +420,7 @@ actionable as their backend support is established.
 | --- | --- | --- | --- |
 | 1. Direct Instrument foundation | Reach instruments directly and return without losing editing context. | Implemented direct routing, previous/next, capability-gated editing and Keep/Cancel with return context. | Separate view state from musical state; bounded authoritative binding identity and capability discovery; define selection versus assignment. Preserve existing editing/transport/preview contracts. |
 | 2. Sample browser and minimal sample instrument editor | Choose and audition usable sounds deliberately. | Implemented validated file browsing, explicit audition, WAV assignment and FIT display. Playback parameters remain future work. | Stage 1; bounded file inspection/loading, audition ownership, instrument-resource binding, memory/storage validation and supported parameter command/readback. Gain, tuning and ranges need backend support before controls. |
-| 3. Project persistence and missing-sample recovery | Save work durably and recover unresolved resources. | Versioned BTT/BTP subset, New/Load/Save/Save As, metadata, dirty visibility and validated relinking. | Stages 1–2 resource/identity model; serialization design (binary layout is not yet fixed), resource copying/path policy, atomic/recoverable writes, SD exclusivity and explicit working/published/saved semantics. |
+| 3. Project persistence and missing-sample recovery | Save work durably and recover unresolved resources. | Versioned BTT/Project (`.btproj` reserved) subset, New/Load/Save/Save As, metadata, dirty visibility and validated relinking. | Stages 1–2 resource/identity model; serialization design (binary layout is not yet fixed), resource copying/path policy, atomic/recoverable writes, SD exclusivity and explicit working/published/saved semantics. |
 | 4. Mixer controls over existing gains, then additional supported functionality | Balance channels without confusing audio level and sequencing mute. | Eight supported gain controls with authoritative readback, master information and pending/error status. | Gain-capable player/protocol path and host coordination; capability gating and ownership/application semantics. Later pan/meters/master gain require their own DSP/telemetry support; tracker mute requires its separate event-suppression path. Coordinate persistence with stage 3. |
 | 5. Multiple patterns and song arrangement | Build complete songs from reusable patterns. | Pattern management and proposed whole-pattern order list with names, lengths, repeats and position. | Stage 3 project model extended to multiple patterns/order entries; stage 1 navigation/paging; D0056 transition, repeat/end, flow-FX conflict, continuation/OFF and undo decisions. Existing bounded capacity alone is insufficient. |
 | 6. FX detail, MIDI instrument and Native Synth editing | Shape events and author additional instrument types through one model. | Common contextual FX editing plus future MIDI route/program and Synth oscillator/envelope/filter parameters. Per-instrument MIDI Channel already works. | Stages 1–3 identity/persistence/capabilities; finalized event semantics, three-layer representation and engine mappings; MIDI scheduler/backend support; actual synth DSP and bounded parameter updates. Flow FX additionally depend on stage 5. Basic selected-event panel work may precede full FX support. |
@@ -457,8 +474,7 @@ header on Windows/ArkOS. Its eight-action column shows unsupported Project
 and BTT Save operations disabled. New Tune performs a complete unnamed tune and
 current-session replacement after stopped application and durable acknowledgement. Save modes have a separate Name row. BTT Load
 uses the selected SD-relative path; legacy Pattern load/save remains limited to
-`/BroTracker/development`. The preferred initial directory is `/BoTracker`, distinct
-from the existing `/BroTracker` storage spelling. Missing-only fallback and retained
+`/BroTracker/development`. The preferred initial directory is `/BroTracker`. Missing-only fallback and retained
 BTX location follow the shared browser policy. STOP/session checkpoint
 entry precedes actual device LOAD, binary current download and complete RAM model
 adoption. The selected editor projection uses stable pattern/instrument identities;

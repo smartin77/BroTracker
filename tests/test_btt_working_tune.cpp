@@ -249,6 +249,32 @@ TEST_CASE(allocation_failure_at_each_adoption_edit_and_snapshot_allocation_is_tr
     CHECK_EQ(model.SnapshotRevision(),model.Revision());
 }
 
+TEST_CASE(standalone_pattern_import_is_atomic_preserves_tune_and_resolves_acknowledged_slots) {
+    const auto sections=Sections();BttWorkingTune model;Adopt(model,f::Envelope(sections));
+    BttWorkingSnapshot before;Require(model.Snapshot(before)==Result::Ok);
+    BttTuneSettings settings;Require(model.Settings(settings)==Result::Ok);
+    const auto order=model.Order(),ids=model.PatternIds();const auto revision=model.Revision();
+    RealtimePattern imported{};imported.active_rows=16;imported.active_channels=8;
+    imported.cells[0][0]={81,1};imported.cells[1][0]={254,0};imported.note_off_timing[1][0]=NoteOffTiming::EndOfPosition;
+    uint32_t slots[]{88003,7001,0};
+    imported.cells[15][7]={99,2};
+    CHECK_EQ(model.ImportPattern(17,imported,slots,3),Result::Invalid);CHECK_EQ(model.Revision(),revision);
+    btt::Pattern unchanged;Require(model.ReadPattern(17,unchanged)==Result::Ok);CHECK_EQ(unchanged.rows,64u);
+    imported.cells[15][7].instrument=kNoInstrumentUpdate;
+    Require(model.ImportPattern(17,imported,slots,3)==Result::Ok);CHECK_EQ(model.Revision(),revision+1);
+    CHECK_EQ(model.Order(),order);CHECK_EQ(model.PatternIds(),ids);CHECK_EQ(model.Bpm(),12500u);
+    BttTuneSettings after;Require(model.Settings(after)==Result::Ok);CHECK_EQ(after.identity,settings.identity);CHECK_EQ(after.name,settings.name);
+    BttWorkingSnapshot snapshot;Require(model.Snapshot(snapshot)==Result::Ok);
+    for(const auto& section:sections)if(std::strcmp(section.type,"PATT") || section.id!=17)
+        CHECK_EQ(Section(snapshot.Document(),section.type,section.id),Section(before.Document(),section.type,section.id));
+    btt::Pattern pattern;btt::Workspace work;Require(btt::Materialize(snapshot.Document(),17,pattern,work)==Result::Ok);
+    CHECK_EQ(pattern.rows,16u);CHECK_EQ(pattern.At(0).note,81u);CHECK_EQ(pattern.At(0).instrument,7001u);
+    CHECK_EQ(pattern.At(8).instrument,88003u);CHECK_EQ(pattern.At(8).timing,1u);CHECK_EQ(pattern.At(127).instrument,0u);
+    CHECK_EQ(pattern.At(1).fx,(std::array<uint16_t,3>{}));
+    BttWorkingTune restored;Require(restored.AdoptCandidate(snapshot.Document().backing)==Result::Ok);
+    Require(restored.ReadPattern(17,pattern)==Result::Ok);CHECK_EQ(pattern.rows,16u);CHECK_EQ(pattern.At(0).note,81u);
+    CHECK_EQ(restored.Order(),order);CHECK_EQ(restored.Bpm(),12500u);
+}
 TEST_CASE(host_ram_scaling_complete_bytes_and_distinct_edited_definitions) {
     std::ofstream csv(artifact_root/"host-memory.csv");Require(bool(csv));
     csv<<"patterns,optional_bytes,source_bytes,source_capacity,edited_patterns,edit_capacity_bytes,metadata_capacity_bytes,object_bytes,snapshot_bytes\n";

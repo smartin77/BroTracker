@@ -35,6 +35,11 @@ public:
         const Framebuffer& framebuffer) override;
 
     bool MouseEventToFramebuffer(int x,int y,int& fx,int& fy) const;
+#ifdef _WIN32
+    // Windows host-local preferences may place the hidden window before its first show.
+    void BeforeShow(void (*hook)(SDL_Window*,void*),void* context) { before_show_=hook;placement_context_=context; }
+    SDL_Window* Window() const { return window_; }
+#endif
 
 private:
     void Shutdown();
@@ -47,4 +52,8 @@ private:
     std::uint32_t width_ = 0;
     std::uint32_t height_ = 0;
     bool video_initialized_ = false;
+#ifdef _WIN32
+    void (*before_show_)(SDL_Window*,void*) = nullptr;
+    void* placement_context_ = nullptr;
+#endif
 };

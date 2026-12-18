@@ -37,5 +37,5 @@ TEST_CASE(ExecutableAssetPathIsAbsoluteAndMissingIconDoesNotPreventWarningDrawin
     warning.Draw(target,"SD CARD UNAVAILABLE","The application cannot continue without an SD card.");
     {std::filesystem::create_directories(temp.Path()/"icons");std::ofstream out(temp.Path()/"icons/font-preview-warning.svg");out<<"malformed";}
     WarningRenderer malformed(temp.Path());
-    malformed.Draw(target,"TEENSY BOARD NOT CONNECTED","Connect the Teensy board to continue.");
+    malformed.Draw(target,"TEENSY BOARD NOT CONNECTED","Connect or reconnect the Teensy board to continue.");
 }

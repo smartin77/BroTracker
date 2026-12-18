@@ -21,6 +21,10 @@
 namespace BroTracker {
 namespace {
 std::atomic<HostLogMode> mode{HostLogMode::Basic};
+std::atomic<std::uint64_t> trace_sequence{0};
+thread_local std::uint64_t trace_cause=0;
+thread_local FILE* trace_file=nullptr;
+thread_local std::uint64_t trace_requests=0;
 std::mutex lock;
 struct Last { FILE* file=nullptr; char source[64]{}; char message[512]{}; } last[16];
 unsigned replacement=0;
@@ -58,6 +62,28 @@ void ConfigureHostLogging(HostLogMode value) noexcept {
     replacement=0;
 }
 bool HostDebugLogging() noexcept { return mode==HostLogMode::Debug; }
+std::uint64_t NextHostTraceId() noexcept {return HostDebugLogging()?++trace_sequence:0;}
+std::uint64_t HostTraceCause() noexcept {return HostDebugLogging()?trace_cause:0;}
+std::uint64_t HostTraceRequestCount() noexcept {return HostDebugLogging()?trace_requests:0;}
+FILE* HostTraceFile() noexcept {return HostDebugLogging()?trace_file:nullptr;}
+void SetHostTraceFile(FILE* f) noexcept {trace_file=f;}
+HostTraceScope::HostTraceScope(std::uint64_t id) noexcept:previous_(trace_cause),enabled_(HostDebugLogging()) {if(enabled_)trace_cause=id;}
+HostTraceScope::~HostTraceScope(){if(enabled_)trace_cause=previous_;}
+DevTraceRequest::DevTraceRequest(FILE* f,const char* name) noexcept:
+    file_(HostDebugLogging()?f:nullptr),name_(name),id_(file_?NextHostTraceId():0),parent_(HostTraceCause()),scope_(id_) {
+    if(file_)++trace_requests;
+    if(file_)HostLogf(file_,HostLogLevel::Debug,"Trace request","begin id=%llu parent=%llu name=%s origin=%s",
+        (unsigned long long)id_,(unsigned long long)parent_,name_,parent_?"interaction/request":"automatic");
+}
+void DevTraceRequest::Detail(const char* format,...) noexcept {
+    if(!file_)return;char text[1024];va_list a;va_start(a,format);const auto n=std::vsnprintf(text,sizeof(text),format,a);va_end(a);
+    HostLogf(file_,HostLogLevel::Debug,"Trace request","id=%llu parameters=%s",(unsigned long long)id_,n>=0&&unsigned(n)<sizeof(text)?text:"[truncated]");
+}
+void DevTraceRequest::Result(bool ok,const char* reason) noexcept {
+    if(!file_)return;finished_=true;HostLogf(file_,HostLogLevel::Debug,"Trace request","end id=%llu name=%s admission=%s reason/status=%s",
+        (unsigned long long)id_,name_,ok?"accepted":"rejected-or-noop",reason?reason:"");
+}
+DevTraceRequest::~DevTraceRequest(){if(file_&&!finished_)HostLogf(file_,HostLogLevel::Debug,"Trace request","end id=%llu name=%s outcome=returned; see decision/state/protocol",(unsigned long long)id_,name_);}
 HostLogLevel ClassifyHostDiagnostic(std::string_view source,std::string_view message) noexcept {
     for(auto token:{"error","Error","fault","disabled","Invalid"})
         if(Contains(source,token)) return HostLogLevel::Basic;
@@ -88,7 +114,7 @@ void HostLog(FILE* file,HostLogLevel level,const char* source,const char* messag
     if(!file || !source || !message || (level==HostLogLevel::Debug && !HostDebugLogging())) return;
     std::lock_guard<std::mutex> guard(lock);
     // Suppress unchanged waiting/error/state observations; transitions replace them.
-    if(level==HostLogLevel::Basic) {
+    if(level==HostLogLevel::Basic && !HostDebugLogging()) {
         Last* entry=nullptr;
         for(auto& value:last) if(value.file==file && !std::strcmp(value.source,source)) {entry=&value; break;}
         const char* comparison=message;
@@ -112,7 +138,19 @@ void HostLog(FILE* file,HostLogLevel level,const char* source,const char* messag
     if(Utc(time,utc)) {utc.tm_isdst=local.tm_isdst; offset=int(std::difftime(std::mktime(&local),std::mktime(&utc))/60);}
     char timestamp[192];
     if(!FormatHostTimestamp(ms,offset,static_cast<std::uint64_t>(mono),timestamp,sizeof(timestamp))) std::strcpy(timestamp,"timestamp unavailable");
-    std::fprintf(file,"[%s] %s: %s\n",timestamp,source,message); std::fflush(file);
+    if(HostDebugLogging()) {
+        // Raw SDL text and protocol terminators remain one unambiguous record.
+        char escaped[4096];size_t at=0;constexpr char hex[]="0123456789abcdef";
+        for(const auto* p=reinterpret_cast<const unsigned char*>(message);*p && at+5<sizeof(escaped);++p) {
+            if(*p<32 || *p==127){escaped[at++]='\\';escaped[at++]='x';escaped[at++]=hex[*p>>4];escaped[at++]=hex[*p&15];}
+            else escaped[at++]=char(*p);
+        }
+        escaped[at]=0;
+        std::fprintf(file,"[%s] [trace_seq=%llu cause=%llu] %s: %s\n",timestamp,
+            (unsigned long long)++trace_sequence,(unsigned long long)trace_cause,source,escaped);
+    }
+    else std::fprintf(file,"[%s] %s: %s\n",timestamp,source,message);
+    std::fflush(file);
 }
 void HostLogf(FILE* f,HostLogLevel level,const char* source,const char* format,...) noexcept {
     if(!f || (level==HostLogLevel::Debug && !HostDebugLogging())) return;

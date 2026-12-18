@@ -123,3 +123,14 @@ TEST_CASE(MidiDelayChangeAfterConfirmedFaultCleanupDoesNotRecoverPlayback) {
     CHECK_EQ(midi.NoteDelayUs(),82000u);CHECK(midi.Faulted());CHECK_EQ(midi.Queued(),0u);
     CHECK(midi.Recover(true));CHECK(!midi.Faulted()); // Existing explicit START recovery remains separate.
 }
+
+TEST_CASE(PostStopVerificationRetriesOnlyCorrelatedReadOnlyBusyAndIgnoresDelayedReplies) {
+ HostMidiNoteDelay host;host.Configure(82);host.Capability();auto initial=Request(host,0,AudioOutputChoice::Bridge);
+ Reply(host,{MidiDelayReply::Kind::State,initial.id,82,82,0},1);CHECK(host.Ready());host.StopAcknowledged(10);CHECK(!host.Ready());
+ auto first=Request(host,11,AudioOutputChoice::Bridge);CHECK(!first.set);
+ Reply(host,{MidiDelayReply::Kind::Error,first.id,0,0,3},12);CHECK(!host.Ready());CHECK(!host.Begin(100,true,AudioOutputChoice::Bridge,true));
+ auto retry=Request(host,262,AudioOutputChoice::Bridge);CHECK(!retry.set);CHECK(retry.id!=first.id);
+ char stale[128];const auto n=FormatMidiDelayReply({MidiDelayReply::Kind::State,first.id,82,82,0},stale,sizeof(stale));CHECK(!host.Response(stale,n-1,263));CHECK(!host.Ready());
+ Reply(host,{MidiDelayReply::Kind::State,retry.id,82,82,0},264);CHECK(host.Ready());
+ host.StopAcknowledged(1000);(void)Request(host,1001,AudioOutputChoice::Bridge);host.Tick(7001);CHECK(!host.Ready());CHECK(!host.Begin(7100,true,AudioOutputChoice::Bridge,true));
+}

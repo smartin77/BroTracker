@@ -20,6 +20,12 @@ bypasses external config and uses Basic/0. Startup never creates/rewrites config
 The example opts into Debug/5. On explicit authorization, the Windows user file
 was created (none previously existed) with schema 1, new-pattern length 32, Debug/5.
 
+Windows window placement is a separate host-local preference, not a `config.ini`
+setting or musical checkpoint. `windows-window.state` lives in the SDL per-user
+preference directory. Basic logs record restored/default placement and the result
+of its single normal-close write; movement does not cause per-event disk writes or
+log traffic. See [Windows window placement](BTX_CONTROLS.md#windows-window-placement).
+
 Runtime config is `config/config.ini` beside the installed executable on both
 hosts, resolved from SDL_GetBasePath, never the shell working directory.
 ArkOS/dArkOS: `/roms/ports/brotracker/config/config.ini`.
@@ -156,3 +162,127 @@ separate log/manifest per confirmed playback segment. Observer overhead, bounds,
 Pause/Continue semantics and retrieval are documented in the
 [bridge guide](../tools/alsa_bridge/README.md#manual-listening-correlation-normal-ports-launch).
 No automatic playback or analysis at exit; this is not an audible-onset timestamp.
+
+
+## Development interaction trace
+
+The existing `[logging] mode=debug` also enables host interaction tracing in the
+same log. Basic mode retains its filtering and format: held-input tracking,
+state serialization and trace formatting are disabled. No firmware feature,
+additional protocol request or diagnostic polling is enabled by tracing.
+
+Each Debug line carries the existing UTC/local/monotonic timestamps plus
+`trace_seq` and `cause`. Sequence IDs are process-scoped, not persistent request
+receipts. An SDL event owns a cause; nested `Trace request` begin/parameters/end
+records link their parent. A request accepted by BTX is not proof of device
+completion. Automatic work has no input parent and is identified as automatic.
+
+Windows and ArkOS record keyboard down/up (scancode, key, repeat, fresh press,
+modifiers), controller/raw joystick down/up, mouse button down/up and click
+position before modal/readiness filtering. Held sets make overlapping presses
+visible. Focus loss resets all trace-held inputs; device removal clears that
+device and logs the reset. This does not change application release barriers.
+Raw SDL controller and joystick streams are identified separately; normalized
+modal events are not logged again as raw input. Wheel/text/hat events are also
+recorded. Pointer/axis noise is omitted unless dispatch changes state or issues
+an action, when its triggering coordinates/value are recorded.
+
+`Trace input` records the active screen/focus/modal state and final dispatch
+route. `Trace input filter` explains modal release, duplicate-down, double-click
+and focus barriers. `Trace state` emits change-only snapshots, including browser
+directory/selection, accepted Name and text draft/caret, instrument assignment,
+transport/storage admission flags, document revision and save/load result.
+Long snapshots are split into numbered parts with a shared change ID. Tick
+changes carry an automatic-result cause; identical frames are not emitted.
+Text and paths are development evidence. Control characters are escaped so an
+input cannot create a fake log line.
+
+Application request traces include relevant browser, save/load, audition,
+instrument, transport and editor parameters, boolean admission and rejection
+flags. Existing wire payload logs are retained once, including responses that
+previously returned before logging. Debug preserves repeated responses so a Busy
+flood is countable. TX metadata distinguishes queued-to-adapter, partial/pending,
+adapter-completed and failed writes; `TX complete` retains the actual payload.
+Adapter completion means transport acceptance, not device execution. Bulk BIND,
+COMMIT and RESULT/VERIFIED metadata uses operation IDs and integrity facts without
+logging binary data blocks or duplicating text response payloads.
+
+### Interpretation and remaining coverage limits
+
+- Exact response correlation uses existing wire request/operation IDs. A
+  `family_request` link is the latest admitted request in that family, explicitly
+  advisory; automatic follow-up requests may share it. There is no new wire ID.
+- Void UI actions report observable change or no change; cached error/status and
+  admission flags are evidence, not a fabricated per-branch rejection reason.
+  Some modal handlers combine handled and filtered outcomes; the raw event,
+  explicit filter record, child request and state transition resolve the route.
+- Automatic held-key repeats retain their editor request but may have no original
+  input parent. Raw held state and timestamps connect them. Hat values are logged
+  as events rather than added to the button-held set.
+- Existing timeout/completion reasons remain in protocol/workflow and change-only
+  state logs; tracing adds no device-side observability. Binary framing/data
+  packets are summarized, not payload-dumped, and OS acceptance cannot prove
+  physical USB delivery, sound or a physical key transition not delivered by SDL.
+- Existing bounded formatting still applies (2048-byte formatted record,
+  1024-byte request detail); overlong details are marked truncated and oversized
+  general records produce the existing omission diagnostic. This is diagnostic
+  evidence, not lossless recording under process termination or disk failure.
+
+Automated tests cover overlapping keys/modifiers, repeats/releases, scoped device
+removal, focus loss, modal raw-event uniqueness, unchanged-state suppression,
+noise omission, parent IDs, control-character escaping and Basic-mode bypass.
+Live device/UI acceptance is separate; tests do not start playback.
+
+
+## Checkpoint and recovery failure follow-up
+
+Teensy may emit `BTSTORE1 CHECKPOINT 1 <blocker>` on a checkpoint-blocker change,
+using the existing reply queue without host polling. Reasons include paused,
+playing, instrument-visit/operation, sample-browser, audition, SD unavailable,
+storage ownership/recovery and existing core/MIDI readiness reasons.
+`ready-or-idle` clears the blocked diagnostic; it is not a persistence receipt.
+Ordinary `session-auto ok` remains the completion report. Temporarily blocked
+checkpoints stay pending and repeated Busy outcomes are not emitted every turn.
+Dirty/in-flight visits keep rollback ownership across disconnect; only untouched
+or fully restored visits can retire and unpin automatically.
+
+Debug `Recovery attempt` records identify connection attempts, startup versus
+retained reconnect, read-only BTT discovery/readback attempts, elapsed/deadline
+facts and abandonment without mutation replay. Existing request/wire IDs and
+result/state records complete the correlation; a connection is not document
+restoration. Explicit framed STOP can use the existing priority control lane
+while another TEXT write remains owned. The queued-control record is not an ACK.
+
+Host serial service yields after a 4ms burst budget (checked between passes) and
+uses a 256-byte RX quantum. Existing OS I/O/log flushing and an individual service
+step can overrun that budget; this is cooperative scheduling, not a hard realtime
+guarantee. Window close uses one 6500ms deadline across all stages, preserving
+partial/uncertain writes and reporting not-saved/uncertain when it expires.
+Normal acknowledged STOP/readiness/session saving may finish earlier. Deadline
+expiry never means a transmitted mutation was undone or safe to replay.
+
+
+## Post-STOP command ownership
+
+The production framed dispatcher owns one complete, NUL-terminated command until
+reply capacity permits exactly one dispatch. `BTBULK1 COMMAND 1 <transition>
+<length> <raw-CRC32>` reports admission, one-time deferral, dispatch or explicit
+rejection/cancellation through the existing reply queue (best effort, never an
+admission dependency). The command slot costs 640 bytes; there is no heap/backlog.
+STOP remains independent and explicitly cancels a deferred START/CONTINUE/PAUSE
+before execution. A full slot rejects the new unadmitted request. If even the
+bounded rejection cannot be owned, the link becomes lost/uncertain rather than
+silently dropping an accepted command or replaying a mutation.
+
+Read-only MIDI GET rejection retains its ID in the existing ERROR response with
+Busy condition 3. Host verification retries GET after 250ms within its existing
+6000ms budget, discards late/wrong IDs and requires a fresh valid STATE before
+restart. Debug MIDI verification records correlation, guard state and retry/ignore
+decisions. Cached effective delay is never fresh confirmation.
+`BTTEST1 STATUSREJECTED 1 <reason>` settles only a completed pending STATUS.
+`BTTEST1 REJECTED 1 <START|CONTINUE|PAUSE> <reason>` settles only the matching
+explicitly unexecuted transport request, without reporting an ACK or retrying it.
+Legacy generic errors may settle a pending read-only STATUS but do not settle
+unrelated mutations or relabel valid playback as disconnected. Qualified pattern
+faults still invalidate playback telemetry. Timeouts and physical loss retain
+normal disconnect/uncertainty handling.

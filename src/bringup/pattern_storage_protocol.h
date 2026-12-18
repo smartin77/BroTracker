@@ -2,6 +2,7 @@
 #include <cstring>
 #include "development_pattern_selection.h"
 #include "pattern_snapshot.h"
+#include "pattern_target.h"
 namespace BroTracker {
 enum class StorageOperation { Invalid, Save, Restore, Seed1, Seed2, Seed3, Seed4,
     Load, Replace3, Migrate1, Migrate2, Migrate3, Migrate4, SaveDraft, LoadDraft, SavePattern };
@@ -32,6 +33,7 @@ inline bool ParseSessionSnapshotSave(const char* line,std::size_t length,std::ui
     return true;
 }
 inline StorageOperation ParseStorageOperation(const char* line) noexcept {
+    PatternPathRequest path;if(ParsePatternPathRequest(line,path))return path.save?StorageOperation::SavePattern:StorageOperation::Load;
     std::uint32_t view[4]{};
     if(ParseSessionSnapshotSave(line,std::strlen(line),view))return StorageOperation::Save;
     DevelopmentPattern name;if(ParseStorageLoad(line,name))return StorageOperation::Load;

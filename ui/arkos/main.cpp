@@ -1,3 +1,4 @@
+#include "ui/sdl/dev_input_trace.h"
 #include "ui/sdl/btt_export_mode.h"
 #include "volume_input.h"
 #include "tools/alsa_bridge/listening_control.h"
@@ -298,6 +299,7 @@ int main(int argc, char* argv[])
             "controller/joystick open result: unavailable");
     }
 
+    FileBrowserInput browser_input;
     ArkOSEditorInput editor_input(host_config.config.value_step_direction);
     auto select_controller = [&]() {
         if (!game_controller) return;
@@ -305,6 +307,7 @@ int main(int argc, char* argv[])
             ArkOSInputStream::Controller : ArkOSInputStream::VerifiedRaw;
         SDL_JoystickEventState(SDL_ENABLE);
         editor_input.SelectController(game_controller,stream);
+        browser_input.SelectController(game_controller,stream==ArkOSInputStream::VerifiedRaw);
         char guid[64];
         SDL_JoystickGetGUIDString(SDL_JoystickGetGUID(SDL_GameControllerGetJoystick(game_controller)),guid,sizeof(guid));
         BroTracker::HostLogf(bring_up_log,BroTracker::HostLogLevel::Debug,"ArkOS input",
@@ -341,6 +344,8 @@ int main(int argc, char* argv[])
     if(host_config.config.startup_pattern_invalid)serial.SetStartupPattern("invalid.filename");
     LocalPatternEditor editor;
     BringUpControls controls(serial, bring_up_log);
+    DevInputTrace dev_input_trace;
+    BroTracker::SetHostTraceFile(bring_up_log);
     controls.SetConfirmLoadReplace(host_config.config.confirm_load_replace);
 
     WriteBringUpDiagnostic(
@@ -365,6 +370,7 @@ int main(int argc, char* argv[])
 
         while (!controls.Quit() && SDL_PollEvent(&event) != 0)
         {
+            DevInputEvent input_event(dev_input_trace,bring_up_log,event,controls);
             if(event.type==SDL_WINDOWEVENT) {
                 if(event.window.event==SDL_WINDOWEVENT_FOCUS_LOST){volume_input.Focus(false);controls.ReleaseInstrumentFineTune();}
                 if(event.window.event==SDL_WINDOWEVENT_FOCUS_GAINED)volume_input.Focus(true);
@@ -376,10 +382,10 @@ int main(int argc, char* argv[])
             if (event.type == SDL_QUIT)
             {
                 WriteBringUpDiagnostic(bring_up_log, "EXIT requested by SDL_QUIT");
-                controls.Request(BringUpAction::Exit, "SDL_QUIT/display error", SDL_GetTicks());
+                input_event.Decision("Exit");controls.Request(BringUpAction::Exit, "SDL_QUIT/display error", SDL_GetTicks());
                 break;
             }
-            if(diagnostic.Enabled()) continue; // unattended read-only workload; no edits or controller automation
+            if(diagnostic.Enabled()){input_event.Decision("diagnostic workload","blocked");continue;} // // unattended read-only workload; no edits or controller automation
             if(event.type==SDL_CONTROLLERDEVICEREMOVED && event.cdevice.which==editor_input.Device())
                 controls.ReleaseInstrumentFineTune();
             if((event.type==SDL_CONTROLLERBUTTONDOWN || event.type==SDL_CONTROLLERBUTTONUP) &&
@@ -393,14 +399,16 @@ int main(int argc, char* argv[])
                    button==SDL_CONTROLLER_BUTTON_START || button==SDL_CONTROLLER_BUTTON_LEFTSHOULDER ||
                    button==SDL_CONTROLLER_BUTTON_RIGHTSHOULDER))controls.ReleaseInstrumentFineTune();
             }
-            if(HandleFileBrowserInput(event,controls,SDL_GetTicks(),[&](int x,int y,int& fx,int& fy) {
+            if(controls.text_entry.active)editor_input.ResetForTextEntry();
+            if(browser_input.Handle(event,controls,SDL_GetTicks(),[&](int x,int y,int& fx,int& fy) {
                 return display.MouseEventToFramebuffer(x,y,fx,fy);
-            }))continue;
+            })){input_event.Decision("shared browser/modal","handled-or-filtered");continue;}
             LocalPatternEditor blocked_editor;
             const bool blocked=serial.UserActionsBlocked() || controls.PatternInputBlocked();
             if(blocked)editor_input.Cancel();
             auto result=editor_input.Handle(event,SDL_GetTicks(),!blocked,blocked?blocked_editor:editor);
             if(blocked) {
+                input_event.Decision("serial/screen readiness barrier","blocked");
                 const auto transport=result.transport;
                 const bool recovery=false;
                 const bool publish=(recovery || (!controls.PatternInputBlocked() && serial.PublicationReadbackRetryAvailable())) && result.publish && !editor.Cursor().header;
@@ -418,8 +426,9 @@ int main(int argc, char* argv[])
             if (!game_controller && event.type==SDL_CONTROLLERDEVICEADDED && SDL_IsGameController(event.cdevice.which)) {
                 game_controller=SDL_GameControllerOpen(event.cdevice.which); select_controller();
             }
-            if(result.transport!=BringUpAction::None)
-                controls.Request(result.transport,"ArkOS mapped input",SDL_GetTicks());
+            if(result.transport!=BringUpAction::None) {
+                input_event.Decision("mapped transport/action");controls.Request(result.transport,"ArkOS mapped input",SDL_GetTicks());
+            }
         }
         if(diagnostic.Enabled()) diagnostic_cancel.ObserveReleased(DiagnosticButtonsReleased(),SDL_GetTicks());
         if(const auto step=volume_input.Poll(SDL_GetTicks(),!diagnostic.Enabled() && serial.VolumeAvailable() && !controls.Exiting()))
@@ -458,7 +467,7 @@ int main(int argc, char* argv[])
         panel.pattern_browser_list=controls.BrowserList();
         panel.load_save_action=controls.LoadSaveAction();panel.load_save_enabled=controls.LoadSaveEnabled();
         panel.load_save_name_visible=controls.SaveNameVisible();panel.load_save_focus=controls.LoadSaveFocus();panel.load_save_show_all=controls.ShowAllFiles();
-        panel.load_save_name=controls.SaveName();
+        panel.load_save_name=controls.SaveName();panel.text_entry=&controls.text_entry;
         if(controls.RecoveryScreen())panel.sample_browser_confirmation=true;
         panel.transport_hints=controls.LoadSaveScreen()?std::string("Up/Down: select | A: Select/Confirm | ")+
             (controls.BrowserConfirming()?"B: Cancel":"B: Back")+" | Select+Right: Pattern | L1+Start: EXIT":

@@ -75,6 +75,10 @@ public:
     bool open(FsFile* dir,uint32_t index,int flags) {
         return dir && index<dir->children_.size() && open(dir->children_[index].c_str(),flags);
     }
+    bool openNext(FsFile* dir,int flags) {
+        if(!dir || !dir->isDirectory())return false;
+        const auto index=uint32_t(dir->at_/32);dir->at_+=32;return open(dir,index,flags);
+    }
     size_t getName(char* name,size_t capacity) {
         const auto base=path_.substr(path_.find_last_of('/')+1);if(base.size()+1>capacity)return 0;
         std::memcpy(name,base.c_str(),base.size()+1);return base.size();
@@ -118,6 +122,8 @@ public:
 };
 using File=FsFile;
 struct DeviceFs {
+    FsFile open(const char* path,int flags){FsFile file;file.open(path,flags);return file;}
+    unsigned sdErrorCode()const{return DeviceSd::card_error;}
     unsigned fatType()const{return DeviceSd::fat_type;}
     struct Card {unsigned errorCode()const{return DeviceSd::card_error;}} card_;
     Card* card(){return &card_;}

@@ -114,7 +114,9 @@ const Entry* Find(const Document&, const char*, uint32_t);
 // Infrequent validation/inspection and stopped rewrite/save use XIP flash on
 // Teensy. Materialize/Find and shared parsing/read helpers retain ITCM placement
 // for future foreground pattern access; no playback/cache timing is implied.
-BTT_FLASHMEM("validate") Result Validate(ReaderOwner, Document& candidate, Workspace&, Limits = {});
+// Optional raw CRC uses the existing whole-file scan (including stored CRC bytes),
+// without extra reads; published only after complete successful validation.
+BTT_FLASHMEM("validate") Result Validate(ReaderOwner, Document& candidate, Workspace&, Limits = {}, uint32_t* raw_crc = nullptr);
 Result Materialize(const Document&, uint32_t id, Pattern& candidate, Workspace&, unsigned capacity=512);
 // Compact saved-data view. Opaque/unsupported field bytes remain recoverable
 // through section_offset/length and an owned backing; never a runtime projection.

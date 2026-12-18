@@ -113,3 +113,52 @@ exit. It preserves config and development files. Its logs/expected-reboot.json
 support a subsequent physical power-cycle check with BTX left open. Neither tool
 proves acoustic continuity or physical interrupted-write behavior; these remain
 separate checks. Use a fresh output directory to preserve each run's evidence.
+
+## Planned reusable Windows UI suites
+
+**Planned, not implemented:** maintain four separate saved-script suites. Reuse
+[Windows session ownership/config/log helpers](../tools/session/check_windows.py),
+[startup checks](../tools/windows/check-startup-errors.py), and the captured
+[transport input helper](../_backyard/transport-after-upload/ui.py) plus
+[qualification evidence](../_backyard/pattern-load-completion/REPORT.md).
+Adapt older window discovery to owned PID/handle checks; an arbitrary SDL window
+is not sufficient. Reuse the existing production export diagnostic in `preserve`
+mode for complete-byte comparison; default diagnostic modes can change settings.
+Do not reinvent each run as an AI-directed sequence or substitute codec calls for
+actual UI actions. No framework implementation is included here.
+
+| Suite | Explicit checks and current expected failures |
+| --- | --- |
+| Transport and close | START/PAUSE/CONTINUE/Enter STOP/restart; matched direct Close while playing versus Enter - Close. Record input, STOP ACK, readiness, checkpoint ACK and process exit separately, with repeated-run elapsed results. Track [BTX-002](TODO_LIST.md#btx-002), and MIDI cleanup [BTX-005](TODO_LIST.md#btx-005) if triggered. Existing owner transport acceptance stands. |
+| Tune Save/Load/session | Name OK versus Save, root/nested Save As, replacement, title/filename separation, complete snapshot integrity, unsaved edits versus named bytes, cursor/view/mute/destination and fresh-session continuation. Expected failures: post-reload close [BTX-001](TODO_LIST.md#btx-001), intermittent startup [BTX-003](TODO_LIST.md#btx-003), possible [BTX-005](TODO_LIST.md#btx-005). |
+| Pattern export/import | Export - edit - import through confirmation, root/nested `.btp` and legacy `.btdev`, exact cells, destination BPM, stable slot mapping, unchanged surrounding Tune, invalid/undefined-slot rejection, cancellation, session continuation and unsaved named Tune. [BTX-008 is resolved](TODO_LIST.md#resolved-incidents-and-feature-gaps); do not expect the old policy rejection. Keep Tune persistence cases in their own suite. |
+| Instrument/sample | Visit during playback, silent navigation, explicit P audition, two-step replacement confirmation, waveform/assignment/application and Escape/close cancellation; verify original resources/settings afterward. Current expected failure [BTX-004](TODO_LIST.md#btx-004); unavailable mutation is not a successful replacement. |
+
+Each suite must have explicit assertions, bounded condition waits and an overall
+run deadline; fixed sleeps alone cannot establish completion. Save timestamped
+input/request/ACK logs, results per case (pass/fail/blocked/expected failure),
+build/boot identity and before/after state in a fresh evidence directory. An
+expected failure remains visible; unexpected success requires review against its
+bug criterion. Never replay an uncertain mutation to manufacture success.
+Restore complete music, destination, selection/cursor/view/mute, instruments and
+config/effective audio/MIDI settings; distinguish unavoidable generation/lineage
+changes. Close owned BTX instances and diagnostic handles and record restoration
+and desktop release even after failure. Verify checkpoint ACK, not just process exit.
+
+### Desktop coordination and presentation
+
+Before any future UI run, explicitly coordinate desktop availability with the
+owner. Enumerate actual monitors and place the owned BTX on monitor 2 within its
+bounds (previous verified rectangle `(2200,150) to (2846,659)`, not a portable constant).
+Verify foreground ownership before each input. On focus loss, stop input, release
+held keys, record the interruption and close only owned BTX instances; reconcile
+and restore state before another attempt. Prefer the successful single-process,
+in-process capture approach documented in the Pattern report.
+
+Presentation scenarios are separate from persistence qualification: exclude
+Save/Load and all visible BroTracker branding, paths and filenames, including
+browser/footer/log/desktop capture content. Preserve the existing blank window
+title. Check the entire captured frame for this requirement before presenting;
+use only suitable prearranged musical views. Desktop access and state-changing
+runs require their own explicit coordination; this plan grants no desktop/device
+authority.

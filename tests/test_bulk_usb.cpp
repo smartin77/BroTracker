@@ -93,15 +93,19 @@ TEST_CASE(HostAdapterRetainsAsyncRequestAcrossShrinkingPumpBudget) {
         int result=0;unsigned calls=0,size=0;const char* pointer=nullptr;
         bool Open(FILE*,const char*)override{return true;}
         void Close()override{}bool Healthy()override{return true;}
-        int Read(char*,unsigned)override{return 0;}
+        unsigned reads=0;
+        int Read(char* p,unsigned)override{++reads;*p='W';return 1;}
         int Write(const char* p,unsigned n)override{++calls;pointer=p;size=n;return result;}
         const char* Error()const override{return "fake";}
     } port;
     HostDriver io(port);uint8_t bytes[568]{};
     CHECK_EQ(io.Write(bytes,568),0);CHECK_EQ(port.calls,1u);
+    uint8_t reply=0;
+    CHECK_EQ(io.Read(&reply,1),0);CHECK_EQ(port.reads,0u);
     port.result=568;
     CHECK_EQ(io.Write(bytes,57),0);CHECK_EQ(port.calls,1u);
     CHECK_EQ(io.Write(bytes,568),568);CHECK_EQ(port.size,568u);CHECK_EQ(port.calls,2u);
+    CHECK_EQ(io.Read(&reply,1),1);CHECK_EQ(reply,uint8_t('W'));CHECK_EQ(port.reads,1u);
     port.result=17;CHECK_EQ(io.Write(bytes,568),17);CHECK_EQ(io.pending,0u);
     port.result=0;CHECK_EQ(io.Write(bytes+17,551),0);
     CHECK_EQ(io.Write(bytes+18,550),-1); // Frozen async suffix cannot be replaced.
