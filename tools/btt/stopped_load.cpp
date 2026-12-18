@@ -5,6 +5,35 @@
 #include <cstring>
 
 namespace btt::production {
+bool StoppedLoad::PatternAdoptCommand(std::string_view line,const Bulk::Descriptor& d,bool verified,bool ready,char* reply,unsigned capacity) noexcept {
+    BttHandoff f;if(!ParseBttHandoff(line,f,"PADOPT"))return false;
+    reply[0]=0;
+    if(pattern_adoption_ && handoff_phase_ && f.id==handoff_.id) {
+        if(!std::memcmp(&f,&handoff_,sizeof(f)) && handoff_phase_>=4)handoff_phase_=4;
+        return true;
+    }
+    const unsigned staging=active_==0?1:0;
+    if(!ready || !verified || !upload_owned_ || upload_release_ || !sealed_ || Busy() || HandoffActive() ||
+       active_<0 || upload_context_!=accepted_generation_ || f.generation!=accepted_generation_ ||
+       f.pattern!=accepted_pattern_ || f.length!=d.total || f.raw!=d.raw_crc || f.btt!=d.btt_crc ||
+       token_live_[staging] || !owners_[staging].CanDestroy() || input_.isOpen() ||
+       accepted_generation_==UINT32_MAX || PrivateCleanupActive() || SaveRecoveryPending() || backings_.RetirementPending()) {
+        std::snprintf(reply,capacity,"BTBTT1 PADOPTED 1 %lu 1 0 0 0 %lu %lu %lu 5\n",
+            (unsigned long)f.id,(unsigned long)f.length,(unsigned long)f.raw,(unsigned long)f.btt);return true;
+    }
+    // Transfer the already sealed registry owner into the ordinary stopped loader.
+    // No named write, second decoded Tune or pathname-based upload reopening.
+    staging_=staging;tokens_[staging_]=upload_token_;token_live_[staging_]=true;
+    upload_owned_=upload_release_=upload_writer_=false;upload_token_={};
+    definitions_.Reset(false);bindings_={};ReleaseDocument();UsePattern();
+    expected_artifact_=true;expected_={f.length,f.raw,f.btt};
+    new_tune_=new_session_pending_=false;digest_request_={};digest_generation_=0;boot_projection_=false;
+    bytes_=offset_=publication_=omitted_=0;pattern_id_=f.pattern;tempo_=0;fresh_attempts_=0;
+    std::strcpy(path_,active_path_);committed_cleanup_=false;reason_="pending";phase_=LoadPhase::Validate;
+    handoff_=f;handoff_phase_=2;handoff_result_=0;pattern_adoption_=true;
+    handoff_checkpoint_=unsigned(PatternFileResult::Busy);handoff_generation_=handoff_publication_=0;
+    return true;
+}
 bool StoppedLoad::PatternExportCommand(std::string_view line,const Bulk::Id& operation,const Bulk::Descriptor& d,
     bool verified,bool ready,RealtimePattern& scratch,void* context,PatternWriter writer,char* reply,unsigned capacity) noexcept {
     BttCommitFacts f;uint32_t pattern;char path[256];
@@ -43,7 +72,7 @@ bool StoppedLoad::HandoffCommand(std::string_view line,bool ready,char* reply,un
         std::snprintf(reply,capacity,"BTBTT1 HANDED 1 %lu 1 0 0 0 %lu %lu %lu 5\n",
             (unsigned long)f.id,(unsigned long)f.length,(unsigned long)f.raw,(unsigned long)f.btt);return true;
     }
-    handoff_=f;handoff_phase_=1;handoff_result_=0;handoff_checkpoint_=unsigned(PatternFileResult::Busy);
+    pattern_adoption_=false;handoff_=f;handoff_phase_=1;handoff_result_=0;handoff_checkpoint_=unsigned(PatternFileResult::Busy);
     handoff_generation_=handoff_publication_=0;return true;
 }
 unsigned StoppedLoad::ServiceHandoff(WorkingSession& metadata,bool ready,char* reply,unsigned capacity,SessionSaveSchedule* schedule) noexcept {
@@ -67,7 +96,7 @@ unsigned StoppedLoad::ServiceHandoff(WorkingSession& metadata,bool ready,char* r
         handoff_generation_=accepted_generation_;handoff_publication_=publication_;
     }
     if(handoff_phase_!=4)return 0;
-    const auto n=std::snprintf(reply,capacity,"BTBTT1 HANDED 1 %lu %u %lu %lu %lu %lu %lu %lu %u\n",
+    const auto n=std::snprintf(reply,capacity,"BTBTT1 %s 1 %lu %u %lu %lu %lu %lu %lu %lu %u\n",pattern_adoption_?"PADOPTED":"HANDED",
         (unsigned long)handoff_.id,unsigned(handoff_result_),(unsigned long)handoff_generation_,
         (unsigned long)handoff_publication_,(unsigned long)handoff_.pattern,(unsigned long)handoff_.length,(unsigned long)handoff_.raw,(unsigned long)handoff_.btt,unsigned(handoff_checkpoint_));
     if(n<=0 || unsigned(n)>=capacity)return 0;
@@ -783,7 +812,7 @@ bool StoppedLoad::Complete(const PatternAppliedRequest& applied,InstrumentDefini
     ++accepted_generation_; // Only successful real ACK establishes a new lifetime.
     if(digest_request_)digest_generation_=accepted_generation_;
     session_generation_=0;btt_generation_=0;
-    if(handoff_phase_==2){handoff_phase_=3;btt_generation_=accepted_generation_;}
+    if(handoff_phase_==2){handoff_phase_=3;if(!pattern_adoption_)btt_generation_=accepted_generation_;}
     std::strcpy(active_path_,path_); // Only a successfully acknowledged tune owns this destination.
     definitions_.Reset(false);bindings_={};
     new_session_pending_=new_tune_;

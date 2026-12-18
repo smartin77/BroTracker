@@ -439,6 +439,7 @@ public:
     const std::string& BttDestination()const{return btt_destination_;}
     void CancelBttLoad();
     PatternLoadState PatternLoadResult()const {return pattern_load_state_==PatternLoadState::Pending && startup_failed_?PatternLoadState::Failed:pattern_load_state_;}
+    const char* PatternLoadStatus()const{return file_status_;}
     bool RequestPatternList(std::uint32_t offset,std::uint32_t now,bool wav=false);
     bool RequestWavAudition(const std::string& path) {
         BroTracker::DevTraceRequest trace(log_,"RequestWavAudition");
@@ -591,7 +592,19 @@ private:
     void TraceRejectionFlags();
     void TraceTxBegin();
     void TraceTxProgress(int);
-    enum class BttLoad {Idle,Waiting,Device,Map,Download,Digest,BootDigest,Readback,Context,RestoreBaseline,RestoreCheck};
+    enum class BttLoad {Idle,Waiting,Device,Map,Download,Digest,BootDigest,Readback,Context,RestoreBaseline,RestoreCheck,PatternImport};
+    enum class PatternImport {Context,Read,Upload,Adopt,Wait};
+    PatternImport pattern_import_phase_=PatternImport::Read;
+    bool pattern_import_cap_=false;
+    uint32_t pattern_import_id_=0;
+    unsigned pattern_import_next_=0,pattern_import_cells_=0;
+    uint32_t pattern_import_cancel_=0;
+    BroTracker::PatternSnapshotAssembler pattern_import_read_;
+    BroTracker::BttWorkingSnapshot pattern_import_snapshot_;
+    BroTracker::DevicePatternSnapshot pattern_import_runtime_;
+    bool RequestPatternImport(std::string_view,uint32_t);
+    void ServicePatternImport(uint32_t);
+    bool PatternImportLine(std::string_view,uint32_t);
     BttLoad btt_load_=BttLoad::Idle;
     bool btt_readonly_retry_=false;uint32_t btt_readonly_retry_at_=0;
     bool QueueBttReplacement(const std::string& destination,std::uint32_t now,bool fresh);

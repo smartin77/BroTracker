@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 
 #include "pattern_telemetry.h"
 
@@ -190,7 +191,7 @@ namespace BroTracker
     public:
         PatternSnapshotSender(const RealtimePattern& pattern, std::uint32_t tempo_hundredths) noexcept
             : pattern_(pattern), tempo_hundredths_(tempo_hundredths) {}
-        bool Begin(std::uint32_t id, std::uint32_t now, unsigned version = 1, bool publication_busy = false) noexcept
+        bool Begin(std::uint32_t id, std::uint32_t now, unsigned version = 1, bool publication_busy = false,unsigned window = 0) noexcept
         {
             if (publication_busy || (version != 1 && version != 2) || !id || HasData() || !tempo_hundredths_ || !pattern_.active_rows ||
                 pattern_.active_rows > kRealtimePatternRowCapacity || !pattern_.active_channels ||
@@ -199,6 +200,7 @@ namespace BroTracker
                 for (std::size_t c = 0; c < pattern_.active_channels; ++c)
                     if (!ValidSnapshotNote(pattern_.cells[r][c].note) || !ValidNoteOffTiming(pattern_.note_off_timing[r][c])) return false;
             version_ = version; id_ = id; started_ = now; phase_ = 0; active_ = true;
+            window_=window;grant_=window;
             hash_ = SnapshotHeaderHash(pattern_.active_rows, pattern_.active_channels, tempo_hundredths_);
             return true;
         }
@@ -217,11 +219,21 @@ namespace BroTracker
         }
         bool Partial() const noexcept { return offset_ != 0 && offset_ < length_; }
         bool HasData() const noexcept { return active_ || length_ != 0; }
+        bool CancelWindow(std::uint32_t id) noexcept {
+            if(!window_ || id!=id_)return false;
+            active_=false;if(!Partial())length_=offset_=0;return true;
+        }
+        bool Continue(std::uint32_t id,unsigned received,std::uint32_t now) noexcept {
+            const auto cells=unsigned(pattern_.active_rows)*pattern_.active_channels;
+            if(!active_ || !window_ || id!=id_ || received!=grant_ || received>=cells || phase_!=received+1 || length_)return false;
+            grant_=std::min(received+window_,cells);started_=now;return true;
+        }
         const char* Data(std::size_t& count) noexcept
         {
             if (!length_ && active_)
             {
                 const auto cells = unsigned(pattern_.active_rows) * pattern_.active_channels;
+                if(window_ && phase_>grant_ && phase_<=cells){count=0;return line_;}
                 int written;
                 if (phase_ == 0)
                     written = std::snprintf(line_, sizeof(line_), "%s BEGIN %u %" PRIu32 " %u %u %" PRIu32 " %u\n",
@@ -258,6 +270,7 @@ namespace BroTracker
         }
     private:
         bool working_ = false;
+        unsigned window_=0,grant_=0;
         unsigned version_ = 1;
         const RealtimePattern& pattern_;
         std::uint32_t tempo_hundredths_, id_ = 0, started_ = 0, hash_ = 0, phase_ = 0;

@@ -16,6 +16,7 @@
 #include "btt_commit_protocol.h"
 #include "btt_handoff_protocol.h"
 #include "btt_pattern_export_protocol.h"
+#include "pattern_import_protocol.h"
 
 namespace BroTracker {
 // Shared with the production dispatcher. A request is classified by its complete
@@ -23,10 +24,14 @@ namespace BroTracker {
 // readiness, identity, parameter-range and resource checks.
 enum class BttSerialCommand { Unknown, Query, PatternRead, WaveformRead, Hello,
     Transport, AudioSetup, MidiDelaySetup, ClockSetup, LineageClaim, Load, LoadStatus, Cancel,
-    Save, SaveStatus, Recover, Media, Export, SessionSave, StorageReady, MusicalEdit, LoadList, Browse, Mute, Visit };
+    Save, SaveStatus, Recover, Media, Export, SessionSave, StorageReady, MusicalEdit, LoadList, Browse, Mute, Visit, CandidateAdopt };
 enum class BttSerialDisposition { Dispatch, Reject, EphemeralLineage };
 inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept {
     using C=BttSerialCommand;
+    {uint32_t id;if(SnapshotFields(line.data(),line.size(),"BTBTT1 PREADCANCEL 1 ",&id,1))return C::PatternRead;}
+    {uint32_t f[2];if(SnapshotFields(line.data(),line.size(),"BTBTT1 PREADNEXT 1 ",f,2) && f[1] && f[1]<512 && f[1]%16==0)return C::PatternRead;}
+    {uint32_t id;char path[256];if(ParsePatternRead(line,id,path,sizeof(path)))return C::PatternRead;}
+    {BttHandoff f;if(ParseBttHandoff(line,f,"PADOPT"))return C::CandidateAdopt;}
     NewTuneRequest fresh;if(ParseNewTune(line,fresh))return C::Load;
     {BttHandoff f;if(ParseBttHandoff(line,f))return C::Load;}
     {BttCommitFacts f;uint32_t pattern;char path[256];if(ParseBttPatternExport(line,f,pattern,path,sizeof(path)))return C::Query;}
@@ -109,6 +114,7 @@ inline BttSerialDisposition BttSerialPolicy(std::string_view line,bool busy,bool
     if(playback_blocked && (line=="BTTEST1 START" || line=="BTTEST1 CONTINUE"))return D::Reject;
     if(exporting) {
         const auto c=ClassifyBttSerialCommand(line);
+        if(c==C::CandidateAdopt)return binary_export && !busy && !recovery && settled?D::Dispatch:D::Reject;
         return (!binary_export && c==C::Export) || c==C::Query || c==C::LoadStatus || c==C::SaveStatus ||
             line=="BTTEST1 STOP" || line=="BTTEST1 STATUS"?D::Dispatch:D::Reject;
     }
@@ -134,6 +140,7 @@ inline BttSerialDisposition BttSerialPolicy(std::string_view line,bool busy,bool
     // LOAD still goes through the real stopped/admission guard. It cannot
     // overwrite a submitted owner's storage or silently stop transport.
     case C::Load:return busy?D::Reject:D::Dispatch;
+    case C::CandidateAdopt:return !busy && settled?D::Dispatch:D::Reject;
     case C::Browse:case C::LoadList:case C::PatternRead:case C::WaveformRead:case C::Hello:case C::Transport:
     case C::AudioSetup:case C::MidiDelaySetup:case C::ClockSetup:return busy?D::Reject:D::Dispatch;
     // A retained tune can now checkpoint on SD. Claims still do not write SD.
@@ -144,6 +151,11 @@ inline BttSerialDisposition BttSerialPolicy(std::string_view line,bool busy,bool
 // Correlated rejection lets clients settle the rejected request without an ACK.
 // Keep unknown/mutation rejections generic; never manufacture a success reply.
 inline unsigned FormatBttSerialRejection(std::string_view line,char* out,unsigned capacity) noexcept {
+    {BttHandoff f;if(ParseBttHandoff(line,f,"PADOPT"))
+        return std::snprintf(out,capacity,"BTBTT1 PADOPTED 1 %lu 1 0 0 0 %lu %lu %lu 5\n",
+            (unsigned long)f.id,(unsigned long)f.length,(unsigned long)f.raw,(unsigned long)f.btt);}
+    {uint32_t id;char path[256];if(ParsePatternRead(line,id,path,sizeof(path)))
+        return std::snprintf(out,capacity,"BTBTT1 PREADERROR 1 %lu busy\n",(unsigned long)id);}
     uint32_t f[2]{};const auto command=ClassifyBttSerialCommand(line);
     if(command==BttSerialCommand::Browse) {
         WavOpenRequest request;

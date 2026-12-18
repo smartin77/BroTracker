@@ -157,6 +157,26 @@ btt::Result BttWorkingTune::EditBpm(uint32_t bpm) {
     if(revision_==UINT64_MAX)return btt::Result::Capacity;
     state_->settings.bpm=bpm;++revision_;return btt::Result::Ok;
 }
+btt::Result BttWorkingTune::ImportPattern(uint32_t id,const RealtimePattern& source,const uint32_t* slots,unsigned count) {
+    if(!state_)return btt::Result::Backing;
+    if(!slots || count>99 || !ValidStoredPattern(source,state_->settings.bpm) ||
+       !btt::Find(state_->document,"PATT",id))return btt::Result::Invalid;
+    if(revision_==UINT64_MAX)return btt::Result::Capacity;
+    if(source.active_channels!=state_->settings.channels)return btt::Result::Unsupported;
+    btt::Pattern pattern;pattern.rows=source.active_rows;pattern.channels=source.active_channels;pattern.ready=true;
+    for(unsigned r=0;r<pattern.rows;++r)for(unsigned c=0;c<pattern.channels;++c) {
+        const auto v=source.cells[r][c];uint32_t stable=0;
+        if(v.instrument!=kNoInstrumentUpdate) {
+            if(v.instrument>=count || !(stable=slots[v.instrument]) || !btt::Find(state_->document,"INST",stable))return btt::Result::Invalid;
+        }
+        btt::Cell cell{};cell.note=v.note;cell.instrument=stable;cell.timing=uint8_t(source.note_off_timing[r][c]);
+        pattern.Put(r*pattern.channels+c,cell);
+    }
+    try {
+        for(auto& edit:state_->edits)if(edit.id==id){edit.pattern=pattern;++revision_;return btt::Result::Ok;}
+        state_->edits.push_back({id,pattern});++revision_;return btt::Result::Ok;
+    }catch(const std::bad_alloc&){return btt::Result::Capacity;}
+}
 btt::Result BttWorkingTune::Snapshot(BttWorkingSnapshot& out,uint32_t max_bytes) {
     if(!state_)return btt::Result::Backing;
     try {

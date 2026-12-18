@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../tools/btt/foundation.h"
+#include "bringup/pattern_file_store.h"
 #include <string>
 #include <vector>
 
@@ -61,6 +62,9 @@ public:
     btt::Result EditCell(uint32_t pattern_id,unsigned row,unsigned channel,
                          uint8_t note,uint32_t instrument_id,uint8_t timing);
     btt::Result EditBpm(uint32_t bpm); // hundredths, 3200..30000; no playback IO.
+    // Atomically replace one definition through acknowledged current-slot IDs.
+    // Standalone tempo is intentionally ignored; the destination Tune owns BPM.
+    btt::Result ImportPattern(uint32_t id,const RealtimePattern&,const uint32_t* slots,unsigned count);
 
     // Output and last successful snapshot revision change only after validation.
     // max_bytes bounds each temporary result, also allowing caller budget refusal.

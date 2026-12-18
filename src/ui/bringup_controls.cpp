@@ -549,7 +549,7 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
     ControlTraceAction trace(*this,log_,"Request");
     trace.Request().Detail("action=%s(%u) source=%s",TraceActionName(action),unsigned(action),source?source:"none");
     if(text_entry.active){if(action==BringUpAction::Exit)text_entry.Cancel();else return;}
-    if(load_save_screen_ && browser_loading_ && action==BringUpAction::BrowserCancel){serial_.CancelBttLoad();browser_loading_=false;screen_status_="BTT LOAD cancelled; prior host draft retained";return;}
+    if(load_save_screen_ && browser_loading_ && action==BringUpAction::BrowserCancel){serial_.CancelBttLoad();browser_loading_=serial_.BttLoadInProgress();screen_status_=serial_.PatternLoadStatus();return;}
     if (action == BringUpAction::None || quit_) return;
     if(action==BringUpAction::Exit && (wav_picker_ || load_save_screen_)) {serial_.CancelWavDirectory();wav_collecting_=false;}
     if(action==BringUpAction::Exit)serial_.CancelWavAudition();
@@ -1057,9 +1057,9 @@ void BringUpControls::Tick(std::uint32_t now) {
         } else if(browser_loading_) {
             const auto result=serial_.PatternLoadResult();
             if(result==BringUpSerial::PatternLoadState::Succeeded) {
-                browser_loading_=false;load_save_screen_=false;screen_status_=serial_.WorkingTune().Ready()?"BTT loaded into host RAM; playback stopped":"Pattern loaded; playback stopped";
+                browser_loading_=false;load_save_screen_=false;screen_status_=serial_.PatternLoadStatus();
             } else if(result==BringUpSerial::PatternLoadState::Failed) {
-                browser_loading_=false;screen_status_="Pattern Load failed/uncertain; current editor retained; see device status";
+                browser_loading_=false;screen_status_=serial_.PatternLoadStatus();
             }
         } else if(!browser_initialized_)OpenGeneralBrowser(now);
     }

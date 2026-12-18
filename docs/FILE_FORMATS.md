@@ -3402,16 +3402,50 @@ voice phase, playback position, gain or external instrument state is persisted.
 The legacy tooling-only `RESTORE` command remains single-BTSS-only; normal UI restore
 is boot plus authoritative readback, not that retired command.
 
-### Standalone Pattern contract (future import/export)
+### Standalone Pattern contract (retained-Tune import, 2026-12-18)
 
 A standalone Pattern carries notes, timing and instrument slot numbers. BPM and
-definitions belong to the destination project. Import keeps a reference whenever
-that destination slot is defined, even if its instrument differs or its Sample WAV
-is unavailable. If the destination slot is undefined (including the sole trailing
-undefined slot), clear **only** the instrument reference. Preserve notes and timing,
-and use the destination project's BPM. No instrument matching, substitution or
-creation is implied. Standalone Pattern import/export is not implemented here;
-existing development `.btdev` operations retain their temporary behavior.
+definitions belong to the destination Tune. Import resolves each stored slot through
+the acknowledged current instrument map to a stable BTT ID. Undefined slots reject
+the complete import explicitly, including the trailing undefined slot; no reference
+is cleared or substituted. This supersedes the earlier proposed undefined-slot
+clearing rule. Byte 255 remains no assignment/inherit. The destination Tune's BPM
+is retained; the BTDP tempo is validated but never applied to a retained Tune.
+
+After the existing replacement confirmation, BTX reads `.btp` or `.btdev` from
+the selected SD-relative root/nested browser path. `PIMPORTCAP 1` gates this route.
+`BTBTT1 PREAD 1 <id> <path-token>` uses the existing checked reader/BTDP decoder
+and snapshot sender, without applying music on Teensy. Correlated
+`PREADERROR 1 <id> <reason>` settles read rejection immediately.
+The sender grants 16 cells at a time; BTX acknowledges the exact consumed cursor
+with `BTBTT1 PREADNEXT 1 <id> <cells-received>`. No later batch is emitted before
+that acknowledgment. This bounds the read-only text burst while reusing the
+snapshot codec; it adds no device Tune model. `PREADCANCEL 1 <id>` releases only
+that matching windowed sender and finishes any already-partial output line.
+
+BTX replaces the selected stable Pattern definition in a private working snapshot
+using the existing lossless rewriter. Rows may change within 1..64; the channel
+count must match the Tune-wide channel count. All imported cells replace the old
+cells (including clearing their FX); Pattern TLVs absent from BTDP remain preserved.
+Other patterns, order, stable IDs, Tune settings/title and instrument/resource
+definitions survive the ordinary rewrite, including its existing absent Sample
+tuning-default insertion. Resource preparation may reject an unavailable required
+sample; that preserves the previous Tune, rather than altering its assignment.
+
+The existing verified complete-snapshot upload feeds
+`BTBTT1 PADOPT 1 <id> <generation> <pattern> <length> <raw-crc> <btt-crc> <view> <mute>`.
+The stopped loader consumes that sealed registry owner, validates/prepares it and
+uses the existing publication/audio-ACK and same-document session checkpoint.
+It checks the accepted generation, selected identity, exact artifact and unchanged
+instrument map. `PADOPTED` has the existing `HANDED` receipt fields/outcomes:
+1 rejected before application, 2 applied/checkpoint failed, 3 applied/persisted.
+No named file is written, destination/lineage remain unchanged and explicit Tune
+Save is still required. Cancellation before adoption preserves current work;
+after submission BTX waits for the checked outcome, never attempts a speculative
+rollback. Timeout/disconnect after submission requires reconciliation.
+
+The earlier device-only development `.btdev` operation retains its temporary
+behavior outside a retained Tune; its retained-Tune guard remains in force.
 
 ### Legacy working-session envelope
 

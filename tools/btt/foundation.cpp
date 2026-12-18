@@ -300,7 +300,8 @@ BTT_FLASHMEM("emit") Result Emit(const Document& d,const Entry& e,Workspace& w,u
     if(pattern && Type(e,"PATT") && e.id==pattern_id) {
         Status status;auto result=Fields(r,e,w,status);if(result!=Result::Ok)return result;
         uint32_t rows=0;if((result=Scalar(r,w.fields[1],rows))!=Result::Ok)return result;
-        if(!pattern->ready || pattern->rows!=rows || pattern->channels!=d.channels)return Result::Invalid;
+        if(!pattern->ready || !pattern->rows || pattern->rows>64 || pattern->channels!=d.channels)return Result::Invalid;
+        rows=pattern->rows;
         // Preserve all TLVs and their order. Only cells and their codec change.
         for(uint32_t at=e.offset;at<e.offset+e.length;) {
             uint8_t h[8];if(!Read(r,at,h,8))return Result::Io;
@@ -313,7 +314,8 @@ BTT_FLASHMEM("emit") Result Emit(const Document& d,const Entry& e,Workspace& w,u
                     for(unsigned f=0;f<3;++f){Put(b+6+f*3,c.fx[f],2);b[8+f*3]=c.values[f];}
                     if(!sink.bytes(b,15))return Result::Io;
                 }
-            } else if(tag==3) {uint8_t b[2]={3,0};if(!sink.bytes(b,2))return Result::Io;}
+            } else if(tag==1) {uint8_t b[4];Put(b,rows,n);if(!sink.bytes(b,n))return Result::Io;}
+            else if(tag==3) {uint8_t b[2]={3,0};if(!sink.bytes(b,2))return Result::Io;}
             else if((result=Copy(r,at,n,w,sink))!=Result::Ok)return result;
             at+=n;
         }

@@ -1685,6 +1685,7 @@ namespace {
 // Actual application serial owner + actual device bulk endpoint, sharing the
 // existing restart/SD/editor fixture. No alternate host transfer implementation.
 struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Transport,bulk::Clock,btt::CurrentBttDownload::Provider {
+    RealtimePattern import_source;PatternSnapshotSender import_sender{import_source,12500};bool hold_pattern_read=false;
     RealtimePattern pattern_export_scratch;SdPatternFiles pattern_backend;PatternFileStore<SdPatternFiles> pattern_store;
     WorkingSession handoff_metadata=SessionMetadata();
     SessionSaveSchedule handoff_schedule;unsigned handoff_private_waits=0;
@@ -1808,6 +1809,25 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     }
     void MuteState(){const auto state=f.control.Snapshot();ascii.rx+="BTMUTE1 STATE 1 "+std::to_string(state.applied_mute_id)+" "+std::to_string(state.next_mute_id)+" "+std::to_string(state.mute_mask)+"\n";}
     void Dispatch(const std::string& line){
+        {uint32_t id;if(SnapshotFields(line.data(),line.size(),"BTBTT1 PREADCANCEL 1 ",&id,1)) {
+            ascii.commands.push_back(line);import_sender.CancelWindow(id);return;
+        }}
+        {uint32_t f[2];if(SnapshotFields(line.data(),line.size(),"BTBTT1 PREADNEXT 1 ",f,2)) {
+            ascii.commands.push_back(line);CHECK(import_sender.Continue(f[0],f[1],now));return;
+        }}
+        {uint32_t id;char path[256];if(ParsePatternRead(line,id,path,sizeof(path))) {
+            ascii.commands.push_back(line);if(hold_pattern_read)return;
+            Reply("BTPATTERN1 POS 2 0 0 0 0 0 32 8\nBTPATTERN1 BEGIN 2 99999 32 8 12500 256\n");
+            pattern_backend.ready=true;uint32_t bpm;
+            auto result=pattern_store.LoadRelative(pattern_backend,path,import_source,bpm);
+            if(result==PatternFileResult::Ok){import_sender.SetTempo(bpm);CHECK(import_sender.Begin(id,now,2,false,16));}
+            else Reply(("BTBTT1 PREADERROR 1 "+std::to_string(id)+" "+PatternFileResultName(result)+"\n").c_str());
+            return;
+        }}
+        {char reply[kPathProtocolCapacity];if(f.load->PatternAdoptCommand(line,upload.Describe(),upload.Verified(),
+            !force_playing && !force_paused && f.control.StorageReady(),reply,sizeof(reply))) {
+            ascii.commands.push_back(line);if(reply[0])Reply(reply);return;
+        }}
         if(context_busy && line=="BTBTT1 CONTEXT 1") {
             --context_busy;ascii.commands.push_back(line);Reply("BTTEST1 ERROR command-busy\n");return;
         }
@@ -2003,7 +2023,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         if(line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"){ascii.rx+="BTMUTE1 CAP 1\nBTINS1 LIVEEDITCAP 1\n";MuteState();}
         if(advertise && upload_cap && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTBULK1 UPLOADCAP 1 1 candidate verified\n";
         if(advertise && target_cap && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTBTT1 TARGETCAP 1\n";
-        if(advertise && commit_cap && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTBTT1 PEXPORTCAP 1\nBTBTT1 HANDOFFCAP 1\nBTBTT1 COMMITCAP 1 scoped\n";
+        if(advertise && commit_cap && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTBTT1 PIMPORTCAP 1\nBTBTT1 PEXPORTCAP 1\nBTBTT1 HANDOFFCAP 1\nBTBTT1 COMMITCAP 1 scoped\n";
         if(advertise && (line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS"))ascii.rx+="BTBTT1 LOADCAP 1\nBTBTT1 NEWCAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTSTORE1 CAP 1\nBTSTORE1 SESSIONCAP 2\nBTSESSION1 CAP 1\nBTSTORE1 READYCAP 1\nBTSTORE1 LISTCAP 1\nBTSTORE1 BROWSECAP 1\nBTSTORE1 PATTERNPATHCAP 1\nBTPATH1 CAP 1 255 8192\n";
 
     }
@@ -2039,6 +2059,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     }
     int Read(char* p,unsigned n)override{
         if(save_service_hook)save_service_hook();
+        if(import_sender.HasData()){size_t count;const auto* data=import_sender.Data(count);ascii.rx.append(data,count);import_sender.Consume(count);}
         if(stall)return 0;
         {char reply[kPathProtocolCapacity];if(f.load->NamedReply(reply,sizeof(reply))){if(hold_commit_report)held_commit_report=reply;else Reply(reply);}}
         {char reply[kPathProtocolCapacity];if(f.load->TargetReply(reply,sizeof(reply)))Reply(reply);}
@@ -3814,4 +3835,58 @@ TEST_CASE(ProductionHostPriorityStopBypassesOwnedTextWithoutReplacingItsBuffer) 
     CHECK_EQ(std::count(wire->ascii.commands.begin(),wire->ascii.commands.end(),"BTTEST1 STOP"),1);
     int completion=0;for(unsigned n=0;n<100 && !completion;++n){pump();completion=host.Write(status.data(),unsigned(status.size()));}
     CHECK_EQ(completion,int(status.size()));CHECK(host.Healthy());
+}
+TEST_CASE(BtxPatternImport_both_suffixes_root_nested_preserve_identity_dirty_named_file_and_session) {
+    for(const char* target:{"owned.btp","owned.btdev","Nested/With Spaces/owned.btp","Nested/With Spaces/owned.btdev"}) {
+        BtxApplication app;CHECK(app.Load());app.Pump(300);
+        const auto named_path=app.serial->BttDestination();const auto named=DeviceSd::files["/"+named_path].bytes;
+        BttTuneSettings before;CHECK_EQ(app.serial->WorkingTune().Settings(before),btt::Result::Ok);
+        const auto order=app.serial->WorkingTune().Order(),ids=app.serial->WorkingTune().PatternIds();
+        std::vector<uint8_t> other;CHECK_EQ(app.serial->WorkingTune().OriginalSection("PATT",101,other),btt::Result::Ok);
+        RealtimePattern imported{};imported.active_rows=16;imported.active_channels=8;
+        imported.cells[0][0]={83,0};imported.cells[15][7]={254,kNoInstrumentUpdate};imported.note_off_timing[15][7]=NoteOffTiming::EndOfPosition;
+        std::vector<uint8_t> bytes(kPatternFileCapacity);size_t size;
+        CHECK_EQ(EncodePatternFile(PatternFileKind::Development,imported,22222,bytes.data(),bytes.size(),size),PatternFileResult::Ok);bytes.resize(size);
+        DeviceSd::files["/Nested"].directory=true;DeviceSd::files["/Nested/With Spaces"].directory=true;
+        DeviceSd::files["/"+std::string(target)].bytes=bytes;
+        const auto stable=app.device.load->StableId(0);
+        bool admitted=false;for(unsigned n=0;n<1000 && !admitted;++n){admitted=app.serial->RequestPatternLoad(target,app.now,BringUpSerial::LoadPath::SdRelative);if(!admitted)app.Pump(1);}
+        CHECK(admitted);for(unsigned n=0;n<20000 && app.serial->BttLoadInProgress();++n)app.Pump(1);
+        std::cout<<"Pattern import "<<target<<": "<<app.serial->PatternLoadStatus()<<'\n';
+        CHECK_EQ(app.serial->PatternLoadResult(),BringUpSerial::PatternLoadState::Succeeded);app.Pump(500);
+        CHECK_EQ(app.serial->BttPatternId(),303u);CHECK_EQ(app.serial->BttDestination(),named_path);
+        CHECK_EQ(app.serial->WorkingTune().Order(),order);CHECK_EQ(app.serial->WorkingTune().PatternIds(),ids);
+        BttTuneSettings after;CHECK_EQ(app.serial->WorkingTune().Settings(after),btt::Result::Ok);
+        CHECK_EQ(after.identity,before.identity);CHECK_EQ(after.name,before.name);CHECK_EQ(after.bpm,before.bpm);
+        std::vector<uint8_t> surrounding;CHECK_EQ(app.serial->WorkingTune().OriginalSection("PATT",101,surrounding),btt::Result::Ok);CHECK_EQ(surrounding,other);
+        btt::Pattern pattern;CHECK_EQ(app.serial->WorkingTune().ReadPattern(303,pattern),btt::Result::Ok);
+        CHECK_EQ(pattern.rows,16u);CHECK_EQ(pattern.At(0).note,83u);CHECK_EQ(pattern.At(0).instrument,stable);
+        CHECK(SamePattern(*app.editor.Draft(),imported));CHECK(SamePattern(app.device.load->projection(),imported));
+        CHECK(app.serial->BttNamedSaveUnsaved());CHECK(!app.serial->BttModelDirty());CHECK(!app.serial->BttMismatch());
+        CHECK_EQ(DeviceSd::files["/"+named_path].bytes,named);CHECK_EQ(app.device.load->SessionGeneration(),app.device.load->MusicalGeneration());
+        app.controls.reset();app.serial.reset();RestartSessionDevice(app.device);WorkingSession restored;
+        CHECK_EQ(RestoreEither(app.device,restored),PatternFileResult::Ok);
+        CHECK(SamePattern(app.device.load->projection(),imported));CHECK_EQ(std::string(app.device.load->active_path()),named_path);
+        CHECK_EQ(DeviceSd::files["/"+named_path].bytes,named);
+    }
+}
+TEST_CASE(BtxPatternImport_invalid_missing_unresolved_and_cancel_preserve_current_work_promptly) {
+    for(unsigned mode=0;mode<4;++mode) {
+        BtxApplication app;CHECK(app.Load());app.Pump(300);
+        const auto revision=app.serial->WorkingTune().Revision();const auto original=*app.editor.Draft();
+        const auto generation=app.device.load->MusicalGeneration();
+        if(mode==0)DeviceSd::files["/bad.btp"].bytes={1,2,3};
+        if(mode==2) {
+            auto imported=original;imported.cells[0][0].instrument=98;
+            std::vector<uint8_t> bytes(kPatternFileCapacity);size_t n;
+            CHECK_EQ(EncodePatternFile(PatternFileKind::Development,imported,12500,bytes.data(),bytes.size(),n),PatternFileResult::Ok);bytes.resize(n);DeviceSd::files["/bad.btp"].bytes=bytes;
+        }
+        app.peer->hold_pattern_read=mode==3;
+        bool admitted=false;for(unsigned n=0;n<1000 && !admitted;++n){admitted=app.serial->RequestPatternLoad("bad.btp",app.now,BringUpSerial::LoadPath::SdRelative);if(!admitted)app.Pump(1);}CHECK(admitted);
+        if(mode==3){app.Pump(100);app.serial->CancelBttLoad();}
+        for(unsigned n=0;n<2000 && app.serial->BttLoadInProgress();++n)app.Pump(1);
+        CHECK_EQ(app.serial->PatternLoadResult(),BringUpSerial::PatternLoadState::Failed);
+        CHECK_EQ(app.serial->WorkingTune().Revision(),revision);CHECK_EQ(app.device.load->MusicalGeneration(),generation);
+        CHECK(SamePattern(*app.editor.Draft(),original));CHECK(!app.serial->BttMismatch());CHECK(!app.serial->BttNamedSaveUnsaved());
+    }
 }

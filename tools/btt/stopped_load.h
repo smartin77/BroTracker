@@ -118,6 +118,7 @@ class StoppedLoad : private Reader,private ReaderControl {
     uint32_t handoff_generation_=0,handoff_publication_=0;
     uint8_t handoff_phase_=0; // 1 waiting for upload retirement, 2 Load, 3 ACK/checkpoint, 4 receipt.
     uint8_t handoff_result_=0; // 1 rejected before apply, 2 applied/checkpoint failed, 3 applied/persisted.
+    bool pattern_adoption_=false;
     uint8_t handoff_checkpoint_=unsigned(PatternFileResult::Busy);
     LoadPhase phase_=LoadPhase::Empty;
     bool new_tune_=false,new_session_pending_=false;unsigned new_rows_=32;uint8_t new_identity_[16]{};
@@ -142,6 +143,7 @@ public:
     BTT_FLASHMEM("pattern_export") bool PatternExportCommand(std::string_view,const Bulk::Id&,const Bulk::Descriptor&,
         bool verified,bool ready,RealtimePattern&,void*,PatternWriter,char*,unsigned) noexcept;
     BTT_FLASHMEM("handoff_begin") bool HandoffCommand(std::string_view,bool ready,char*,unsigned) noexcept;
+    BTT_FLASHMEM("pattern_adopt") bool PatternAdoptCommand(std::string_view,const Bulk::Descriptor&,bool verified,bool ready,char*,unsigned) noexcept;
     BTT_FLASHMEM("handoff_service") unsigned ServiceHandoff(WorkingSession&,bool ready,char*,unsigned,SessionSaveSchedule* schedule=nullptr) noexcept;
     bool HandoffActive()const noexcept{return handoff_phase_>0 && handoff_phase_<4;}
     bool SameDocumentHandoff()const noexcept{return handoff_phase_==2 || handoff_phase_==3;}

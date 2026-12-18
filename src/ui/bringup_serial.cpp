@@ -222,6 +222,8 @@ bool BringUpSerial::RequestPatternLoad(std::string_view name,std::uint32_t now,L
     if(path==LoadPath::SdRelative) {
         if(!pattern_path_cap_ || !pattern_next_request_ || !BroTracker::ValidPatternTarget(name))return false;
     }
+    if(btt_working_.Ready())return RequestPatternImport(path==LoadPath::LegacyFilename?
+        std::string(BroTracker::kDevelopmentDirectory+1)+std::string(name):std::string(name),now);
     if(FilePending() || PatternLoadResult()==PatternLoadState::Pending || !MidiRecoveryStopped() || PatternListBusy())return false;
     if(path==LoadPath::LegacyFilename && (!BroTracker::CompatiblePatternName(name) || !file_pattern_.Assign(name)))return false;
     pattern_load_path_=path==LoadPath::SdRelative;pattern_pending_path_=name;
@@ -372,6 +374,7 @@ void BringUpSerial::Disconnect(const char* reason)
     btt_restore_survived_=editor_seen_ || btt_working_.Ready();
     btt_context_cap_=btt_restore_pending_=btt_restore_offered_=btt_restore_hold_=false;
     btt_restoring_=false;btt_restore_readiness_=false;btt_private_pending_=true;btt_restore_dirty_=false;btt_restore_snapshot_.Clear();
+    pattern_import_cap_=false;pattern_import_cancel_=0;pattern_import_snapshot_={};pattern_import_read_.Clear();
     btt_cap_=download_cap_=btt_digest_cap_=btt_boot_cap_=btt_current_cap_=false;btt_digest_request_={};btt_boot_request_={};
     DisconnectBttSave();
     export_receiver_.Disconnect();export_supported_=false;upload_cap_=false;bulk_->AllowVerifiedUpload(false);bulk_->AllowNamedCommit(false);target_client_.Disconnect();
@@ -1754,6 +1757,10 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
         if(stop_queued_ && pending_==Command::None && tx_offset_==tx_size_){Send(Command::Stop,now);stop_queued_=false;}
         else ServiceBttLoad(now);
         return;
+    }
+    if(pattern_import_cancel_ && pending_==Command::None && tx_offset_==tx_size_) {
+        tx_size_=std::snprintf(tx_,sizeof(tx_),"BTBTT1 PREADCANCEL 1 %u\n",pattern_import_cancel_);
+        tx_offset_=0;tx_write_attempted_=false;pattern_import_cancel_=0;return;
     }
     // Transport outranks informational STATUS. Finish its line, but do not wait
     // for its reply. STATE received during transport is ignored above; ACKs differ.

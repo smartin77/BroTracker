@@ -351,8 +351,15 @@ Changing mode or filter does not reset that directory. From a retained BTT, Save
 Pattern freezes the authoritative selected host pattern, including edits not yet
 published to the device. Standalone BTDP files store current instrument **slot
 indices** (255 means no assignment/inherit), note and OFF timing, dimensions and
-BPM. They contain no instrument definitions or samples: load them with the same
-instrument slot setup. Stable BTT IDs are translated only through the acknowledged
+BPM. They contain no instrument definitions or samples. Into a retained Tune,
+Load Pattern replaces the currently selected Pattern's cells/rows, preserving its
+stable identity, order references and the surrounding Tune. The destination Tune's
+BPM is retained, and slot references resolve against its current acknowledged map.
+Undefined slots reject the whole import. Different Tune-wide channel counts are
+rejected explicitly. Import applies while stopped through complete-snapshot
+adoption and checkpoints the automatic session; the named Tune remains unsaved
+until explicit Save. Cancel before application preserves current work; after
+application is requested, the UI waits for its checked outcome. Stable BTT IDs are translated only through the acknowledged
 current slot map. Unresolved references, FX, opaque Pattern fields and geometry
 that the standalone format cannot preserve are rejected explicitly; they are not
 silently stripped or remapped. Other Tune patterns and opaque Tune data are not

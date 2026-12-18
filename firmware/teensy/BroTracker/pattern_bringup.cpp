@@ -483,7 +483,7 @@ namespace
 #endif
         }
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-        if(advertise_snapshot) {static const char capability[] PROGMEM="BTBTT1 PEXPORTCAP 1\nBTBTT1 CONTEXTCAP 1\n";(void)QueueLine(capability);}
+        if(advertise_snapshot) {static const char capability[] PROGMEM="BTBTT1 PIMPORTCAP 1\nBTBTT1 PEXPORTCAP 1\nBTBTT1 CONTEXTCAP 1\n";(void)QueueLine(capability);}
         static constexpr char btt_caps[] BTT_DIGEST_LITERAL=
             "BTBTT1 HANDOFFCAP 1\nBTBTT1 COMMITCAP 1 scoped\nBTBTT1 TARGETCAP 1\nBTBTT1 NEWCAP 1\nBTBTT1 SAVECAP 1\nBTBTT1 EXPORTCAP 1 64\nBTBTT1 LOADCAP 1\nBTBTT1 DIGESTCAP 1\nBTBTT1 BOOTCAP 1\nBTBTT1 CURRENTCAP 1\n";
         if(advertise_snapshot) (void)QueueLine(btt_caps);
@@ -771,6 +771,36 @@ namespace
     }
     void StorageCommand(const char* line,std::uint32_t now);
     BTT_FLASHMEM("btt_dispatch") void BttCommand(const char* line) {
+        {uint32_t id;if(SnapshotFields(line,std::strlen(line),"BTBTT1 PREADCANCEL 1 ",&id,1)) {
+            (void)g_pattern_transfer.CancelWindow(id);return;
+        }}
+        {uint32_t f[2];if(SnapshotFields(line,std::strlen(line),"BTBTT1 PREADNEXT 1 ",f,2) && f[1] && f[1]<512 && f[1]%16==0) {
+            if(!g_pattern_transfer.Continue(f[0],f[1],millis())) {
+                char reply[100];std::snprintf(reply,sizeof(reply),"BTBTT1 PREADERROR 1 %lu stale-window\n",(unsigned long)f[0]);(void)QueueLine(reply);
+            }return;
+        }}
+        {uint32_t id;char path[256];
+            if(ParsePatternRead(line,id,path,sizeof(path))) {
+                auto result=PatternFileResult::Busy;uint32_t bpm=0;
+                if(g_protocol_connected && BulkSettled() && BttIdle() && !g_pattern_transfer.HasData()) {
+                    result=g_pattern_files.LoadRelative(g_storage_backend,path,g_storage_pattern,bpm);
+                    if(result==PatternFileResult::Ok) {
+                        g_snapshot_source=g_storage_pattern;
+                        g_pattern_transfer.SetWorkingNamespace(false);g_pattern_transfer.SetTempo(bpm);
+                        if(g_pattern_transfer.Begin(id,millis(),2,false,16))return;
+                        result=PatternFileResult::Busy;
+                    }
+                }
+                char reply[100];std::snprintf(reply,sizeof(reply),"BTBTT1 PREADERROR 1 %lu %s\n",(unsigned long)id,PatternFileResultName(result));
+                (void)QueueLine(reply);return;
+            }
+        }
+        {char reply[kPathProtocolCapacity];
+            if(g_btt_load.PatternAdoptCommand(line,g_upload.Describe(),g_upload.Verified(),
+                g_protocol_connected && BulkSettled() && BttIdle(),reply,sizeof(reply))) {
+                if(reply[0])(void)QueueLine(reply);return;
+            }
+        }
         {char reply[kPathProtocolCapacity];
             if(g_btt_load.PatternExportCommand(line,g_link.State().Operation(),g_upload.Describe(),g_upload.Verified(),
                 g_protocol_connected && BulkSettled() && BttIdle(),g_storage_pattern,nullptr,

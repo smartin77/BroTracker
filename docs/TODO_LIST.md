@@ -135,53 +135,125 @@
   and duplicated foreground scratch. Prove transfer/audio/rollback lifetimes;
   do not promise recovery of the whole 38,720-byte coordinator reservation.
 
-### Agreed next sequence: basic saving
+### Save/Pattern qualification and agreed next sequence
 
-1. [ ] Integrate basic Save Tune / Save As in small reviewed slices: accepted Name
-   plus confirmed browser directory, a complete current BTX snapshot, existing target
-   inspection/upload/checked commit, and explicit success/failure/uncertainty. Append
-   `.btt` without duplicating its suffix. VERIFIED is not saved. Recheck inspected
-   target facts before mutation. UI/orchestration and same-document session handoff
-   are now implemented; see `_backyard/save-completion/REPORT.md` for validation
-   and qualification limits. Owner physical/listening/visual acceptance stays open.
-2. [ ] Coordinate the accepted destination and exact saved snapshot revision with
-   current-document context and automatic session persistence. Adopt only confirmed
-   success; later edits remain unsaved. Name OK commits text only, not a file Save.
-   Keep embedded tune title distinct from filesystem filename and named-file saving
-   separate from automatic current-session persistence.
-   A separate host named-save baseline and integrity-bound device context handoff
-   are implemented. File Saved, device applied and checkpoint confirmed remain
-   separate; complete retained-BTT automatic checkpoints reuse the existing scheduler.
-   Startup/STOP follow-up: retained checkpoints now wait for the exact stopped
-   readiness guard, with change-only blocker diagnostics and no per-turn Busy
-   response flood. Untouched/restored instrument visits may retire on disconnect;
-   dirty/in-flight rollback remains owned. Host serial turns are time/byte bounded,
-   explicit framed STOP uses the existing priority lane, and close has one 6.5s
-   overall deadline with explicit not-saved/uncertain results. Automated regressions
-   and production ARM compilation are recorded under `_backyard/startup-blockage-fix`;
-   firmware upload/physical qualification of these fixes remains open. Sample-browser
-   OK/Cancel redesign and supported retained-Tune sample replacement remain deferred.
-   Confirmed follow-up: retained-Tune policy rejects sample audition PLAY/CANCEL
-   and live sample EDIT although the UI admits/stages them. Generic rejections
-   leave the host pending until timeout and can show Unknown/Waveform unavailable.
-   Truthful availability and prompt rejection settlement remain open; do not bypass
-   document/rollback guards. Evidence: `_backyard/transport-after-upload/ANALYSIS.md`.
-   Post-STOP restart follow-up now owns deferred framed commands, preserves STOP
-   priority, correlates bounded read-only verification and settles rejected STATUS
-   without false connection loss. See `_backyard/post-stop-restart-fix/REPORT.md`
-   for automated, uploaded-firmware and actual UI/device qualification evidence;
-   owner listening/visual acceptance and deferred sample work remain separate.
-3. [ ] Complete basic Pattern saving: selected-directory UI and authoritative
-   retained-BTT export reuse production upload and the existing `.btp` checked writer.
-   BTDP references current instrument slots, not embedded resources. Unresolved
-   references, FX/opaque Pattern fields and unsupported geometry reject without loss.
-   Legacy `.btdev` compatibility remains. Owner qualification remains open.
-4. [ ] Physically qualify named Save / Save As / reload and session continuation.
-   Automated tests and ARM compilation do not establish physical or owner acceptance.
+* [x] Implement Tune Save/Save As, checked destination/session handoff and selected
+  Pattern export. Actual root/replacement/nested saves, root Tune reload and
+  session continuation passed within the [qualification scope](../_backyard/save-owner-qualification/REPORT.md).
+  Listening, nested reload and unavailable Undo/Redo were not passed by substitution.
+* [x] Complete retained-Tune Pattern import using read-only PREAD, checked slot
+  mapping and complete snapshot adoption. Actual export - edit - import, session
+  continuation and subsequent Tune Save/reload passed. This supersedes the earlier
+  retained-policy Pattern Load rejection; the surrounding close failure remains
+  [BTX-001](#btx-001). [Completion evidence](../_backyard/pattern-load-completion/REPORT.md)
+* [x] Qualify post-STOP restart on installed production firmware; owner witnessed
+  and accepted transport. Do not request a redundant owner transport check.
+  [Fix and acceptance](../_backyard/post-stop-restart-fix/REPORT.md)
+* [ ] Resolve the current issues below and plan the separate
+  [reusable Windows suites](TESTING.md#planned-reusable-windows-ui-suites).
+  Broad qualification and physical fault/power-loss checks remain open.
 
-Durable COMMIT integration, reset reconciliation, record retirement and power-loss
-qualification remain explicitly deferred/open below; further persistent recovery
-expansion is not automatically the next task or a prerequisite for this sequence.
+1. Owner merges current work into master.
+2. Start the basic Amiga MOD importer in a separate Codex thread.
+3. Address UI in batches alongside importer work.
+4. Keep known bugs visible; link regressions and fixes to stable IDs below.
+
+`.btproj` and `.btm` remain deferred. No merge or framework implementation is
+part of this documentation task.
+
+### Current known bugs (2026-12-18)
+
+IDs are permanent: retain them when resolved and cite them in fixes/regressions.
+Report closure means the reporting task ended, not that every observed defect is
+fixed. Evidence under `_backyard` is local/ignored and must remain available for
+review; it is not a tracked deliverable. Unknown causes below are not diagnoses.
+
+#### BTX-001
+
+**Open, confirmed - close/checkpoint timeout after Tune reload.** Reproduce:
+Save a test Tune, reload it through the UI, then close immediately. Close reaches
+its overall deadline and reports not-saved/uncertain; later restoration does not
+prove that checkpoint succeeded. Impact: no confirmed exit persistence receipt.
+Cause unconfirmed. [Evidence](../_backyard/pattern-load-completion/REPORT.md#actual-ui-qualification).
+Done when repeated saved-script reload - close runs receive the exact session
+Save ACK within the existing overall bound and restored complete bytes/context
+match; retain explicit uncertainty on injected failure.
+
+#### BTX-002
+
+**Open observation - direct Close during playback is slower than Enter - Close.**
+Reproduce both routes from the same playing Tune/state. Impact: visible exit delay;
+no established timing distribution, cause or universal timeout claim. Track the
+owner-reported comparison separately from BTX-001. Existing close design has one
+6500 ms overall deadline ([design/fix evidence](../_backyard/startup-blockage-fix/REPORT.md#implemented-fix));
+[successful transport/exit evidence](../_backyard/post-stop-restart-fix/REPORT.md)
+does not measure this comparison. Done when the Transport suite records input ?
+STOP ACK - checkpoint ACK - process-exit timings for both routes over repeated
+matched runs, and direct Close has no unexplained additional wait and meets an
+explicitly agreed latency bound. Preserve honest failure outcomes.
+
+#### BTX-003
+
+**Open, confirmed intermittent - startup Pattern readback incomplete.** Reproduce:
+fresh GUI restoration can exhaust three readback attempts; later ordinary Tune
+Load recovers. Impact: startup cannot adopt a usable document. Missing legacy
+snapshot cell records were captured; the discard/transport cause is unconfirmed.
+[Initial failure](../_backyard/save-owner-qualification/REPORT.md#concrete-defects-and-limits),
+[later missing-record evidence](../_backyard/pattern-load-completion/REPORT.md#failed-attempts-and-concrete-limits).
+Windowed Pattern import passed but did not change legacy startup readback. Done
+when repeated fresh-start/reconnect scripts validate every expected cell and
+complete bytes without manual Load; missing-record injection must fail explicitly
+and recover within bounded retries without partial adoption.
+
+#### BTX-004
+
+**Open, confirmed - sample admission/cancellation conflicts with retained-Tune policy.**
+Reproduce: during playback visit Instrument 6, select another WAV, press P, then
+Enter twice to confirm replacement; Escape requests cancellation. PLAY/EDIT are
+rejected with `retained-tune-or-load-busy`; host pending/rollback can outlast its
+normal timeout, leaving Unknown/Waveform unavailable and blocking return/clean
+checkpoint. Impact: no audition/replacement and delayed cancellation/uncertain
+close. [Valid sample reproduction and preservation evidence](../_backyard/save-owner-qualification/REPORT.md#case-results),
+[policy analysis](../_backyard/transport-after-upload/ANALYSIS.md#concrete-code-findings-and-confidence).
+Done when UI availability matches supported policy and correlated rejection/
+Cancel settle promptly within documented bounds, preserve original assignment and
+release only safely completed ownership. Supported retained-Tune sample mutation
+and browser OK/Cancel redesign remain separately scoped/deferred; do not bypass
+ownership guards to obtain a pass.
+
+#### BTX-005
+
+**Open, confirmed occurrence - MIDI completion stall blocks checkpoint admission.**
+Reproduce context: playback with live edits in the Save qualification; fault 8,
+cleanup pending and `midi-transfer` checkpoint rejection blocked immediate
+Load/Save entry. Deterministic trigger/cause unconfirmed; Save is not established
+as the cause. Impact: workflow blocked, completion/persistence unconfirmed until
+recovery. [Evidence](../_backyard/save-owner-qualification/REPORT.md#concrete-defects-and-limits).
+Later healthy telemetry/close does not close this occurrence. Done when a captured
+trigger has a regression and repeated UI playback/edit/STOP/checkpoint runs settle
+MIDI cleanup and exact checkpoint ACK within bounded waits, without reconnect;
+fault injection must retain safe explicit failure.
+
+### Resolved incidents and feature gaps
+
+* **BTX-006 - resolved:** paused/startup automatic-checkpoint Busy flood and host
+  service starvation. [Incident](../_backyard/btx-startup-2043/ANALYSIS.md),
+  [readiness/STOP/close fix](../_backyard/startup-blockage-fix/REPORT.md), and
+  [post-upload zero-flood evidence](../_backyard/transport-after-upload/ANALYSIS.md).
+  Do not carry the old flood forward as current startup readback BTX-003.
+* **BTX-007 - resolved, owner accepted:** deferred command loss after STOP and
+  rejected STATUS remaining pending caused blocked restart/false connection loss.
+  [Production fix and eight actual UI cycles](../_backyard/post-stop-restart-fix/REPORT.md).
+  This does not close MIDI completion BTX-005 or sample BTX-004.
+* **BTX-008 - resolved:** retained-Tune standalone Pattern Load policy rejection
+  and delayed failure from the earlier Save qualification. Replaced with checked
+  read/import/adoption; [actual UI completion](../_backyard/pattern-load-completion/REPORT.md).
+  Undefined slots and differing channel counts deliberately reject atomically.
+* **Feature gaps, not regressions:** Undo/Redo have no mapped UI actions
+  ([controls](BTX_CONTROLS.md#pattern)); native API capability does not qualify a
+  UI workflow. No second-Pattern editing route was found in the qualification.
+  Broader arrangement, supported sample replacement and Project/Module operations
+  remain unavailable/deferred, distinct from misleading admission in BTX-004.
 
 ### After basic saving: MOD import and initial effects
 
@@ -472,6 +544,15 @@ project directories, sample collection and cache packaging remain deferred.
   Host selection is not persisted into device session context or across fresh context
   restoration in that slice; the following integration now supplies the handoff/UI.
   Native regressions and Windows/ArkOS builds: `_backyard/btt-named-destination/REPORT.md`.
+* [x] Import standalone `.btp`/legacy `.btdev` into the selected stable Pattern
+  in BTX's retained Tune. Keep destination BPM, reject undefined current-slot
+  references, compose with the existing lossless model/rewriter and consume the
+  verified private upload through stopped publication/adoption/session checkpoint.
+  Named Tune Save remains explicit. Root/nested path, preservation, rejection,
+  cancellation, dirty-state and session regressions plus actual Windows/Teensy UI
+  qualification: `_backyard/pattern-load-completion/REPORT.md`. Tune-wide channel
+  mismatch is rejected; legacy unwindowed readback and one post-Tune-reload close
+  deadline remain concrete qualification limitations recorded there.
 * [x] Wire accepted Name/confirmed General directory to complete Save Tune / Save As
   and authoritative selected-Pattern export. Reuse production inspection/upload/
   checked commit and immutable integrity-bound stopped Load/ACK/checkpoint. Keep

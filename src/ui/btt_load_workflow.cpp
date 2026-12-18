@@ -3,6 +3,125 @@
 #include <algorithm>
 #include <charconv>
 #include <random>
+#include "bringup/pattern_import_protocol.h"
+
+bool BringUpSerial::RequestPatternImport(std::string_view path,uint32_t now) {
+    if(!pattern_import_cap_ || !upload_cap_ || pattern_import_cancel_ || !BttSaveSettled() || UserActionsBlocked() ||
+       pending_!=Command::None || tx_offset_!=tx_size_ || !next_snapshot_id_ ||
+       !BroTracker::ValidPatternTarget(path))return false;
+    if(btt_working_.Snapshot(pattern_import_snapshot_)!=btt::Result::Ok)return false;
+    pattern_import_id_=next_snapshot_id_++;
+    pattern_import_next_=pattern_import_cells_=0;
+    pattern_import_read_.Clear();pattern_import_read_.Request(pattern_import_id_,now,2);
+    pattern_pending_path_=path;
+    tx_size_=std::snprintf(tx_,sizeof(tx_),"BTBTT1 CONTEXT 1\n");
+    tx_offset_=0;tx_write_attempted_=false;
+    btt_at_=now;btt_submitted_=false;btt_load_=BttLoad::PatternImport;pattern_import_phase_=PatternImport::Context;
+    pattern_load_state_=PatternLoadState::Pending;preview_.Suspend(true);
+    std::strcpy(file_status_,"Reading standalone Pattern; destination Tune BPM retained");return true;
+}
+bool BringUpSerial::PatternImportLine(std::string_view line,uint32_t now) {
+    if(line=="BTBTT1 PIMPORTCAP 1"){pattern_import_cap_=connected_;return true;}
+    if(btt_load_!=BttLoad::PatternImport)return false;
+    if(line.rfind("BTBTT1 CONTEXT 1 ",0)==0 && pattern_import_phase_==PatternImport::Context) {
+        std::istringstream input(std::string(line.substr(17)));uint32_t generation,pattern;std::string token,extra;
+        char path[256];
+        if(!(input>>generation>>pattern>>token) || input>>extra || !generation || pattern!=btt_pattern_ ||
+           (token!="-" && !BroTracker::DecodePathToken(token.c_str(),path,sizeof(path),true)) ||
+           (token=="-"?std::string():std::string(path))!=btt_destination_) {
+            FailBttLoad("Pattern import context changed; current host Tune retained",true);return true;
+        }
+        btt_generation_=generation;char encoded[512];
+        if(!BroTracker::EncodePathToken(pattern_pending_path_.c_str(),encoded,sizeof(encoded))){FailBttLoad("Invalid Pattern path",false);return true;}
+        tx_size_=std::snprintf(tx_,sizeof(tx_),"BTBTT1 PREAD 1 %u %s\n",pattern_import_id_,encoded);
+        tx_offset_=0;tx_write_attempted_=false;pattern_import_phase_=PatternImport::Read;
+        pattern_import_read_.Request(pattern_import_id_,now,2);return true;
+    }
+    if(line.rfind("BTBTT1 PREADERROR 1 ",0)==0 && pattern_import_phase_==PatternImport::Read) {
+        std::istringstream input(std::string(line.substr(20)));uint32_t id;std::string reason,extra;
+        if(input>>id>>reason && !(input>>extra) && id==pattern_import_id_) {
+            const auto message="Pattern import rejected: "+reason+"; current Tune retained";FailBttLoad(message.c_str(),false);
+        }return true;
+    }
+    if((line.rfind("BTPATTERN1 BEGIN ",0)==0 || line.rfind("BTPATTERN1 CELL ",0)==0 ||
+        line.rfind("BTPATTERN1 END ",0)==0 || line.rfind("BTPATTERN1 SNAPERR ",0)==0) && pattern_import_phase_==PatternImport::Read) {
+        BroTracker::SnapshotMessage message;
+        const bool parsed=BroTracker::ParseSnapshotMessage(line.data(),line.size(),message);
+        if(parsed && (message.fields[0]!=pattern_import_id_ || message.version!=2))return true;
+        const auto result=pattern_import_read_.Accept(line.data(),line.size(),now);
+        if(result!=BroTracker::SnapshotAssemblyStatus::Ignored && parsed) {
+            if(message.kind==BroTracker::SnapshotMessageKind::Begin)pattern_import_cells_=message.fields[4];
+            if(message.kind==BroTracker::SnapshotMessageKind::Cell && (message.fields[1]+1)%16==0 && message.fields[1]+1<pattern_import_cells_)
+                pattern_import_next_=message.fields[1]+1;
+        }
+        if(result==BroTracker::SnapshotAssemblyStatus::Rejected || result==BroTracker::SnapshotAssemblyStatus::Timeout)
+            FailBttLoad("Pattern import read failed; current Tune retained",false);
+        return true;
+    }
+    if(line.rfind("BTBTT1 PADOPTED 1 ",0)==0) {
+        uint32_t f[9]{};
+        if(pattern_import_phase_!=PatternImport::Wait || !BroTracker::SnapshotFields(line.data(),line.size(),"BTBTT1 PADOPTED 1 ",f,9) ||
+           f[0]!=pattern_import_id_ || f[5]!=bulk_->UploadLength() || f[6]!=bulk_->UploadRawCrc() || f[7]!=bulk_->UploadBttCrc())return true;
+        if(f[1]==1){FailBttLoad("Pattern import rejected before application; current Tune retained",false);return true;}
+        if((f[1]!=2 && f[1]!=3) || !f[2] || !f[3] || f[4]!=btt_pattern_)return true;
+        if(btt_working_.AdoptCandidate(pattern_import_snapshot_.Document().backing)!=btt::Result::Ok) {
+            FailBttLoad("Pattern applied but host adoption failed; reconciliation required",true);return true;
+        }
+        btt_generation_=f[2];btt_adopted_revision_=btt_working_.Revision();
+        pattern_import_runtime_.transfer_id=f[3];pattern_assembler_.InstallConfirmed(pattern_import_runtime_);
+        preview_.FileLoaded();preview_.ConfirmWorking(pattern_import_runtime_,f[3],0);preview_.Suspend(false);
+        btt_editor_install_=true;btt_restore_install_=true;editor_seen_=false;
+        btt_restore_snapshot_.InstallConfirmed(pattern_import_runtime_);
+        pattern_load_state_=PatternLoadState::Succeeded;btt_load_=BttLoad::Idle;
+        bulk_->ReleaseUpload();pattern_import_snapshot_={};pattern_import_read_.Clear();
+        snapshot_requested_=true;next_refresh_=true;tempo_.Refresh();collection_request_=true;collection_ready_=false;
+        std::snprintf(file_status_,sizeof(file_status_),"Pattern imported; Tune unsaved; BPM retained; session %s",f[1]==3?"checkpoint confirmed":"checkpoint failed");
+        Log("Pattern import:",file_status_);return true;
+    }
+    if(line.rfind("BTBTT1 ERROR ",0)==0 || line.rfind("BTTEST1 ERROR command-",0)==0) {
+        FailBttLoad("Pattern import command rejected; current host Tune retained",btt_submitted_);return true;
+    }
+    return false;
+}
+void BringUpSerial::ServicePatternImport(uint32_t now) {
+    if(now-btt_at_>=60000){FailBttLoad("Pattern import timed out; current host Tune retained",btt_submitted_);return;}
+    if(pattern_import_phase_==PatternImport::Read) {
+        if(pattern_import_next_ && tx_offset_==tx_size_ && pending_==Command::None) {
+            tx_size_=std::snprintf(tx_,sizeof(tx_),"BTBTT1 PREADNEXT 1 %u %u\n",pattern_import_id_,pattern_import_next_);
+            tx_offset_=0;tx_write_attempted_=false;pattern_import_next_=0;
+        }
+        if(pattern_import_read_.Tick(now)==BroTracker::SnapshotAssemblyStatus::Timeout){FailBttLoad("Pattern read timed out; current Tune retained",false);return;}
+        const auto* read=pattern_import_read_.Snapshot();if(!read)return;
+        BroTracker::BttWorkingTune candidate;
+        if(candidate.AdoptCandidate(pattern_import_snapshot_.Document().backing)!=btt::Result::Ok) {
+            FailBttLoad("Pattern import allocation/validation failed; current Tune retained",false);return;
+        }
+        const auto imported=candidate.ImportPattern(btt_pattern_,read->pattern,btt_map_.data(),unsigned(btt_map_.size()));
+        if(imported!=btt::Result::Ok) {
+            FailBttLoad(imported==btt::Result::Unsupported?"Pattern channel count differs from destination Tune; current Tune retained":
+                imported==btt::Result::Capacity?"Pattern import allocation failed; current Tune retained":
+                "Pattern import rejected: unresolved instrument slot or invalid contents; current Tune retained",false);return;
+        }
+        if(candidate.Snapshot(pattern_import_snapshot_)!=btt::Result::Ok) {
+            FailBttLoad("Pattern import snapshot composition failed; current Tune retained",false);return;
+        }
+        pattern_import_runtime_=*read;pattern_import_runtime_.tempo_hundredths=btt_working_.Bpm();
+        if(!bulk_->Upload(pattern_import_snapshot_,device_facts_.boot,now)){FailBttLoad("Pattern import upload unavailable; current Tune retained",false);return;}
+        pattern_import_phase_=PatternImport::Upload;
+    }
+    if(pattern_import_phase_==PatternImport::Upload) {
+        if(bulk_->UploadResult()==BttBulkTransport::Result::Failed){FailBttLoad("Pattern import upload failed; current Tune retained",false);return;}
+        if(bulk_->UploadResult()!=BttBulkTransport::Result::Verified)return;
+        pattern_import_phase_=PatternImport::Adopt;
+    }
+    if(pattern_import_phase_==PatternImport::Adopt && tx_offset_==tx_size_ && pending_==Command::None) {
+        const auto view=host_view_.row | (host_view_.channel<<8) | (unsigned(host_view_.field)<<16) | (unsigned(host_view_.header)<<24);
+        tx_size_=std::snprintf(tx_,sizeof(tx_),"BTBTT1 PADOPT 1 %u %u %u %u %u %u %u %u\n",pattern_import_id_,btt_generation_,btt_pattern_,
+            bulk_->UploadLength(),bulk_->UploadRawCrc(),bulk_->UploadBttCrc(),view,unsigned(mute_.Mask()));
+        tx_offset_=0;tx_write_attempted_=false;btt_submitted_=true;pattern_import_phase_=PatternImport::Wait;
+        std::strcpy(file_status_,"Applying imported Pattern through stopped Tune publication");
+    }
+}
 
 bool BringUpSerial::BttPatternReadback()const{
     return btt_load_==BttLoad::RestoreBaseline || (btt_load_==BttLoad::Readback && !btt_restoring_);
@@ -27,6 +146,10 @@ void BringUpSerial::BttReadbackFailed(uint32_t now){
     Log("BTT pattern readback incomplete; fresh-ID read-only retry in 1000 ms; LOAD is not replayed");
 }
 void BringUpSerial::FailBttLoad(const char* why,bool mismatch){
+    if(btt_load_==BttLoad::PatternImport){
+        if(pattern_import_phase_==PatternImport::Read)pattern_import_cancel_=pattern_import_id_;
+        bulk_->ReleaseUpload();pattern_import_snapshot_={};pattern_import_read_.Clear();
+    }
     BroTracker::HostLogf(log_,BroTracker::HostLogLevel::Debug,"Recovery attempt","operation=btt-load-or-restore result=%s elapsed_ms=%u deadline_ms=60000 decision=abandon-retain-host; no mutation replay",why,diagnostic_now_-btt_at_);
     btt_readonly_retry_=false;
     btt_readback_retry_pending_=false;
@@ -39,6 +162,8 @@ void BringUpSerial::FailBttLoad(const char* why,bool mismatch){
 void BringUpSerial::CancelBttLoad(){
     BroTracker::DevTraceRequest trace(log_,"CancelBttLoad");
     if(!BttLoading())return;
+    if(btt_load_==BttLoad::PatternImport && btt_submitted_){std::strcpy(file_status_,"Pattern application requested; waiting for checked outcome");return;}
+    if(btt_load_==BttLoad::PatternImport){FailBttLoad("Pattern import cancelled before application; current Tune retained",false);return;}
     bulk_->CancelDownload();
     // A transmitted LOAD is never replayed/rolled back. Its cancellation may
     // race publication; keep the prior host model locked until explicit reload.
@@ -77,6 +202,7 @@ void BringUpSerial::StartBttRestore(uint32_t now){
 }
 bool BringUpSerial::BttLine(uint32_t now){
     const std::string_view line(line_,used_);
+    if(PatternImportLine(line,now))return true;
     if(line=="BTBTT1 HANDOFFCAP 1"){handoff_cap_=connected_;return true;}
     if(line=="BTBTT1 PEXPORTCAP 1"){pattern_export_cap_=connected_;return true;}
     if(BttSaveLine(now))return true;
@@ -224,6 +350,7 @@ bool BringUpSerial::BttLine(uint32_t now){
     return false;
 }
 void BringUpSerial::ServiceBttLoad(uint32_t now){
+    if(btt_load_==BttLoad::PatternImport){ServicePatternImport(now);return;}
     if(btt_restoring_ && btt_boot_request_ &&
        (!device_facts_valid_ || std::strcmp(device_facts_.boot,btt_restore_boot_.data()))){
         bulk_->CancelDownload();FailBttLoad("BTT context boot identity changed; prior host draft retained",true);return;
