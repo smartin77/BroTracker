@@ -347,6 +347,13 @@ namespace
         void Command(Bulk::Bytes)override;
         void Stop()override{SubmitTransport(PatternRequest::Stop);}
         void Reply(const char* p)override{g_tx.Push(p);}
+        bool Reject(Bulk::Bytes line,const char* reason)override {char reply[128];ProductionBulkLink::Rejection(line,reason,reply,sizeof(reply));return g_tx.Push(reply);}
+        void Trace(const char* event,Bulk::Bytes line)override {
+            // Bounded transitions only; diagnostics never gate command admission.
+            if(!TxRoom(1))return;
+            char reply[128];const auto crc=Bulk::Crc(0xffffffffu,line.data,line.size)^0xffffffffu;
+            std::snprintf(reply,sizeof(reply),"BTBULK1 COMMAND 1 %s %u %08lx\n",event,unsigned(line.size),(unsigned long)crc);g_tx.Push(reply);
+        }
     } g_link_route;
     struct DownloadProvider final:btt::CurrentBttDownload::Provider {
         bool Acquire()override{return g_btt_load.AcquireBinaryExport(g_protocol_connected && BulkSettled() && BttIdle());}

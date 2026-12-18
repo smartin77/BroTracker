@@ -23,6 +23,7 @@
 #include "ui/host_warning.h"
 #include "ui/text_renderer.h"
 #include "ui/sdl/sdl_display_backend.h"
+#include "window_placement.h"
 
 namespace {
 int ReportFailure(FILE* log, const std::string& detail, const std::string& log_path) {
@@ -42,7 +43,8 @@ int main(int argc, char* argv[]) try {
     HostWarningPresentation warning_presentation(SDL_GetTicks());
     char* preference_path = SDL_GetPrefPath("BroTracker", "BroTracker Terminal");
     if (!preference_path) return ReportFailure(nullptr, std::string("No writable log location: ") + SDL_GetError(), "");
-    const std::filesystem::path log_path = std::filesystem::u8path(preference_path) / "brotracker-terminal.log";
+    const auto preference_directory = std::filesystem::u8path(preference_path);
+    const std::filesystem::path log_path = preference_directory / "brotracker-terminal.log";
     SDL_free(preference_path);
     const auto config_path=RuntimeConfigPath();
     const auto host_config=BroTracker::LoadHostConfig(config_path,BroTracker::UseSafeConfig(argc,argv));
@@ -77,12 +79,18 @@ int main(int argc, char* argv[]) try {
     WarningRenderer warning_renderer(warning_assets);
     WarningText warning_text;warning_text.Select(warning_assets,host_config.config.language);
     Framebuffer framebuffer(SCREEN_WIDTH, SCREEN_HEIGHT);
+    BroTracker::WindowsWindowPlacement placement(preference_directory/"windows-window.state",log_file,
+        !BroTracker::UseSafeConfig(argc,argv));
 #if BROTRACKER_WINDOWS_EMPTY_TITLE
     SdlDisplayBackend display("", false);
 #else
     SdlDisplayBackend display("BroTracker Terminal", false);
 #endif
+    display.BeforeShow([](SDL_Window* window,void* context){
+        static_cast<BroTracker::WindowsWindowPlacement*>(context)->BeforeShow(window);
+    },&placement);
     if (!display.Initialize(640, 480)) return failure("SDL initialization failed");
+    placement.Observe(display.Window());
     LogSdlHostDiagnostics(log_file);
     std::unique_ptr<WindowsAudioBridge> audio;
     try { audio = std::make_unique<WindowsAudioBridge>(log_file); }
@@ -126,6 +134,9 @@ int main(int argc, char* argv[]) try {
         if(serial.UserActionsBlocked() || controls.PatternInputBlocked()) {editor_input.Cancel();tempo_input.Cancel();}
         SDL_Event event;
         while (!controls.Quit() && SDL_PollEvent(&event)) {
+            if(event.type==SDL_WINDOWEVENT && event.window.windowID==SDL_GetWindowID(display.Window()) &&
+               (event.window.event==SDL_WINDOWEVENT_MOVED || event.window.event==SDL_WINDOWEVENT_SIZE_CHANGED ||
+                event.window.event==SDL_WINDOWEVENT_RESTORED))placement.Observe(display.Window());
             DevInputEvent input_event(dev_input_trace,log_file,event,controls);
             text_controller.Observe(event);
             if(event.type==SDL_KEYUP && event.key.keysym.sym==SDLK_LEFT)
@@ -272,6 +283,7 @@ int main(int argc, char* argv[]) try {
         }
     }
     if (audio) audio->Stop(); // Join the host audio worker before the shared log closes.
+    if(!display_failed){placement.Observe(display.Window());placement.Save();}
     BroTracker::HostLog(log_file,BroTracker::HostLogLevel::Basic,"Terminal","BroTracker Terminal clean shutdown");
     // Serial worker is destroyed (and handle closed) before the shared FILE.
     return display_failed ? ReportFailure(log_file, "Presentation failed; terminal closed; device playback may continue", log_path.u8string()) : 0;

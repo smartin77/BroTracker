@@ -14,7 +14,7 @@ struct Wire final:Transport {std::vector<uint8_t> in,out;unsigned max=13;bool ze
 struct Time final:Clock{uint32_t Micros()override{return 0;}};
 struct Route final:ProductionBulkLink::Routing {bool room=true;unsigned stops=0;std::vector<std::string> commands,replies;
  bool CommandRoom()const override{return room;}
- void Command(Bytes b)override{commands.emplace_back(reinterpret_cast<const char*>(b.data),b.size);}
+ void Command(Bytes b)override{CHECK_EQ(b.data[b.size],0u);commands.emplace_back(reinterpret_cast<const char*>(b.data));}
  void Stop()override{++stops;}
  void Reply(const char* p)override{replies.emplace_back(p);}
 };
@@ -65,7 +65,7 @@ TEST_CASE(ProductionLinkOversizeBusyAndEntryFailureDoNotExecuteOrGuessTextMode) 
  Setup s;s.Connect();std::string large(700,'X');large+="\nBTDEVICE1 GET 1\n";
  for(unsigned at=0;at<large.size();at+=100){auto n=std::min<unsigned>(100,large.size()-at);s.Feed(Kind::Text,{reinterpret_cast<const uint8_t*>(large.data()+at),uint16_t(n)});s.Step(4);}
  CHECK_EQ(s.route.commands.size(),1u);CHECK_EQ(s.route.commands[0],"BTDEVICE1 GET 1");
- s.route.room=false;s.Text("BTTEST1 START\n");s.Step(4);CHECK_EQ(s.route.commands.size(),1u);s.Feed(Kind::Stop);s.Step(4);CHECK_EQ(s.route.stops,1u);s.route.room=true;s.Step();CHECK_EQ(s.route.replies.back(),"BTTEST1 ERROR command-busy\n");
+ s.route.room=false;s.Text("BTTEST1 START\n");s.Step(4);CHECK_EQ(s.route.commands.size(),1u);s.Feed(Kind::Stop);s.Step(4);CHECK_EQ(s.route.stops,1u);s.route.room=true;s.Step();CHECK_EQ(s.route.replies.back(),"BTTEST1 REJECTED 1 START cancelled-by-stop\n");
  Setup lost;lost.owner.Entry(enter,boot,true,true,1);lost.wire.zero=true;lost.now=2001;lost.Step();CHECK(lost.owner.Mode()==Mode::Lost);lost.owner.Observe(false,1);CHECK(lost.owner.Legacy());
 }
 TEST_CASE(ExistingFifoOwnsLongDiagnosticLineWithoutAnotherBufferOrTruncation) {
@@ -103,4 +103,29 @@ TEST_CASE(ProductionLinkLegacyOutputConsumerOnlyAdvancesValidatedAcceptedBytes) 
   while(q.Count()){p=q.Data(n);q.Consume(s.owner.Output(s.wire,reinterpret_cast<const uint8_t*>(p),unsigned(n)));}
   CHECK_EQ(std::string(s.wire.out.begin(),s.wire.out.end()),"BTTEST1 STATE IDLE\n");
  }
+}
+
+TEST_CASE(ProductionLinkOwnsDeferredPostStopGetAcrossScratchAndReplyPressure) {
+ Setup s;s.Connect();s.route.room=false;
+ s.Feed(Kind::Stop);s.Text("\nBTMIDIDELAY1 GET 1 77\n");s.Step(50);
+ CHECK_EQ(s.route.stops,1u);CHECK(s.route.commands.empty());CHECK(s.route.replies.empty());
+ s.Text("BTTEST1 STATUS\n");s.Step(10);CHECK(s.route.commands.empty());
+ CHECK_EQ(s.route.replies.back(),"BTTEST1 STATUSREJECTED 1 busy\n");
+ s.route.room=true;s.Step(10);CHECK_EQ(s.route.commands.size(),1u);CHECK_EQ(s.route.commands[0],"BTMIDIDELAY1 GET 1 77");
+ s.Step(50);CHECK_EQ(s.route.commands.size(),1u); // Exactly once, no mutation replay.
+}
+TEST_CASE(ProductionLinkFullSlotRejectsGetWithItsIdAndKeepsAdmittedCommand) {
+ Setup s;s.Connect();s.route.room=false;s.Text("BTTEST1 STATUS\n");s.Step(10);
+ s.Text("BTMIDIDELAY1 GET 1 87\n");s.Step(10);CHECK_EQ(s.route.replies.back(),"BTMIDIDELAY1 ERROR 1 87 3\n");
+ s.route.room=true;s.Step(5);CHECK_EQ(s.route.commands.size(),1u);CHECK_EQ(s.route.commands[0],"BTTEST1 STATUS");
+}
+TEST_CASE(ProductionLinkDisconnectAbandonsDeferredCommandWithoutReplayingOnFreshBoot) {
+ Setup s;s.Connect();s.route.room=false;s.Text("BTTEST1 START\n");s.Step(8);s.owner.Observe(false,1);s.owner.Observe(true,2);
+ s.route.room=true;s.Step(8);CHECK(s.route.commands.empty());CHECK(s.owner.Legacy());
+}
+
+TEST_CASE(ProductionLinkDeferredShortCommandKeepsCStringTerminatorAfterLongRequest) {
+ Setup s;s.Connect();s.Text("BTBTT1 CURRENT 1 1 2 3 4\n");s.Step(8);s.route.room=false;
+ s.Text("BTTEST1 STATUS\n");s.Step(8);s.route.room=true;s.Step(8);
+ CHECK_EQ(s.route.commands.back(),"BTTEST1 STATUS");
 }

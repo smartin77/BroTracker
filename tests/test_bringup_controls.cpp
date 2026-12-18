@@ -114,7 +114,13 @@ void AudioReadinessRegressions() {
         if(!std::strcmp(response,"timeout")) {
             t.now+=6001;t.Tick();t.port->Expect("BTTEST1 STATUS\n");t.Reply("BTTEST1 STATE IDLE\n");
             CHECK(std::strstr(t.serial.Status(),"acknowledgment timeout"));
-        } else t.Reply(response);
+        } else {
+            t.Reply(response);
+            if(!std::strcmp(response,"BTTEST1 ERROR command\n")) {
+                CHECK(!t.serial.AudioOutputConfirmed());CHECK(std::strstr(t.serial.Status(),"Audio selection waiting"));
+                t.Reply("BTAUDIO1 SELECTED 1 pt8211\n");CHECK(t.serial.AudioOutputConfirmed());continue; // Generic error did not settle the unrelated setup mutation.
+            }
+        }
         t.Reply("BTTEST1 STATE PAUSED\nBTPATTERN1 TRANSPORTCAP 1\n");
         CHECK(!t.serial.AudioTransportReady());CHECK(!t.serial.Continue());CHECK(!t.serial.Start());
         t.Action(BringUpAction::PatternToggle);t.Tick();t.port->Expect("");
@@ -148,7 +154,8 @@ void AudioReadinessRegressions() {
         t.Tick();t.port->Expect("BTAUDIO1 SET 1 pt8211\n");
         t.Reply("BTTEST1 ERROR command\n");t.Reply("BTPATTERN1 TRANSPORTCAP 1\n");
         CHECK(!t.serial.Continue());CHECK(!t.serial.Start());
-        CHECK(!t.serial.AudioOutputConfirmed());CHECK(std::strstr(t.serial.Status(),"rejected"));
+        CHECK(!t.serial.AudioOutputConfirmed());CHECK(std::strstr(t.serial.Status(),"waiting"));
+        t.now+=6001;t.Tick();CHECK(!t.serial.AudioOutputConfirmed());CHECK(std::strstr(t.serial.Status(),"acknowledgment timeout"));
     }
     std::fclose(log);
     BroTracker::ConfigureHostLogging(BroTracker::HostLogMode::Basic);

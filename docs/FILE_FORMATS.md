@@ -762,7 +762,18 @@ and native/build evidence: `_backyard/btt-named-commit/`.
 
 ### Link negotiation, framing and coexistence
 
+Production command admission owns one bounded 640-byte NUL-terminated command
+independently of codec scratch while reply capacity is unavailable. Deferred
+commands dispatch exactly once; a full slot explicitly rejects the new unadmitted
+request. Priority STOP cancels unexecuted deferred START/CONTINUE/PAUSE, with
+`BTTEST1 REJECTED 1 <verb> cancelled-by-stop`; it does not replay mutations.
+Read-only MIDI GET full-slot rejection uses existing `BTMIDIDELAY1 ERROR 1 <id> 3`
+(Busy), preserving correlation and bounded GET-only retry. STATUS rejection is
+`BTTEST1 STATUSREJECTED 1 <reason>`; neither response is a transport ACK, save
+receipt or durable transaction record. These are connection-scoped outcomes.
+
 Proposed entry exchange (not existing commands): host
+
 `BTBULK1 ENTER 1 <fresh-128-bit-link-nonce-as-32-hex>`; device
 `BTBULK1 READY 1 <same-nonce> <device-boot> 512 4`. Enter at confirmed IDLE,
 settled edits/readiness, with no other file operation/export or partial protocol

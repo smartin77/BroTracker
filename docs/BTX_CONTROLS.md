@@ -4,6 +4,26 @@
 refer to the selected controller mapping: D-pad, A/B/X/Y, L1/R1, Select and Start.
 Release and press again after changing screens or losing focus.
 
+## Windows window placement
+
+Windows remembers the last normal window position on normal close. The next
+startup restores it on the same monitor before showing the window, retaining the
+existing window mode and 640×480 client size. Placement uses monitor interface
+identity and offsets from its usable desktop area, including negative desktop
+coordinates. Missing/ambiguous monitor identity, invalid preferences, or a window
+that no longer fits wholly in that monitor's usable area use the existing centered
+default. Display rearrangement preserves the offsets where they still fit.
+
+Minimized, maximized and fullscreen geometry never replaces the remembered normal
+position. Movement updates memory only; one checked preference replacement happens
+on normal close. State is Windows-local `windows-window.state` under the same SDL
+per-user preference directory as the log, normally
+`%APPDATA%/BroTracker/BroTracker Terminal/`. It does not rewrite `config/config.ini`
+or store musical/session data. `--safe-config` ignores and does not update placement.
+Deleting this state file restores default placement. Display/DPI combinations have
+not all been physically qualified; restoration validates the actual outer window
+size against the current usable bounds.
+
 ## Pattern
 
 | Visible action | Windows | Handheld |

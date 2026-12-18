@@ -98,6 +98,7 @@ struct StoragePeer:SerialTransport {
     bool Healthy() override {return healthy;}
     const char* Error() const override {return "fixture disconnect";}
     int Read(char* p,unsigned n) override {if(rx.empty()||!n)return 0;*p=rx.front();rx.erase(0,1);return 1;}
+    std::string reject_status;bool hold_start=false;
     unsigned write_limit=UINT32_MAX;bool zero_write_once=false;
     int Write(const char* p,unsigned n) override {
         if(zero_write_once){zero_write_once=false;return 0;}
@@ -106,6 +107,8 @@ struct StoragePeer:SerialTransport {
         const auto line=tx.substr(0,end);tx.erase(0,end+1);commands.push_back(line);
         PatternPathRequest path_request;const bool explicit_pattern=ParsePatternPathRequest(line,path_request);
         if(silent)return n; // No incoming bytes, including periodic STATUS replies.
+        if(line=="BTTEST1 START" && hold_start)return n;
+        if(line=="BTTEST1 STATUS" && !reject_status.empty()) {rx+=reject_status+"\nBTPATTERN1 POS 2 1 0 0 0 0 32 8\n";return n;}
         if(line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS") {
             rx+="BTTEST1 STATE "+state+"\n";
             rx+=std::string("BTPATTERN1 POS 2 ")+(state=="PLAYING"?"1":"0")+(configured_rows?" 0 0 0 0 "+std::to_string(configured_rows)+" 8\n":pattern==5?" 0 0 0 0 16 3\n":" 0 0 0 0 32 8\n");
@@ -3608,4 +3611,27 @@ TEST_CASE(WindowCloseUsesOneOverallDeadlineAcrossDelayedStopAndReadiness) {
     controls.Tick(8501);CHECK(controls.Quit());CHECK(!serial.SessionSaveSucceeded());CHECK(SamePattern(draft,*editor.Draft()));
     CHECK(controls.ExitStatus().find("Overall close deadline")!=std::string::npos);
     CHECK(std::none_of(wire->commands.begin(),wire->commands.end(),[](const auto& c){return c.rfind("BTSTORE1 SAVE",0)==0;}));
+}
+
+TEST_CASE(ExplicitAndLegacyRejectedStatusWithTelemetryDoNotDisconnectOrRelabelTransport) {
+ for(const auto rejection:{"BTTEST1 STATUSREJECTED 1 busy","BTTEST1 ERROR command-busy"}) {
+  auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();BringUpSerial serial(nullptr,std::move(peer));LocalPatternEditor editor;
+  Pump(serial,0,100,&editor);CHECK(serial.Connected());const auto draft=*editor.Draft();wire->state="PLAYING";wire->rx+="BTTEST1 STATE PLAYING\n";wire->reject_status=rejection;
+  Pump(serial,100,650,&editor);CHECK(serial.Connected());CHECK(serial.Playing());CHECK(SamePattern(draft,*editor.Draft()));
+  wire->healthy=false;serial.Tick(13001);CHECK(!serial.Connected());CHECK(SamePattern(draft,*editor.Draft()));
+ }
+}
+TEST_CASE(GenericErrorCannotSettleUnrelatedPendingStartMutation) {
+ auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();BringUpSerial serial(nullptr,std::move(peer));LocalPatternEditor editor;
+ Pump(serial,0,100,&editor);wire->hold_start=true;CHECK(serial.Start());Pump(serial,100,105,&editor);CHECK(serial.TransportPending());
+ wire->rx+="BTTEST1 ERROR command-busy\nBTTEST1 STATUSREJECTED 1 busy\nBTTEST1 REJECTED 1 CONTINUE busy\n";serial.Tick(2101);CHECK(serial.TransportPending());CHECK(serial.Connected());
+ wire->rx+="BTTEST1 STARTED\n";serial.Tick(2102);CHECK(!serial.TransportPending());CHECK(serial.Playing());
+ CHECK_EQ(std::count(wire->commands.begin(),wire->commands.end(),"BTTEST1 START"),1);
+}
+
+TEST_CASE(TypedUnexecutedStartRejectionDoesNotReportPlaybackOrReplayMutation) {
+ auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();BringUpSerial serial(nullptr,std::move(peer));LocalPatternEditor editor;
+ Pump(serial,0,100,&editor);wire->hold_start=true;CHECK(serial.Start());Pump(serial,100,105,&editor);CHECK(serial.TransportPending());
+ wire->rx+="BTTEST1 REJECTED 1 START busy\n";serial.Tick(2101);CHECK(!serial.TransportPending());CHECK(!serial.Playing());CHECK(serial.Connected());
+ Pump(serial,106,120,&editor);CHECK_EQ(std::count(wire->commands.begin(),wire->commands.end(),"BTTEST1 START"),1);
 }

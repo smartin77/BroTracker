@@ -131,7 +131,7 @@ endif()
 if(BROTRACKER_BUILD_WINDOWS_TERMINAL)
     find_package(Threads REQUIRED)
     add_executable(BroTrackerTerminal WIN32
-        ui/windows/main.cpp ui/windows/serial_transport.cpp ui/windows/audio_bridge.cpp
+        ui/windows/main.cpp ui/windows/serial_transport.cpp ui/windows/audio_bridge.cpp ui/windows/window_placement.cpp
         ui/sdl/sdl_display_backend.cpp
         src/ui/font.cpp src/ui/text_renderer.cpp src/ui/pattern_screen.cpp
         src/renderer/framebuffer.cpp)
@@ -144,6 +144,12 @@ if(BROTRACKER_BUILD_WINDOWS_TERMINAL)
 endif()
 
 enable_testing()
+if(BROTRACKER_BUILD_WINDOWS_TERMINAL)
+    add_executable(BroTrackerWindowsWindowPlacementTests tests/test_main.cpp tests/test_windows_window_placement.cpp ui/windows/window_placement.cpp)
+    target_include_directories(BroTrackerWindowsWindowPlacementTests PRIVATE src tests ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(BroTrackerWindowsWindowPlacementTests PRIVATE BroTrackerBringUp ${BROTRACKER_SDL2_TARGET})
+    add_test(NAME BroTrackerWindowsWindowPlacementTests COMMAND BroTrackerWindowsWindowPlacementTests)
+endif()
 add_executable(BroTrackerBulkTests tests/test_bulk.cpp)
 target_include_directories(BroTrackerBulkTests PRIVATE tests)
 target_link_libraries(BroTrackerBulkTests PRIVATE BroTrackerBulk)
@@ -545,7 +551,7 @@ endif()
 
 # Actual production link owner with bounded fake CDC; no SD/device globals.
 add_executable(BroTrackerProductionBulkLinkTests tests/test_main.cpp tests/test_production_bulk_link.cpp)
-target_include_directories(BroTrackerProductionBulkLinkTests PRIVATE tests)
+target_include_directories(BroTrackerProductionBulkLinkTests PRIVATE tests libraries/scheduler/src)
 target_link_libraries(BroTrackerProductionBulkLinkTests PRIVATE BroTrackerBulk)
 add_test(NAME BroTrackerProductionBulkLinkTests COMMAND BroTrackerProductionBulkLinkTests)
 

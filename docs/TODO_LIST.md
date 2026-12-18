@@ -161,6 +161,16 @@
    and production ARM compilation are recorded under `_backyard/startup-blockage-fix`;
    firmware upload/physical qualification of these fixes remains open. Sample-browser
    OK/Cancel redesign and supported retained-Tune sample replacement remain deferred.
+   Confirmed follow-up: retained-Tune policy rejects sample audition PLAY/CANCEL
+   and live sample EDIT although the UI admits/stages them. Generic rejections
+   leave the host pending until timeout and can show Unknown/Waveform unavailable.
+   Truthful availability and prompt rejection settlement remain open; do not bypass
+   document/rollback guards. Evidence: `_backyard/transport-after-upload/ANALYSIS.md`.
+   Post-STOP restart follow-up now owns deferred framed commands, preserves STOP
+   priority, correlates bounded read-only verification and settles rejected STATUS
+   without false connection loss. See `_backyard/post-stop-restart-fix/REPORT.md`
+   for automated, uploaded-firmware and actual UI/device qualification evidence;
+   owner listening/visual acceptance and deferred sample work remain separate.
 3. [ ] Complete basic Pattern saving: selected-directory UI and authoritative
    retained-BTT export reuse production upload and the existing `.btp` checked writer.
    BTDP references current instrument slots, not embedded resources. Unresolved

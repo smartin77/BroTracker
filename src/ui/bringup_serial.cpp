@@ -1352,7 +1352,9 @@ void BringUpSerial::OnLine(std::uint32_t now)
         return;
     }
     if(!std::strcmp(line_,"BTMIDIDELAY1 CAP 1")) {if(connected_)midi_delay_.Capability();return;}
-    if(!std::strncmp(line_,"BTMIDIDELAY1 ",13)) {if(connected_)(void)midi_delay_.Response(line_,used_,now);return;}
+    if(!std::strncmp(line_,"BTMIDIDELAY1 ",13)) {
+        if(connected_){const auto accepted=midi_delay_.Response(line_,used_,now);BroTracker::HostLogf(log_,BroTracker::HostLogLevel::Debug,"MIDI verification","correlated=%u decision=%s status=%s; read-only Busy retries after 250ms within 6000ms; uncertain mutations are not replayed",unsigned(accepted),accepted?"settle-or-bounded-read-only-retry":"ignore-stale-or-unrelated",midi_delay_.Status());}return;
+    }
     if(!std::strcmp(line_,"BTDEVICE1 CAP 1")) {if(connected_)device_facts_supported_=true;return;}
     if(!std::strncmp(line_,"BTDEVICE1 FACTS",15)) {
         if(connected_ && device_facts_supported_)
@@ -1385,7 +1387,7 @@ void BringUpSerial::OnLine(std::uint32_t now)
         Log(matches ? "audio selection confirmed:" : "audio selection ERROR mismatched acknowledgment:",line_);
         return;
     }
-    if(pending_==Command::Audio && (!std::strncmp(line_,"BTAUDIO1 ERROR ",15) || !std::strncmp(line_,"BTTEST1 ERROR ",14))) {
+    if(pending_==Command::Audio && !std::strncmp(line_,"BTAUDIO1 ERROR ",15)) {
         // An ERROR may report the current route, but can never confirm our request.
         const auto* active=std::strstr(line_," active=");
         if(active) {
@@ -1543,13 +1545,26 @@ void BringUpSerial::OnLine(std::uint32_t now)
         std::strcpy(state_, "DONE");
         Observe("STOP",now);
     }
+    else if(!std::strncmp(line_,"BTTEST1 STATUSREJECTED 1 ",sizeof("BTTEST1 STATUSREJECTED 1 ")-1)) {
+        if(pending_==Command::Status && tx_offset_==tx_size_){pending_=Command::None;sent_at_=now;Log("STATUS explicitly rejected; retain transport state; bounded next read-only poll",line_);}
+        else Log("Unrelated STATUS rejection ignored",line_);
+    }
+    else if(!std::strncmp(line_,"BTTEST1 REJECTED 1 ",sizeof("BTTEST1 REJECTED 1 ")-1)) {
+        const std::string_view reply(line_);constexpr auto prefix=sizeof("BTTEST1 REJECTED 1 ")-1;const auto verb=reply.substr(prefix,reply.find(' ',prefix)-prefix);
+        const bool matches=(pending_==Command::Start && verb=="START") || (pending_==Command::Pause && verb=="PAUSE") || (pending_==Command::Continue && verb=="CONTINUE");
+        if(matches && tx_offset_==tx_size_){pending_=Command::None;Log("Transport explicitly unexecuted; no automatic retry",line_);}
+        else Log("Unrelated transport rejection ignored",line_);
+    }
     else if (std::strncmp(line_, "BTTEST1 ERROR ", 14) == 0)
     {
-        std::strcpy(state_, "ERROR");
-        Observe("ERROR",now);
-        ClearPosition();
-        transport_queued_ = Command::None;
-        if (pending_ == Command::Start || pending_ == Command::Pause || pending_ == Command::Continue) pending_ = Command::None;
+        // A qualified realtime pattern fault invalidates playback telemetry, but
+        // is not a correlated rejection of an unrelated pending mutation.
+        if(std::string_view(line_).rfind("BTTEST1 ERROR pattern fault=",0)==0) {
+            std::strcpy(state_,"ERROR");Observe("ERROR",now);ClearPosition();return;
+        }
+        if(pending_==Command::Status && tx_offset_==tx_size_) {pending_=Command::None;sent_at_=now;Log("Read-only STATUS rejected by generic error; retain transport state",line_);return;}
+        Log("Uncorrelated generic error; pending mutations remain unconfirmed",line_);
+        return;
     }
 }
 

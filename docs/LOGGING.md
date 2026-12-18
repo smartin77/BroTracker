@@ -20,6 +20,12 @@ bypasses external config and uses Basic/0. Startup never creates/rewrites config
 The example opts into Debug/5. On explicit authorization, the Windows user file
 was created (none previously existed) with schema 1, new-pattern length 32, Debug/5.
 
+Windows window placement is a separate host-local preference, not a `config.ini`
+setting or musical checkpoint. `windows-window.state` lives in the SDL per-user
+preference directory. Basic logs record restored/default placement and the result
+of its single normal-close write; movement does not cause per-event disk writes or
+log traffic. See [Windows window placement](BTX_CONTROLS.md#windows-window-placement).
+
 Runtime config is `config/config.ini` beside the installed executable on both
 hosts, resolved from SDL_GetBasePath, never the shell working directory.
 ArkOS/dArkOS: `/roms/ports/brotracker/config/config.ini`.
@@ -254,3 +260,29 @@ guarantee. Window close uses one 6500ms deadline across all stages, preserving
 partial/uncertain writes and reporting not-saved/uncertain when it expires.
 Normal acknowledged STOP/readiness/session saving may finish earlier. Deadline
 expiry never means a transmitted mutation was undone or safe to replay.
+
+
+## Post-STOP command ownership
+
+The production framed dispatcher owns one complete, NUL-terminated command until
+reply capacity permits exactly one dispatch. `BTBULK1 COMMAND 1 <transition>
+<length> <raw-CRC32>` reports admission, one-time deferral, dispatch or explicit
+rejection/cancellation through the existing reply queue (best effort, never an
+admission dependency). The command slot costs 640 bytes; there is no heap/backlog.
+STOP remains independent and explicitly cancels a deferred START/CONTINUE/PAUSE
+before execution. A full slot rejects the new unadmitted request. If even the
+bounded rejection cannot be owned, the link becomes lost/uncertain rather than
+silently dropping an accepted command or replaying a mutation.
+
+Read-only MIDI GET rejection retains its ID in the existing ERROR response with
+Busy condition 3. Host verification retries GET after 250ms within its existing
+6000ms budget, discards late/wrong IDs and requires a fresh valid STATE before
+restart. Debug MIDI verification records correlation, guard state and retry/ignore
+decisions. Cached effective delay is never fresh confirmation.
+`BTTEST1 STATUSREJECTED 1 <reason>` settles only a completed pending STATUS.
+`BTTEST1 REJECTED 1 <START|CONTINUE|PAUSE> <reason>` settles only the matching
+explicitly unexecuted transport request, without reporting an ACK or retrying it.
+Legacy generic errors may settle a pending read-only STATUS but do not settle
+unrelated mutations or relabel valid playback as disconnected. Qualified pattern
+faults still invalidate playback telemetry. Timeouts and physical loss retain
+normal disconnect/uncertainty handling.
