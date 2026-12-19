@@ -13,7 +13,18 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
-#define CHECK(x) do { if (!(x)) throw std::runtime_error(#x); } while (0)
+#define CHECK_DETAIL(x, detail) do { if (!(x)) throw std::runtime_error( \
+    std::string(__FILE__) + ":" + std::to_string(__LINE__) + ": " + #x + "; " + (detail)); } while (0)
+#define CHECK(x) CHECK_DETAIL(x, std::string{})
+
+static std::string SerialDetails(const BringUpSerial& serial)
+{
+    return std::string("status=\"") + serial.Status() + "\" connected=" + std::to_string(serial.Connected()) +
+        " transport_pending=" + std::to_string(serial.TransportPending()) +
+        " start_pending=" + std::to_string(serial.StartPending()) +
+        " finished=" + std::to_string(serial.Finished()) + " stopped=" + std::to_string(serial.Stopped()) +
+        " playing=" + std::to_string(serial.Playing()) + " blocked=" + std::to_string(serial.UserActionsBlocked());
+}
 
 struct Peer
 {
@@ -36,13 +47,15 @@ struct Peer
         while (received.size() < std::strlen(expected))
         {
             pollfd descriptor{master, POLLIN, 0};
-            CHECK(poll(&descriptor, 1, 1000) == 1);
+            CHECK_DETAIL(poll(&descriptor, 1, 1000) == 1,
+                std::string("PTY waiting for [") + expected + "] received [" + received + "]");
             char buffer[128];
             const auto count = read(master, buffer, sizeof(buffer));
             CHECK(count > 0);
             received.append(buffer, count);
         }
-        CHECK(received == expected);
+        CHECK_DETAIL(received == expected,
+            std::string("PTY expected [") + expected + "] received [" + received + "]");
     }
 };
 
@@ -119,22 +132,63 @@ int main()
                     char device[128];
                     std::strcpy(device, denied.path);
                     BringUpSerial serial(permission_log, device);
+                    auto check_retry_log = [&](unsigned attempts, unsigned unavailable) {
+                        CHECK(std::fflush(permission_log) == 0);
+                        const long end = std::ftell(permission_log);
+                        CHECK(end >= 0);
+                        std::rewind(permission_log);
+                        std::string text(static_cast<std::size_t>(end), '\0');
+                        CHECK(std::fread(text.data(), 1, text.size(), permission_log) == text.size());
+                        CHECK(std::fseek(permission_log, end, SEEK_SET) == 0);
+                        auto count = [&](const std::string& needle) {
+                            unsigned matches = 0;
+                            for (std::size_t at = 0; (at = text.find(needle, at)) != std::string::npos; at += needle.size()) ++matches;
+                            return matches;
+                        };
+                        // Suppress repeated permission diagnostics for the same
+                        // path/error, while retaining bounded Debug retry traces.
+                        CHECK(count("USB bring-up: serial access denied;") == 1);
+                        CHECK(count(std::string("USB bring-up: open failed: ") + denied.path + ":") == 1);
+                        CHECK(count("Recovery attempt: trigger=") == attempts);
+                        CHECK(count("Recovery attempt: operation=connect result=unavailable decision=retry-after-1000ms; no mutation replay") == unavailable);
+                        for (unsigned attempt = 1; attempt <= attempts; ++attempt) {
+                            CHECK(count("Recovery attempt: trigger=startup attempt=" + std::to_string(attempt) +
+                                " elapsed_ms=" + std::to_string((attempt - 1) * 1000) +
+                                " deadline_ms=6000 operation=connect decision=attempt") == 1);
+                        }
+                    };
                     serial.Tick(0);
                     CHECK(std::strstr(serial.Status(), "access denied"));
-                    const long first = std::ftell(permission_log);
+                    check_retry_log(1, 1);
+                    for (auto now : {0u, 1u, 999u}) {
+                        serial.Tick(now);
+                        CHECK(std::strstr(serial.Status(), "access denied"));
+                        check_retry_log(1, 1); // No early or same-timestamp retry.
+                    }
                     serial.Tick(1000);
-                    CHECK(std::ftell(permission_log) == first); // no retry spam
+                    CHECK(std::strstr(serial.Status(), "access denied"));
+                    check_retry_log(2, 2);
+                    for (auto now : {1000u, 1001u, 1999u}) {
+                        serial.Tick(now);
+                        check_retry_log(2, 2);
+                    }
                     std::strcpy(device, "/dev/brotracker-test-absent");
                     serial.Tick(2000);
                     CHECK(std::strcmp(serial.Status(), "Waiting for Teensy USB") == 0);
+                    check_retry_log(3, 3);
                     Peer accessible;
                     std::strcpy(device, accessible.path);
+                    serial.Tick(2999);
+                    CHECK(!serial.Connected());
+                    check_retry_log(3, 3); // Re-enumeration still honors retry delay.
                     serial.Tick(3000);
                     accessible.Expect("BTTEST1 HELLO\n");
                     CHECK(!std::strstr(serial.Status(), "access denied"));
+                    check_retry_log(4, 3);
                     accessible.Reply("BTTEST1 STATE IDLE\n");
                     serial.Tick(3001);
                     CHECK(serial.Connected());
+                    check_retry_log(4, 3);
                     std::rewind(permission_log);
                     char text[4096]{};
                     CHECK(std::fread(text, 1, sizeof(text)-1, permission_log) > 0);
@@ -142,7 +196,15 @@ int main()
                     CHECK(std::strstr(text, "sudo usermod -aG dialout"));
                     std::fclose(permission_log);
                     _exit(0);
-                } catch (...) { _exit(1); }
+                } catch (const std::exception& error) {
+                    std::fprintf(stderr, "USB bring-up permission child failed: %s\n", error.what());
+                    std::fflush(stderr);
+                    _exit(1);
+                } catch (...) {
+                    std::fputs("USB bring-up permission child failed: unknown exception\n", stderr);
+                    std::fflush(stderr);
+                    _exit(1);
+                }
             }
             int status = 0;
             CHECK(waitpid(child, &status, 0) == child);
@@ -199,8 +261,22 @@ int main()
             peer.Expect("BTTEST1 START\n");
             peer.Reply("BTTEST1 ERROR playback\n");
             serial.Tick(14);
-            CHECK(serial.Finished());
-            CHECK(std::strstr(serial.Status(), "ERROR"));
+            // A generic error is not a correlated START result. Even a
+            // qualified fault must not acknowledge an outstanding mutation.
+            CHECK_DETAIL(!serial.Finished() && serial.StartPending() && serial.TransportPending(), SerialDetails(serial));
+            peer.ExpectNoData(); // No automatic mutation replay.
+            peer.Reply("BTTEST1 ERROR pattern fault=1 code=1 alloc=0\n");
+            serial.Tick(14);
+            CHECK_DETAIL(!serial.Finished() && serial.StartPending() && serial.TransportPending(), SerialDetails(serial));
+            peer.ExpectNoData();
+            // Supply the missing START acknowledgement, then the authoritative
+            // realtime fault. Each Tick services new input at the same instant;
+            // no extra elapsed time or timeout extension resolves the request.
+            peer.Reply("BTTEST1 STARTED\nBTTEST1 ERROR pattern fault=1 code=1 alloc=0\n");
+            serial.Tick(14);
+            CHECK_DETAIL(serial.Finished() && !serial.StartPending() && !serial.TransportPending(), SerialDetails(serial));
+            CHECK_DETAIL(std::strstr(serial.Status(), "ERROR"), SerialDetails(serial));
+            peer.ExpectNoData();
 
             close(peer.master); peer.master = -1;
             serial.Tick(15);
@@ -238,12 +314,16 @@ int main()
             peer.Reply("BTTEST1 STATE DONE\n");
             serial.Tick(1002); serial.Tick(1003);
             peer.Expect("BTTEST1 START\n");
+            CHECK_DETAIL(serial.StartPending() && serial.TransportPending() && !serial.Stopped(), SerialDetails(serial));
+            peer.ExpectNoData(); // STOP must wait for the START acknowledgement.
             peer.Reply("BTTEST1 STARTED\n");
             serial.Tick(1004); serial.Tick(1005);
             peer.Expect("BTTEST1 STOP\n");
-            CHECK(!serial.Stopped());
+            CHECK_DETAIL(!serial.StartPending() && serial.TransportPending() && !serial.Stopped(), SerialDetails(serial));
             peer.Reply("BTTEST1 STOPPED\n"); serial.Tick(1006);
-            CHECK(serial.Stopped());
+            CHECK_DETAIL(serial.Stopped() && serial.Finished() && !serial.StartPending() &&
+                !serial.TransportPending() && !serial.StartCancelled(), SerialDetails(serial));
+            peer.ExpectNoData(); // No retained START can run after STOP.
         }
         // Real wire state defines the boundary, not the number of Tick calls.
         // The bounded immediate-write service can send START in the same Tick
@@ -309,8 +389,10 @@ int main()
             BringUpSerial serial(log, peer.path);
             serial.Tick(0); peer.Expect("BTTEST1 HELLO\n");
             peer.Reply("BTTEST1 STATE PLAYING\n"); serial.Tick(1);
+            CHECK(!serial.StartPending());
             CHECK(serial.Stop()); serial.Tick(2); serial.Tick(3);
             peer.Expect("BTTEST1 STOP\n");
+            CHECK_DETAIL(!serial.StartPending() && serial.TransportPending() && !serial.Stopped(), SerialDetails(serial));
             serial.Tick(6002);
             CHECK(!serial.Connected() && !serial.Stopped());
         }
@@ -346,6 +428,8 @@ int main()
         CHECK(std::strstr(diagnostics, "handshake accepted"));
         CHECK(std::strstr(diagnostics, "BTTEST1 DONE"));
         CHECK(std::strstr(diagnostics, "BTTEST1 ERROR playback"));
+        CHECK(std::strstr(diagnostics, "Uncorrelated generic error; pending mutations remain unconfirmed"));
+        CHECK(std::strstr(diagnostics, "BTTEST1 ERROR pattern fault=1 code=1 alloc=0"));
         CHECK(std::strstr(diagnostics, "USB hangup"));
         CHECK(std::strstr(diagnostics, "timeout"));
         CHECK(std::strstr(diagnostics, "START cancelled before transmission"));

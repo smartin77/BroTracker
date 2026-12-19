@@ -1837,7 +1837,7 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
         }
         return; // No old preview, BPM, lineage, file or definition writes.
     }
-    if(connected_ && stop_queued_ && pending_==Command::None && tx_offset_==tx_size_) {
+    if(connected_ && stop_queued_ && !start_queued_ && pending_==Command::None && tx_offset_==tx_size_) {
         Send(Command::Stop,now);stop_queued_=false;return;
     }
     if (pending_ == Command::None && tx_offset_ == tx_size_)
