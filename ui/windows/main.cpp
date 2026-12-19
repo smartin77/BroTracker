@@ -247,6 +247,7 @@ int main(int argc, char* argv[]) try {
         panel.load_save_action=controls.LoadSaveAction();panel.load_save_enabled=controls.LoadSaveEnabled();
         panel.load_save_name_visible=controls.SaveNameVisible();panel.load_save_focus=controls.LoadSaveFocus();panel.load_save_show_all=controls.ShowAllFiles();
         panel.load_save_name=controls.SaveName();panel.text_entry=&controls.text_entry;
+        panel.tune_save_confirmation=controls.TuneSaveConfirming();panel.tune_save_ok_selected=controls.TuneSaveOkSelected();
         if(controls.RecoveryScreen())panel.sample_browser_confirmation=true;
         panel.transport_hints=controls.LoadSaveScreen()?std::string("Up/Down: select | Enter: Select/Confirm | ")+
             (controls.BrowserConfirming()?"Backspace / Ctrl+Left: Cancel | Esc: Cancel":"Backspace / Ctrl+Left: Back | Esc: Cancel")+" | Ctrl+Right: Pattern | Ctrl+X: EXIT":

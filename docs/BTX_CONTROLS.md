@@ -258,9 +258,9 @@ Instrument browser behavior is unchanged.
 
 Tab wraps **actions -> Name -> browser -> Show all files -> actions** in Save
 mode. Shift+Tab reverses it: **actions -> Show all files -> browser -> Name ->
-actions**. Outside Save mode, Name is skipped. Right and handheld D-pad Right
-follow the same forward order. Enter/A on a Save action still activates Name
-directly. The authoritative orange focus frame encloses only the checkbox square,
+actions**. Outside Save mode, Name is skipped. Right/D-pad Right follow the
+forward order; Left/D-pad Left reverse it. Enter/A on Save Tune focuses Name.
+The authoritative orange focus frame encloses only the checkbox square,
 with one empty pixel of padding on all four sides; its label stays outside.
 Click its box/label or focus it and press Space/Enter (keyboard) or A (handheld) to toggle.
 Space only toggles the focused checkbox; existing browser commands stay intact.
@@ -271,23 +271,50 @@ within that visit. Mouse activation uses the whole checkbox row.
 |---|---|---|
 | Move through actions / file entries | Up / Down | D-pad Up / Down |
 | Cycle section focus forward (wrapping) | Tab / Right | D-pad Right |
-| Cycle section focus backward (wrapping) | Shift+Tab | No additional handheld binding |
+| Cycle section focus backward (wrapping) | Shift+Tab / Left | D-pad Left |
 | Activate action / open directory / confirm load | Enter | A |
-| Edit Name | Enter or typing on Name; click Name | A on Name or Save Pattern opens keyboard |
-| Save Tune / Save As or Pattern (editor closed, Name focused) | Ctrl+S | X |
+| Edit Tune Save Name | Type / Backspace on Name | Y on Name opens keyboard |
+| Confirm Tune Save target (editor closed, Name focused) | Enter; double-click Name | A |
+| Quick Save current named Tune | Ctrl+S | X on Tune Save Name |
+| Existing Save Pattern (editor closed, Name focused) | Ctrl+S | X |
 | Toggle Show all files (when focused) | Space / Enter; click checkbox row | A |
 | Cancel replacement confirmation | Escape / Backspace | B |
 | Return focus to actions | Backspace / Ctrl+Left | B / Select+D-pad Left |
 | Return to Pattern | Escape / Ctrl+Right | B from actions / Select+D-pad Right |
 
-Name edits a separate draft. Physical keyboard/mouse activation shows OK/Cancel;
+Tune Save Name has its own persistent accepted draft: focus changes, browser
+navigation and switching to Load and back do not overwrite it. A single mouse
+click focuses the section/control; double-click invokes its Enter action.
+Browser directory/file double-click navigation remains unchanged. General and
+Sample browsing locations retain their independent policies.
+
+Name edits a separate draft. Physical keyboard activation shows OK/Cancel;
 controller activation shows the shared QWERTY/ABCD keyboard. Physical typing uses
 SDL text events in both modes. Tab selects OK/Cancel; Enter activates the selected
 control. Only OK validates and commits Name; it does not save a file. Cancel,
 Escape or B rolls back the entire edit. Invalid input stays editable with a reason.
 The existing 1-24 letter/digit/underscore/hyphen Pattern-stem restriction remains;
 other character keys, including Space, are dimmed and inactive for this caller.
-Unsupported Tune/Project saves remain disabled.
+An independent Enter/A after Name editing opens a Save/Save As confirmation with
+the full resulting `.btt` path. Cancel is selected initially; Tab/Shift+Tab or
+arrows/D-pad select OK or Cancel. Enter/A activates the selection, Escape/B
+cancels. Mouse click focuses a dialog button; double-click activates it. Held
+keys, repeats and post-modal double clicks cannot advance through multiple stages.
+Only explicit OK starts the existing checked inspection/upload/commit operation.
+Cancellation or failure retains the name; the target stays frozen during Save.
+
+Quick Save uses the committed named destination, independent of an uncommitted
+Tune Save name/directory draft. Without a named destination it opens the explicit
+naming flow; it invents no filename. Modal input keeps ownership of Ctrl+S/X.
+The existing standalone Save Pattern shortcut remains scoped to Save Pattern.
+Only acknowledged success updates the named baseline and refreshes the saved
+directory, selects the `.btt` and scrolls it into view. Selection intent survives
+progressive listing pages; when Quick Save runs outside the browser, refresh/
+selection is applied on the next browser opening. No success is shown on request
+admission alone. Project operations remain unavailable.
+
+Navigation redesign remains UX debt: consolidate action/name/browser traversal
+and confirmation presentation in a later batch without changing checked storage.
 
 While the keyboard is open, D-pad moves key focus, A activates and Y backspaces.
 Physical Left/Right, Home/End, Backspace/Delete and the equivalent on-screen keys
@@ -369,13 +396,15 @@ New Tune creates a complete unnamed empty BTT tune (one empty pattern/order entr
 no instruments, default tempo and configured new-pattern length). It checkpoints
 the previous work, stages and validates the whole replacement, waits for audio
 application, then persists the new current session before reporting success. It
-clears the accepted destination/name; the existing saved BTT file is untouched.
+clears the committed destination; the separate accepted Save draft and existing saved BTT file are retained.
 Project actions remain disabled. Save Tune requires the complete-save firmware
-capabilities. It displays the accepted filename when known, or an empty name
-otherwise. Confirm Name with OK, then use Ctrl+S/controller X while Name is focused.
-OK alone does not save. Save uses the confirmed browser directory and appends
-`.btt`; a changed name/directory performs Save As with the same tune identity/title.
-No overwrite confirmation is shown. Editing and competing mutations are blocked
+capabilities. Its separate accepted name draft starts from the committed filename
+when first opened, or empty when unnamed. Accept text first, then use a fresh
+Enter/A on Name for the full-path Save/Save As confirmation. Only explicit OK
+starts Save; Cancel retains the draft. Save uses the confirmed browser directory
+and appends `.btt`; a changed name/directory performs Save As with the same tune
+identity/title. Existing backend collision/admission checks remain authoritative;
+there is no additional overwrite-specific dialog. Editing and competing mutations are blocked
 temporarily; STOP remains available. The complete frozen Tune is checked-committed,
 then integrity-bound to the exact copied backing before device audio application,
 then checkpointed as the same document. Host selection/view and mute are retained.
@@ -457,7 +486,8 @@ STOP/session checkpoint entry remains required; recovery Busy is deferred. BTT
 LOAD finishes only after complete validated binary download, RAM adoption and
 selected-pattern readback. The editor header shows the stable pattern ID. Existing
 note/instrument/OFF and BPM controls update the complete host model; edits show
-unsaved and rejected playback remains explicit. BTT Save/upload is unavailable.
+unsaved and rejected playback remains explicit. Complete Tune Save uses the
+checked Save/Save As confirmation workflow described above.
 Cancel uses the existing browser cancel control; an admitted LOAD can leave a
 visible device/host mismatch with the prior draft locked. Explicit confirmed Load
 can replace it after validation. Reconnect does not replace dirty RAM automatically.

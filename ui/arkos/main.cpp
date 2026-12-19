@@ -468,6 +468,7 @@ int main(int argc, char* argv[])
         panel.load_save_action=controls.LoadSaveAction();panel.load_save_enabled=controls.LoadSaveEnabled();
         panel.load_save_name_visible=controls.SaveNameVisible();panel.load_save_focus=controls.LoadSaveFocus();panel.load_save_show_all=controls.ShowAllFiles();
         panel.load_save_name=controls.SaveName();panel.text_entry=&controls.text_entry;
+        panel.tune_save_confirmation=controls.TuneSaveConfirming();panel.tune_save_ok_selected=controls.TuneSaveOkSelected();
         if(controls.RecoveryScreen())panel.sample_browser_confirmation=true;
         panel.transport_hints=controls.LoadSaveScreen()?std::string("Up/Down: select | A: Select/Confirm | ")+
             (controls.BrowserConfirming()?"B: Cancel":"B: Back")+" | Select+Right: Pattern | L1+Start: EXIT":

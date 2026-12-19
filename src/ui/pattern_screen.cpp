@@ -978,7 +978,34 @@ static void RenderPatternScreen(
             framebuffer.Rectangle(name.x,name.y,name.width,name.height,border);
             HostBitmap::Text(framebuffer,face,224,kLoadSaveTextTop+face.ascent,host.load_save_name.substr(0,49),header_value);
         }
-        if(host.sample_browser_confirmation) {
+        if(host.tune_save_confirmation) {
+            const auto panel=TuneSavePanelBounds();
+            framebuffer.FilledRectangle(panel.x,panel.y,panel.width,panel.height,background);
+            framebuffer.Rectangle(panel.x,panel.y,panel.width,panel.height,header_name);
+            constexpr int padding=16,line_height=kSampleBrowserLineHeight;
+            const int left=panel.x+padding,columns=(panel.width-2*padding)/face.cell;
+            const auto heading_end=host.pattern_browser_text.find('\n');
+            const auto heading=host.pattern_browser_text.substr(0,heading_end);
+            HostBitmap::Text(framebuffer,face,left,panel.y+padding+face.ascent,
+                heading=="Save As"?"Confirm Save As":"Confirm Save",turquoise);
+            int y=panel.y+padding+line_height+padding;
+            // Keep explicit paragraph breaks, and hard-wrap paths without removing
+            // spaces or separators. Even a maximum 255-byte path fits above buttons.
+            std::istringstream information(heading_end==std::string::npos?std::string{}:
+                host.pattern_browser_text.substr(heading_end+1));
+            std::string line;
+            while(std::getline(information,line)) {
+                if(line.empty()){y+=line_height;continue;}
+                for(std::size_t offset=0;offset<line.size();offset+=columns) {
+                    HostBitmap::Text(framebuffer,face,left,y+face.ascent,line.substr(offset,columns),header_value);
+                    y+=line_height;
+                }
+            }
+            for(bool ok:{true,false}) {
+                DrawTextEntryButton(framebuffer,TuneSaveButtonBounds(ok),ok?"OK":"Cancel",
+                    ok==host.tune_save_ok_selected);
+            }
+        }else if(host.sample_browser_confirmation) {
             const auto browser=LoadSaveBrowserBounds();
             DrawWrappedFixedText(framebuffer,browser.x,browser.y+4,browser.width,browser.height-4,host.pattern_browser_text,header_value);
         } else DrawFileBrowser(framebuffer,host.pattern_browser_list,host.browser_directory,host.pattern_browser_text,LoadSaveBrowserBounds());
@@ -993,7 +1020,7 @@ static void RenderPatternScreen(
         }
         HostBitmap::Text(framebuffer,face,checkbox.x+20,checkbox.y+2+face.ascent,"Show all files",header_value);
         const auto focus=host.load_save_focus;
-        if(focus!=LoadSaveSection::Name || host.load_save_name_visible) {
+        if(!host.tune_save_confirmation && (focus!=LoadSaveSection::Name || host.load_save_name_visible)) {
             const auto bounds=focus==LoadSaveSection::Actions?LoadSaveActionsBounds():
                 focus==LoadSaveSection::Browser?LoadSaveBrowserBounds():
                 focus==LoadSaveSection::Filter?LoadSaveFilterFocusBounds():LoadSaveNameBounds();

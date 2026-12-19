@@ -132,6 +132,24 @@ BTT_FLASHMEM("inspect_instrument") Result InspectInstrument(const Document&,uint
 // Writes only a distinct temporary backing. Caller must finish/sync/close, reopen,
 // Validate and compare before promotion; original ownership survives every failure.
 BTT_FLASHMEM("empty_tune") Result WriteEmptyTune(Writer&,Workspace&,unsigned rows,const uint8_t (&identity)[16],uint32_t bpm);
+// Host composition input. IDs are stable and independent of runtime slots.
+// Borrowed arrays/strings must remain immutable through WriteTune. Writes only
+// a disposable candidate; caller must reopen/Validate before publication.
+struct NewSample {
+    uint32_t id; const char* path; uint16_t root=60,fine=0;
+    const char* name=nullptr; // Optional UTF-8 INST tag 6; null/empty omits it.
+};
+struct NewPattern { uint32_t id; const Pattern* pattern; };
+struct NewTune {
+    std::array<uint8_t,16> identity{};
+    const char* title="";
+    uint32_t bpm=12500;
+    unsigned channels=8;
+    const uint32_t* orders=nullptr; unsigned order_count=0;
+    const NewSample* samples=nullptr; unsigned sample_count=0;
+    const NewPattern* patterns=nullptr; unsigned pattern_count=0;
+};
+Result WriteTune(Writer&,const NewTune&);
 BTT_FLASHMEM("rewrite") Result Rewrite(const Document&, Writer& temporary, Workspace&, uint32_t bpm=0,
     uint32_t pattern_id=0, const Pattern* pattern=nullptr);
 // Abstract host transaction. finish() checks sync/close; reopen() returns owned

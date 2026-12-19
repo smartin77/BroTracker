@@ -65,7 +65,7 @@ std::string BringUpControls::TraceSnapshot()const {
      <<" screen_phase="<<unsigned(screen_phase_)<<" browser_focus="<<unsigned(browser_focus_)<<" action="<<browser_action_
      <<" directory="<<std::quoted(file_browser_.Directory())<<" selection="<<view.selected<<'/'<<view.names.size();
     if(view.selected<view.names.size())s<<" selected="<<std::quoted(view.names[view.selected]);
-    s<<" accepted_name="<<std::quoted(save_name_)<<" text(draft,caret,key,error)="<<std::quoted(text_entry.draft)<<','<<text_entry.caret<<','<<text_entry.selected<<','<<std::quoted(text_entry.error)
+    s<<" accepted_name="<<std::quoted(SaveName())<<" text(draft,caret,key,error)="<<std::quoted(text_entry.draft)<<','<<text_entry.caret<<','<<text_entry.selected<<','<<std::quoted(text_entry.error)
      <<" keyboard(overlay,lower,abcd)="<<text_entry.overlay<<','<<text_entry.lower<<','<<text_entry.abcd
      <<" instrument(slot,field,focus,type)="<<instrument_number_<<','<<instrument_field_<<','<<InstrumentFocus()<<','<<InstrumentDraftTypeCode()
      <<" candidate="<<std::quoted(InstrumentDraftResource())<<" live(confirm,rollback,closing)="<<assignment_confirm_<<','<<assignment_rollback_<<','<<visit_closing_
@@ -82,7 +82,7 @@ std::string BringUpControls::TraceSnapshot()const {
 }
 void BringUpControls::ActivateTextKey(const TextEntry::Key& key) {
     ControlTraceAction trace(*this,log_,"ActivateTextKey");trace.Request().Detail("label=%s action=%d character=%u",key.label.c_str(),key.action,unsigned(uint8_t(key.character)));
-    text_entry.Activate(key,save_name_);
+    text_entry.Activate(key,EditableSaveName());
 }
 std::string BringUpControls::TraceInputContext()const {
     if(!BroTracker::HostDebugLogging())return {};
@@ -108,24 +108,28 @@ std::array<bool,8> BringUpControls::LoadSaveEnabled()const {
 void BringUpControls::ChooseLoadSaveAction(unsigned action,std::uint32_t now) {
     ControlTraceAction trace(*this,log_,"ChooseLoadSaveAction");
     trace.Request().Detail("action=%u",action);
-    if(text_entry.active || !GeneralLoadSaveScreen() || action>=8 || BrowserLoading() || browser_confirm_)return;
+    if(text_entry.active || !GeneralLoadSaveScreen() || action>=8 || BrowserLoading() || BrowserConfirming())return;
     if(action!=browser_action_) {
         browser_action_=action;save_name_.clear();
-        if(action==5) {
-            auto path=std::string(serial_.BttDestination());
-            const auto slash=path.rfind('/');save_name_=slash==path.npos?path:path.substr(slash+1);
-            if(BroTracker::BttFilename(save_name_))save_name_.resize(save_name_.size()-4);
-        }
+        screen_status_.clear();
     }
+    if(action==5)InitializeTuneSaveName();
     browser_focus_=LoadSaveSection::Actions;
     ConfigureBrowserFilter();
     file_browser_.SetRows(FileBrowserListArea(file_browser_.Directory(),LoadSaveBrowserBounds()).rows);
     if(!browser_initialized_)OpenGeneralBrowser(now);
 }
+void BringUpControls::InitializeTuneSaveName() {
+    if(tune_name_initialized_)return;
+    tune_name_initialized_=true;
+    const auto& path=serial_.BttDestination();const auto slash=path.rfind('/');
+    tune_save_name_=slash==path.npos?path:path.substr(slash+1);
+    if(BroTracker::BttFilename(tune_save_name_))tune_save_name_.resize(tune_save_name_.size()-4);
+}
 void BringUpControls::CycleBrowserFocus(bool reverse) {
     ControlTraceAction trace(*this,log_,"CycleBrowserFocus");
     trace.Request().Detail("reverse=%u",unsigned(reverse));
-    if(text_entry.active || !GeneralLoadSaveScreen() || BrowserLoading() || browser_confirm_)return;
+    if(text_entry.active || !GeneralLoadSaveScreen() || BrowserLoading() || BrowserConfirming())return;
     const std::array<LoadSaveSection,4> sections=SaveNameVisible()?
         std::array<LoadSaveSection,4>{LoadSaveSection::Actions,LoadSaveSection::Name,LoadSaveSection::Browser,LoadSaveSection::Filter}:
         std::array<LoadSaveSection,4>{LoadSaveSection::Actions,LoadSaveSection::Browser,LoadSaveSection::Filter};
@@ -151,10 +155,53 @@ void BringUpControls::BeginNameEdit(TextEntry::Source source) {
     trace.Request().Detail("source=%u",unsigned(source));
     if(text_entry.active || quit_ || exit_after_stop_ || ScreenPending() || serial_.UserActionsBlocked() || !GeneralLoadSaveScreen() || !SaveNameVisible() || BrowserLoading() || BrowserConfirming() || !LoadSaveEnabled()[browser_action_])return;
     browser_focus_=LoadSaveSection::Name;
-    text_entry.Begin(save_name_,source,{BroTracker::kDevelopmentStemMaximum,
+    text_entry.Begin(SaveName(),source,{BroTracker::kDevelopmentStemMaximum,
         [](char c){return (c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') || c=='_' || c=='-';},
         [](const std::string& value){return BroTracker::ValidDevelopmentStem(value)?std::string{}:std::string("Enter 1-24 letters, digits, underscore or hyphen");},
         "Use letters, digits, underscore or hyphen"});
+}
+void BringUpControls::StartTuneSave(const std::string& target,std::uint32_t now) {
+    const std::string frozen=target;
+    serial_.CancelWavDirectory();wav_collecting_=false;
+    const auto* blocker=serial_.CompleteTuneSaveBlocker();
+    if(*blocker){screen_status_=blocker;return;}
+    tune_saving_=editor_ && serial_.RequestBttSave(*editor_,frozen.c_str(),now,true);
+    browser_saving_=tune_saving_ && GeneralLoadSaveScreen();
+    screen_status_=editor_?serial_.BttSaveResult().reason:"Synchronize the editor before Save";
+}
+void BringUpControls::ConfirmTuneSave(std::uint32_t) {
+    if(text_entry.active || BrowserConfirming() || BrowserLoading() || !GeneralLoadSaveScreen() ||
+       browser_action_!=5 || !SaveNameFocused())return;
+    if(!BroTracker::ValidDevelopmentStem(tune_save_name_) || general_browser_.directory.empty() || file_browser_.Loading()) {
+        screen_status_="Confirm a directory and enter a valid Tune name";return;
+    }
+    if(!LoadSaveEnabled()[5]){screen_status_=serial_.CompleteTuneSaveBlocker();return;}
+    const auto& directory=general_browser_.directory;
+    tune_save_target_=(directory=="/"?std::string{}:directory.substr(1)+"/")+tune_save_name_+".btt";
+    tune_save_confirm_=true;tune_save_ok_=false; // Cancel is the initial dialog choice.
+}
+void BringUpControls::ResolveTuneSave(bool ok,std::uint32_t now) {
+    if(!tune_save_confirm_)return;
+    const auto target=tune_save_target_;tune_save_confirm_=false;
+    if(ok)StartTuneSave(target,now);
+    else screen_status_="Save cancelled; name and directory retained";
+}
+void BringUpControls::QuickSave(std::uint32_t now) {
+    if(text_entry.active || BrowserConfirming() || BrowserLoading() || instrument_screen_ || wav_picker_ ||
+       ScreenPending() || quit_ || exit_after_stop_)return;
+    const auto target=serial_.BttDestination(); // Never derive Quick Save from a draft.
+    if(target.empty()) {
+        if(!GeneralLoadSaveScreen()) {
+            Request(BringUpAction::ScreenLeft,"Quick Save needs a name",now);
+            quick_name_pending_=ScreenPending();
+        }
+        if(GeneralLoadSaveScreen()) {
+            ChooseLoadSaveAction(5,now);browser_focus_=LoadSaveSection::Name;
+            screen_status_="Enter a Tune name and destination, then Enter/A to confirm";
+        }
+        return;
+    }
+    StartTuneSave(target,now);
 }
 void BringUpControls::EditSaveName(std::string_view text,bool backspace) {
     ControlTraceAction trace(*this,log_,"EditSaveName");
@@ -167,6 +214,7 @@ void BringUpControls::EditSaveName(std::string_view text,bool backspace) {
 void BringUpControls::SaveNamedPattern(std::uint32_t now) {
     ControlTraceAction trace(*this,log_,"SaveNamedPattern");
     trace.Request().Detail("accepted-name-save");
+    if(browser_action_==5){ConfirmTuneSave(now);return;}
     if(text_entry.active || quit_ || exit_after_stop_ || ScreenPending() || serial_.UserActionsBlocked() || !GeneralLoadSaveScreen() || !SaveNameFocused() || BrowserLoading() || BrowserConfirming())return;
     if((browser_action_!=7 && browser_action_!=5) || !LoadSaveEnabled()[browser_action_] || general_browser_.directory.empty() || !BroTracker::ValidDevelopmentStem(save_name_)) {
         screen_status_="Save unavailable: confirm a directory and enter a valid name";return;
@@ -186,7 +234,7 @@ void BringUpControls::OpenGeneralBrowser(std::uint32_t now) {
     browser_initialized_=true;
     if(browser_owner_==BrowserOwner::General) {
         const auto& view=file_browser_.View();
-        if(view.selected<view.names.size())general_browser_.choice=view.names[view.selected];
+        if(general_browser_.choice.empty() && view.selected<view.names.size())general_browser_.choice=view.names[view.selected];
     }
     if(browser_owner_!=BrowserOwner::General)file_browser_.Reset(FileBrowser::Content::Files);
     ConfigureBrowserFilter();
@@ -217,16 +265,23 @@ void BringUpControls::NavigateFileList(std::int64_t steps) {
 void BringUpControls::ClickFileList(int x,int y,bool confirm,std::uint32_t now) {
     ControlTraceAction trace(*this,log_,"ClickFileList");
     trace.Request().Detail("x=%d y=%d confirm=%u",x,y,unsigned(confirm));
-    if(text_entry.active)return;
+    if(text_entry.active || TuneSaveConfirming())return;
     if(GeneralLoadSaveScreen() && !BrowserLoading() && !browser_confirm_) {
         if(LoadSaveActionsBounds().Contains(x,y)) {
             browser_focus_=LoadSaveSection::Actions;
             const unsigned action=(y-kLoadSaveActionTop)/kLoadSaveActionStep;
             if(x>=kLoadSaveActionLeft && x<kLoadSaveActionLeft+kLoadSaveActionWidth &&
-               y>=kLoadSaveActionTop && action<8 && (y-kLoadSaveActionTop)%kLoadSaveActionStep<kLoadSaveActionHeight)ChooseLoadSaveAction(action,now);
+               y>=kLoadSaveActionTop && action<8 && (y-kLoadSaveActionTop)%kLoadSaveActionStep<kLoadSaveActionHeight) {
+                ChooseLoadSaveAction(action,now);if(confirm)Request(BringUpAction::BrowserConfirm,"Action double-click",now);
+            }
             return;
         }
-        if(SaveNameVisible() && LoadSaveNameBounds().Contains(x,y)){browser_focus_=LoadSaveSection::Name;BeginNameEdit(TextEntry::Source::Mouse);return;}
+        if(SaveNameVisible() && LoadSaveNameBounds().Contains(x,y)) {
+            browser_focus_=LoadSaveSection::Name;
+            if(browser_action_!=5)BeginNameEdit(TextEntry::Source::Mouse);
+            else if(confirm)ConfirmTuneSave(now);
+            return;
+        }
         if(LoadSaveFilterBounds().Contains(x,y)) {browser_focus_=LoadSaveSection::Filter;if(!confirm)ToggleShowAllFiles();return;}
         if(LoadSaveBrowserBounds().Contains(x,y))browser_focus_=LoadSaveSection::Browser;
     }
@@ -240,6 +295,8 @@ void BringUpControls::ClickFileList(int x,int y,bool confirm,std::uint32_t now) 
     if(confirm)Request(BringUpAction::BrowserConfirm,"File browser double-click",now);
 }
 std::string BringUpControls::BrowserText()const {
+    if(tune_save_confirm_)return std::string(tune_save_target_==serial_.BttDestination()?"Save Tune":"Save As")+
+        "\n/"+tune_save_target_+"\n\nOK saves this Tune. Cancel keeps the draft.";
     if(replace_prompt_)return std::string(serial_.LiveEditSupported()?"Replace current Sample WAV?\nOld: ":"Replace saved Sample WAV?\nOld: ")+SavedInstrumentPath()+"\nNew: "+replacement_candidate_+(serial_.LiveEditSupported()?"\n\nEnter / A: prepare and apply\nEscape / B: keep current path":"\n\nEnter / A: stage replacement\nEscape / B: keep saved path");
     if(wav_picker_)return !audition_feedback_.empty()?audition_feedback_:
         serial_.WavAuditionError().empty()?file_browser_.Message():serial_.WavAuditionError();
@@ -252,7 +309,12 @@ std::string BringUpControls::BrowserText()const {
     switch(browser_action_) {
         case 0:case 2:case 3:return "Project operations are not implemented";
         case 1:return serial_.NewTuneAvailable()?"Create an empty tune and replace the current session":"New Tune requires NEWCAP firmware";
-        case 5:return "BTT upload / Save / Save As unavailable";
+        case 5: {
+            if(serial_.Connected() && !serial_.FileBrowserAvailable())return "Save unavailable: firmware lacks directory browsing capability";
+            const auto* reason=serial_.CompleteTuneSaveBlocker();
+            if(*reason)return std::string("Save unavailable: ")+reason;
+            return "Type/Y: edit | Enter/A: confirm Save | Ctrl+S/X: current named Tune";
+        }
         case 7:return "Enter/A: Edit | Ctrl+S/X: Save .btp";
         case 6:return file_browser_.Message();
         default:return file_browser_.Message();
@@ -278,7 +340,7 @@ void BringUpControls::OpenSampleBrowser(std::uint32_t now) {
     }
     if(browser_owner_==BrowserOwner::General) {
         const auto& view=file_browser_.View();
-        if(view.selected<view.names.size())general_browser_.choice=view.names[view.selected];
+        if(general_browser_.choice.empty() && view.selected<view.names.size())general_browser_.choice=view.names[view.selected];
     }
     browser_owner_=BrowserOwner::Sample;
     wav_picker_=true;
@@ -548,6 +610,13 @@ bool BringUpControls::InstrumentLoadAvailable()const {
 void BringUpControls::Request(BringUpAction action, const char* source, std::uint32_t now) {
     ControlTraceAction trace(*this,log_,"Request");
     trace.Request().Detail("action=%s(%u) source=%s",TraceActionName(action),unsigned(action),source?source:"none");
+    if(tune_save_confirm_) {
+        if(action==BringUpAction::BrowserConfirm)ResolveTuneSave(tune_save_ok_,now);
+        else if(action==BringUpAction::BrowserCancel || action==BringUpAction::BrowserBack)ResolveTuneSave(false,now);
+        else if(action==BringUpAction::Exit){ResolveTuneSave(false,now);}
+        else return;
+        if(action!=BringUpAction::Exit)return;
+    }
     if(text_entry.active){if(action==BringUpAction::Exit)text_entry.Cancel();else return;}
     if(load_save_screen_ && browser_loading_ && action==BringUpAction::BrowserCancel){serial_.CancelBttLoad();browser_loading_=serial_.BttLoadInProgress();screen_status_=serial_.PatternLoadStatus();return;}
     if (action == BringUpAction::None || quit_) return;
@@ -856,13 +925,14 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
         }
         if(action==BringUpAction::BrowserUp || action==BringUpAction::BrowserDown){screen_status_.clear();NavigateFileList(action==BringUpAction::BrowserUp?-1:1);return;}
         if(action!=BringUpAction::BrowserConfirm)return;
-        if(SaveNameFocused()) {BeginNameEdit(TextEntry::Source::Keyboard);return;}
+        if(SaveNameFocused()) {if(browser_action_==5)ConfirmTuneSave(now);else BeginNameEdit(TextEntry::Source::Keyboard);return;}
         std::string path;const auto selection=file_browser_.Select(path);
         if(selection==1){general_browser_.choice.clear();DisableBrowserStartupFallback();screen_status_.clear();OpenBrowserDirectory(path,now);return;}
         if(selection!=2)return;
         const auto slash=path.rfind('/');const auto filename=slash==path.npos?path:path.substr(slash+1);
         if(!LoadSaveEnabled()[browser_action_])return;
-        if(browser_action_==7 || browser_action_==5){screen_status_="Tab to Name; confirm a name, then Ctrl+S or controller X to save";return;}
+        if(browser_action_==5){screen_status_="Return to Name; Enter/A confirms this name and destination";return;}
+        if(browser_action_==7){screen_status_="Tab to Name; confirm a name, then Ctrl+S or controller X to save";return;}
         if(browser_action_==4 && !BroTracker::BttFilename(filename)){screen_status_="Select a supported .btt tune";return;}
         if(browser_action_==6 && !BroTracker::ValidPatternTarget(path)) {
             screen_status_="Select a supported .btp or .btdev file";return;
@@ -1008,6 +1078,27 @@ void BringUpControls::Tick(std::uint32_t now) {
             if(instrument_screen_) {instrument_field_=0;replacement_return_=false;instrument_number_=instrument_entry_.number;definition_draft_={};sample_path_.clear();draft_slot_=0;definition_return_=false;}
             screen_phase_=ScreenPhase::Idle;
             screen_status_=instrument_screen_?"Session saved | Instrument":load_save_screen_?"Session saved | Load / Save":"Screen entry: session save failed; current work retained";
+        }
+    }
+    if(quick_name_pending_ && !ScreenPending()) {
+        quick_name_pending_=false;
+        if(GeneralLoadSaveScreen()){ChooseLoadSaveAction(5,now);browser_focus_=LoadSaveSection::Name;screen_status_="Enter a Tune name and destination, then Enter/A to confirm";}
+    }
+    if(tune_saving_) {
+        screen_status_=serial_.BttSaveResult().reason;
+        if(!serial_.BttSaveInProgress()) {
+            tune_saving_=browser_saving_=false;
+            const auto& result=serial_.BttSaveResult();
+            if(result.state==BringUpSerial::BttSaveState::Saved && result.file_saved) {
+                browser_action_=5;InitializeTuneSaveName();ConfigureBrowserFilter();
+                const auto slash=result.target.rfind('/');
+                general_browser_.directory=slash==result.target.npos?"/":"/"+result.target.substr(0,slash);
+                general_browser_.choice=slash==result.target.npos?result.target:result.target.substr(slash+1);
+                if(GeneralLoadSaveScreen()) {
+                    browser_focus_=LoadSaveSection::Browser;browser_initialized_=true;
+                    OpenBrowserDirectory(general_browser_.directory,now);
+                }else browser_initialized_=false; // Apply selection when the browser next opens.
+            }
         }
     }
     if((wav_picker_ || load_save_screen_) && wav_collecting_ && !serial_.PatternListBusy()) {

@@ -395,6 +395,7 @@ public:
     };
     bool RequestBttSave(LocalPatternEditor&,const char* target,std::uint32_t now,bool complete_context=false,bool pattern_export=false);
     bool CompleteTuneSaveAvailable()const{return connected_ && handoff_cap_ && upload_cap_ && target_client_.Supported() && bulk_->NamedCommitSupported() && btt_working_.Ready();}
+    const char* CompleteTuneSaveBlocker()const;
     void CancelBttSave();
     bool BttSaveInProgress()const{return btt_save_phase_!=BttSavePhase::Idle;}
     const BttSaveFacts& BttSaveResult()const{return btt_save_;}

@@ -70,6 +70,24 @@ bool BringUpSerial::BttSaveSettled()const {
         (!mute_.Supported() || mute_.Synchronized());
 }
 
+const char* BringUpSerial::CompleteTuneSaveBlocker()const {
+    if(!connected_)return "Connect and synchronize with Teensy";
+    if(!btt_working_.Ready())return "Load or create a complete Tune first";
+    if(!handoff_cap_)return "Firmware lacks saved-context handoff capability";
+    if(!upload_cap_)return "Firmware lacks BTT candidate upload capability";
+    if(!target_client_.Supported())return "Firmware lacks target inspection capability";
+    if(!bulk_->NamedCommitSupported())return "Firmware lacks scoped named Save capability";
+    if(BttSaveInProgress())return "Tune Save is in progress";
+    if(btt_save_.state==BttSaveState::Unconfirmed || btt_save_.commit.state==BroTracker::BttCommitState::Recovery)
+        return "Reconcile the previous uncertain Save before retrying";
+    if(SdStatus()==SdAvailability::Unavailable)return "SD storage is unavailable";
+    if(UserActionsBlocked())return "Synchronize or recover the current Tune first";
+    if(!MidiRecoveryStopped())return "Stop playback and wait for MIDI recovery";
+    if(!BttSaveSettled() || pending_!=Command::None || tx_offset_!=tx_size_)
+        return "Wait for pending storage, editor or transport work";
+    return "";
+}
+
 bool BringUpSerial::RequestBttSave(LocalPatternEditor& editor,const char* target,uint32_t now,bool complete_context,bool pattern_export) {
         BroTracker::DevTraceRequest trace(log_,"RequestBttSave");
         trace.Detail("target=%s complete_context=%u pattern_export=%u",target?target:"(null)",unsigned(complete_context),unsigned(pattern_export));

@@ -170,6 +170,8 @@ review; it is not a tracked deliverable. Unknown causes below are not diagnoses.
 
 #### BTX-001
 
+[GitHub #46](https://github.com/smartin77/BroTracker/issues/46)
+
 **Open, confirmed - close/checkpoint timeout after Tune reload.** Reproduce:
 Save a test Tune, reload it through the UI, then close immediately. Close reaches
 its overall deadline and reports not-saved/uncertain; later restoration does not
@@ -180,6 +182,8 @@ Save ACK within the existing overall bound and restored complete bytes/context
 match; retain explicit uncertainty on injected failure.
 
 #### BTX-002
+
+[GitHub #47](https://github.com/smartin77/BroTracker/issues/47)
 
 **Open observation - direct Close during playback is slower than Enter - Close.**
 Reproduce both routes from the same playing Tune/state. Impact: visible exit delay;
@@ -194,6 +198,8 @@ explicitly agreed latency bound. Preserve honest failure outcomes.
 
 #### BTX-003
 
+[GitHub #48](https://github.com/smartin77/BroTracker/issues/48)
+
 **Open, confirmed intermittent - startup Pattern readback incomplete.** Reproduce:
 fresh GUI restoration can exhaust three readback attempts; later ordinary Tune
 Load recovers. Impact: startup cannot adopt a usable document. Missing legacy
@@ -206,6 +212,8 @@ complete bytes without manual Load; missing-record injection must fail explicitl
 and recover within bounded retries without partial adoption.
 
 #### BTX-004
+
+[GitHub #49](https://github.com/smartin77/BroTracker/issues/49)
 
 **Open, confirmed - sample admission/cancellation conflicts with retained-Tune policy.**
 Reproduce: during playback visit Instrument 6, select another WAV, press P, then
@@ -222,6 +230,8 @@ and browser OK/Cancel redesign remain separately scoped/deferred; do not bypass
 ownership guards to obtain a pass.
 
 #### BTX-005
+
+[GitHub #50](https://github.com/smartin77/BroTracker/issues/50)
 
 **Open, confirmed occurrence - MIDI completion stall blocks checkpoint admission.**
 Reproduce context: playback with live edits in the Save qualification; fault 8,
@@ -249,6 +259,12 @@ fault injection must retain safe explicit failure.
   and delayed failure from the earlier Save qualification. Replaced with checked
   read/import/adoption; [actual UI completion](../_backyard/pattern-load-completion/REPORT.md).
   Undefined slots and differing channel counts deliberately reject atomically.
+* **BTX-009 - resolved:** general priority STOP overtook an already queued START
+  while retaining it, reversing the existing START-then-STOP contract. The
+  `!start_queued_` guard preserves that order without a cancellation policy.
+  Linux PTY regression verifies ordering, acknowledgement, no residual START,
+  ordinary STOP and partial-write ownership. [Evidence](../_backyard/tune-save-ci-diagnosis-20261219/CI_TEST_FIX_RESULTS.md).
+  This finding does not diagnose or close the Closing incidents BTX-001/002.
 * **Feature gaps, not regressions:** Undo/Redo have no mapped UI actions
   ([controls](BTX_CONTROLS.md#pattern)); native API capability does not qualify a
   UI workflow. No second-Pattern editing route was found in the qualification.
@@ -256,6 +272,11 @@ fault injection must retain safe explicit failure.
   remain unavailable/deferred, distinct from misleading admission in BTX-004.
 
 ### After basic saving: MOD import and initial effects
+
+* [ ] Later UX batch: consolidate Load/Save action, Name and browser navigation
+  and confirmation presentation. Preserve accepted Tune Save drafts, committed
+  Quick Save target semantics and checked Save/Save As ownership; the focused
+  host workflow is not a navigation-framework redesign.
 
 * [ ] Analyze owner-supplied Amiga MOD examples, then implement the importer in BTX:
   convert naturally supported data into the native model and extract samples into a

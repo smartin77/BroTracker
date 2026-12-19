@@ -406,6 +406,95 @@ Result WriteEmptyTune(Writer& output,Workspace& work,unsigned rows,const uint8_t
     auto crc=Step(0xffffffffu,b.data(),20);crc=Step(crc,b.data()+24,at-24);Put(b.data()+20,crc^0xffffffffu,4);
     return output.resize(at) && output.write(0,b.data(),at)==at?Result::Ok:Result::Io;
 }
+Result WriteTune(Writer& output,const NewTune& tune) {
+    if(!tune.title || std::strlen(tune.title)>255 || !tune.channels || tune.channels>8 ||
+       tune.bpm<3200 || tune.bpm>30000 || !tune.pattern_count || tune.pattern_count>32 ||
+       tune.sample_count>99 || tune.order_count>1024 || !tune.patterns ||
+       (tune.sample_count && !tune.samples) || (tune.order_count && !tune.orders))return Result::Invalid;
+    bool identity=false;for(auto b:tune.identity)identity|=b!=0;if(!identity)return Result::Invalid;
+    uint32_t next_sample=1,next_pattern=1;
+    for(unsigned i=0;i<tune.sample_count;++i) {
+        const auto& s=tune.samples[i];
+        if(!s.id || s.id==UINT32_MAX || !s.path || std::strlen(s.path)>255 ||
+           s.root<24 || s.root>127 || s.fine>99)return Result::Invalid;
+        if(s.name && std::strlen(s.name)>65536)return Result::Capacity;
+        for(unsigned j=0;j<i;++j)if(tune.samples[j].id==s.id)return Result::Invalid;
+        next_sample=std::max(next_sample,s.id+1);
+    }
+    for(unsigned i=0;i<tune.pattern_count;++i) {
+        const auto& p=tune.patterns[i];
+        if(!p.id || p.id==UINT32_MAX || !p.pattern || !p.pattern->ready ||
+           !p.pattern->rows || p.pattern->rows>64 || p.pattern->channels!=tune.channels)return Result::Invalid;
+        for(unsigned j=0;j<i;++j)if(tune.patterns[j].id==p.id)return Result::Invalid;
+        next_pattern=std::max(next_pattern,p.id+1);
+    }
+    for(unsigned i=0;i<tune.order_count;++i) {
+        bool found=false;for(unsigned j=0;j<tune.pattern_count;++j)found|=tune.orders[i]==tune.patterns[j].id;
+        if(!found)return Result::Invalid;
+    }
+    const unsigned count=2+tune.sample_count+tune.pattern_count;
+    auto emit=[&](unsigned index,Sink& sink) {
+        auto field=[&](unsigned tag,unsigned encoding,const void* bytes,unsigned n,bool required=true) {
+            uint8_t h[8]{};Put(h,tag,2);h[2]=uint8_t(encoding);h[3]=required;Put(h+4,n,4);
+            return sink.bytes(h,8) && sink.bytes(static_cast<const uint8_t*>(bytes),n);
+        };
+        auto scalar=[&](unsigned tag,unsigned n,uint32_t value,bool required=true) {
+            uint8_t b[4];Put(b,value,n);return field(tag,n==1?1:n==2?2:3,b,n,required);
+        };
+        if(index==0)return field(1,4,tune.identity.data(),16) &&
+            field(2,5,tune.title,unsigned(std::strlen(tune.title))) && scalar(3,4,tune.bpm) &&
+            scalar(4,1,tune.channels) && scalar(5,4,next_sample) && scalar(6,4,next_pattern);
+        if(index==1) {
+            uint8_t h[8]={1,0,6,1};Put(h+4,tune.order_count*4,4);
+            if(!sink.bytes(h,8))return false;
+            for(unsigned i=0;i<tune.order_count;++i) {uint8_t b[4];Put(b,tune.orders[i],4);if(!sink.bytes(b,4))return false;}
+            return true;
+        }
+        if(index<2+tune.sample_count) {
+            const auto& s=tune.samples[index-2];
+            // Resource encoding 6 starts with 0 = SD-relative, then UTF-8 bytes.
+            uint8_t resource[256]{};const auto n=unsigned(std::strlen(s.path));
+            std::memcpy(resource+1,s.path,n);
+            return scalar(1,2,1) && field(2,6,resource,n+1,false) &&
+                   scalar(3,2,s.root,false) && scalar(4,2,s.fine,false) &&
+                   (!s.name || !*s.name || field(6,5,s.name,unsigned(std::strlen(s.name)),false));
+        }
+        const auto& p=*tune.patterns[index-2-tune.sample_count].pattern;
+        if(!scalar(1,2,p.rows))return false;
+        uint8_t h[8]={2,0,6,1};Put(h+4,p.rows*tune.channels*15,4);
+        if(!sink.bytes(h,8))return false;
+        for(unsigned i=0;i<p.rows*tune.channels;++i) {
+            const auto c=p.At(i);uint8_t b[15]{};b[0]=c.note;b[1]=c.timing;Put(b+2,c.instrument,4);
+            for(unsigned f=0;f<3;++f){Put(b+6+f*3,c.fx[f],2);b[8+f*3]=c.values[f];}
+            if(!sink.bytes(b,15))return false;
+        }
+        return scalar(3,2,3);
+    };
+    std::array<Entry,133> entries{};uint32_t end=32+count*24;
+    for(unsigned i=0;i<count;++i) {
+        auto& e=entries[i];e.flags=1;e.offset=end;
+        std::memcpy(e.type,i==0?"TUNE":i==1?"ORDR":i<2+tune.sample_count?"INST":"PATT",4);
+        e.id=i<2?0:i<2+tune.sample_count?tune.samples[i-2].id:tune.patterns[i-2-tune.sample_count].id;
+        Sink dry{nullptr,end};if(!emit(i,dry))return Result::Io;
+        e.length=dry.at-end;e.crc=dry.crc^0xffffffffu;end=dry.at;
+        if(e.length>65536)return Result::Capacity;
+    }
+    // Same existing 1 MiB profile as Validate/Rewrite; refuse composition
+    // before touching the destination, without changing document acceptance.
+    if(end>1048576)return Result::Capacity;
+    if(!output.resize(end))return Result::Io;
+    uint8_t h[32]{};std::memcpy(h,"BTT1",4);Put(h+4,1,2);Put(h+8,32,4);
+    Put(h+12,count,2);Put(h+14,24,2);Put(h+16,end,4);
+    uint32_t whole=Step(0xffffffffu,h,20);whole=Step(whole,h+24,8);
+    for(unsigned i=0;i<count;++i) {
+        uint8_t b[24];Wire(entries[i],b);whole=Step(whole,b,24);
+        if(output.write(32+i*24,b,24)!=24)return Result::Io;
+    }
+    Sink sink{&output,32+count*24};sink.crc=whole;
+    for(unsigned i=0;i<count;++i)if(!emit(i,sink))return Result::Io;
+    Put(h+20,sink.crc^0xffffffffu,4);
+    return output.write(0,h,32)==32?Result::Ok:Result::Io;
+}
 namespace {
 class CompareWriter final : public Writer {
     const Reader& reader;
