@@ -933,7 +933,7 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
         if(!LoadSaveEnabled()[browser_action_])return;
         if(browser_action_==5){screen_status_="Return to Name; Enter/A confirms this name and destination";return;}
         if(browser_action_==7){screen_status_="Tab to Name; confirm a name, then Ctrl+S or controller X to save";return;}
-        if(browser_action_==4 && !BroTracker::BttFilename(filename)){screen_status_="Select a supported .btt tune";return;}
+        if(browser_action_==4 && !BroTracker::BttFilename(filename) && !BroTracker::BttWorkLoadPath(path)){screen_status_="Select a native BTT tune";return;}
         if(browser_action_==6 && !BroTracker::ValidPatternTarget(path)) {
             screen_status_="Select a supported .btp or .btdev file";return;
         }

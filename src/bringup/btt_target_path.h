@@ -1,5 +1,6 @@
 #pragma once
 #include "resource_path.h"
+#include "btt_work_paths.h"
 namespace BroTracker {
 inline bool BttReservedPath(std::string_view path,std::string_view directory) noexcept {
     if(!directory.empty() && directory.front()=='/')directory.remove_prefix(1);
@@ -12,6 +13,7 @@ inline bool BttReservedPath(std::string_view path,std::string_view directory) no
 inline bool ValidBttSaveDestination(std::string_view path,std::string_view private_directory) noexcept {
     return ValidSamplePath(path) && path.size()<=245 &&
         !BttReservedPath(path,"/BroTracker/.btt-prototype") &&
-        !BttReservedPath(path,"/BroTracker/.btt-load") && !BttReservedPath(path,private_directory);
+        !BttReservedPath(path,"/BroTracker/.btt-load") && !BttWorkReserved(path) &&
+        (BttPathEqual(private_directory,"BroTracker") || !BttReservedPath(path,private_directory));
 }
 }

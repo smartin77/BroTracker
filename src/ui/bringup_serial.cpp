@@ -215,7 +215,7 @@ bool BringUpSerial::RequestPatternLoad(std::string_view name,std::uint32_t now,L
     if(path==LoadPath::SdRelative && !BroTracker::ValidSamplePath(name))return false;
     const auto slash=name.rfind('/');
     const auto filename=slash==name.npos?name:name.substr(slash+1);
-    if(BroTracker::BttFilename(filename) && (slash==name.npos || BroTracker::ValidSamplePath(name))) {
+    if((BroTracker::BttFilename(filename) || BroTracker::BttWorkLoadPath(name)) && (slash==name.npos || BroTracker::ValidSamplePath(name))) {
         return QueueBttReplacement(path==LoadPath::LegacyFilename && slash==name.npos?
             std::string(BroTracker::kDevelopmentDirectory+1)+std::string(name):std::string(name),now,false);
     }

@@ -36,6 +36,7 @@ inline unsigned card_error=0;
 inline unsigned fat_type=32;
 inline size_t short_write=0,short_read=0,max_file_bytes=SIZE_MAX;
 inline unsigned rename_calls=0,fail_rename=0,fail_rename_second=0;
+inline bool rename_failure_moves=false;
 inline std::function<void(const std::string&)> read_open_hook;
 // Optional actual SdFat failure shape: inner close shuts the file even when
 // sync fails, while FsBaseFile retains its pointer/isOpen() result on failure.
@@ -130,10 +131,11 @@ struct DeviceFs {
     bool rename(const char* from,const char* to){
         DeviceSd::AllocationScope allocation;
         const auto call=++DeviceSd::rename_calls;
-        if(call==DeviceSd::fail_rename || call==DeviceSd::fail_rename_second)return false;
+        const bool failed=call==DeviceSd::fail_rename || call==DeviceSd::fail_rename_second;
+        if(failed && !DeviceSd::rename_failure_moves)return false;
         auto found=DeviceSd::files.find(DeviceSd::Path(from));
         if(found==DeviceSd::files.end() || found->second.opens || exists(to))return false;
-        auto node=DeviceSd::files.extract(found);node.key()=DeviceSd::Path(to);DeviceSd::files.insert(std::move(node));return true;
+        auto node=DeviceSd::files.extract(found);node.key()=DeviceSd::Path(to);DeviceSd::files.insert(std::move(node));return !failed;
     }
     bool exists(const char* p){DeviceSd::AllocationScope allocation;++DeviceSd::exists_calls;DeviceSd::card_error=DeviceSd::Path(p)==DeviceSd::fail_exists_path;return !DeviceSd::card_error && DeviceSd::files.count(DeviceSd::Path(p));}
     // SdFat mkdir creates the final component exclusively, even with parents=true.

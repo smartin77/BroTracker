@@ -127,6 +127,13 @@ class StoppedLoad : private Reader,private ReaderControl {
     bool private_pending_=false,private_scanning_=false,private_restart_=false;
     bool canonical_invalid_=false,canonical_missing_=false;
     Code private_code_=Code::Ok;
+    uint8_t relocation_owners_=0;
+    uint32_t relocation_crc_=0,relocation_raw_=0;
+    Code relocation_code_=Code::Ok;
+    bool RebindRelocated(const ReaderOwner&) noexcept;
+#ifdef BTT_WORKING_FILES
+    uint8_t pair_check_=0,pair_present_=0;
+#endif
     BTT_FLASHMEM("private_retirement") void ServicePrivate(bool ready) noexcept;
     void ReleaseDocument() noexcept {
         document_.backing.reset();document_.accepted=false;document_.count=0;
@@ -139,6 +146,16 @@ class StoppedLoad : private Reader,private ReaderControl {
     void UseComparison() noexcept;
     BTT_FLASHMEM("edit_snapshot") bool SnapshotEdits() noexcept;
 public:
+    // Backend coordinator operation only: no wire command or new production
+    // naming. Destination remains an exact generated private backing name in
+    // this slice. Begin gates acquisition before detaching its completed owners.
+    BTT_FLASHMEM("load_move_begin") Code BeginBackingRelocation(const char*,bool ready) noexcept;
+    BTT_FLASHMEM("load_move_step") Code StepBackingRelocation(bool ready) noexcept;
+    BTT_FLASHMEM("load_move_cancel") Code CancelBackingRelocation(bool ready) noexcept;
+    BTT_FLASHMEM("load_move_retry") Code RetryBackingRelocation(bool ready) noexcept;
+    bool BackingRelocationActive()const noexcept{return backings_.RelocationActive();}
+    Code BackingRelocationCode()const noexcept{return relocation_code_;}
+    FsBackings::RelocationFailure BackingRelocationFailure()const noexcept{return backings_.RelocationError();}
     using PatternWriter=PatternFileResult(*)(void*,const char*,const RealtimePattern&,uint32_t);
     BTT_FLASHMEM("pattern_export") bool PatternExportCommand(std::string_view,const Bulk::Id&,const Bulk::Descriptor&,
         bool verified,bool ready,RealtimePattern&,void*,PatternWriter,char*,unsigned) noexcept;
@@ -206,7 +223,11 @@ public:
         const RealtimePattern& published,const RealtimePattern& working,uint32_t published_tempo,
         const PatternBringUpStatus&,const InstrumentDefinitions&,const VariableRateSampleBindings&,
         uint32_t& digest) const noexcept;
-    bool Busy() const noexcept {return TargetActive() || (phase_>=LoadPhase::Open && phase_<=LoadPhase::Cleanup);}
+    bool Busy() const noexcept {return BackingRelocationActive() || TargetActive() ||
+#ifdef BTT_WORKING_FILES
+        private_scanning_ ||
+#endif
+        (phase_>=LoadPhase::Open && phase_<=LoadPhase::Cleanup);}
     bool ExportActive() const noexcept {return export_.Active();}
     bool PrivateCleanupPending()const noexcept{return UploadCleanupPending() || private_pending_ || SaveRecoveryPending() || session_.RecoveryPending() || backings_.RetirementPending();}
     bool PrivateCleanupActive()const noexcept{return private_scanning_;}
@@ -241,12 +262,12 @@ public:
         if(upload_owned_ || private_scanning_ || private_code_==Code::Io)ready=false;
         if(r.verb==BttExportVerb::Begin && ready && !Busy() && !ExportActive() && !SaveRecoveryPending() && !SnapshotEdits())ready=false;
         return export_.Command(r,AcceptedBacking(),accepted_generation_,
-            AcceptedCrc(),boot,ready && !Busy() && !SaveRecoveryPending(),now,reply);
+            AcceptedCrc(),boot,ready && (!Busy() || (BackingRelocationActive() && r.verb!=BttExportVerb::Begin)) && !SaveRecoveryPending(),now,reply);
     }
     BTT_FLASHMEM("load_export_poll") bool ExportPoll(uint32_t now,bool ready,char* reply) noexcept {return export_.Poll(now,ready,reply);}
     bool RetainsTune() const noexcept {return active_>=0;}
-    ReaderOwner AcceptedBacking() const noexcept {return edited_?edited_:recovered_?recovered_:active_>=0?owners_[active_].backing():ReaderOwner{};}
-    uint32_t AcceptedCrc() const noexcept {return edited_?edited_crc_:active_>=0?maps_[active_].whole_crc:0;}
+    ReaderOwner AcceptedBacking() const noexcept {return BackingRelocationActive()?ReaderOwner{}:edited_?edited_:recovered_?recovered_:active_>=0?owners_[active_].backing():ReaderOwner{};}
+    uint32_t AcceptedCrc() const noexcept {return BackingRelocationActive()?relocation_crc_:edited_?edited_crc_:active_>=0?maps_[active_].whole_crc:0;}
     // RAM only. Call only after the ordinary audio-owner acceptance, before
     // releasing frozen storage. A queued/submitted/rejected edit is not accepted.
     BTT_FLASHMEM("edit_check") bool CanEdit(const RealtimePattern& p) const noexcept;
@@ -273,7 +294,12 @@ public:
     BTT_FLASHMEM("stopped_save") SaveReport Save(uint32_t id,bool ready) noexcept;
     BTT_FLASHMEM("stopped_save_get") SaveReport SavedStatus(uint32_t id) const noexcept;
     BTT_FLASHMEM("stopped_recover") RecoveryReport Recover(uint32_t id,uint32_t target,bool ready) noexcept;
-    LoadPhase phase() const noexcept {return phase_;}
+    LoadPhase phase() const noexcept {
+#ifdef BTT_WORKING_FILES
+        if(phase_==LoadPhase::Complete && (private_scanning_ || BackingRelocationActive()))return LoadPhase::Submitted;
+#endif
+        return phase_;
+    }
     const char* reason() const noexcept {return reason_;}
     unsigned omitted() const noexcept {return omitted_;}
     uint32_t pattern_id() const noexcept {return pattern_id_;}

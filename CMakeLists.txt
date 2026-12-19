@@ -515,6 +515,22 @@ if(BROTRACKER_SDL2_TARGET)
 endif()
 add_test(NAME BroTrackerBttStoppedLoadTests COMMAND BroTrackerBttStoppedLoadTests)
 
+# Focused production work-pair profile; keep the historical private-directory
+# suite intact instead of reinterpreting its sweep expectations as root cleanup.
+get_target_property(btt_work_sources BroTrackerBttStoppedLoadTests SOURCES)
+list(REMOVE_ITEM btt_work_sources tests/test_main.cpp)
+get_target_property(btt_work_includes BroTrackerBttStoppedLoadTests INCLUDE_DIRECTORIES)
+add_executable(BroTrackerBttWorkFilesTests tests/test_btt_work_files_main.cpp ${btt_work_sources})
+target_include_directories(BroTrackerBttWorkFilesTests PRIVATE ${btt_work_includes})
+target_compile_definitions(BroTrackerBttWorkFilesTests PRIVATE BROTRACKER_PATTERN_VARIABLE_RATE
+    BTT_BACKING_DIRECTORY="/BroTracker" BTT_WORKING_FILES)
+target_link_libraries(BroTrackerBttWorkFilesTests PRIVATE BroTrackerBringUp BroTrackerCore BroTrackerBulk)
+if(BROTRACKER_SDL2_TARGET)
+    target_link_libraries(BroTrackerBttWorkFilesTests PRIVATE ${BROTRACKER_SDL2_TARGET})
+    target_compile_definitions(BroTrackerBttWorkFilesTests PRIVATE SDL_MAIN_HANDLED BROTRACKER_TEST_HOST_INPUT_ROUTING)
+endif()
+add_test(NAME BroTrackerBttWorkFilesTests COMMAND BroTrackerBttWorkFilesTests)
+
 add_executable(BroTrackerBttSerialPolicyTests tests/test_main.cpp tests/test_btt_serial_policy.cpp
     src/ui/serial_unavailable.cpp libraries/scheduler/src/musical_timing.cpp
     libraries/scheduler/src/musical_tick_cursor.cpp libraries/scheduler/src/pattern_position.cpp)

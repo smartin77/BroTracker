@@ -20,7 +20,8 @@ BTT_FLASHMEM("session_destination") bool Destination(const char* path) {
     if(!ValidSamplePath(path))return false;
     // FAT case aliases of session/recovery and disposable backing are not Save targets.
     char lower[256];unsigned i=0;for(;path[i];++i)lower[i]=path[i]>='A'&&path[i]<='Z'?path[i]+32:path[i];lower[i]=0;
-    const char* reserved[]={"brotracker/current.btsession","brotracker/.btt-load","brotracker/.btt-prototype",BTT_BACKING_DIRECTORY+1};
+    if(BttWorkReserved(path))return false;
+    const char* reserved[]={"brotracker/current.btsession","brotracker/.btt-load","brotracker/.btt-prototype"};
     for(const auto* name:reserved) {
         unsigned n=0;while(name[n] && lower[n] && lower[n]==(name[n]>='A'&&name[n]<='Z'?name[n]+32:name[n]))++n;
         if(!name[n] && (!lower[n] || lower[n]=='/' || lower[n]=='.'))return false;

@@ -24,6 +24,8 @@ template<std::size_t N> bool Path(const std::array<char,N>& path,std::string_vie
 bool Source(std::string_view path) noexcept {
     constexpr std::string_view directory="BroTracker/.btt-load";
     if(!BroTracker::ValidSamplePath(path,true))return false;
+    if(BroTracker::BttWorkLoadPath(path) || BroTracker::BttPathEqual(path,"/BroTracker/candidate0.bttwork") ||
+       BroTracker::BttPathEqual(path,"/BroTracker/candidate1.bttwork") || BroTracker::BttPathEqual(path,"/BroTracker/candidate2.bttwork"))return true;
     path.remove_prefix(1);
     if(!BroTracker::BttReservedPath(path,directory) || path.size()<=directory.size()+1)return false;
     path.remove_prefix(directory.size()+1);

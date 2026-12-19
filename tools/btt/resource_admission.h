@@ -75,6 +75,8 @@ class StoppedExchange;
 class Candidate {
     friend class StoppedExchange;
     ReaderOwner backing_;
+    const void* detached_identity_=nullptr;
+    uint32_t detached_length_=0;
     std::array<Definition,99> definitions_{};
     uint32_t initial_pattern_=0;
     unsigned count_=0,cursor_=0;
@@ -90,7 +92,7 @@ public:
     Candidate(const Candidate&)=delete;
     Candidate& operator=(const Candidate&)=delete;
     ~Candidate(){ReleaseRuntime();}
-    bool CanDestroy() const noexcept {return !linked_ && !pending_service_;}
+    bool CanDestroy() const noexcept {return !linked_ && !pending_service_ && !detached_identity_;}
     SourceStatus cleanup_status() const noexcept {return cleanup_;}
     // Caller supplies arena-owned scratch/Pattern. No complete Document copy.
     Result Begin(const Document&,InitialRequirements,Workspace&,Pattern&,AdmissionScratch&) noexcept;
@@ -106,6 +108,29 @@ public:
     const Definition* At(unsigned i) const noexcept {return i<count_?&definitions_[i]:nullptr;}
     const Definition* Find(uint32_t id) const noexcept;
     const ReaderOwner& backing() const noexcept {return backing_;}
+    // Only the stopped coordinator's gated registry transaction may suspend a
+    // completed admission. Sample/source leases, paths and definition metadata
+    // stay owned. No admission/path reads are permitted until the same immutable
+    // Reader identity has been rebound; this is deliberately not Discard().
+    bool CanDetachBacking(const void* identity)const noexcept {
+        return !linked_ && !pending_service_ && !detached_identity_ && backing_ &&
+            backing_->identity()==identity && state_!=Admission::Scanned && state_!=Admission::Progress;
+    }
+    bool DetachBacking(const void* identity) noexcept {
+        if(!CanDetachBacking(identity))return false;
+        detached_identity_=identity;detached_length_=backing_->size();backing_.reset();return true;
+    }
+    bool CanRebindBacking(const ReaderOwner& backing)const noexcept {
+        return detached_identity_ && backing && backing->identity()==detached_identity_ && backing->size()==detached_length_;
+    }
+    bool RebindBacking(const ReaderOwner& backing) noexcept {
+        if(!CanRebindBacking(backing))return false;
+        backing_=backing;detached_identity_=nullptr;detached_length_=0;return true;
+    }
+    bool RelinquishBacking() noexcept {
+        if(linked_ || pending_service_ || detached_identity_ || state_!=Admission::Ready)return false;
+        backing_.reset();return true; // Admission/project completed; runtime leases stay owned.
+    }
     Admission state() const noexcept {return state_;}
     bool initial_resources_ready() const noexcept {return state_==Admission::Ready;}
     bool unresolved_requirements() const noexcept {return unresolved_;}

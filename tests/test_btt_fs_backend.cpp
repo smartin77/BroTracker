@@ -19,6 +19,30 @@ TEST_CASE(SdFatFileContractRejectsWritableSeekAndTruncatePastEof) {
     CHECK(!file.seekSet(32));CHECK_EQ(file.size(),0u);CHECK(!file.truncate(32));CHECK_EQ(file.getError(),0u);
     CHECK(file.close());CHECK_EQ(DeviceSd::rejected_seeks,1u);
 }
+TEST_CASE(FsBackendRelocationGatesActualPinsAndPreservesTokenUntilExplicitDiscard) {
+    Reset();DeviceSd::card_error=0;DeviceSd::fail_rename=0;
+    FsBackend backend(true);FsBackings pool(backend);FsBackings::Output output;FsBackings::Token token;
+    CHECK_EQ(pool.Create(output,token),Code::Ok);const uint8_t bytes[]={7,8,9};CHECK_EQ(output.write(0,bytes,3),3u);
+    ReaderOwner owner;CHECK_EQ(output.Finish(owner),Code::Ok);const auto identity=owner->identity();
+    const auto original=Path(token),destination=std::string(BTT_BACKING_DIRECTORY)+"/abcdef12-0-00000099.btt";
+    CHECK_EQ(pool.BeginRelocation(token,destination.c_str()),Code::Ok);
+    ReaderOwner rejected;CHECK_EQ(pool.Acquire(token,rejected),Code::Busy);
+    CHECK_EQ(pool.Discard(token),Code::Busy);CHECK_EQ(pool.Retire(token),Code::Busy);
+    FsBackings::Output blocked;FsBackings::Token unused;CHECK_EQ(pool.CreateFreshStep(blocked,unused),Code::Busy);
+    CHECK_EQ(pool.RelocationStep(),Code::Busy);ReaderOwner independent=owner;owner.reset();
+    uint8_t read[3];CHECK_EQ(independent->read(0,read,3),3u);CHECK(!std::memcmp(read,bytes,3));
+    CHECK_EQ(pool.RelocationStep(),Code::Busy);independent.reset();
+    CHECK_EQ(pool.RelocationStep(),Code::Busy);CHECK_EQ(pool.RelocationStep(),Code::Busy);
+    CHECK_EQ(pool.RelocationStep(),Code::Ok);CHECK_EQ(pool.Acquire(token,rejected),Code::Busy);
+    CHECK_EQ(pool.RelocationPin(owner),Code::Ok);CHECK_EQ(owner->identity(),identity);
+    CHECK_EQ(owner->read(0,read,3),3u);CHECK(!std::memcmp(read,bytes,3));
+    CHECK_EQ(pool.CompleteRelocation(),Code::Ok);CHECK(!DeviceSd::files.count(original));CHECK(DeviceSd::files.count(destination));
+    CHECK_EQ(pool.Acquire(token,independent),Code::Ok);CHECK_EQ(independent->identity(),identity);
+    owner.reset();independent.reset();CHECK_EQ(pool.Discard(token),Code::Ok);
+    CHECK_EQ(pool.Acquire(token,rejected),Code::Stale);
+    CHECK_EQ(pool.Create(output,unused),Code::Ok);CHECK(unused.generation!=token.generation);
+    CHECK_EQ(pool.Acquire(token,rejected),Code::Stale);CHECK_EQ(output.Cancel(),Code::Ok);CHECK_EQ(pool.Discard(unused),Code::Ok);
+}
 TEST_CASE(FsBackendFillsWriteGapsAndResizeGrowthFromActualEof) {
     Reset();FsBackend backend(true);FsBackings pool(backend);FsBackings::Output output;FsBackings::Token token;
     CHECK_EQ(pool.Create(output,token),Code::Ok);uint8_t payload[24];for(unsigned i=0;i<24;++i)payload[i]=i+1;

@@ -575,6 +575,7 @@ void BringUpSerial::AdoptBtt(const btt::Document& document){
     if(!restored && !btt_new_tune_ && BroTracker::ValidBttTarget(btt_pending_path_))
         btt_named_save_={true,btt_pending_path_,btt_working_.Revision(),bytes,bulk_->VerifiedRawCrc(),crc};
     btt_received_.reset();btt_adopted_revision_=btt_working_.Revision();btt_destination_=btt_restoring_?btt_context_path_:btt_pending_path_;
+    if(BroTracker::BttWorkReserved(btt_destination_))btt_destination_.clear();
     btt_load_=BttLoad::Idle;btt_mismatch_=btt_restore_hold_=false;btt_editor_install_=true;pattern_load_state_=PatternLoadState::Succeeded;
     continuity_pending_=continuity_ready_=continuity_auto_=false;
     pattern_source_=btt_destination_;

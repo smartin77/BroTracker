@@ -103,16 +103,17 @@ Admission Candidate::Step(SourceService& service,AdmissionScratch& scratch) noex
     state_=Admission::Ready;return state_;
 }
 Code Candidate::Cancel() noexcept {
-    if(linked_)return Code::Busy;
+    if(linked_ || detached_identity_)return Code::Busy;
     ReleaseRuntime();state_=Admission::Cancelled;
     return pending_service_?(cleanup_==SourceStatus::Quarantined?Code::Io:Code::Busy):Code::Ok;
 }
 Code Candidate::Discard() noexcept {
-    if(linked_)return Code::Busy;
+    if(linked_ || detached_identity_)return Code::Busy;
     state_=Admission::Cancelled; // A pending discard cannot resume admission.
     ReleaseRuntime();
     if(pending_service_)return cleanup_==SourceStatus::Quarantined?Code::Io:Code::Busy;
     backing_.reset();
+    detached_identity_=nullptr;detached_length_=0;
     for(auto& d:definitions_) {
         d.saved={};d.effective_root=d.effective_fine=d.effective_midi=0;
         d.path_status=PathStatus::Absent;d.settings=SettingStatus::Supported;d.source_status=SourceStatus::NotRequired;d.required=false;

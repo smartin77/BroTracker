@@ -9,6 +9,41 @@ The later candidate resource boundary is documented in
 [RESOURCE_ADMISSION.md](RESOURCE_ADMISSION.md); it shares the real singleton
 path pool and the real asynchronous streaming-source adapter.
 
+## Production working files
+
+Production keeps normal native BTT bytes in `/BroTracker/current.bttwork` and at
+most one `/BroTracker/previous.bttwork`. The existing durable
+`current.btsession` format/authority is unchanged. Up to three fixed, slot-bound
+`candidate0.bttwork` through `candidate2.bttwork` names are reserved for bounded
+transitions; exclusive-create conflicts retain existing files and fail explicitly.
+
+The stopped coordinator copies/validates input into a distinct immutable
+candidate before any source ownership/path changes. Its checked registry handoff
+gates acquisition, detaches only completed coordinator backing references, waits
+for actual independent reader/export/download pins to release, then removes an
+owned previous, moves the closed current to previous and promotes the candidate.
+Reopen and native/raw CRC validation precede rebind of the same Reader/token
+identity. Admitted sample/source leases remain owned independently of backing
+references. Busy retains the candidate and recoverable pair. Failed close,
+rename or reopen retains explicit uncertainty and excludes new writes; ambiguous
+rename is never replayed. A partial transition can require restart/owner review;
+this is not a new general crash-recovery framework.
+
+Only the two exact reserved pair names are inspected/validated before their
+first replacement. Conflicting invalid files are preserved. No root sweep,
+legacy migration or historical cleanup runs. `/BroTracker/.btt-load` and its
+contents are left untouched. In-process obsolete candidates still use normal
+registry-owned retirement; unowned/orphaned candidates are not auto-deleted.
+
+Show all exposes working files. Explicit native Tune Load accepts current and
+previous (including FAT case aliases) through the normal checked copy pipeline;
+these loads are unsaved and do not establish an internal Save destination.
+Ordinary filters remain unchanged. Save/Save As exclude working/session names
+and their candidate/recovery siblings, while ordinary root tune paths remain
+allowed. No full-Tune RAM buffer, extra handle or realtime callback work is added.
+The prototype-only private-directory behavior below is historical and remains
+isolated from the production layout.
+
 Developer-only format code. The stopped-load coordinator links validation,
 backing and resource ownership; BTT Save and UI loading remain unimplemented.
 
