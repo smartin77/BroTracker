@@ -259,6 +259,12 @@ fault injection must retain safe explicit failure.
   and delayed failure from the earlier Save qualification. Replaced with checked
   read/import/adoption; [actual UI completion](../_backyard/pattern-load-completion/REPORT.md).
   Undefined slots and differing channel counts deliberately reject atomically.
+* **BTX-009 - resolved:** general priority STOP overtook an already queued START
+  while retaining it, reversing the existing START-then-STOP contract. The
+  `!start_queued_` guard preserves that order without a cancellation policy.
+  Linux PTY regression verifies ordering, acknowledgement, no residual START,
+  ordinary STOP and partial-write ownership. [Evidence](../_backyard/tune-save-ci-diagnosis-20261219/CI_TEST_FIX_RESULTS.md).
+  This finding does not diagnose or close the Closing incidents BTX-001/002.
 * **Feature gaps, not regressions:** Undo/Redo have no mapped UI actions
   ([controls](BTX_CONTROLS.md#pattern)); native API capability does not qualify a
   UI workflow. No second-Pattern editing route was found in the qualification.
