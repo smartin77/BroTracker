@@ -1,5 +1,17 @@
 # Isolated BTT backing and arena prototype
 
+Restored boot sessions may accept HELLO and audio-output setup while the working
+pair is pending and audio has not initialized. Promotion requires the initialized
+audio core to become idle; blocking setup here would prevent both connection and
+promotion. Other busy guards remain active, including transport and tune writes.
+
+For an authorized firmware upload, close BTX and serial diagnostics first, then
+run `pio run -e teensy41_dev -t upload` from the repository root. If needed, use
+`%USERPROFILE%\.platformio\penv\Scripts\platformio.exe` instead of `pio`.
+This established PlatformIO workflow includes building and may open the standard
+Teensy Loader GUI. Inspect the uploader result; a build/hash or the Loader's
+persistent manual-program message alone does not establish upload success/failure.
+
 Historical prototype contract below. The primary developer firmware now reuses
 this backing registry and resource/source ownership through `stopped_load.cpp`;
 see [the production load contract](../../docs/FILE_FORMATS.md#stopped-only-developer-btt-load-2026-11-27).

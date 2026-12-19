@@ -1576,6 +1576,29 @@ TEST_CASE(BttFixed_new_tune_uses_pair_before_durable_checkpoint) {
     RestartSessionDevice(f);CHECK_EQ(RestoreEither(f,metadata),PatternFileResult::Ok);FinishPair(f);
     CHECK_EQ(CandidateBytes(f.load->AcceptedBacking()),bytes);
 }
+TEST_CASE(BttFixed_restored_boot_can_activate_audio_before_work_pair_is_idle) {
+    Fixture f;DeviceSd::files["/Tunes/test.btt"].bytes=Tune(false,false,15500);
+    CHECK(f.Begin());f.Ready();f.Commit();FinishPair(f);
+    auto metadata=SessionMetadata();CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);
+    const auto session=DeviceSd::files[kSessionPath].bytes;
+    RestartSessionDevice(f);CHECK_EQ(f.load->RestoreSession(kSessionPath,metadata),PatternFileResult::Ok);
+    const auto policy=[&](const char* line,bool audio_ready) {
+        return BttSerialPolicy(line,f.load->Busy(),f.load->RetainsTune(),f.load->SaveRecoveryPending(),
+            audio_ready,false,f.load->PlaybackBlocked(),false,f.load->PrivateCleanupActive(),
+            !audio_ready && f.load->BootAudioSetupPending());
+    };
+    for(unsigned i=0;i<10;++i)f.load->Step(false);
+    CHECK(f.load->Busy());CHECK(f.load->BootAudioSetupPending());
+    for(const char* line:{"BTTEST1 HELLO","BTAUDIO1 SET 2 bridge 0"}) {
+        CHECK_EQ(policy(line,false),BttSerialDisposition::Dispatch);
+        CHECK_EQ(policy(line,true),BttSerialDisposition::Reject);
+    }
+    for(const char* line:{"BTTEST1 START","BTTEMPO1 SET 1 1 13000","BTSTORE1 SAVE 1","BTTEST1 HELLO extra"})
+        CHECK_EQ(policy(line,false),BttSerialDisposition::Reject);
+    FinishPair(f);CHECK(!f.load->BootAudioSetupPending());CHECK(!f.load->Busy());
+    CHECK_EQ(f.load->tempo(),15500u);CHECK_EQ(DeviceSd::files[kSessionPath].bytes,session);
+    CHECK_EQ(DeviceSd::files[kBttCurrentWork].bytes,Tune(false,false,15500));
+}
 TEST_CASE(BttFixed_session_restore_skips_occupied_candidates_without_touching_evidence) {
     for(unsigned occupied=1;occupied<=3;++occupied) {
         Fixture f;DeviceSd::files["/Tunes/test.btt"].bytes=Tune(false,false,15500);

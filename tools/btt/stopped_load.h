@@ -231,6 +231,11 @@ public:
     bool ExportActive() const noexcept {return export_.Active();}
     bool PrivateCleanupPending()const noexcept{return UploadCleanupPending() || private_pending_ || SaveRecoveryPending() || session_.RecoveryPending() || backings_.RetirementPending();}
     bool PrivateCleanupActive()const noexcept{return private_scanning_;}
+    bool BootAudioSetupPending()const noexcept {
+        return boot_projection_ && phase_==LoadPhase::Complete && private_scanning_ &&
+            !BackingRelocationActive() && !TargetActive() && !HandoffActive() &&
+            !upload_owned_ && !ExportActive() && !SaveRecoveryPending();
+    }
     Code PrivateCleanupCode()const noexcept{return private_code_;}
     unsigned PrivateRetainedCount()const noexcept{return backings_.SweepKept();}
     BTT_FLASHMEM("private_retry") bool RetryPrivateCleanup(bool ready) noexcept {
