@@ -148,7 +148,17 @@ public:
         token=s.token; // Failed-open quarantine must remain addressable for checked cleanup.
         s.length=0;s.poisoned=false;s.created=false;s.sealed=false;s.retiring=false;
 #ifdef BTT_WORKING_FILES
-        std::snprintf(s.path,sizeof(s.path),BTT_BACKING_DIRECTORY "/candidate%u.bttwork",index);
+        // A previous boot can leave a candidate without owning this process's
+        // RAM slot. Probe the bounded namespace independently of slot identity;
+        // never overwrite/retire those bytes or treat a probe error as absence.
+        unsigned name=0;
+        for(;name<kSlots;++name) {
+            std::snprintf(s.path,sizeof(s.path),BTT_BACKING_DIRECTORY "/candidate%u.bttwork",name);
+            bool present=false;const auto code=backend_.Probe(s.path,present);
+            if(code!=Code::Ok)return code;
+            if(!present)break;
+        }
+        if(name==kSlots)return Code::NamespaceExhausted;
 #else
         std::snprintf(s.path,sizeof(s.path),BTT_BACKING_DIRECTORY "/%08lx-%u-%08lx.btt",
             static_cast<unsigned long>(domain_),index,static_cast<unsigned long>(s.token.generation));
@@ -170,18 +180,17 @@ public:
         if(candidate.pool_)return Code::Busy;
         token={};
         if(!domain_ || !next_)return Code::NamespaceExhausted;
+#ifdef BTT_WORKING_FILES
+        return Create(candidate,token);
+#else
         unsigned index=0;while(index<kSlots && slots_[index].state!=State::Free)++index;
         if(index==kSlots)return Code::Capacity;
         auto& s=slots_[index];
-#ifdef BTT_WORKING_FILES
-        std::snprintf(s.path,sizeof(s.path),BTT_BACKING_DIRECTORY "/candidate%u.bttwork",index);
-        if(backend_.Exists(s.path))return Code::NamespaceExhausted;
-#else
         std::snprintf(s.path,sizeof(s.path),BTT_BACKING_DIRECTORY "/%08lx-%u-%08lx.btt",
             static_cast<unsigned long>(domain_),index,static_cast<unsigned long>(next_));
         if(backend_.Exists(s.path)) {++next_;return Code::Occupied;}
-#endif
         return Create(candidate,token);
+#endif
     }
     // Synchronous callers (edit snapshot/boot recovery) share the same bounded
     // naming/ownership rules; no directory walk or historical artifact cleanup.

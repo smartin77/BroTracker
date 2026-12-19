@@ -1576,6 +1576,53 @@ TEST_CASE(BttFixed_new_tune_uses_pair_before_durable_checkpoint) {
     RestartSessionDevice(f);CHECK_EQ(RestoreEither(f,metadata),PatternFileResult::Ok);FinishPair(f);
     CHECK_EQ(CandidateBytes(f.load->AcceptedBacking()),bytes);
 }
+TEST_CASE(BttFixed_session_restore_skips_occupied_candidates_without_touching_evidence) {
+    for(unsigned occupied=1;occupied<=3;++occupied) {
+        Fixture f;DeviceSd::files["/Tunes/test.btt"].bytes=Tune(false,false,15500);
+        CHECK(f.Begin());f.Ready();f.Commit();FinishPair(f);
+        auto metadata=SessionMetadata();CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);
+        const auto music=CandidateBytes(f.load->AcceptedBacking());
+        DeviceSd::files[kBttPreviousWork].bytes=Tune(false,false,15400);
+        DeviceSd::files[kSessionCandidatePath].bytes={9,8,7};
+        DeviceSd::files[kSessionPreviousPath].bytes=DeviceSd::files[kSessionPath].bytes;
+        DeviceSd::files["/BroTracker/Mod/Joes04/Joes04.btt"].bytes={6,5,4};
+        for(unsigned i=0;i<occupied;++i)DeviceSd::files["/BroTracker/candidate"+std::to_string(i)+".bttwork"].bytes={uint8_t(i),2,3};
+        RestartSessionDevice(f);const auto before=DeviceSd::files;
+        const auto created=DeviceSd::created,removed=DeviceSd::removed,renamed=DeviceSd::rename_calls;
+        const auto result=f.load->RestoreSession(kSessionPath,metadata);
+        if(occupied<3) {
+            CHECK_EQ(result,PatternFileResult::Ok);CHECK(f.load->RetainsTune());
+            CHECK_EQ(f.load->tempo(),15500u);CHECK(!f.load->PlaybackBlocked());
+            CHECK_EQ(CandidateBytes(f.load->AcceptedBacking()),music);
+            CHECK_EQ(DeviceSd::files["/BroTracker/candidate"+std::to_string(occupied)+".bttwork"].bytes,music);
+            CHECK_EQ(DeviceSd::created,created+1);
+        }else {CHECK_EQ(result,PatternFileResult::ResourceCapacity);CHECK_EQ(DeviceSd::created,created);}
+        for(const auto& item:before) {
+            CHECK_EQ(DeviceSd::files[item.first].bytes,item.second.bytes);
+            CHECK_EQ(DeviceSd::files[item.first].directory,item.second.directory);
+        }
+        CHECK_EQ(DeviceSd::removed,removed);CHECK_EQ(DeviceSd::rename_calls,renamed);
+        // Model another reset, without servicing deferred retirement/checkpoint.
+        RestartSessionDevice(f);
+    }
+}
+TEST_CASE(BttFixed_session_candidate_probe_or_create_failure_never_retries_or_overwrites) {
+    for(bool probe_failure:{false,true}) {
+        Fixture f;DeviceSd::files["/Tunes/test.btt"].bytes=Tune(false,false,15500);
+        CHECK(f.Begin());f.Ready();f.Commit();FinishPair(f);
+        auto metadata=SessionMetadata();CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);
+        DeviceSd::files["/BroTracker/candidate0.bttwork"].bytes={1,2,3};
+        RestartSessionDevice(f);const auto before=DeviceSd::files;
+        if(probe_failure)DeviceSd::fail_exists_path="/BroTracker/candidate1.bttwork";
+        else DeviceSd::fail_open_path="/BroTracker/candidate1.bttwork";
+        CHECK_EQ(f.load->RestoreSession(kSessionPath,metadata),PatternFileResult::RecoveryRequired);
+        for(const auto& item:before)CHECK_EQ(DeviceSd::files[item.first].bytes,item.second.bytes);
+        CHECK(!DeviceSd::files.count("/BroTracker/candidate1.bttwork"));
+        CHECK(!DeviceSd::files.count("/BroTracker/candidate2.bttwork"));
+        DeviceSd::fail_exists_path.clear();DeviceSd::fail_open_path.clear();DeviceSd::card_error=0;
+        RestartSessionDevice(f);
+    }
+}
 TEST_CASE(BttFixed_live_reader_delays_pair_without_invalidating_bytes) {
     Fixture f;CHECK(f.Begin());f.Ready();f.Commit();FinishPair(f);
     auto old=f.load->AcceptedBacking();const auto bytes=CandidateBytes(old);const auto identity=old->identity();

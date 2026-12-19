@@ -13,9 +13,11 @@ path pool and the real asynchronous streaming-source adapter.
 
 Production keeps normal native BTT bytes in `/BroTracker/current.bttwork` and at
 most one `/BroTracker/previous.bttwork`. The existing durable
-`current.btsession` format/authority is unchanged. Up to three fixed, slot-bound
+`current.btsession` format/authority is unchanged. Up to three fixed
 `candidate0.bttwork` through `candidate2.bttwork` names are reserved for bounded
-transitions; exclusive-create conflicts retain existing files and fail explicitly.
+transitions. Allocation checks all three names independently of RAM slot number,
+skipping occupied names without modifying them. Probe I/O or exclusive-create
+failure stops the attempt; three occupied names fail explicitly without cleanup.
 
 The stopped coordinator copies/validates input into a distinct immutable
 candidate before any source ownership/path changes. Its checked registry handoff
