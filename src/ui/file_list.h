@@ -81,6 +81,27 @@ inline FileBrowserBounds LoadSaveFilterFocusBounds() {
 }
 inline FileBrowserBounds LoadSaveActionsBounds() {return {kLoadSaveActionLeft-1,kLoadSaveActionTop-1,kLoadSaveActionWidth+2,7*kLoadSaveActionStep+kLoadSaveActionHeight+2};}
 inline FileBrowserBounds LoadSaveNameBounds() {return {218,kLoadSaveTextTop-6,int(SCREEN_WIDTH)-226,26};}
+// Shared Name editor key metrics and its ordinary OK/Cancel pair layout.
+struct TextEntryKeyMetrics {
+    int width,height,gap=6;
+    explicit TextEntryKeyMetrics(bool compact):width(compact?24:28),height(compact?20:24){}
+    int ButtonWidth()const {return 2*(width+gap)-gap;}
+};
+inline FileBrowserBounds TextEntryButtonBounds(int left,int top,bool ok,bool compact=false) {
+    const TextEntryKeyMetrics m(compact);
+    return {left+(ok?0:m.ButtonWidth()+m.gap),top,m.ButtonWidth(),m.height};
+}
+inline FileBrowserBounds TuneSavePanelBounds() {
+    const auto b=LoadSaveBrowserBounds();
+    const int height=std::min(b.height-16,280);
+    return {b.x+8,b.y+(b.height-height)/2,b.width-16,height};
+}
+inline FileBrowserBounds TuneSaveButtonBounds(bool ok) {
+    const auto p=TuneSavePanelBounds();
+    const TextEntryKeyMetrics m(false);
+    return TextEntryButtonBounds(p.x+(p.width-2*m.ButtonWidth()-m.gap)/2,
+        p.y+p.height-16-m.height,ok);
+}
 inline FileListArea PatternLoadListArea() {return FileBrowserListArea("/",LoadSaveBrowserBounds());}
 inline void DrawFileBrowser(Framebuffer& fb,FileListView view,const std::string& directory,const std::string& status,FileBrowserBounds bounds={}) {
     static const auto face=HostBitmap::Bdf("assets/fonts/terminus/ter-u14n.bdf");

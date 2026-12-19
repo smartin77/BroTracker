@@ -46,7 +46,8 @@ public:
         Layout result;
         for(int compact=0;compact<2;++compact) {
             result={};result.compact=compact;
-            const int cw=compact?24:28,kh=compact?20:24,gap=6;
+            const TextEntryKeyMetrics metrics(compact);
+            const int cw=metrics.width,kh=metrics.height,gap=metrics.gap;
             const int w=10*cw+9*gap+8,h=(overlay?7:1)*(kh+gap)+24;
             int y=field.y+field.height+6;
             if(y+h>height)y=field.y-h-6;
@@ -75,7 +76,10 @@ public:
                 }
                 result.bounds.width=std::max(w,fx-x-2);
                 if(result.bounds.x+result.bounds.width>width){const int shift=result.bounds.x+result.bounds.width-width;result.bounds.x-=shift;for(auto& k:result.keys)k.bounds.x-=shift;}
-            } else {add("OK",10,0,0,0,2);add("Cancel",11,0,0,2,2);}
+            } else {
+                result.keys.push_back({"OK",10,0,TextEntryButtonBounds(x+4,y+4,true,compact)});
+                result.keys.push_back({"Cancel",11,0,TextEntryButtonBounds(x+4,y+4,false,compact)});
+            }
             return result;
         }
         return result;

@@ -54,7 +54,7 @@ public:
     bool SaveNameFocused()const{return browser_focus_==LoadSaveSection::Name;}
     LoadSaveSection LoadSaveFocus()const{return browser_focus_;}
     bool GeneralLoadSaveScreen()const{return load_save_screen_ && !recovery_screen_;}
-    const std::string& SaveName()const{return save_name_;}
+    const std::string& SaveName()const{return browser_action_==5?tune_save_name_:save_name_;}
     std::array<bool,8> LoadSaveEnabled()const;
     void ChooseLoadSaveAction(unsigned action,std::uint32_t now);
     void CycleBrowserFocus(bool reverse=false);
@@ -64,6 +64,13 @@ public:
     void ActivateTextKey(const TextEntry::Key& key);
     void BeginNameEdit(TextEntry::Source source);
     void SaveNamedPattern(std::uint32_t now);
+    void QuickSave(std::uint32_t now);
+    void ConfirmTuneSave(std::uint32_t now);
+    void ResolveTuneSave(bool ok,std::uint32_t now);
+    bool TuneSaveConfirming()const{return tune_save_confirm_;}
+    const std::string& TuneSaveTarget()const{return tune_save_target_;}
+    bool TuneSaveOkSelected()const{return tune_save_ok_;}
+    void SelectTuneSaveOk(bool ok){tune_save_ok_=ok;}
     void EditSaveName(std::string_view text,bool backspace=false);
 
     std::string BrowserDisplayDirectory()const{return file_browser_.DisplayDirectory();}
@@ -75,7 +82,7 @@ public:
     }
     bool BrowserInputAvailable()const{return (wav_picker_ || InstrumentLoadAvailable() || load_save_screen_) && (!browser_loading_ || serial_.BttLoadInProgress()) && !browser_saving_;}
     bool RecoveryScreen()const{return recovery_screen_;}
-    bool BrowserConfirming()const{return browser_confirm_ || recovery_confirm_;}
+    bool BrowserConfirming()const{return browser_confirm_ || recovery_confirm_ || tune_save_confirm_;}
     bool BrowserLoading()const{return browser_loading_ || browser_saving_;}
     std::string BrowserText()const;
     FileListView BrowserList()const;
@@ -107,6 +114,12 @@ private:
     FileBrowser file_browser_;bool wav_collecting_=false;
     void OpenGeneralBrowser(std::uint32_t now);
     std::string selected_load_path_,save_name_;
+    std::string tune_save_name_,tune_save_target_;
+    bool tune_name_initialized_=false,tune_save_confirm_=false,tune_save_ok_=false;
+    bool tune_saving_=false,quick_name_pending_=false;
+    std::string& EditableSaveName(){return browser_action_==5?tune_save_name_:save_name_;}
+    void InitializeTuneSaveName();
+    void StartTuneSave(const std::string& target,std::uint32_t now);
     enum class BrowserOwner { None, General, Sample };
     BrowserOwner browser_owner_=BrowserOwner::None;
     struct GeneralBrowserContext {std::string directory,choice;bool root_fallback=false;} general_browser_;

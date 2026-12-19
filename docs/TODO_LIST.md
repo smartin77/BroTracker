@@ -273,6 +273,11 @@ fault injection must retain safe explicit failure.
 
 ### After basic saving: MOD import and initial effects
 
+* [ ] Later UX batch: consolidate Load/Save action, Name and browser navigation
+  and confirmation presentation. Preserve accepted Tune Save drafts, committed
+  Quick Save target semantics and checked Save/Save As ownership; the focused
+  host workflow is not a navigation-framework redesign.
+
 * [ ] Analyze owner-supplied Amiga MOD examples, then implement the importer in BTX:
   convert naturally supported data into the native model and extract samples into a
   normal development folder alongside `.btt`. Report unsupported features rather

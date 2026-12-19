@@ -509,6 +509,10 @@ target_compile_definitions(BroTrackerBttStoppedLoadTests PRIVATE BROTRACKER_PATT
     BTT_BACKING_DIRECTORY="/BroTracker/.btt-load")
 target_sources(BroTrackerBttStoppedLoadTests PRIVATE src/ui/serial_unavailable.cpp)
 target_link_libraries(BroTrackerBttStoppedLoadTests PRIVATE BroTrackerBringUp BroTrackerCore BroTrackerBulk)
+if(BROTRACKER_SDL2_TARGET)
+    target_link_libraries(BroTrackerBttStoppedLoadTests PRIVATE ${BROTRACKER_SDL2_TARGET})
+    target_compile_definitions(BroTrackerBttStoppedLoadTests PRIVATE SDL_MAIN_HANDLED BROTRACKER_TEST_HOST_INPUT_ROUTING)
+endif()
 add_test(NAME BroTrackerBttStoppedLoadTests COMMAND BroTrackerBttStoppedLoadTests)
 
 add_executable(BroTrackerBttSerialPolicyTests tests/test_main.cpp tests/test_btt_serial_policy.cpp

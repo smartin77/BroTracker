@@ -13,11 +13,24 @@ inline void TextEntryOutline(Framebuffer& fb,FileBrowserBounds b,Color color,int
         if(inside(x,y,0) && !inside(x,y,1))fb.SetPixel(b.x+x,b.y+y,color);
     }
 }
+inline const HostBitmap::Face& TextEntryButtonFace(bool compact=false) {
+    static const auto bold=HostBitmap::Bdf("assets/fonts/terminus/ter-u14b.bdf");
+    static const auto small=HostBitmap::Bdf("assets/fonts/terminus/ter-u12n.bdf");
+    return compact?small:bold;
+}
+inline void DrawTextEntryButton(Framebuffer& fb,FileBrowserBounds b,const std::string& label,
+    bool selected,bool compact=false,bool enabled=true) {
+    const auto& face=TextEntryButtonFace(compact);
+    // Owner-selected fixed muted teal fills shared with the Name editor.
+    constexpr Color button_default{0,40,40},button_focused{0,106,106};
+    fb.FilledRectangle(b.x+1,b.y+1,b.width-2,b.height-2,selected?button_focused:button_default);
+    fb.Rectangle(b.x,b.y,b.width,b.height,Color{0,255,255});
+    HostBitmap::Text(fb,face,b.x+(b.width-HostBitmap::Measure(face,label).width)/2,
+        b.y+(b.height-face.line)/2+face.ascent,label,enabled?Color{255,255,255}:Color{96,96,96});
+}
 inline void DrawTextEntry(Framebuffer& fb,const TextEntry& edit,FileBrowserBounds field) {
     if(!edit.active)return;
     const Color cyan{0,255,255},orange{255,160,64},white{255,255,255},dim{96,96,96},bg{16,16,16};
-    // Owner-selected fixed muted teal fills; no per-frame color calculations.
-    constexpr Color button_default{0,40,40},button_focused{0,106,106};
     const auto layout=edit.Geometry(field,fb.Width(),fb.Height());
     static const auto bold=HostBitmap::Bdf("assets/fonts/terminus/ter-u14b.bdf");
     static const auto small=HostBitmap::Bdf("assets/fonts/terminus/ter-u12n.bdf");
@@ -30,8 +43,8 @@ inline void DrawTextEntry(Framebuffer& fb,const TextEntry& edit,FileBrowserBound
         const bool button=key.action==10 || key.action==11;
         const bool selected=i==edit.selected;
         if(button) {
-            fb.FilledRectangle(b.x+1,b.y+1,b.width-2,b.height-2,selected?button_focused:button_default);
-            fb.Rectangle(b.x,b.y,b.width,b.height,cyan);
+            DrawTextEntryButton(fb,b,key.label,selected,layout.compact,enabled);
+            continue;
         } else {
             TextEntryOutline(fb,b,cyan,std::min(b.width,b.height)*15/100);
             if(selected)fb.Rectangle(b.x-2,b.y-2,b.width+4,b.height+4,orange);

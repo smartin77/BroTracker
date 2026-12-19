@@ -77,8 +77,9 @@ public:
             controls.Request(BringUpAction::Exit,"L1+Start",now);return true;
         }
         const bool before=controls.text_entry.active;
+        const bool confirm_before=controls.TuneSaveConfirming();
         const bool consumed=Route(event,controls,now,map);
-        if(before && !controls.text_entry.active) {
+        if((before && !controls.text_entry.active) || confirm_before!=controls.TuneSaveConfirming()) {
             swallow_double_click_=event.type==SDL_MOUSEBUTTONDOWN;
             for(int i=0;i<SDL_CONTROLLER_BUTTON_MAX;++i)blocked_[i]=held_[i];
             for(int i=1;i<SDL_NUM_SCANCODES;++i)blocked_keys_[i]=held_keys_[i];
@@ -98,17 +99,52 @@ private:
         const auto sym=key?event.key.keysym.sym:SDLK_UNKNOWN;
         // Global exit is coordinated by each host; drafts never commit on exit.
         if(key && sym==SDLK_x && (event.key.keysym.mod&KMOD_CTRL)){controls.Request(BringUpAction::Exit,"Ctrl+X",now);return true;}
-        if(!edit.active && controls.GeneralLoadSaveScreen() && !controls.BrowserLoading() && !controls.BrowserConfirming()) {
-            if(key && controls.SaveNameFocused() && sym==SDLK_s && (event.key.keysym.mod&KMOD_CTRL)) {
-                if(!event.key.repeat)controls.SaveNamedPattern(now);return true;
+        if(controls.TuneSaveConfirming()) {
+            if(key && !event.key.repeat && !(event.key.keysym.mod&(KMOD_CTRL|KMOD_ALT|KMOD_GUI))) {
+                if(sym==SDLK_ESCAPE || sym==SDLK_BACKSPACE)controls.ResolveTuneSave(false,now);
+                else if(sym==SDLK_TAB)controls.SelectTuneSaveOk(!controls.TuneSaveOkSelected());
+                else if(sym==SDLK_LEFT || sym==SDLK_UP)controls.SelectTuneSaveOk(true);
+                else if(sym==SDLK_RIGHT || sym==SDLK_DOWN)controls.SelectTuneSaveOk(false);
+                else if(sym==SDLK_RETURN || sym==SDLK_KP_ENTER)controls.ResolveTuneSave(controls.TuneSaveOkSelected(),now);
             }
+            if(unmodified_controller) {
+                const auto b=event.cbutton.button;
+                if(b==SDL_CONTROLLER_BUTTON_B)controls.ResolveTuneSave(false,now);
+                else if(b==SDL_CONTROLLER_BUTTON_A)controls.ResolveTuneSave(controls.TuneSaveOkSelected(),now);
+                else if(b==SDL_CONTROLLER_BUTTON_DPAD_LEFT || b==SDL_CONTROLLER_BUTTON_DPAD_UP)controls.SelectTuneSaveOk(true);
+                else if(b==SDL_CONTROLLER_BUTTON_DPAD_RIGHT || b==SDL_CONTROLLER_BUTTON_DPAD_DOWN)controls.SelectTuneSaveOk(false);
+            }
+            if(event.type==SDL_MOUSEBUTTONDOWN && event.button.button==SDL_BUTTON_LEFT) {
+                int x,y;if(map(event.button.x,event.button.y,x,y))for(bool ok:{true,false})
+                    if(TuneSaveButtonBounds(ok).Contains(x,y)) {
+                        controls.SelectTuneSaveOk(ok);if(event.button.clicks==2)controls.ResolveTuneSave(ok,now);break;
+                    }
+            }
+            return event.type!=SDL_QUIT && event.type!=SDL_WINDOWEVENT && event.type!=SDL_CONTROLLERDEVICEADDED &&
+                event.type!=SDL_CONTROLLERDEVICEREMOVED && event.type!=SDL_JOYDEVICEADDED && event.type!=SDL_JOYDEVICEREMOVED;
+        }
+        if(!edit.active && key && sym==SDLK_s && (event.key.keysym.mod&KMOD_CTRL)) {
+            if(!event.key.repeat) {
+                if(controls.GeneralLoadSaveScreen() && controls.LoadSaveAction()==7 && controls.SaveNameFocused())controls.SaveNamedPattern(now);
+                else controls.QuickSave(now);
+            }
+            return true;
+        }
+        if(!edit.active && controls.LoadSaveScreen() && key && event.key.repeat &&
+            (sym==SDLK_RETURN || sym==SDLK_KP_ENTER))return true;
+        if(!edit.active && controls.GeneralLoadSaveScreen() && !controls.BrowserLoading() && !controls.BrowserConfirming()) {
             if(unmodified_controller && event.cbutton.button==SDL_CONTROLLER_BUTTON_X && controls.SaveNameFocused()) {
-                controls.SaveNamedPattern(now);return true;
+                if(controls.LoadSaveAction()==5)controls.QuickSave(now);else controls.SaveNamedPattern(now);return true;
+            }
+            if(unmodified_controller && event.cbutton.button==SDL_CONTROLLER_BUTTON_Y && controls.SaveNameFocused()) {
+                controls.BeginNameEdit(TextEntry::Source::Controller);return true;
             }
             const bool confirm=(key && (sym==SDLK_RETURN || sym==SDLK_KP_ENTER) && !event.key.repeat && !(event.key.keysym.mod&(KMOD_CTRL|KMOD_ALT|KMOD_GUI))) ||
                 (unmodified_controller && event.cbutton.button==SDL_CONTROLLER_BUTTON_A);
             if(confirm && controls.SaveNameVisible() && (controls.SaveNameFocused() || controls.LoadSaveFocus()==LoadSaveSection::Actions)) {
-                controls.BeginNameEdit(controller?TextEntry::Source::Controller:TextEntry::Source::Keyboard);return true;
+                if(controls.LoadSaveAction()==5)controls.Request(BringUpAction::BrowserConfirm,"Save Tune Enter/A",now);
+                else controls.BeginNameEdit(controller?TextEntry::Source::Controller:TextEntry::Source::Keyboard);
+                return true;
             }
         }
         if(edit.active) {
@@ -160,6 +196,7 @@ private:
             switch(event.cbutton.button){case SDL_CONTROLLER_BUTTON_DPAD_UP:action=BringUpAction::BrowserUp;break;
             case SDL_CONTROLLER_BUTTON_DPAD_DOWN:action=BringUpAction::BrowserDown;break;
             case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:action=BringUpAction::BrowserFocus;break;
+            case SDL_CONTROLLER_BUTTON_DPAD_LEFT:if(!controls.WavPicker()){controls.CycleBrowserFocus(true);return true;}break;
             case SDL_CONTROLLER_BUTTON_A:action=BringUpAction::BrowserConfirm;break;
             case SDL_CONTROLLER_BUTTON_B:action=BringUpAction::BrowserBack;break;default:break;}
             if(action!=BringUpAction::None){controls.Request(action,"Shared browser controller",now);return true;}
@@ -171,6 +208,7 @@ private:
             case SDLK_ESCAPE:if(!event.key.repeat)action=BringUpAction::BrowserCancel;break;
             case SDLK_BACKSPACE:if(!controls.SaveNameFocused())action=BringUpAction::BrowserBack;break;
             case SDLK_RIGHT:if(!controls.WavPicker())action=BringUpAction::BrowserFocus;break;default:break;}
+            if(sym==SDLK_LEFT && !controls.WavPicker()){controls.CycleBrowserFocus(true);return true;}
             if(action!=BringUpAction::None){controls.Request(action,"Shared browser keyboard",now);return true;}
         }
         if(controls.GeneralLoadSaveScreen() && !controls.BrowserLoading() && !controls.BrowserConfirming()) {
@@ -178,7 +216,7 @@ private:
             if(event.type==SDL_TEXTINPUT && controls.SaveNameFocused()){controls.EditSaveName(event.text.text);return true;}
             if(event.type==SDL_KEYDOWN && event.key.keysym.sym==SDLK_TAB &&
                !(event.key.keysym.mod&(KMOD_CTRL|KMOD_ALT|KMOD_GUI))) {
-                controls.CycleBrowserFocus((event.key.keysym.mod&KMOD_SHIFT)!=0);return true;
+                if(!event.key.repeat)controls.CycleBrowserFocus((event.key.keysym.mod&KMOD_SHIFT)!=0);return true;
             }
             if(event.type==SDL_KEYDOWN && controls.LoadSaveFocus()==LoadSaveSection::Filter && event.key.keysym.sym==SDLK_SPACE &&
                !(event.key.keysym.mod&(KMOD_CTRL|KMOD_SHIFT|KMOD_ALT|KMOD_GUI))) {

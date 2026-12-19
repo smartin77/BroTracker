@@ -7,6 +7,9 @@
 #include "btt_pattern_layout.h"
 #include "ui/btt_working_tune.h"
 #include "ui/bringup_controls.h"
+#ifdef BROTRACKER_TEST_HOST_INPUT_ROUTING
+#include "ui/sdl/file_browser_input.h"
+#endif
 #include "firmware/teensy/BroTracker/sd_wav_audition.h"
 #include "firmware/teensy/BroTracker/sd_pattern_storage.h"
 #include "bringup/midi_output.h"
@@ -16,6 +19,7 @@
 #include <new>
 #include <chrono>
 #include <thread>
+#include <limits>
 static bool count_save_allocations=false;
 static size_t save_allocations=0,fake_save_allocations=0,save_calls=0;
 static size_t fail_btx_allocation_size=0;
@@ -1690,6 +1694,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     WorkingSession handoff_metadata=SessionMetadata();
     SessionSaveSchedule handoff_schedule;unsigned handoff_private_waits=0;
     bool hold_commit_report=false;std::string held_commit_report;
+    std::vector<std::string> browser_files;bool hold_browser_pages=false;std::string held_browser_page;
     unsigned map_busy=0,context_busy=0;
     Fixture& f;ExportPeer ascii;
     bulk::Buffers buffers;bulk::TextStorage text;btt::CurrentBttDownload endpoint{*this};
@@ -1980,6 +1985,15 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
             const std::string directory=request.directory;
             if(directory=="/BoTracker" || directory=="/Samples") {ascii.rx+="BTSTORE1 WAVERROR 9 "+id+" 1\n";return;}
             char token[kPathProtocolCapacity];CHECK(EncodePathToken(directory.c_str(),token,sizeof(token)));
+            if(!browser_files.empty()) {
+                const unsigned begin=request.offset/32*8,end=std::min(unsigned(browser_files.size()),begin+8);
+                std::string reply="BTSTORE1 WAVDIR 9 "+id+" "+token+"\nBTSTORE1 WAVINFO 9 "+id+" 0\n";
+                for(unsigned i=begin;i<end;++i)reply+="BTSTORE1 WAVITEM 9 "+id+" F "+browser_files[i]+"\n";
+                reply+="BTSTORE1 WAVEND 9 "+id+" "+std::to_string(request.offset+32)+" "+
+                    std::to_string(end==browser_files.size())+" 32\n";
+                if(hold_browser_pages && request.offset)held_browser_page=reply;else ascii.rx+=reply;
+                return;
+            }
             ascii.rx+="BTSTORE1 WAVDIR 9 "+id+" "+token+"\nBTSTORE1 WAVINFO 9 "+id+" 0\nBTSTORE1 WAVITEM 9 "+id+
                 (directory=="/BroTracker"?" D development\n":" F "+list_name+"\n")+"BTSTORE1 WAVEND 9 "+id+" 32 1 1\n";return;
         }
@@ -3481,11 +3495,135 @@ TEST_CASE(BtxSave_UI_uses_accepted_name_and_confirmed_browser_directory) {
     app.controls->SaveNamedPattern(app.now);CHECK(!app.serial->BttSaveInProgress());CHECK_EQ(app.controls->SaveName(),accepted);
     app.controls->ActivateTextKey({"OK",10});CHECK(!app.controls->text_entry.active);
     const auto name=app.controls->SaveName();const auto directory=app.controls->WavDirectory();
-    app.controls->SaveNamedPattern(app.now);CHECK(app.serial->BttSaveInProgress());FinishHostSave(app);
+    app.controls->SaveNamedPattern(app.now);CHECK(app.controls->TuneSaveConfirming());CHECK(!app.serial->BttSaveInProgress());
+    app.controls->ResolveTuneSave(true,app.now);CHECK(app.serial->BttSaveInProgress());FinishHostSave(app);
     const auto expected=(directory=="/"?std::string{}:directory.substr(1)+"/")+name+".btt";
     CHECK_EQ(app.serial->BttSaveResult().target,expected);CHECK(app.serial->BttSaveResult().session_persisted);
-    CHECK_EQ(app.serial->BttDestination(),expected);CHECK(!app.controls->LoadSaveScreen());
+    CHECK_EQ(app.serial->BttDestination(),expected);CHECK(app.controls->LoadSaveScreen());
 }
+TEST_CASE(BtxSave_UI_draft_confirmation_cancel_frozen_target_and_acknowledged_selection) {
+    BtxApplication app;CHECK(app.Load());app.Pump(400);
+    const auto committed=app.serial->BttDestination();
+    app.controls->Request(BringUpAction::ScreenLeft,"save draft",app.now);app.Pump(800);
+    app.controls->ChooseLoadSaveAction(5,app.now);app.controls->CycleBrowserFocus();
+    app.controls->BeginNameEdit(TextEntry::Source::Keyboard);app.controls->text_entry.draft="btx-theme-tune";
+    app.controls->ActivateTextKey({"OK",10});CHECK_EQ(app.controls->SaveName(),"btx-theme-tune");
+    CHECK(!app.serial->BttSaveInProgress());
+    app.controls->CycleBrowserFocus();app.controls->CycleBrowserFocus(true);
+    CHECK_EQ(app.controls->SaveName(),"btx-theme-tune");
+    app.controls->ChooseLoadSaveAction(4,app.now);app.controls->ChooseLoadSaveAction(5,app.now);
+    CHECK_EQ(app.controls->SaveName(),"btx-theme-tune");app.controls->CycleBrowserFocus();
+    app.controls->CycleBrowserFocus();app.controls->NavigateFileList(std::numeric_limits<std::int64_t>::min());
+    app.controls->Request(BringUpAction::BrowserConfirm,"choose destination after accepting name",app.now);app.Pump(200);
+    CHECK_EQ(app.controls->WavDirectory(),"/BroTracker");app.controls->CycleBrowserFocus(true);
+    CHECK(app.controls->SaveNameFocused());CHECK_EQ(app.controls->SaveName(),"btx-theme-tune");
+    app.controls->Request(BringUpAction::BrowserConfirm,"Enter Name",app.now);
+    CHECK(app.controls->TuneSaveConfirming());CHECK(!app.serial->BttSaveInProgress());
+    const auto target=app.controls->TuneSaveTarget();CHECK_EQ(target,"BroTracker/btx-theme-tune.btt");
+    CHECK(app.controls->BrowserText().find("/"+target)!=std::string::npos);
+    CHECK(app.controls->BrowserText().find("Save As")!=std::string::npos);
+    app.controls->ResolveTuneSave(false,app.now);CHECK_EQ(app.serial->BttDestination(),committed);
+    CHECK_EQ(app.controls->SaveName(),"btx-theme-tune");CHECK(!DeviceSd::files.count("/"+target));
+    app.controls->ConfirmTuneSave(app.now);app.controls->ChooseLoadSaveAction(4,app.now);
+    app.controls->EditSaveName("discard");CHECK(!app.controls->text_entry.active);
+    CHECK_EQ(app.controls->TuneSaveTarget(),target);
+    app.peer->hold_commit_report=true;
+    app.controls->ResolveTuneSave(true,app.now);CHECK(app.serial->BttSaveInProgress());
+    for(unsigned n=0;n<10000 && app.peer->held_commit_report.empty();++n)app.Pump(1);
+    CHECK(!app.peer->held_commit_report.empty());CHECK(app.serial->BttSaveInProgress());
+    CHECK_EQ(app.serial->BttDestination(),committed);CHECK_EQ(app.controls->SaveName(),"btx-theme-tune");
+    CHECK(app.controls->LoadSaveFocus()==LoadSaveSection::Name); // No premature success refresh.
+    for(unsigned n=0;n<40;++n)app.peer->browser_files.push_back("earlier"+std::to_string(n)+".btt");
+    app.peer->browser_files.push_back("btx-theme-tune.btt");app.peer->hold_browser_pages=true;
+    app.peer->hold_commit_report=false;app.peer->ascii.rx+=app.peer->held_commit_report;app.peer->held_commit_report.clear();
+    FinishHostSave(app);app.Pump(100);
+    CHECK_EQ(app.serial->BttDestination(),target);CHECK(!app.peer->held_browser_page.empty());
+    CHECK(app.controls->LoadSaveFocus()==LoadSaveSection::Browser);
+    app.peer->hold_browser_pages=false;app.peer->ascii.rx+=app.peer->held_browser_page;app.peer->held_browser_page.clear();app.Pump(400);
+    const auto view=app.controls->BrowserList();CHECK_EQ(view.names[view.selected],"btx-theme-tune.btt");
+    CHECK(view.first<=view.selected && view.selected<view.first+view.rows);
+    CHECK_EQ(app.controls->SaveName(),"btx-theme-tune");
+}
+TEST_CASE(BtxSave_UI_quick_save_uses_committed_target_and_failure_retains_draft) {
+    BtxApplication app;CHECK(app.Load());app.Pump(400);const auto committed=app.serial->BttDestination();
+    app.controls->Request(BringUpAction::ScreenLeft,"quick Save",app.now);app.Pump(800);
+    app.controls->ChooseLoadSaveAction(5,app.now);app.controls->CycleBrowserFocus();
+    app.controls->BeginNameEdit(TextEntry::Source::Keyboard);app.controls->text_entry.draft="uncommitted-copy";
+    app.controls->ActivateTextKey({"OK",10});
+    app.controls->CycleBrowserFocus();app.controls->NavigateFileList(std::numeric_limits<std::int64_t>::min());
+    app.controls->Request(BringUpAction::BrowserConfirm,"browse another Save destination",app.now);app.Pump(200);
+    CHECK_EQ(app.controls->WavDirectory(),"/BroTracker");
+    app.controls->QuickSave(app.now);
+    CHECK(app.serial->BttSaveInProgress());CHECK_EQ(app.serial->BttSaveResult().target,committed);
+    FinishHostSave(app);app.Pump(200);CHECK_EQ(app.controls->SaveName(),"uncommitted-copy");
+    CHECK_EQ(app.serial->BttDestination(),committed);
+    app.controls->ChooseLoadSaveAction(6,app.now); // A different filter/selection is not a Quick Save target.
+    app.controls->Request(BringUpAction::ScreenRight,"leave draft without saving it",app.now);
+    CHECK(!app.controls->LoadSaveScreen());app.controls->QuickSave(app.now);CHECK(app.serial->BttSaveInProgress());
+    FinishHostSave(app);app.Pump(200);app.controls->Request(BringUpAction::ScreenLeft,"deferred saved selection",app.now);app.Pump(800);
+    const auto refreshed=app.controls->BrowserList();CHECK_EQ(refreshed.names[refreshed.selected],"ordinary.btt");
+    CHECK_EQ(app.controls->LoadSaveAction(),5u);CHECK_EQ(app.controls->SaveName(),"uncommitted-copy");
+    app.controls->ChooseLoadSaveAction(5,app.now);app.controls->CycleBrowserFocus();
+    app.controls->ConfirmTuneSave(app.now);CHECK(app.controls->TuneSaveConfirming());
+    const auto target=app.controls->TuneSaveTarget();DeviceSd::files["/"+target].bytes={1,2,3};
+    app.controls->ResolveTuneSave(true,app.now);FinishHostSave(app);app.Pump(100);
+    CHECK(app.serial->BttSaveResult().state!=SaveState::Saved);CHECK_EQ(app.controls->SaveName(),"uncommitted-copy");
+    CHECK_EQ(app.serial->BttDestination(),committed);CHECK(!app.controls->BrowserText().empty());
+}
+TEST_CASE(BtxSave_UI_unnamed_quick_save_requires_explicit_name_without_inventing_target) {
+    BtxApplication app;CHECK(app.Load());app.Pump(400);
+    bool admitted=false;
+    for(unsigned n=0;n<200 && !admitted;++n){admitted=app.serial->RequestNewTune(app.now);if(!admitted)app.Pump(1);}
+    CHECK(admitted);for(unsigned n=0;n<10000 && app.serial->BttLoadInProgress();++n)app.Pump(1);app.Pump(200);
+    CHECK(app.serial->BttDestination().empty());app.controls->QuickSave(app.now);app.Pump(800);
+    CHECK(app.controls->GeneralLoadSaveScreen());CHECK_EQ(app.controls->LoadSaveAction(),5u);
+    CHECK(app.controls->SaveNameFocused());CHECK(app.controls->SaveName().empty());
+    CHECK(!app.serial->BttSaveInProgress());CHECK(!app.controls->TuneSaveConfirming());
+    app.controls->ConfirmTuneSave(app.now);CHECK(!app.controls->TuneSaveConfirming());
+}
+#ifdef BROTRACKER_TEST_HOST_INPUT_ROUTING
+TEST_CASE(BtxSave_UI_keyboard_mouse_and_handheld_modal_ownership) {
+    BtxApplication app;CHECK(app.Load());app.Pump(400);
+    app.controls->Request(BringUpAction::ScreenLeft,"input Save",app.now);app.Pump(800);
+    app.controls->ChooseLoadSaveAction(5,app.now);app.controls->CycleBrowserFocus();
+    FileBrowserInput input;input.Select(42);
+    auto send=[&](SDL_Event e){return input.Handle(e,*app.controls,app.now,[](int x,int y,int& fx,int& fy){fx=x;fy=y;return true;});};
+    auto key=[&](SDL_Keycode sym,bool down=true,bool repeat=false,SDL_Keymod mod=KMOD_NONE) {
+        SDL_Event e{};e.type=down?SDL_KEYDOWN:SDL_KEYUP;e.key.keysym.sym=sym;e.key.keysym.mod=mod;e.key.repeat=repeat;
+        e.key.keysym.scancode=sym==SDLK_RETURN?SDL_SCANCODE_RETURN:sym==SDLK_LEFT?SDL_SCANCODE_LEFT:
+            sym==SDLK_ESCAPE?SDL_SCANCODE_ESCAPE:sym==SDLK_s?SDL_SCANCODE_S:SDL_SCANCODE_TAB;return send(e);
+    };
+    auto button=[&](int b,bool down=true){SDL_Event e{};e.type=down?SDL_CONTROLLERBUTTONDOWN:SDL_CONTROLLERBUTTONUP;e.cbutton.which=42;e.cbutton.button=b;return send(e);};
+    app.controls->BeginNameEdit(TextEntry::Source::Keyboard);app.controls->text_entry.draft="keyboard-copy";
+    CHECK(key(SDLK_RETURN));CHECK(!app.controls->text_entry.active);CHECK(!app.controls->TuneSaveConfirming());
+    CHECK(key(SDLK_RETURN,true,true));CHECK(!app.controls->TuneSaveConfirming());CHECK(key(SDLK_RETURN,false));
+    CHECK(key(SDLK_RETURN));CHECK(app.controls->TuneSaveConfirming());CHECK(!app.serial->BttSaveInProgress());
+    CHECK(key(SDLK_RETURN));CHECK(key(SDLK_RETURN,true,true)); // Same press/repeat cannot advance dialog.
+    CHECK(key(SDLK_s,true,false,KMOD_CTRL));CHECK(!app.serial->BttSaveInProgress());key(SDLK_s,false);
+    CHECK(key(SDLK_RETURN,false));CHECK(key(SDLK_LEFT));key(SDLK_LEFT,false);
+    CHECK(key(SDLK_RETURN));CHECK(app.serial->BttSaveInProgress());CHECK(!app.controls->TuneSaveConfirming());
+    key(SDLK_RETURN,false);FinishHostSave(app);app.Pump(200);
+    const auto name=LoadSaveNameBounds();SDL_Event mouse{};mouse.type=SDL_MOUSEBUTTONDOWN;mouse.button.button=SDL_BUTTON_LEFT;
+    mouse.button.x=name.x+5;mouse.button.y=name.y+5;mouse.button.clicks=1;
+    CHECK(send(mouse));CHECK(app.controls->SaveNameFocused());CHECK(!app.controls->text_entry.active);
+    mouse.button.clicks=2;CHECK(send(mouse));CHECK(app.controls->TuneSaveConfirming());
+    CHECK(send(mouse));CHECK(app.controls->TuneSaveConfirming());CHECK(!app.serial->BttSaveInProgress());
+    const auto cancel=TuneSaveButtonBounds(false);mouse.button.x=cancel.x+5;mouse.button.y=cancel.y+5;mouse.button.clicks=1;
+    CHECK(send(mouse));CHECK(app.controls->TuneSaveConfirming());CHECK(!app.controls->TuneSaveOkSelected());
+    mouse.button.clicks=2;CHECK(send(mouse));CHECK(!app.controls->TuneSaveConfirming());CHECK(!app.serial->BttSaveInProgress());
+    CHECK(button(SDL_CONTROLLER_BUTTON_Y));CHECK(app.controls->text_entry.active && app.controls->text_entry.overlay);
+    button(SDL_CONTROLLER_BUTTON_Y,false);app.controls->text_entry.draft="handheld-copy";
+    const auto layout=app.controls->text_entry.Geometry(LoadSaveNameBounds());
+    app.controls->text_entry.selected=unsigned(std::find_if(layout.keys.begin(),layout.keys.end(),[](auto& k){return k.action==10;})-layout.keys.begin());
+    CHECK(button(SDL_CONTROLLER_BUTTON_A));CHECK(!app.controls->text_entry.active);CHECK(!app.controls->TuneSaveConfirming());
+    CHECK(button(SDL_CONTROLLER_BUTTON_A));CHECK(!app.controls->TuneSaveConfirming());button(SDL_CONTROLLER_BUTTON_A,false);
+    CHECK(button(SDL_CONTROLLER_BUTTON_A));CHECK(app.controls->TuneSaveConfirming());
+    CHECK(button(SDL_CONTROLLER_BUTTON_A));CHECK(!app.serial->BttSaveInProgress());button(SDL_CONTROLLER_BUTTON_A,false);
+    CHECK(button(SDL_CONTROLLER_BUTTON_DPAD_LEFT));button(SDL_CONTROLLER_BUTTON_DPAD_LEFT,false);
+    CHECK(button(SDL_CONTROLLER_BUTTON_A));CHECK(app.serial->BttSaveInProgress());
+    button(SDL_CONTROLLER_BUTTON_A,false);FinishHostSave(app);CHECK(app.serial->BttSaveResult().file_saved);
+}
+#endif
 TEST_CASE(BtxSave_handoff_checkpoint_failure_does_not_hide_saved_file_or_applied_context) {
     BtxApplication app;CHECK(app.Load());app.Pump(400);
     DeviceSd::fail_write_path=std::string(kSessionPath)+".candidate";
