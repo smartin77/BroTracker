@@ -491,13 +491,14 @@ public:
     const char* PatternListStatus()const{return list_status_;}
     bool RequestFile(FileAction action, std::uint32_t now, bool wait_for_storage=false,const EditCursor* view=nullptr,std::string_view pattern_destination={},LoadPath path=LoadPath::LegacyFilename);
     bool Done() const {return connected_ && !std::strcmp(state_,"DONE");}
-    void CancelQueuedScreenSave() { BroTracker::DevTraceRequest trace(log_,"CancelQueuedScreenSave");if(file_action_==FileAction::Session && pending_!=Command::File && pending_!=Command::StorageReady) {file_action_=FileAction::None;session_save_succeeded_=false;}}
+    void CancelQueuedScreenSave() { BroTracker::DevTraceRequest trace(log_,"CancelQueuedScreenSave");if(file_action_==FileAction::Session && pending_!=Command::File && pending_!=Command::StorageReady) {file_action_=FileAction::None;session_save_succeeded_=session_save_recovery_required_=false;}}
     bool FilePending() const {return file_action_!=FileAction::None;}
     const char* PatternSource()const{return pattern_source_.c_str();}
     bool PatternSaveAvailable()const{return !btt_working_.Ready() && pattern_save_supported_ && !pattern_source_.empty();}
     bool PatternSaveSucceeded()const{return pattern_save_succeeded_;}
     bool SessionSnapshotAvailable() const {return connected_ && snapshot_metadata_supported_;}
     bool SessionSaveSucceeded() const {return session_save_succeeded_;}
+    bool SessionSaveRecoveryRequired() const {return session_save_recovery_required_;}
     void BeginExit(std::uint32_t now);
     bool ExitReady() const {return exit_done_;}
     bool ExitWarningVisible(std::uint32_t now) const {return exit_requested_ && !exit_done_ && now-exit_requested_at_>=1000;}
@@ -721,7 +722,7 @@ private:
     bool pattern_path_cap_=false,pattern_load_path_=false,pattern_save_path_=false,pattern_source_path_=false;
     uint32_t pattern_next_request_=1,pattern_request_=0;
     std::string pattern_pending_path_;
-    bool session_save_succeeded_=false,session_storage_ready_=false,session_ready_required_=false;
+    bool session_save_succeeded_=false,session_save_recovery_required_=false,session_storage_ready_=false,session_ready_required_=false;
     uint32_t session_retry_at_=0;
     char file_status_[160]{};
     enum class ExitPhase { Idle, Stopping, Readiness, Synchronizing, Saving, Saved, Failed };

@@ -130,7 +130,7 @@ bool BringUpSerial::RequestFile(FileAction action,std::uint32_t now,bool wait_fo
     }
     if(action==FileAction::Session) {
         if(wait_for_storage && !storage_ready_supported_) {std::strcpy(file_status_,"Session save readiness unsupported");return false;}
-        save_view_=view?*view:host_view_;session_save_succeeded_=session_storage_ready_=false;session_ready_required_=wait_for_storage;
+        save_view_=view?*view:host_view_;session_save_succeeded_=session_save_recovery_required_=session_storage_ready_=false;session_ready_required_=wait_for_storage;
     }
     file_action_=action;file_requested_at_=now;
     std::strcpy(file_status_,action==FileAction::PatternSave?"Pattern Save queued; synchronizing working edits":action==FileAction::Save?"Save queued; synchronizing working edits":action==FileAction::Session?"Session save queued":"Load requested; current work retained until validation");
@@ -396,7 +396,7 @@ void BringUpSerial::Disconnect(const char* reason)
     file_browser_supported_=false;pattern_save_destination_.clear();wav_browser_supported_=false;wav_stereo_supported_=false;wav_rates_supported_=false;wav_pcm8_supported_=false;wav_lq_supported_=false;
     wav_supported_=false;
     list_supported_=list_queued_=list_pending_=list_ready_=false;std::strcpy(list_status_,"Disconnected; refresh pattern list after recovery");
-    initial_sync_ready_=false;session_save_succeeded_=false;
+    initial_sync_ready_=false;session_save_succeeded_=session_save_recovery_required_=false;
     if(file_action_!=FileAction::None) {
         std::strcpy(file_status_,"File outcome uncertain after disconnect; no automatic retry");
         file_action_=FileAction::None;
@@ -1102,7 +1102,10 @@ void BringUpSerial::OnLine(std::uint32_t now)
                 std::strcpy(file_status_,"Session checkpoint Busy: waiting for selected recovery cleanup");return;
             }
             if(pattern_save_result){pattern_save_succeeded_=!std::strncmp(result,"ok ",3);if(pattern_save_succeeded_){pattern_source_=pattern_save_destination_;pattern_source_path_=pattern_save_path_;}}
-            if(session_result)session_save_succeeded_=!std::strncmp(result,"ok ",3);
+            if(session_result) {
+                session_save_succeeded_=!std::strncmp(result,"ok ",3);
+                session_save_recovery_required_=!std::strcmp(result,"recovery-required 0");
+            }
             pending_=Command::None;file_action_=FileAction::None;
             if(exit_requested_ && session_result && exit_phase_==ExitPhase::Saving) {
                 if(session_save_succeeded_) {

@@ -1619,7 +1619,18 @@ TEST_CASE(BttFixed_session_restore_skips_occupied_candidates_without_touching_ev
             CHECK_EQ(CandidateBytes(f.load->AcceptedBacking()),music);
             CHECK_EQ(DeviceSd::files["/BroTracker/candidate"+std::to_string(occupied)+".bttwork"].bytes,music);
             CHECK_EQ(DeviceSd::created,created+1);
-        }else {CHECK_EQ(result,PatternFileResult::ResourceCapacity);CHECK_EQ(DeviceSd::created,created);}
+        }else {
+            CHECK_EQ(result,PatternFileResult::ResourceCapacity);CHECK_EQ(DeviceSd::created,created);
+            // Opening the host browser after this boot failure grants no
+            // namespace ownership. An explicit Load still fails without writes.
+            CHECK(!f.load->RetainsTune());const auto writes=DeviceSd::write_calls;
+            CHECK(f.Begin());
+            for(unsigned n=0;n<100 && f.load->phase()!=LoadPhase::Failed;++n)f.Turn();
+            CHECK_EQ(f.load->phase(),LoadPhase::Failed);
+            CHECK_EQ(std::string(f.load->reason()),"snapshot-namespace-exhausted");
+            CHECK(!f.load->RetainsTune());CHECK_EQ(DeviceSd::write_calls,writes);
+            CHECK_EQ(DeviceSd::created,created);
+        }
         for(const auto& item:before) {
             CHECK_EQ(DeviceSd::files[item.first].bytes,item.second.bytes);
             CHECK_EQ(DeviceSd::files[item.first].directory,item.second.directory);
@@ -1645,6 +1656,39 @@ TEST_CASE(BttFixed_session_candidate_probe_or_create_failure_never_retries_or_ov
         DeviceSd::fail_exists_path.clear();DeviceSd::fail_open_path.clear();DeviceSd::card_error=0;
         RestartSessionDevice(f);
     }
+}
+TEST_CASE(BttFixed_one_offline_candidate_rename_leaves_capacity_for_load_checkpoint_and_restart) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();FinishPair(f);
+    auto metadata=SessionMetadata();CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);
+    const auto old_music=CandidateBytes(f.load->AcceptedBacking());
+    const auto old_session=DeviceSd::files[kSessionPath].bytes;
+    RestartSessionDevice(f);
+    // Reproduce the inspected card: three identical candidates, no work pair.
+    DeviceSd::files.erase(kBttCurrentWork);DeviceSd::files.erase(kBttPreviousWork);
+    for(unsigned i=0;i<3;++i)DeviceSd::files["/BroTracker/candidate"+std::to_string(i)+".bttwork"].bytes=old_music;
+    CHECK_EQ(f.load->RestoreSession(kSessionPath,metadata),PatternFileResult::ResourceCapacity);
+    RestartSessionDevice(f);
+    // Model ONLY the proposed owner-approved offline rename, not firmware cleanup.
+    CHECK(SD.sdfs.rename("/BroTracker/candidate0.bttwork",kBttCurrentWork));
+    CHECK_EQ(DeviceSd::files[kBttCurrentWork].bytes,old_music);
+    CHECK_EQ(f.load->RestoreSession(kSessionPath,metadata),PatternFileResult::Ok);FinishPair(f);
+    CHECK_EQ(DeviceSd::files[kSessionPath].bytes,old_session);
+    const auto selected=Tune(false,false,17700);DeviceSd::files["/Tunes/test.btt"].bytes=selected;
+    CHECK(f.Begin());f.Ready();f.Commit();FinishPair(f);
+    CHECK_EQ(CandidateBytes(f.load->AcceptedBacking()),selected);
+    CHECK_EQ(DeviceSd::files[kBttCurrentWork].bytes,selected);
+    CHECK_EQ(DeviceSd::files[kBttPreviousWork].bytes,old_music);
+    metadata=SessionMetadata();CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);
+    const auto saved_session=DeviceSd::files[kSessionPath].bytes;
+    RestartSessionDevice(f);WorkingSession restored;
+    CHECK_EQ(RestoreEither(f,restored),PatternFileResult::Ok);FinishPair(f);
+    CHECK_EQ(CandidateBytes(f.load->AcceptedBacking()),selected);
+    CHECK_EQ(f.load->tempo(),17700u);CHECK_EQ(std::string(f.load->active_path()),"Tunes/test.btt");
+    CHECK_EQ(restored.mute_mask,metadata.mute_mask);CHECK_EQ(std::string(restored.lineage),std::string(metadata.lineage));
+    CHECK_EQ(restored.view.row,metadata.view.row);CHECK_EQ(restored.view.channel,metadata.view.channel);
+    CHECK_EQ(DeviceSd::files[kSessionPath].bytes,saved_session);
+    CHECK_EQ(DeviceSd::files[kBttCurrentWork].bytes,selected);
+    for(unsigned i=1;i<3;++i)CHECK_EQ(DeviceSd::files["/BroTracker/candidate"+std::to_string(i)+".bttwork"].bytes,old_music);
 }
 TEST_CASE(BttFixed_live_reader_delays_pair_without_invalidating_bytes) {
     Fixture f;CHECK(f.Begin());f.Ready();f.Commit();FinishPair(f);

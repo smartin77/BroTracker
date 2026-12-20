@@ -1072,12 +1072,17 @@ void BringUpControls::Tick(std::uint32_t now) {
                 screen_phase_=ScreenPhase::Idle;screen_status_="Screen entry: STOP unconfirmed";
             }
         } else if(!serial_.FilePending()) {
-            const bool entered=serial_.SessionSaveSucceeded() && serial_.MidiRecoveryStopped();
-            load_save_screen_=entered && !instrument_destination_;
-            instrument_screen_=entered && instrument_destination_;
+            // A refused checkpoint must not lock the owner out of browsing a
+            // saved Tune. Device Load/Save guards still own every storage write.
+            const bool saved=serial_.SessionSaveSucceeded() && serial_.MidiRecoveryStopped();
+            const bool browse=serial_.SessionSaveRecoveryRequired() && serial_.MidiRecoveryStopped();
+            load_save_screen_=(saved || browse) && !instrument_destination_;
+            instrument_screen_=saved && instrument_destination_;
             if(instrument_screen_) {instrument_field_=0;replacement_return_=false;instrument_number_=instrument_entry_.number;definition_draft_={};sample_path_.clear();draft_slot_=0;definition_return_=false;}
             screen_phase_=ScreenPhase::Idle;
-            screen_status_=instrument_screen_?"Session saved | Instrument":load_save_screen_?"Session saved | Load / Save":"Screen entry: session save failed; current work retained";
+            screen_status_=instrument_screen_?"Session saved | Instrument":load_save_screen_?
+                (saved?"Session saved | Load / Save":"Session NOT saved: recovery required | Load / Save"):
+                "Screen entry: session save failed; current work retained";
         }
     }
     if(quick_name_pending_ && !ScreenPending()) {

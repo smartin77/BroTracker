@@ -1006,6 +1006,39 @@ TEST_CASE(PatternScreenEntryWaitsForStopAndSessionSaveAndCoalescesRequests) {
         for(const auto& c:wire->commands)CHECK(c.rfind("BTPUBLISH1 BEGIN",0)!=0);
     }
 }
+TEST_CASE(PatternScreenEntryAfterUnavailableSdAndCapacityFailureAllowsBrowseWithoutSaveSuccess) {
+    auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();
+    wire->boot_sd="unavailable";wire->boot_session="missing";
+    wire->list_cap=wire->preview_cap=true;
+    BringUpSerial serial(nullptr,std::move(peer));serial.SetStartupPattern("none");LocalPatternEditor editor;
+    Pump(serial,0,90,&editor);
+    CHECK_EQ(serial.SdStatus(),BringUpSerial::SdAvailability::Unavailable);
+    wire->healthy=false;serial.Tick(1800);
+    wire->boot_sd="available";wire->boot_session="resource-capacity";wire->result="recovery-required";wire->hold_save=true;
+    wire->healthy=true;Pump(serial,150,240,&editor);
+    CHECK(serial.Connected());CHECK(!serial.UserActionsBlocked());CHECK(!serial.SessionSaveSucceeded());
+    CHECK_EQ(serial.SdStatus(),BringUpSerial::SdAvailability::Available);
+    const auto draft=*editor.Draft();const auto loads=wire->Loads();
+    BringUpControls controls(serial,nullptr);controls.ObserveEditor(editor);
+    const auto drive=[&](unsigned first,unsigned last) {for(unsigned i=first;i<last;++i){serial.SyncEditor(editor,i*20);controls.Tick(i*20);serial.SyncEditor(editor,i*20);}};
+    const auto saves=[&](){return std::count(wire->commands.begin(),wire->commands.end(),"BTSTORE1 SAVE 1");};
+    const auto before=saves();
+    controls.Request(BringUpAction::ScreenLeft,"failed boot",4801);drive(241,270);
+    CHECK(controls.ScreenPending());CHECK(!controls.LoadSaveScreen());CHECK_EQ(saves(),before+1);
+    CHECK(!wire->save_reply.empty());wire->rx+=wire->save_reply;wire->save_reply.clear();drive(270,310);
+    CHECK(controls.GeneralLoadSaveScreen());CHECK(!controls.ScreenPending());
+    CHECK(!serial.SessionSaveSucceeded());CHECK(serial.SessionSaveRecoveryRequired());
+    CHECK(std::string(controls.ScreenStatus()).find("NOT saved")!=std::string::npos);
+    CHECK(SamePattern(draft,*editor.Draft()));CHECK_EQ(wire->Loads(),loads);CHECK_EQ(saves(),before+1);
+    // Browsing is read-only. Repeated ticks neither retry the save nor choose a Tune.
+    drive(310,360);CHECK_EQ(saves(),before+1);CHECK_EQ(wire->Loads(),loads);
+    controls.Request(BringUpAction::ScreenRight,"leave browser",7201);
+    CHECK(!controls.LoadSaveScreen());
+    // A previous recovery refusal must not admit a later failed/uncertain save.
+    wire->result="io";wire->hold_save=false;
+    controls.Request(BringUpAction::ScreenLeft,"new failure",7202);drive(361,420);
+    CHECK(!controls.LoadSaveScreen());CHECK(!serial.SessionSaveRecoveryRequired());CHECK(!serial.SessionSaveSucceeded());
+}
 TEST_CASE(PatternScreenEntryFailureNeverEntersOrRetriesAutomatically) {
     for(unsigned failure=0;failure<7;++failure) {
         auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();
