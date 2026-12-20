@@ -428,6 +428,7 @@ namespace
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
     unsigned g_reported_midi=UINT32_MAX;
     std::uint32_t g_reported_mute=0;
+    unsigned g_reported_mute_mask=0;
     void QueueMuteState() {
         const auto status=Snapshot(); char reply[80];
         std::snprintf(reply,sizeof(reply),"BTMUTE1 STATE 1 %lu %lu %u\n",
@@ -1987,9 +1988,13 @@ namespace
         }
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
         const auto mute=Snapshot();
-        if(mute.applied_mute_id!=g_reported_mute && TxRoom(2,2*640)) {
+        const bool mute_id_changed=mute.applied_mute_id!=g_reported_mute;
+        // Tune replacement can change the mask without consuming a host SET ID.
+        if((mute_id_changed || mute.mute_mask!=g_reported_mute_mask) && TxRoom(2,2*640)) {
             char reply[64]; std::snprintf(reply,sizeof(reply),"BTMUTE1 APPLIED 1 %lu\n",(unsigned long)mute.applied_mute_id);
-            if(QueueLine(reply)) {g_reported_mute=mute.applied_mute_id;QueueMuteState();}
+            if(!mute_id_changed || QueueLine(reply)) {
+                g_reported_mute=mute.applied_mute_id;g_reported_mute_mask=mute.mute_mask;QueueMuteState();
+            }
         }
         if(TxRoom(1))QueueMidiOutput(); // Change-only, bounded; counters remain explicit GET.
 #endif

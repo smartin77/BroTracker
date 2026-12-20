@@ -11,7 +11,10 @@ int main() {
             t.name!="BttStopped_precise_fx_missing_and_selection_failures_preserve_old" &&
             t.name!="BttStoppedSave_real_publication_audition_and_midi_readiness_reject_before_io" &&
             t.name!="BttSession_legacy_BTM_BTWS_BTSS_selection_and_corrupt_complete_preservation" &&
-            t.name!="BttStopped_expected_artifact_mismatch_rejects_before_Submit_and_preserves_context";
+            t.name!="BttStopped_expected_artifact_mismatch_rejects_before_Submit_and_preserves_context" &&
+            t.name!="BttStopped_cancel_and_failure_keep_previous_full_tune" &&
+            t.name!="BttStopped_rechecks_idle_before_submit_and_rejects_invalid_configuration_atomically" &&
+            t.name!="BtxBtt_fresh_context_restores_entire_current_checkpoint_not_named_file";
     }),tests.end());
     return test::RunAll();
 }

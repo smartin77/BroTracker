@@ -388,6 +388,8 @@ TEST_CASE(BttStopped_owned_sample_close_quarantine_drains_without_replacing_acti
 }
 TEST_CASE(BttStopped_cancel_and_failure_keep_previous_full_tune) {
     Fixture f;CHECK(f.Begin());f.Ready();f.Commit();const auto* old=f.load->active();
+    CHECK_EQ(f.control.SubmitMute(8,1),PatternRequestStatus::Accepted);
+    std::int16_t audio[1];f.control.AudioBlock(audio,1,true);
     const auto old_identity=old->backing()->identity();
     DeviceSd::files["/Tunes/test.btt"].bytes=Tune(false,true,16000);
     CHECK(f.Begin());for(unsigned i=0;i<150 && f.load->phase()!=LoadPhase::Failed;++i)f.Turn();
@@ -396,6 +398,11 @@ TEST_CASE(BttStopped_cancel_and_failure_keep_previous_full_tune) {
     CHECK_EQ(f.load->StableId(0),22u);CHECK_EQ(f.load->StableId(1),11u);
     CHECK(f.Begin());f.Turn();CHECK(f.load->Cancel());for(unsigned i=0;i<100 && f.load->Busy();++i)f.Turn();
     CHECK_EQ(f.load->active()->backing()->identity(),old_identity);CHECK_EQ(f.control.Snapshot().active_rows,3u);
+    // Cancellation after complete preflight still must not clear the old mute.
+    DeviceSd::files["/Tunes/test.btt"].bytes=Tune(false,false,16000);
+    CHECK(f.Begin());f.Ready();CHECK(f.load->Cancel());for(unsigned i=0;i<100 && f.load->Busy();++i)f.Turn();
+    CHECK_EQ(f.load->active()->backing()->identity(),old_identity);
+    CHECK_EQ(f.control.Snapshot().mute_mask,8u);CHECK_EQ(f.control.OutputPlayer().MidiPlayer().MuteMask(),8u);
 }
 TEST_CASE(BttStopped_rechecks_idle_before_submit_and_rejects_invalid_configuration_atomically) {
     Fixture f;CHECK(f.Begin());f.Ready();CHECK_EQ(f.control.Submit(PatternRequest::Start),PatternRequestStatus::Accepted);
@@ -407,8 +414,11 @@ TEST_CASE(BttStopped_rechecks_idle_before_submit_and_rejects_invalid_configurati
     CHECK_EQ(f.control.Submit(PatternRequest::Stop),PatternRequestStatus::Accepted);f.control.AudioBlock(out,1,true);CHECK(f.control.TakeApplied(ack));
     RealtimePattern next;next.active_rows=3;VariableRateSampleBindings invalid;invalid.count=1;
     invalid.bindings[0].instrument=0;invalid.bindings[0].reference_note=60;
-    CHECK_EQ(f.control.SubmitStoppedTune(next,invalid,77,16000),PatternRequestStatus::Accepted);
+    CHECK_EQ(f.control.SubmitMute(8,1),PatternRequestStatus::Accepted);f.control.AudioBlock(out,1,true);
+    CHECK_EQ(f.control.SubmitStoppedTune(next,invalid,77,16000,true),PatternRequestStatus::Accepted);
+    CHECK_EQ(f.control.Snapshot().mute_mask,8u); // Submission alone cannot clear mute.
     f.control.AudioBlock(out,1,true);CHECK(f.control.TakeApplied(ack));CHECK(ack.result!=PatternPlayerStatus::Success);
+    CHECK_EQ(f.control.Snapshot().mute_mask,8u);CHECK_EQ(f.control.OutputPlayer().MidiPlayer().MuteMask(),8u);
     CHECK_EQ(f.control.Snapshot().tempo,12500u);CHECK_EQ(f.control.Snapshot().active_rows,7u);
     CHECK_EQ(f.control.Snapshot().transport,PatternTransportState::Stopped);
 }
@@ -2296,7 +2306,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         if(f.load->SameDocumentHandoff() && f.load->PrivateCleanupActive())++handoff_private_waits;
         {char reply[192];if(f.load->ServiceHandoff(handoff_metadata,!force_playing && !force_paused && f.control.StorageReady(),reply,sizeof(reply),&handoff_schedule))Reply(reply);}
         if(f.load->SameDocumentHandoff() && f.load->Busy())loading=true;
-        if(loading){if(f.load->phase()==LoadPhase::Ready){f.Commit();handoff_schedule.Changed();if(f.load->NewSessionPending()){auto metadata=SessionMetadata();CHECK_EQ(f.load->CheckpointNew(metadata),PatternFileResult::Ok);}ascii.EnableEditing();loading=false;if(!drop_apply_notice)Status();drop_apply_notice=false;}else if(f.load->phase()==LoadPhase::Failed){loading=false;Status();}}
+        if(loading){if(f.load->phase()==LoadPhase::Ready){f.Commit();MuteState();handoff_schedule.Changed();if(f.load->NewSessionPending()){auto metadata=SessionMetadata();CHECK_EQ(f.load->CheckpointNew(metadata),PatternFileResult::Ok);}ascii.EnableEditing();loading=false;if(!drop_apply_notice)Status();drop_apply_notice=false;}else if(f.load->phase()==LoadPhase::Failed){loading=false;Status();}}
         owner.Service(*this,*this,now);
         if(!ascii.rx.empty()){const auto count=owner.Output(*this,reinterpret_cast<const uint8_t*>(ascii.rx.data()),std::min<unsigned>(512,ascii.rx.size()));ascii.rx.erase(0,count);}
         n=std::min<unsigned>({n,37,unsigned(out.size())});if(n)std::memcpy(p,out.data(),n);out.erase(out.begin(),out.begin()+n);return int(n);
@@ -2434,6 +2444,47 @@ TEST_CASE(BtxBtt_adopted_document_mute_and_rejected_mute_settle_before_checkpoin
         CHECK(app.serial->SessionSaveSucceeded());CHECK(app.controls->Quit());
     }
 }
+TEST_CASE(BttFixed_explicit_tune_load_clears_actual_device_and_host_mute) {
+    for(bool digest:{false,true}) {
+        BtxApplication app(true,digest);
+        CHECK(app.serial->ToggleChannelMute(3));
+        CHECK(!app.serial->RequestPatternLoad("ordinary.btt",app.now)); // Settle the old gesture before changing documents.
+        app.Pump(400);
+        CHECK_EQ(app.device.control.Snapshot().mute_mask,8u);
+        CHECK_EQ(app.device.control.OutputPlayer().MidiPlayer().MuteMask(),8u);
+        CHECK_EQ(app.serial->PlaybackView(app.now)->mute_mask,8u);
+        const auto old_destination=app.serial->BttDestination();
+        CHECK(app.Load());
+        CHECK(app.serial->BttDestination()!=old_destination);
+        CHECK_EQ(app.device.control.Snapshot().mute_mask,0u);
+        CHECK_EQ(app.device.control.OutputPlayer().MidiPlayer().MuteMask(),0u);
+        CHECK_EQ(app.serial->PlaybackView(app.now)->mute_mask,0u);
+        // Authoritative STATE must also settle the host goal, not replay the old mask.
+        const auto commands=app.peer->ascii.commands.size();app.Pump(1000);
+        CHECK_EQ(app.device.control.Snapshot().mute_mask,0u);
+        for(unsigned n=commands;n<app.peer->ascii.commands.size();++n)
+            CHECK(app.peer->ascii.commands[n].rfind("BTMUTE1 SET ",0)!=0);
+    }
+}
+TEST_CASE(BttFixed_failed_or_queued_cancelled_tune_load_preserves_mute_and_document) {
+    for(unsigned mode=0;mode<3;++mode) {
+        BtxApplication app(true);CHECK(app.serial->ToggleChannelMute(3));app.Pump(400);
+        const auto revision=app.serial->WorkingTune().Revision();
+        const auto previous=CandidateBytes(app.device.load->AcceptedBacking());
+        const auto destination=app.serial->BttDestination();
+        if(mode==1)DeviceSd::files["/BroTracker/development/replacement.btt"].bytes={1,2,3};
+        if(mode==2)DeviceSd::files["/BroTracker/development/replacement.btt"].bytes=Tune(false,false,16000);
+        CHECK(app.serial->RequestPatternLoad("replacement.btt",app.now));
+        if(mode==2)app.serial->CancelBttLoad(); // Cancel before any LOAD is transmitted.
+        for(unsigned n=0;n<10000 && app.serial->BttLoadInProgress();++n)app.Pump(1);
+        app.Pump(400);CHECK_EQ(app.serial->PatternLoadResult(),BringUpSerial::PatternLoadState::Failed);
+        CHECK_EQ(app.serial->WorkingTune().Revision(),revision);CHECK_EQ(app.serial->BttDestination(),destination);
+        CHECK_EQ(CandidateBytes(app.device.load->AcceptedBacking()),previous);
+        CHECK_EQ(app.device.control.Snapshot().mute_mask,8u);
+        CHECK_EQ(app.device.control.OutputPlayer().MidiPlayer().MuteMask(),8u);
+        CHECK_EQ(app.serial->PlaybackView(app.now)->mute_mask,8u);
+    }
+}
 TEST_CASE(BtxBtt_rejected_or_pending_visit_returns_without_begin_retry_and_checkpoint_survives) {
     for(bool pending:{false,true})for(auto cancel:{BringUpAction::InstrumentCancel,BringUpAction::BrowserBack}) {
         BtxApplication app;CHECK(app.Load());app.Pump(150);app.peer->reject_visit=!pending;app.peer->hold_visit=pending;
@@ -2481,6 +2532,32 @@ struct FreshContext {
         serial=std::make_unique<BringUpSerial>(nullptr,std::move(p));controls=std::make_unique<BringUpControls>(*serial,nullptr);controls->ObserveEditor(editor);}
     void Pump(unsigned n){while(n--){peer->now=now;serial->Tick(now);serial->SyncEditor(editor,now);controls->Tick(now);now+=2;}}
 };
+}
+TEST_CASE(BttFixed_saved_session_boot_and_host_reconnect_retain_actual_mute) {
+    Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);
+    CHECK_EQ(f.control.SubmitMute(8,1),PatternRequestStatus::Accepted);
+    std::int16_t audio[1];f.control.AudioBlock(audio,1,true);
+    auto metadata=SessionMetadata();metadata.mute_mask=f.control.Snapshot().mute_mask;
+    CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);DrainPrivate(f);
+    const auto session=DeviceSd::files[kSessionPath].bytes;
+    RestartSessionDevice(f);f.control=SelectedPatternBringUpControl{};
+    WorkingSession restored;CHECK_EQ(RestoreEither(f,restored),PatternFileResult::Ok);
+    CHECK_EQ(restored.mute_mask,8u);
+    // Same initialization and existing mute request used by firmware boot activation.
+    CHECK_EQ(f.control.InitializeAudio(f.load->tempo(),44100,f.load->projection(),f.load->bindings()),PatternPlayerStatus::Success);
+    CHECK_EQ(f.control.SubmitMute(restored.mute_mask,1),PatternRequestStatus::Accepted);
+    f.control.AudioBlock(audio,1,true);f.producer.Publish(f.control.OutputPlayer().MidiPlayer());
+    f.readback=f.load->projection();f.definitions=f.load->definitions();f.bindings=f.load->bindings();DrainPrivate(f);
+    CHECK_EQ(f.control.Snapshot().mute_mask,8u);CHECK_EQ(f.control.OutputPlayer().MidiPlayer().MuteMask(),8u);
+    for(unsigned reconnect=0;reconnect<2;++reconnect) {
+        FreshContext host(f);host.Pump(5000);CHECK(host.serial->WorkingTune().Ready());
+        CHECK_EQ(host.serial->PlaybackView(host.now)->mute_mask,8u);
+        CHECK_EQ(f.control.Snapshot().mute_mask,8u);CHECK_EQ(f.control.OutputPlayer().MidiPlayer().MuteMask(),8u);
+        for(const auto& command:host.peer->ascii.commands) {
+            CHECK(command.rfind("BTBTT1 LOAD",0)!=0);CHECK(command.rfind("BTMUTE1 SET",0)!=0);
+        }
+    }
+    CHECK_EQ(DeviceSd::files[kSessionPath].bytes,session);
 }
 TEST_CASE(BtxBtt_fresh_context_restores_entire_current_checkpoint_not_named_file) {
     Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);

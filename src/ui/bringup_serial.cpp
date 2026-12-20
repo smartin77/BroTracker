@@ -239,7 +239,7 @@ bool BringUpSerial::RequestPatternLoad(std::string_view name,std::uint32_t now,L
     }
 bool BringUpSerial::QueueBttReplacement(const std::string& destination,std::uint32_t now,bool fresh) {
         if(BttSaveInProgress())return false;
-        if(!btt_cap_ || !download_cap_ || !device_facts_valid_ || !AudioTransportReady() || !MidiDelayReady() || !MidiRecoveryStopped() || !FileIdle() || FilePending() || PatternListBusy() || BttLoading() || tx_offset_!=tx_size_ || pending_!=Command::None || (tempo_.Supported()&&!tempo_.Synchronized()))return false;
+        if(!btt_cap_ || !download_cap_ || !device_facts_valid_ || !AudioTransportReady() || !MidiDelayReady() || !MidiRecoveryStopped() || !FileIdle() || FilePending() || PatternListBusy() || BttLoading() || tx_offset_!=tx_size_ || pending_!=Command::None || (tempo_.Supported()&&!tempo_.Synchronized()) || (mute_.Supported()&&!mute_.Synchronized()))return false;
         btt_digest_request_={};
         if(btt_digest_cap_ && !fresh) {
             try {

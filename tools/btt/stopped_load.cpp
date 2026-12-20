@@ -870,7 +870,9 @@ bool StoppedLoad::Submit(SelectedPatternBringUpControl& control,PatternPublicati
         Fail("saved-context-instrument-map-changed");return false;
     }
     if(!StageStoredPattern(publication,projection_,tempo_,now)){Fail("publication-capacity-or-identity");return false;}
-    if(control.SubmitStoppedTune(*publication.Frozen(),bindings_,publication.Identity(),tempo_)!=PatternRequestStatus::Accepted){
+    // Native BTT has no mute settings. Explicit Tune replacement starts unmuted;
+    // an internal Save/Pattern-import handoff retains the same document's mask.
+    if(control.SubmitStoppedTune(*publication.Frozen(),bindings_,publication.Identity(),tempo_,!SameDocumentHandoff())!=PatternRequestStatus::Accepted){
         publication.Finish();Fail("publication-rejected");return false;
     }
     publication_=publication.Identity();phase_=LoadPhase::Submitted;return true;
