@@ -4779,3 +4779,23 @@ TEST_CASE(SessionRam_screen_checkpoint_exception_still_cancels_on_disconnect) {
     CHECK(!app.serial->SessionSaveSucceeded());NoWorkingFiles();
 }
 #endif
+
+#ifdef BROTRACKER_TEST_HOST_INPUT_ROUTING
+TEST_CASE(DoubleSelectStartExitsTuneConfirmationWithoutConfirmingNamedSave) {
+    BtxApplication app;CHECK(app.Load());app.Pump(400);
+    app.controls->Request(BringUpAction::ScreenLeft,"exit input test",app.now);app.Pump(800);
+    app.controls->ChooseLoadSaveAction(5,app.now);app.controls->CycleBrowserFocus();
+    app.controls->ConfirmTuneSave(app.now);CHECK(app.controls->TuneSaveConfirming());
+    FileBrowserInput input;input.Select(42);
+    auto edge=[&](unsigned b,bool down){SDL_Event e{};e.type=down?SDL_CONTROLLERBUTTONDOWN:SDL_CONTROLLERBUTTONUP;
+        e.cbutton.which=42;e.cbutton.button=b;
+        return input.Handle(e,*app.controls,app.now,[](int,int,int&,int&){return false;});};
+    CHECK(edge(SDL_CONTROLLER_BUTTON_START,true));CHECK(edge(SDL_CONTROLLER_BUTTON_BACK,true));
+    CHECK(edge(SDL_CONTROLLER_BUTTON_START,false));CHECK(edge(SDL_CONTROLLER_BUTTON_BACK,false));
+    CHECK(app.controls->TuneSaveConfirming());CHECK(!app.controls->Exiting());CHECK(!app.serial->BttSaveInProgress());
+    ++app.now;CHECK(edge(SDL_CONTROLLER_BUTTON_BACK,true));CHECK(edge(SDL_CONTROLLER_BUTTON_START,true));
+    CHECK(!app.controls->TuneSaveConfirming());CHECK(app.controls->Exiting());CHECK(!app.serial->BttSaveInProgress());
+    CHECK(edge(SDL_CONTROLLER_BUTTON_BACK,false));CHECK(edge(SDL_CONTROLLER_BUTTON_START,false));
+    app.Pump(800);CHECK(app.controls->Quit());
+}
+#endif

@@ -1,6 +1,7 @@
 #include "test_framework.h"
 #include "ui/arkos/input.h"
 #include "ui/wav_browser.h"
+#include "ui/sdl/file_browser_input.h"
 #include <algorithm>
 #include <cstring>
 #include <memory>
@@ -24,6 +25,12 @@ struct InputFixture {
         SDL_Event event{}; event.type=down ? SDL_CONTROLLERBUTTONDOWN : SDL_CONTROLLERBUTTONUP;
         event.cbutton.which=id; event.cbutton.button=static_cast<Uint8>(button);
         return input.Handle(event,now,true,editor);
+    }
+    ArkOSInputResult ExitPair() {
+        Edge(SDL_CONTROLLER_BUTTON_BACK); Edge(SDL_CONTROLLER_BUTTON_START);
+        Edge(SDL_CONTROLLER_BUTTON_BACK,false); Edge(SDL_CONTROLLER_BUTTON_START,false);
+        ++now;Edge(SDL_CONTROLLER_BUTTON_START);const auto result=Edge(SDL_CONTROLLER_BUTTON_BACK);
+        Edge(SDL_CONTROLLER_BUTTON_START,false);Edge(SDL_CONTROLLER_BUTTON_BACK,false);return result;
     }
     ArkOSInputResult Tap(unsigned button) { const auto result=Edge(button); const auto released=Edge(button,false); return button==SDL_CONTROLLER_BUTTON_START?released:result; }
 };
@@ -52,7 +59,7 @@ TEST_CASE(ArkOSPlainNavigationAndChordConsumption) {
     f.Tap(SDL_CONTROLLER_BUTTON_DPAD_LEFT); CHECK_EQ(f.editor.Cursor().channel,0);
     f.Tap(SDL_CONTROLLER_BUTTON_DPAD_UP); CHECK_EQ(f.editor.Cursor().row,0); CHECK_EQ(f.editor.Draft()->cells[0][0].note,61);
     f.Tap(SDL_CONTROLLER_BUTTON_X); CHECK(f.editor.Dirty()); CHECK_EQ(f.editor.Draft()->cells[0][0].note,61);
-    CHECK(f.Tap(SDL_CONTROLLER_BUTTON_START).transport==BringUpAction::Exit);
+    CHECK(f.Tap(SDL_CONTROLLER_BUTTON_START).transport==BringUpAction::None);
     f.Edge(SDL_CONTROLLER_BUTTON_LEFTSHOULDER,false);
     CHECK(f.Tap(SDL_CONTROLLER_BUTTON_START).transport==BringUpAction::PatternToggle);
     CHECK(f.Tap(SDL_CONTROLLER_BUTTON_B).transport==BringUpAction::ResetStop);
@@ -143,8 +150,8 @@ TEST_CASE(ArkOSPublicationUsesExistingCapabilityGatesAndTransportStopExit) {
     const auto stop=f.Tap(SDL_CONTROLLER_BUTTON_B); controls.Request(stop.transport,"B",3); controls.Tick(4);
     CHECK(transport->tx.find("BTTEST1 STOP\n")!=std::string::npos);
     transport->rx="BTTEST1 STOPPED\n"; controls.Tick(5); CHECK(!controls.Quit());
-    f.Edge(SDL_CONTROLLER_BUTTON_LEFTSHOULDER); const auto exit=f.Tap(SDL_CONTROLLER_BUTTON_START);
-    CHECK(!exit.publish); controls.Request(exit.transport,"L1+Start",6);controls.Tick(7);CHECK(controls.Quit());
+    const auto exit=f.ExitPair();
+    CHECK(!exit.publish); controls.Request(exit.transport,"double Select+Start",6);controls.Tick(7);CHECK(controls.Quit());
 }
 
 TEST_CASE(ArkOSAUsesStoppedPausedCapabilityGatesWithoutChangingDraft) {
@@ -177,8 +184,8 @@ TEST_CASE(ArkOSActiveCleanExitWaitsForStopAndPreservesDraft) {
     controls.Tick(0); port->rx="BTTEST1 STATE PLAYING\n"; controls.Tick(1);
     f.Tap(SDL_CONTROLLER_BUTTON_DPAD_DOWN); f.Tap(SDL_CONTROLLER_BUTTON_X);
     const auto draft=*f.editor.Draft();
-    f.Edge(SDL_CONTROLLER_BUTTON_LEFTSHOULDER); const auto result=f.Tap(SDL_CONTROLLER_BUTTON_START);
-    controls.Request(result.transport,"L1+Start",2); CHECK(controls.Exiting()); CHECK(!controls.StopPending());CHECK(!controls.Quit());
+    const auto result=f.ExitPair();
+    controls.Request(result.transport,"double Select+Start",2); CHECK(controls.Exiting()); CHECK(!controls.StopPending());CHECK(!controls.Quit());
     controls.Tick(3);CHECK(port->tx.find("BTTEST1 STOP\n")!=std::string::npos);
     CHECK(port->tx.find("BTTEST1 START\n")==std::string::npos); CHECK(SamePattern(draft,*f.editor.Draft()));
     port->rx="BTTEST1 STOPPED\n";controls.Tick(4);CHECK(controls.Quit());
@@ -285,7 +292,7 @@ TEST_CASE(ArkOSNavigationRepeatCancellationAndTimestampWrap) {
             event.window.event=SDL_WINDOWEVENT_FOCUS_GAINED;f.input.Handle(event,200,true,f.editor);}
         if(scenario==1) {event.type=SDL_CONTROLLERDEVICEREMOVED;event.cdevice.which=7;f.input.Handle(event,100,true,f.editor);}
         if(scenario==2) f.input.Tick(100,false,f.editor);
-        if(scenario==3) {f.Edge(SDL_CONTROLLER_BUTTON_LEFTSHOULDER); CHECK(f.Tap(SDL_CONTROLLER_BUTTON_START).transport==BringUpAction::Exit);}
+        if(scenario==3) {CHECK(f.ExitPair().transport==BringUpAction::Exit);}
         if(scenario==4) {event.type=SDL_QUIT;CHECK(f.input.Handle(event,100,true,f.editor).transport==BringUpAction::Exit);}
         f.input.Tick(1000,true,f.editor); CHECK_EQ(f.editor.Cursor().row,1);
     }
@@ -474,7 +481,7 @@ TEST_CASE(ArkOSFileActionsConsumeSelectStartChordOnceInEitherOrder) {
         CHECK(f.Edge(second,false).transport==BringUpAction::None);
         CHECK(f.Edge(second).file==BringUpSerial::FileAction::None); // One still-held chord.
         CHECK(f.Edge(first,false).transport==BringUpAction::None);CHECK(f.Edge(second,false).transport==BringUpAction::None);
-        f.Edge(first);request=f.Edge(second);CHECK(request.file==BringUpSerial::FileAction::None);CHECK(request.transport==BringUpAction::None);
+        f.Edge(first);request=f.Edge(second);CHECK(request.file==BringUpSerial::FileAction::None);CHECK(request.transport==BringUpAction::Exit);
         f.Edge(first,false);f.Edge(second,false);
         f.Edge(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
         const auto load=f.Tap(SDL_CONTROLLER_BUTTON_Y);CHECK(load.file==BringUpSerial::FileAction::None);CHECK(!load.restore);
@@ -500,11 +507,12 @@ TEST_CASE(ArkOSOfflineExitSurvivesTicksAndUnavailableEditor) {
             e.cbutton.which=7;e.cbutton.button=button;
             return f.input.Handle(e,++f.now,false,f.editor);
         };
-        edge(SDL_CONTROLLER_BUTTON_LEFTSHOULDER,true);
-        edge(SDL_CONTROLLER_BUTTON_START,true);
+        edge(SDL_CONTROLLER_BUTTON_BACK,true);edge(SDL_CONTROLLER_BUTTON_START,true);
         f.input.Tick(++f.now,false,f.editor);
-        CHECK(edge(SDL_CONTROLLER_BUTTON_START,false).transport==BringUpAction::Exit);
-        edge(SDL_CONTROLLER_BUTTON_LEFTSHOULDER,false);
+        CHECK(edge(SDL_CONTROLLER_BUTTON_START,false).transport==BringUpAction::None);
+        edge(SDL_CONTROLLER_BUTTON_BACK,false);edge(SDL_CONTROLLER_BUTTON_START,true);
+        CHECK(edge(SDL_CONTROLLER_BUTTON_BACK,true).transport==BringUpAction::Exit);
+        edge(SDL_CONTROLLER_BUTTON_START,false);edge(SDL_CONTROLLER_BUTTON_BACK,false);
         edge(SDL_CONTROLLER_BUTTON_START,true);f.input.Tick(++f.now,false,f.editor);
         CHECK(edge(SDL_CONTROLLER_BUTTON_START,false).transport==BringUpAction::None);
     }
@@ -533,8 +541,10 @@ TEST_CASE(WarningBarrierCancelsStartAcrossUnlockAndPreservesExit) {
     input.SetActionBarrier(true);edge(SDL_CONTROLLER_BUTTON_START,true);
     input.SetActionBarrier(false);
     CHECK(edge(SDL_CONTROLLER_BUTTON_START,false).transport==BringUpAction::None);
-    input.SetActionBarrier(true);edge(SDL_CONTROLLER_BUTTON_LEFTSHOULDER,true);edge(SDL_CONTROLLER_BUTTON_START,true);
-    CHECK(edge(SDL_CONTROLLER_BUTTON_START,false).transport==BringUpAction::Exit);
+    input.SetActionBarrier(true);edge(SDL_CONTROLLER_BUTTON_BACK,true);edge(SDL_CONTROLLER_BUTTON_START,true);
+    edge(SDL_CONTROLLER_BUTTON_BACK,false);edge(SDL_CONTROLLER_BUTTON_START,false);
+    edge(SDL_CONTROLLER_BUTTON_START,true);CHECK(edge(SDL_CONTROLLER_BUTTON_BACK,true).transport==BringUpAction::Exit);
+    edge(SDL_CONTROLLER_BUTTON_BACK,false);edge(SDL_CONTROLLER_BUTTON_START,false);
     CHECK(edge(SDL_CONTROLLER_BUTTON_A,true).file==BringUpSerial::FileAction::None);
 }
 
@@ -726,5 +736,230 @@ TEST_CASE(ArkOSManualBrowserAuditionUsesXEdgesWithoutEditingPattern) {
         edge(SDL_CONTROLLER_BUTTON_X,false);f.input.SetWavAudition(false);
         CHECK(edge(SDL_CONTROLLER_BUTTON_X,true)==BringUpAction::None);
         edge(SDL_CONTROLLER_BUTTON_X,false);CHECK(edge(SDL_CONTROLLER_BUTTON_A,true)==BringUpAction::BrowserConfirm);
+    }
+}
+
+TEST_CASE(HandheldExitRequiresTwoActivationEdgesAndFullRelease) {
+    for(bool select_first:{false,true})for(bool release_select_first:{false,true}) {
+        InputFixture f;const auto before=*f.editor.Draft();const auto cursor=f.editor.Cursor();
+        const auto first=select_first?SDL_CONTROLLER_BUTTON_BACK:SDL_CONTROLLER_BUTTON_START;
+        const auto second=select_first?SDL_CONTROLLER_BUTTON_START:SDL_CONTROLLER_BUTTON_BACK;
+        const auto release=release_select_first?first:second;
+        const auto remaining=release==first?second:first;
+        f.now=100;CHECK(f.Edge(first).transport==BringUpAction::None);
+        f.now=200;CHECK(f.Edge(second).transport==BringUpAction::None);
+        f.now=300;
+        for(unsigned i=0;i<10;++i)CHECK(f.Edge(second).transport==BringUpAction::None);
+        CHECK(f.Edge(release,false).transport==BringUpAction::None);
+        CHECK(f.Edge(release).transport==BringUpAction::None); // Not a full release.
+        CHECK(f.Edge(release,false).transport==BringUpAction::None);
+        CHECK(f.Edge(remaining,false).transport==BringUpAction::None);
+        f.now=599;CHECK(f.Edge(second).transport==BringUpAction::None);
+        f.now=600;CHECK(f.Edge(first).transport==BringUpAction::Exit); // Inclusive 400 ms.
+        CHECK(f.Edge(second,false).transport==BringUpAction::None);
+        CHECK(f.Edge(first,false).transport==BringUpAction::None);
+        CHECK(f.editor.Cursor().row==cursor.row && f.editor.Cursor().field==cursor.field);
+        CHECK(SamePattern(before,*f.editor.Draft()));
+        CHECK(f.Tap(SDL_CONTROLLER_BUTTON_START).transport==BringUpAction::PatternToggle);
+    }
+}
+TEST_CASE(HandheldExitLongHoldTimeoutAndMonotonicWrap) {
+    InputFixture f;
+    f.Edge(SDL_CONTROLLER_BUTTON_START);CHECK(f.Edge(SDL_CONTROLLER_BUTTON_BACK).transport==BringUpAction::None);
+    f.input.Tick(10000,true,f.editor);f.now=10000;
+    for(unsigned i=0;i<10;++i)CHECK(f.Edge(SDL_CONTROLLER_BUTTON_START).transport==BringUpAction::None);
+    f.Edge(SDL_CONTROLLER_BUTTON_START,false);f.Edge(SDL_CONTROLLER_BUTTON_BACK,false);
+    CHECK(f.Edge(SDL_CONTROLLER_BUTTON_BACK).transport==BringUpAction::None);
+    CHECK(f.Edge(SDL_CONTROLLER_BUTTON_START).transport==BringUpAction::None); // Late is new first.
+    f.Edge(SDL_CONTROLLER_BUTTON_BACK,false);f.Edge(SDL_CONTROLLER_BUTTON_START,false);
+    f.now=10400;f.Edge(SDL_CONTROLLER_BUTTON_START);
+    CHECK(f.Edge(SDL_CONTROLLER_BUTTON_BACK).transport==BringUpAction::Exit);
+    InputFixture wrap;wrap.now=UINT32_MAX-100;
+    wrap.Edge(SDL_CONTROLLER_BUTTON_BACK);wrap.Edge(SDL_CONTROLLER_BUTTON_START);
+    wrap.Edge(SDL_CONTROLLER_BUTTON_START,false);wrap.Edge(SDL_CONTROLLER_BUTTON_BACK,false);
+    wrap.now=299;wrap.Edge(SDL_CONTROLLER_BUTTON_START);
+    CHECK(wrap.Edge(SDL_CONTROLLER_BUTTON_BACK).transport==BringUpAction::Exit);
+    InputFixture boundary;boundary.Edge(SDL_CONTROLLER_BUTTON_BACK);boundary.Edge(SDL_CONTROLLER_BUTTON_START);
+    boundary.Edge(SDL_CONTROLLER_BUTTON_BACK,false);boundary.Edge(SDL_CONTROLLER_BUTTON_START,false);
+    boundary.now=401;boundary.Edge(SDL_CONTROLLER_BUTTON_BACK);
+    CHECK(boundary.Edge(SDL_CONTROLLER_BUTTON_START).transport==BringUpAction::None);
+}
+TEST_CASE(HandheldExitResetCancelsFirstActivationAndIncompleteHeldChord) {
+    for(unsigned reset:{0u,1u,2u})for(bool held:{false,true}) {
+        InputFixture f;f.Edge(SDL_CONTROLLER_BUTTON_START);f.Edge(SDL_CONTROLLER_BUTTON_BACK);
+        if(!held){f.Edge(SDL_CONTROLLER_BUTTON_BACK,false);f.Edge(SDL_CONTROLLER_BUTTON_START,false);}
+        SDL_Event e{};
+        if(reset==0) {
+            e.type=SDL_WINDOWEVENT;e.window.event=SDL_WINDOWEVENT_FOCUS_LOST;f.input.Handle(e,10,true,f.editor);
+            e.window.event=SDL_WINDOWEVENT_FOCUS_GAINED;f.input.Handle(e,11,true,f.editor);
+        } else if(reset==1) {
+            e.type=SDL_CONTROLLERDEVICEREMOVED;e.cdevice.which=7;f.input.Handle(e,10,true,f.editor);f.input.Select(7);
+        } else f.input.Select(7);
+        if(held){f.Edge(SDL_CONTROLLER_BUTTON_BACK,false);f.Edge(SDL_CONTROLLER_BUTTON_START,false);}
+        f.now=100;f.Edge(SDL_CONTROLLER_BUTTON_BACK);
+        CHECK(f.Edge(SDL_CONTROLLER_BUTTON_START).transport==BringUpAction::None);
+        f.Edge(SDL_CONTROLLER_BUTTON_START,false);f.Edge(SDL_CONTROLLER_BUTTON_BACK,false);
+        f.now=200;f.Edge(SDL_CONTROLLER_BUTTON_START);
+        CHECK(f.Edge(SDL_CONTROLLER_BUTTON_BACK).transport==BringUpAction::Exit);
+    }
+}
+TEST_CASE(HandheldObsoleteExitConsumesBothPressAndReleaseOrders) {
+    for(bool start_first:{false,true})for(bool shoulder_release_first:{false,true}) {
+        InputFixture f;
+        auto first=start_first?SDL_CONTROLLER_BUTTON_START:SDL_CONTROLLER_BUTTON_LEFTSHOULDER;
+        auto second=start_first?SDL_CONTROLLER_BUTTON_LEFTSHOULDER:SDL_CONTROLLER_BUTTON_START;
+        CHECK(f.Edge(first).transport==BringUpAction::None);CHECK(f.Edge(second).transport==BringUpAction::None);
+        first=shoulder_release_first?SDL_CONTROLLER_BUTTON_LEFTSHOULDER:SDL_CONTROLLER_BUTTON_START;
+        second=shoulder_release_first?SDL_CONTROLLER_BUTTON_START:SDL_CONTROLLER_BUTTON_LEFTSHOULDER;
+        CHECK(f.Edge(first,false).transport==BringUpAction::None);CHECK(f.Edge(second,false).transport==BringUpAction::None);
+        CHECK(f.Tap(SDL_CONTROLLER_BUTTON_START).transport==BringUpAction::PatternToggle);
+    }
+}
+TEST_CASE(HandheldExitPrecedesInstrumentAndAllActionBarriers) {
+    for(bool instrument:{false,true})for(bool blocked:{false,true})for(bool ready:{false,true}) {
+        InputFixture f;if(!ready)f.editor.Sync(std::nullopt);
+        f.input.SetInstrumentFields(instrument);f.input.SetInstrumentTransport(instrument);
+        f.input.SetActionBarrier(blocked);
+        CHECK(f.ExitPair().transport==BringUpAction::Exit);
+    }
+}
+
+TEST_CASE(SharedHostExitRoutingConsumesChordsBeforeEditorAndBlockedActions) {
+    for(bool raw:{false,true})for(bool blocked:{false,true})for(bool select_first:{false,true}) {
+        BringUpSerial serial(nullptr,std::make_unique<Transport>());BringUpControls controls(serial,nullptr);
+        InputFixture f;f.input.UseSharedExitRoute();f.input.SetActionBarrier(blocked);
+        FileBrowserInput browser;SDL_GameControllerButtonBind bindings[SDL_CONTROLLER_BUTTON_MAX]{};
+        for(unsigned b=0;b<SDL_CONTROLLER_BUTTON_MAX;++b){bindings[b].bindType=SDL_CONTROLLER_BINDTYPE_BUTTON;bindings[b].value.button=b+4;}
+        browser.Select(7,raw,bindings);if(raw)f.input.Select(7,ArkOSInputStream::VerifiedRaw,bindings);
+        unsigned transport=0,navigation=0;
+        auto send=[&](SDL_Event e,unsigned now) {
+            if(browser.Handle(e,controls,now,[](int,int,int&,int&){return false;})){if(browser.ExitGestureConsumed())f.input.ConsumeExitChord(browser.HeldButtons());return;}
+            const auto result=f.input.Handle(e,now,true,f.editor);
+            if(result.transport==BringUpAction::PatternToggle)++transport;
+            if(result.transport==BringUpAction::ScreenLeft)++navigation;
+            CHECK(result.transport!=BringUpAction::Exit); // Browser is the sole production detector.
+        };
+        auto edge=[&](unsigned b,bool down,unsigned now){SDL_Event e{};
+            if(raw){e.type=down?SDL_JOYBUTTONDOWN:SDL_JOYBUTTONUP;e.jbutton.which=7;e.jbutton.button=b+4;}
+            else {e.type=down?SDL_CONTROLLERBUTTONDOWN:SDL_CONTROLLERBUTTONUP;e.cbutton.which=7;e.cbutton.button=b;}
+            send(e,now);
+        };
+        // The global observer must preserve a standalone Start, including duplicate downs.
+        edge(SDL_CONTROLLER_BUTTON_START,true,10);edge(SDL_CONTROLLER_BUTTON_START,true,11);
+        edge(SDL_CONTROLLER_BUTTON_START,false,12);
+        CHECK_EQ(transport,blocked?0u:1u);transport=0;
+        if(!blocked) {
+            edge(SDL_CONTROLLER_BUTTON_BACK,true,20);edge(SDL_CONTROLLER_BUTTON_DPAD_LEFT,true,21);
+            edge(SDL_CONTROLLER_BUTTON_DPAD_LEFT,false,22);edge(SDL_CONTROLLER_BUTTON_BACK,false,23);
+            CHECK_EQ(navigation,1u);navigation=0;
+        }
+        const auto first=select_first?SDL_CONTROLLER_BUTTON_BACK:SDL_CONTROLLER_BUTTON_START;
+        const auto second=select_first?SDL_CONTROLLER_BUTTON_START:SDL_CONTROLLER_BUTTON_BACK;
+        auto chord=[&](unsigned now){edge(first,true,now);edge(second,true,now);edge(first,false,now+1);edge(second,false,now+2);};
+        if(!blocked)edge(SDL_CONTROLLER_BUTTON_DPAD_DOWN,true,90);
+        chord(100);CHECK(!controls.Exiting() && !controls.Quit());
+        if(!blocked) {
+            const auto row=f.editor.Cursor().row;edge(SDL_CONTROLLER_BUTTON_DPAD_DOWN,true,103);
+            f.input.Tick(10000,true,f.editor);CHECK_EQ(f.editor.Cursor().row,row);
+            edge(SDL_CONTROLLER_BUTTON_DPAD_DOWN,false,104);edge(SDL_CONTROLLER_BUTTON_DPAD_DOWN,true,105);
+            CHECK_EQ(f.editor.Cursor().row,row+1);edge(SDL_CONTROLLER_BUTTON_DPAD_DOWN,false,106);
+        }
+        // Focus loss must cancel the first activation in the shared route as well.
+        SDL_Event focus{};focus.type=SDL_WINDOWEVENT;focus.window.event=SDL_WINDOWEVENT_FOCUS_LOST;send(focus,110);
+        focus.window.event=SDL_WINDOWEVENT_FOCUS_GAINED;send(focus,111);chord(120);
+        CHECK(!controls.Exiting() && !controls.Quit());
+        // Device removal/reselection must cancel it again.
+        SDL_Event removal{};removal.type=raw?SDL_JOYDEVICEREMOVED:SDL_CONTROLLERDEVICEREMOVED;
+        if(raw)removal.jdevice.which=7;else removal.cdevice.which=7;send(removal,130);
+        browser.Select(7,raw,bindings);f.input.Select(7,raw?ArkOSInputStream::VerifiedRaw:ArkOSInputStream::Controller,bindings);
+        chord(140);CHECK(!controls.Exiting() && !controls.Quit());
+        chord(540);CHECK(controls.Exiting() || controls.Quit());
+        CHECK_EQ(transport,0u);CHECK_EQ(navigation,0u);
+    }
+}
+
+TEST_CASE(SelectStartDoubleActivationRemainsOrderIndependentWithShoulderHeld) {
+    InputFixture f;f.Edge(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+    CHECK(f.ExitPair().transport==BringUpAction::Exit);
+}
+
+namespace {
+// Same shared-browser-first routing as the ArkOS event loop, including raw hats.
+struct SharedChordPhysicalFixture {
+    BringUpSerial serial{nullptr,std::make_unique<Transport>()};
+    BringUpControls controls{serial,nullptr};
+    InputFixture f;
+    FileBrowserInput browser;
+    unsigned mode=0,now=0,hat=SDL_HAT_CENTERED;
+    int tempo_steps=0;
+    SharedChordPhysicalFixture(unsigned stream):mode(stream) {
+        SDL_GameControllerButtonBind bindings[SDL_CONTROLLER_BUTTON_MAX]{};
+        for(unsigned b=0;b<SDL_CONTROLLER_BUTTON_MAX;++b){bindings[b].bindType=SDL_CONTROLLER_BINDTYPE_BUTTON;bindings[b].value.button=b+4;}
+        if(mode==2)for(unsigned b=SDL_CONTROLLER_BUTTON_DPAD_UP;b<=SDL_CONTROLLER_BUTTON_DPAD_RIGHT;++b) {
+            bindings[b].bindType=SDL_CONTROLLER_BINDTYPE_HAT;bindings[b].value.hat.hat=0;
+            bindings[b].value.hat.hat_mask=b==SDL_CONTROLLER_BUTTON_DPAD_UP?SDL_HAT_UP:b==SDL_CONTROLLER_BUTTON_DPAD_DOWN?SDL_HAT_DOWN:b==SDL_CONTROLLER_BUTTON_DPAD_LEFT?SDL_HAT_LEFT:SDL_HAT_RIGHT;
+        }
+        browser.Select(7,mode!=0,bindings);f.input.Select(7,mode?ArkOSInputStream::VerifiedRaw:ArkOSInputStream::Controller,bindings);
+        f.input.UseSharedExitRoute();
+    }
+    void Send(const SDL_Event& event) {
+        if(browser.Handle(event,controls,++now,[](int,int,int&,int&){return false;})) {
+            if(browser.ExitGestureConsumed())f.input.ConsumeExitChord(browser.HeldButtons());
+        } else CHECK(f.input.Handle(event,now,true,f.editor).transport==BringUpAction::None);
+        const int step=f.input.TakeTempoStep();tempo_steps+=step<0?-step:step;
+    }
+    void Edge(unsigned b,bool down=true) {
+        SDL_Event event{};
+        if(mode==2 && b>=SDL_CONTROLLER_BUTTON_DPAD_UP && b<=SDL_CONTROLLER_BUTTON_DPAD_RIGHT) {
+            const unsigned mask=b==SDL_CONTROLLER_BUTTON_DPAD_UP?SDL_HAT_UP:b==SDL_CONTROLLER_BUTTON_DPAD_DOWN?SDL_HAT_DOWN:b==SDL_CONTROLLER_BUTTON_DPAD_LEFT?SDL_HAT_LEFT:SDL_HAT_RIGHT;
+            if(down)hat|=mask;else hat&=~mask;
+            event.type=SDL_JOYHATMOTION;event.jhat.which=7;event.jhat.hat=0;event.jhat.value=hat;
+        } else if(mode) {event.type=down?SDL_JOYBUTTONDOWN:SDL_JOYBUTTONUP;event.jbutton.which=7;event.jbutton.button=b+4;}
+        else {event.type=down?SDL_CONTROLLERBUTTONDOWN:SDL_CONTROLLERBUTTONUP;event.cbutton.which=7;event.cbutton.button=b;}
+        Send(event);
+    }
+    void BeginChord(){Edge(SDL_CONTROLLER_BUTTON_BACK);Edge(SDL_CONTROLLER_BUTTON_START);}
+    void EndChord(){Edge(SDL_CONTROLLER_BUTTON_START,false);Edge(SDL_CONTROLLER_BUTTON_BACK,false);}
+    void Tick() {
+        now+=500;f.input.Tick(now,true,f.editor);
+        const int step=f.input.TakeTempoStep();tempo_steps+=step<0?-step:step;
+    }
+};
+}
+TEST_CASE(SharedExitConsumedR1ReleaseDoesNotBecomeLaterTempoOrBeatInput) {
+    for(unsigned mode:{0u,1u,2u}) {
+        SharedChordPhysicalFixture x(mode);x.Edge(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
+        x.BeginChord();x.Edge(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,false);x.EndChord();
+        x.Edge(SDL_CONTROLLER_BUTTON_DPAD_RIGHT);CHECK(x.f.editor.Cursor().field==EditField::Instrument);
+        x.Edge(SDL_CONTROLLER_BUTTON_DPAD_RIGHT,false);x.Edge(SDL_CONTROLLER_BUTTON_DPAD_LEFT);
+        CHECK(x.f.editor.Cursor().field==EditField::Note);x.Edge(SDL_CONTROLLER_BUTTON_DPAD_LEFT,false);
+        x.Edge(SDL_CONTROLLER_BUTTON_DPAD_DOWN);CHECK_EQ(x.f.editor.Cursor().row,1u);
+        x.Edge(SDL_CONTROLLER_BUTTON_DPAD_DOWN,false);x.Tick();CHECK_EQ(x.tempo_steps,0);
+        CHECK(!x.controls.Exiting() && !x.controls.Quit());
+    }
+}
+TEST_CASE(SharedExitConsumedDpadReleaseAllowsImmediateFreshPress) {
+    for(unsigned mode:{0u,1u,2u}) {
+        SharedChordPhysicalFixture x(mode);x.Edge(SDL_CONTROLLER_BUTTON_DPAD_DOWN);CHECK_EQ(x.f.editor.Cursor().row,1u);
+        x.BeginChord();x.Edge(SDL_CONTROLLER_BUTTON_DPAD_DOWN,false);x.EndChord();
+        x.Tick();CHECK_EQ(x.f.editor.Cursor().row,1u);
+        x.Edge(SDL_CONTROLLER_BUTTON_DPAD_DOWN);CHECK_EQ(x.f.editor.Cursor().row,2u);
+        x.Edge(SDL_CONTROLLER_BUTTON_DPAD_DOWN,false);CHECK_EQ(x.tempo_steps,0);
+    }
+}
+TEST_CASE(SharedExitStillHeldDirectionsAndShouldersRequirePhysicalRelease) {
+    for(unsigned mode:{0u,1u,2u})for(bool press_during_chord:{false,true}) {
+        SharedChordPhysicalFixture x(mode);
+        if(!press_during_chord){x.Edge(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);x.Edge(SDL_CONTROLLER_BUTTON_DPAD_RIGHT);}
+        x.BeginChord();
+        if(press_during_chord){x.Edge(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);x.Edge(SDL_CONTROLLER_BUTTON_DPAD_RIGHT);}
+        x.EndChord();const auto cursor=x.f.editor.Cursor();const int previous_steps=x.tempo_steps;
+        x.Tick();x.Edge(SDL_CONTROLLER_BUTTON_DPAD_RIGHT);x.Tick();
+        CHECK_EQ(x.tempo_steps,previous_steps);CHECK_EQ(x.f.editor.Cursor().channel,cursor.channel);CHECK(x.f.editor.Cursor().field==cursor.field);
+        x.Edge(SDL_CONTROLLER_BUTTON_DPAD_RIGHT,false);x.Edge(SDL_CONTROLLER_BUTTON_DPAD_RIGHT);
+        CHECK_EQ(x.tempo_steps,previous_steps);CHECK(x.f.editor.Cursor().field==EditField::Instrument); // Held R1 is inert.
+        x.Edge(SDL_CONTROLLER_BUTTON_DPAD_RIGHT,false);x.Edge(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,false);
+        x.Edge(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);x.Edge(SDL_CONTROLLER_BUTTON_DPAD_RIGHT);
+        CHECK(x.tempo_steps>previous_steps); // Both have now had their physical release.
     }
 }

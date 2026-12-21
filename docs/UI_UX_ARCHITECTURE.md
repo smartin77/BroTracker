@@ -484,6 +484,11 @@ The playback marker may be rendered as a horizontal frame/highlight spanning the
 
 ### Edit Mode
 
+**Superseded proposal:** the centered cursor/row-scrolling description below is
+historical. Current live editing keeps independent edit/playback cursors. The
+owner-agreed, not-implemented [Pattern paging draft](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented)
+uses fixed 32-row pages and playback boundary changes.
+
 When playback is not active, the main screen automatically behaves as the pattern editing screen.
 
 The edit position is kept at the centre of the visible pattern area whenever practical.

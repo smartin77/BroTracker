@@ -1,6 +1,7 @@
 #pragma once
 #include <SDL.h>
 #include <limits>
+#include "ui/sdl/handheld_exit_gesture.h"
 #include "ui/bringup_controls.h"
 
 // Owns modal release barriers and the selected controller stream on both hosts.
@@ -10,20 +11,31 @@ class FileBrowserInput {
     bool blocked_keys_[SDL_NUM_SCANCODES]{},held_keys_[SDL_NUM_SCANCODES]{};
     SDL_JoystickID device_=-1;
     bool raw_=false;
+    HandheldExitGesture exit_gesture_;
+    bool exit_gesture_consumed_=false;
     SDL_GameControllerButtonBind bindings_[SDL_CONTROLLER_BUTTON_MAX]{};
 public:
+    bool ExitGestureConsumed() const noexcept {return exit_gesture_consumed_;}
+    std::uint32_t HeldButtons() const noexcept {
+        std::uint32_t mask=0;
+        for(unsigned b=0;b<SDL_CONTROLLER_BUTTON_MAX;++b)if(held_[b])mask|=1u<<b;
+        return mask;
+    }
     void SelectController(SDL_GameController* controller,bool raw=false) {
         SDL_GameControllerButtonBind bindings[SDL_CONTROLLER_BUTTON_MAX]{};
         for(int i=0;i<SDL_CONTROLLER_BUTTON_MAX;++i)bindings[i]=SDL_GameControllerGetBindForButton(controller,SDL_GameControllerButton(i));
         Select(SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(controller)),raw,bindings);
     }
     void Select(SDL_JoystickID device,bool raw=false,const SDL_GameControllerButtonBind* bindings=nullptr) {
-        device_=device;raw_=raw;
+        device_=device;raw_=raw;exit_gesture_.SelectDevice();
         for(int i=0;i<SDL_CONTROLLER_BUTTON_MAX;++i){held_[i]=blocked_[i]=false;bindings_[i]=bindings?bindings[i]:SDL_GameControllerButtonBind{};}
     }
     template<class MapPoint>
     bool Handle(const SDL_Event& incoming,BringUpControls& controls,std::uint32_t now,MapPoint map) {
+        exit_gesture_consumed_=false;
         SDL_Event event=incoming;
+        if((event.type==SDL_CONTROLLERDEVICEREMOVED && event.cdevice.which==device_) ||
+           (event.type==SDL_JOYDEVICEREMOVED && event.jdevice.which==device_)) Select(-1);
         const auto trace_filter=[](const char* reason){
             if(BroTracker::HostDebugLogging())BroTracker::HostLog(BroTracker::HostTraceFile(),BroTracker::HostLogLevel::Debug,"Trace input filter",reason);
         };
@@ -47,7 +59,7 @@ public:
         } else if(raw_ && (event.type==SDL_CONTROLLERBUTTONDOWN || event.type==SDL_CONTROLLERBUTTONUP))return controls.text_entry.active;
         if(event.type==SDL_WINDOWEVENT) {
             if(event.window.event==SDL_WINDOWEVENT_FOCUS_LOST) {
-                focused_=false;for(int i=0;i<SDL_CONTROLLER_BUTTON_MAX;++i)blocked_[i]=held_[i];
+                focused_=false;exit_gesture_.Reset();for(int i=0;i<SDL_CONTROLLER_BUTTON_MAX;++i)blocked_[i]=held_[i];
                 for(int i=1;i<SDL_NUM_SCANCODES;++i)blocked_keys_[i]=held_keys_[i];
             }
             if(event.window.event==SDL_WINDOWEVENT_FOCUS_GAINED)focused_=true;
@@ -56,7 +68,14 @@ public:
         if(button) {
             if(event.cbutton.which!=device_ || event.cbutton.button>=SDL_CONTROLLER_BUTTON_MAX)return controls.text_entry.active;
             const int b=event.cbutton.button;const bool down=event.type==SDL_CONTROLLERBUTTONDOWN;
+            const auto gesture=exit_gesture_.Button(b,down,now,focused_);
             const bool duplicate=held_[b]==down;held_[b]=down;
+            if(gesture.consumed) {
+                exit_gesture_consumed_=true;
+                if(!down)blocked_[b]=false;
+                if(gesture.exit)controls.Request(BringUpAction::Exit,"double Select+Start",now);
+                return true;
+            }
             if(!down){const bool blocked=blocked_[b];blocked_[b]=false;if(blocked){trace_filter("consumed controller release clearing modal barrier");return true;}}
             if(down && (duplicate || blocked_[b] || !focused_)){trace_filter(duplicate?"blocked duplicate controller down":blocked_[b]?"blocked modal-release controller barrier":"blocked controller while unfocused");return true;}
         }
@@ -73,9 +92,6 @@ public:
             trace_filter("blocked keyboard modal-release barrier");return true;
         }
         if(!focused_ && (button || keyboard || event.type==SDL_TEXTINPUT)){trace_filter("unfocused input filtered by browser; see outer route");return controls.text_entry.active;}
-        if(controls.LoadSaveScreen() && button && held_[SDL_CONTROLLER_BUTTON_LEFTSHOULDER] && event.cbutton.button==SDL_CONTROLLER_BUTTON_START && event.type==SDL_CONTROLLERBUTTONUP) {
-            controls.Request(BringUpAction::Exit,"L1+Start",now);return true;
-        }
         const bool before=controls.text_entry.active;
         const bool confirm_before=controls.TuneSaveConfirming();
         const bool consumed=Route(event,controls,now,map);

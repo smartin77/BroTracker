@@ -268,7 +268,7 @@ the next action from OFF follows the selected logical direction.
 Optional schema-1 `[editing] value_step_direction=normal|reversed` controls Note
 and numeric Instrument input interpretation. The deprecated `note_step_direction`
 alias remains accepted; specifying both names rejects the complete configuration.
-Built-in/`--safe-config` default is normal: PgUp increases, PgDn decreases;
+Built-in/`--safe-config` default is normal: Alt+Up increases, Alt+Down decreases;
 reversed swaps these value requests once at the shared input boundary, including
 holds. Logical actions, explicit assignment, future letter-note entry, navigation
 and OFF timing-field toggling retain their meanings.

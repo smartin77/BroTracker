@@ -112,7 +112,7 @@ restores the original value and closes the edit. Invalid OK keeps editing open.
 Ordinary editing starts with OK selected; Tab selects OK/Cancel without opening
 the character grid. Modal input cannot navigate sections, browser, Pattern or
 screens, or save a file. Held controls are blocked until release after closing;
-B cancels even with other controls held. Global window close, Ctrl+X and L1+Start
+B cancels even with other controls held. Global window close, Ctrl+X and Select+Start twice within 400 ms
 retain exit/session coordination and discard an active draft. Automatic session
 saving is unchanged. After closing the editor, Ctrl+S or controller X on focused
 Name invokes the existing explicit Pattern save; activation/OK never invokes it.
@@ -167,10 +167,6 @@ The contextual right-side panel remains part of the planned Pattern layout;
 removing the INS/MIX/OPT menu does not remove that panel. Its freed menu space is
 reserved for future content without deciding what it contains or how it is laid out.
 
-Paging must distinguish stored length, visible page and playback position.
-The existing proposal is two 32-row pages for 64 rows, controlled by the edit
-cursor, with off-page playback position visible rather than automatic playback
-page flips. Paging controls/policy remain pending, not implemented by this map.
 Highlight each quarter-note start every four rows regardless of row-number mode.
 The shared renderer now extends this foreground treatment across all eight channels:
 white beat notes, dimmer ordinary notes, purple instrument levels and independently
@@ -178,6 +174,30 @@ dimmed empty fields. Existing selection/playback/edit priorities remain intact;
 no new background bands. See [palette and priorities](UI_UX_ARCHITECTURE.md).
 Implemented 2026-10-22; actual Windows BTX changes visually approved by the user.
 Handheld visual approval remains pending.
+
+### Future Pattern paging - owner-agreed draft, NOT IMPLEMENTED
+
+This draft records only the owner's agreed direction for future implementation.
+It supersedes the older edit-cursor-controlled paging/no-automatic-flip proposal
+and centered row-scrolling proposals. Current bindings do not implement paging.
+
+- 32-row patterns use one page. 64-row patterns use two fixed 32-row pages,
+  without row scrolling.
+- Proposed Windows PgUp/PgDn selects the previous/next page. Proposed handheld
+  R2+D-pad Up/Down selects the previous/next page. R2 support and mapping on the
+  physical R36H still require verification; no R2 handling is implemented.
+- Full-pattern playback automatically changes page at the displayed 32/33 boundary
+  and loop wrap. Playback ribbon and edit cursor remain independent.
+- Page changes preserve cursor channel, field and relative on-screen row.
+  Manual page selection lasts until the next playback page boundary.
+- Page changes end held edit repetition and require a fresh press.
+- Separate explicit Play Page is a future proposal, not implemented playback.
+  Future Tune playback follows the current playing pattern/page.
+- 16-row UI behavior is deferred; existing 16-row format support remains.
+  Future navigation across patterns remains undecided.
+
+No page navigation, page playback or broader handheld control redesign is
+implemented by the input-binding update.
 
 ### 2. Event Detail
 
@@ -435,7 +455,7 @@ actionable as their backend support is established.
 - UI/UX Beat Highlighting uses LPB terminology; D0029/D0056 fix four rows per
   quarter note. Treat that older example as fixed-grid illustration, not a setting.
   Older centered-scroll descriptions also conflict with the current fixed view
-  and pending paging comparison. Final paging/follow behavior remains undecided.
+  and are superseded proposals; see the not-implemented Pattern paging draft above.
 - Instrument entry and previous/next/return bindings are provisional owner-validation
   choices. Headers, NOTE_OFF timing fields and IDs outside 01-99
   remain unavailable; their future interpretation needs an owner decision.

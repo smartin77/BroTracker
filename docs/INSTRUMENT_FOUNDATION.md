@@ -50,7 +50,7 @@ value-direction preference. For existing slots, changes apply to Teensy RAM duri
 the visit, including built-in slots. Converting to Sample exposes Load WAV; until
 a WAV is chosen the previous playable binding remains and confirmed return is
 blocked. MIDI and Synth use their development defaults. Enter/A only activates
-Load WAV; it does nothing on Type or slot. PgUp/PgDn, L1 value stepping, 1/2/3 and
+Load WAV; it does nothing on Type or slot. Alt+Up/Down, L1 value stepping, 1/2/3 and
 X do not edit Type.
 
 Ctrl+Down / Select+Down keeps the live source assignment and all applied Type/WAV

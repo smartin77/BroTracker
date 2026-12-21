@@ -4,6 +4,25 @@
 refer to the selected controller mapping: D-pad, A/B/X/Y, L1/R1, Select and Start.
 Release and press again after changing screens or losing focus.
 
+## Handheld exit (implemented)
+
+Activate Select+Start twice: an activation is the instant both buttons become
+held, in either press order. Release **both** buttons before the next activation.
+The second activation must occur within **400 ms of the first activation**, using
+the monotonic input clock. A late activation starts a new pair. A single chord,
+holding buttons, duplicate events or waiting never exits. Chord presses/releases
+are consumed in either release order, without Start transport or Select navigation.
+Standalone Start and ordinary Select navigation remain available. L1+Start is
+retired and consumed without transport. Focus loss and controller removal or
+reselection cancel any partial pair. Releases consumed during a chord still update
+physical button state. Other buttons held beyond the chord remain inactive until
+released; the chord never queues navigation, value repetition or BPM changes.
+
+This applies across Pattern, Instrument, browsers, text entry, confirmations and
+blocked/recovery/disconnected states. Exit uses the existing session-save/close
+workflow and does not confirm an Instrument or text draft. Physical handheld
+acceptance remains separate from automated input tests.
+
 ## Windows window placement
 
 Windows remembers the last normal window position on normal close. The next
@@ -32,24 +51,26 @@ size against the current usable bounds.
 | Move between Note and Instrument fields | Left / Right | D-pad Left / Right |
 | Previous / next channel | Shift+Tab / Tab | L1+D-pad Left / Right |
 | Previous / next beat | Shift+Up / Down | R1+D-pad Up / Down |
-| Increase / decrease Note or Instrument value | PgUp / PgDn | L1+D-pad Up / Down |
+| Increase / decrease Note or Instrument value | Alt+Up / Alt+Down | L1+D-pad Up / Down |
 | Enter NOTE OFF | O on Note | X on Note |
-| Toggle OFF timing | PgUp or PgDn on OFF timing | L1+D-pad Up or Down on OFF timing |
+| Toggle OFF timing | Alt+Up or Alt+Down on OFF timing | L1+D-pad Up or Down on OFF timing |
 | Clear the selected cell or Instrument field | Delete | Y |
 | Reset OFF timing to Arrival | Delete on OFF timing | Y on OFF timing |
 | Enter channel headers / return to row one | Up from first row / Down | D-pad Up from first row / Down |
 | Select a header and mute/unmute its channel | Click channel-number header | Move to header; A |
-| Toggle selected header mute once per press | PgUp or PgDn on channel-number header | A on header |
+| Toggle selected header mute once per press | Alt+Up or Alt+Down on channel-number header | A on header |
 | Start / pause / continue | Space | Start |
 | Stop and reset | Enter / keypad Enter | B (also L1+B) |
 | Decrease / increase BPM | Keypad ? / + | R1+D-pad Left / Right |
 | Open Instrument for this cell's slot | Ctrl+Up | Select+D-pad Up |
 | Open Load / Save | Ctrl+Left | Select+D-pad Left |
-| Exit and save session | Ctrl+X or close window | L1+Start |
+| Exit and save session | Ctrl+X or close window | Select+Start twice within 400 ms |
 
 Up/Down and field/channel/beat navigation repeat when held. Note, Instrument and
 BPM value controls also repeat. The Pattern value-direction preference affects
-PgUp/PgDn and L1+Up/Down, not Instrument editor Left/Right, OFF timing or BPM.
+Alt+Up/Down and L1+Up/Down, not Instrument editor Left/Right, OFF timing or BPM.
+Unmodified PgUp/PgDn have no Pattern value, OFF timing or mute action; paging is
+not implemented. Alt+arrows do not fall through to ordinary arrow navigation.
 No Undo/Redo or direct typed note/slot shortcut is currently mapped.
 
 Instrument entry preserves Pattern playback with current live-edit firmware and
@@ -71,7 +92,7 @@ Load / Save retains STOP and session-save entry coordination.
 | Start / pause / continue Pattern playback | Space | Start |
 | Keep visit changes and return to Pattern | Ctrl+Down | Select+D-pad Down |
 | Restore visit baseline and return to Pattern | Escape (also Backspace) | B |
-| Exit without confirming Instrument draft | Ctrl+X or close window | L1+Start |
+| Exit without confirming Instrument draft | Ctrl+X or close window | Select+Start twice within 400 ms |
 
 The full-width editor groups slot and Type above the Sample WAV section, which
 shows the assigned path and opens Sample Browser via Load WAV. In the top group,
@@ -124,7 +145,7 @@ Only successful acknowledgement advances N and exposes the next trailing slot.
 Failure retains the draft, source cell and count. Escape/B discards the draft.
 An untouched inherited/default selection keeps its empty raw reference on return.
 
-PgUp/PgDn, L1 value stepping, 1/2/3 and X do not change Instrument Type. Ctrl/Select
+Alt+Up/Down, L1 value stepping, 1/2/3 and X do not change Instrument Type. Ctrl/Select
 is used only for confirmed return within this editor (Ctrl+X remains global exit).
 Modified Left/Right does not change slots. Enter/A on Type or slot does nothing.
 
@@ -322,7 +343,7 @@ move/edit at the independent insertion caret. Case changes letters only; changin
 case or QWERTY/ABCD preserves draft/caret. Click a key to activate it, or click in
 Name to position the caret. Long drafts scroll to keep the caret visible. Modal
 input consumes navigation and Save bindings; held controls must be released after
-closing. B cancels even with other buttons held. Ctrl+X, L1+Start and window close
+closing. B cancels even with other buttons held. Ctrl+X, Select+Start twice within 400 ms and window close
 discard the draft and preserve normal exit/session saving.
 
 The overlay uses Terminus 8x14 Bold and rounded turquoise key outlines, with a
@@ -429,7 +450,7 @@ acknowledgement and synchronization. Successful Load returns to Pattern stopped.
 | Select recovery / confirm replacement | Enter, then Enter again | A, then A again |
 | Cancel recovery confirmation / leave recovery | Escape / Backspace | B |
 | Stop playback while device state is uncertain | Enter | B |
-| Exit during device/storage warning | Ctrl+X or close window | L1+Start |
+| Exit during device/storage warning | Ctrl+X or close window | Select+Start twice within 400 ms |
 | Raise / lower internal listening volume | No keyboard binding | Physical volume + / ? when captured by BTX |
 | Cancel an opt-in diagnostic run | Escape / close window | B / Select |
 

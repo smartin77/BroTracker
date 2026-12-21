@@ -1,5 +1,6 @@
 #pragma once
 #include <SDL.h>
+#include "ui/sdl/handheld_exit_gesture.h"
 #include "ui/editor_step_input.h"
 #include "ui/navigation_repeat.h"
 #include "ui/tempo_repeat.h"
@@ -29,16 +30,18 @@ class ArkOSEditorInput {
 public:
     explicit ArkOSEditorInput(BroTracker::ValueStepDirection direction = BroTracker::ValueStepDirection::Normal) noexcept
         : repeat_(direction),value_direction_(direction) {}
+    // Production shares the browser/modal detector, which observes every event first.
+    void UseSharedExitRoute() noexcept { shared_exit_route_=true; }
     void Select(SDL_JoystickID id, ArkOSInputStream stream = ArkOSInputStream::Controller,
                 const SDL_GameControllerButtonBind* bindings = nullptr) noexcept {
-        Cancel(); id_=id; stream_=stream;
+        Cancel(); exit_gesture_.SelectDevice(); id_=id; stream_=stream;
         for(unsigned i=0;i<SDL_CONTROLLER_BUTTON_MAX;++i) {
             pressed_[i]=false; bindings_[i]=bindings ? bindings[i] : SDL_GameControllerButtonBind{};
         }
-        blocked_=0; focused_=true;start_pending_=chord_used_=false;
+        blocked_=consumed_blocked_=0; focused_=true;start_pending_=false;
     }
     void SetActionBarrier(bool blocked,bool stop_available=false,bool recovery_available=false,bool publication_readback_available=false,bool screen_navigation_available=false,bool browser_available=false,bool instrument_cancel_available=false) noexcept {
-        if(blocked!=action_barrier_) {Cancel();start_pending_=false;chord_used_=false;}
+        if(blocked!=action_barrier_) {Cancel();start_pending_=false;}
         action_barrier_=blocked;stop_available_=stop_available;recovery_available_=recovery_available;
         publication_readback_available_=publication_readback_available;screen_navigation_available_=screen_navigation_available;browser_available_=browser_available;instrument_cancel_available_=instrument_cancel_available;
     }
@@ -51,7 +54,15 @@ public:
     // Shared modal input owns these presses/releases; discard old chord/repeat state.
     void ResetForTextEntry() noexcept {
         Cancel();for(auto& pressed:pressed_)pressed=false;
-        blocked_=0;start_pending_=chord_used_=instrument_start_=false;
+        blocked_=consumed_blocked_=0;start_pending_=instrument_start_=false;
+    }
+    // Observe the shared route's physical snapshot without dispatching actions.
+    // Released buttons clear their barriers; held buttons require a fresh release.
+    void ConsumeExitChord(std::uint32_t held) noexcept {
+        Cancel();start_pending_=instrument_start_=false;
+        consumed_blocked_=held;
+        blocked_&=held;
+        for(unsigned b=0;b<SDL_CONTROLLER_BUTTON_MAX;++b)pressed_[b]=(held & (1u<<b))!=0;
     }
     SDL_JoystickID Device() const noexcept { return id_; }
     void SelectController(SDL_GameController* controller, ArkOSInputStream stream) noexcept {
@@ -69,26 +80,26 @@ public:
     }
     void Tick(std::uint32_t now, bool connected, LocalPatternEditor& editor) noexcept {
         if(!connected || !focused_ || !editor.Ready()) {
-            // EXIT is local: preserve L1+Start until release even without Teensy/session data.
-            if(!focused_ || (!instrument_transport_ && !pressed_[SDL_CONTROLLER_BUTTON_LEFTSHOULDER])) start_pending_=false;
+            // Exit detection is local and remains available without Teensy/session data.
+            if(!focused_ || (!instrument_transport_ && !Held(SDL_CONTROLLER_BUTTON_LEFTSHOULDER))) start_pending_=false;
             Cancel(); return;
         }
-        if(pressed_[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER] && !navigation_.Active()) {tempo_step_=tempo_repeat_.Tick(now);return;}
+        if(Held(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) && !navigation_.Active()) {tempo_step_=tempo_repeat_.Tick(now);return;}
         if(repeat_direction_<0) return;
         if(navigation_.Active()) {
             navigation_.Tick(now,editor);
         } else {
             if(editor.Locked()) { Cancel(); return; }
-            repeat_.Tick(now,pressed_[SDL_CONTROLLER_BUTTON_LEFTSHOULDER],editor);
+            repeat_.Tick(now,Held(SDL_CONTROLLER_BUTTON_LEFTSHOULDER),editor);
         }
     }
     ArkOSInputResult Handle(const SDL_Event& event, std::uint32_t now,
                            bool connected, LocalPatternEditor& editor) noexcept {
-        if(!connected && !instrument_transport_ && !pressed_[SDL_CONTROLLER_BUTTON_LEFTSHOULDER])start_pending_=false;
+        if(!connected && !instrument_transport_ && !Held(SDL_CONTROLLER_BUTTON_LEFTSHOULDER))start_pending_=false;
         if(!connected || !editor.Ready() || (editor.Locked() && !navigation_.Active())) Cancel();
         if(event.type==SDL_QUIT) { Cancel(); return {BringUpAction::Exit,false}; }
         if(event.type==SDL_WINDOWEVENT) {
-            if(event.window.event==SDL_WINDOWEVENT_FOCUS_LOST) { focused_=false; start_pending_=false; Cancel(); }
+            if(event.window.event==SDL_WINDOWEVENT_FOCUS_LOST) { focused_=false; start_pending_=false; exit_gesture_.Reset(); Cancel(); }
             if(event.window.event==SDL_WINDOWEVENT_FOCUS_GAINED) focused_=true;
             return {};
         }
@@ -124,16 +135,27 @@ public:
         return {};
     }
 private:
+    bool Held(unsigned button) const noexcept {
+        return pressed_[button] && !(consumed_blocked_ & (1u<<button));
+    }
     ArkOSInputResult Button(unsigned b,bool down,std::uint32_t now,bool connected,LocalPatternEditor& editor) noexcept {
         if(b>=SDL_CONTROLLER_BUTTON_MAX || pressed_[b]==down) return {};
         pressed_[b]=down;
+        if(!shared_exit_route_) {
+            const auto gesture=exit_gesture_.Button(b,down,now,focused_);
+            if(gesture.consumed) {Cancel();start_pending_=instrument_start_=false;return {gesture.exit?BringUpAction::Exit:BringUpAction::None,false};}
+        }
+        if(consumed_blocked_ & (1u<<b)) {
+            if(!down) {consumed_blocked_&=~(1u<<b);blocked_&=~(1u<<b);}
+            return {};
+        }
         if(down && (b==SDL_CONTROLLER_BUTTON_BACK || b==SDL_CONTROLLER_BUTTON_LEFTSHOULDER ||
            b==SDL_CONTROLLER_BUTTON_RIGHTSHOULDER))instrument_start_=false;
         // Select must precede the direction. Shoulders retain their existing
-        // channel/tempo bindings, and BACK+START retains its independent chord.
+        // channel/tempo bindings; exit chords are consumed before this route.
         const bool horizontal=b>=SDL_CONTROLLER_BUTTON_DPAD_UP && b<=SDL_CONTROLLER_BUTTON_DPAD_RIGHT;
-        if(horizontal && pressed_[SDL_CONTROLLER_BUTTON_BACK] &&
-           !pressed_[SDL_CONTROLLER_BUTTON_LEFTSHOULDER] && !pressed_[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER]) {
+        if(horizontal && Held(SDL_CONTROLLER_BUTTON_BACK) &&
+           !Held(SDL_CONTROLLER_BUTTON_LEFTSHOULDER) && !Held(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) {
             const bool was_blocked=(blocked_ & (1u<<b))!=0;
             const auto opposite=b==SDL_CONTROLLER_BUTTON_DPAD_LEFT?SDL_CONTROLLER_BUTTON_DPAD_RIGHT:b==SDL_CONTROLLER_BUTTON_DPAD_RIGHT?SDL_CONTROLLER_BUTTON_DPAD_LEFT:b==SDL_CONTROLLER_BUTTON_DPAD_UP?SDL_CONTROLLER_BUTTON_DPAD_DOWN:SDL_CONTROLLER_BUTTON_DPAD_UP;
             Cancel();
@@ -144,8 +166,8 @@ private:
                 else return {b==SDL_CONTROLLER_BUTTON_DPAD_LEFT?BringUpAction::ScreenLeft:b==SDL_CONTROLLER_BUTTON_DPAD_RIGHT?BringUpAction::ScreenRight:b==SDL_CONTROLLER_BUTTON_DPAD_UP?BringUpAction::ScreenUp:BringUpAction::ScreenDown,false};
             return {};
         }
-        if(instrument_fields_ && pressed_[SDL_CONTROLLER_BUTTON_BACK]) {Cancel();start_pending_=false;return {};}
-        if(instrument_fields_ && down && focused_ && !pressed_[SDL_CONTROLLER_BUTTON_BACK] && !pressed_[SDL_CONTROLLER_BUTTON_START] && !pressed_[SDL_CONTROLLER_BUTTON_LEFTSHOULDER] && !pressed_[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER]) {
+        if(instrument_fields_ && Held(SDL_CONTROLLER_BUTTON_BACK)) {Cancel();start_pending_=false;return {};}
+        if(instrument_fields_ && down && focused_ && !Held(SDL_CONTROLLER_BUTTON_BACK) && !Held(SDL_CONTROLLER_BUTTON_START) && !Held(SDL_CONTROLLER_BUTTON_LEFTSHOULDER) && !Held(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) {
             if(b>=SDL_CONTROLLER_BUTTON_DPAD_UP && b<=SDL_CONTROLLER_BUTTON_DPAD_RIGHT) {
                 Cancel();
                 if(b==SDL_CONTROLLER_BUTTON_DPAD_UP)return {BringUpAction::InstrumentPreviousField,false};
@@ -156,17 +178,17 @@ private:
             if(b==SDL_CONTROLLER_BUTTON_A){Cancel();return {BringUpAction::InstrumentActivate,false};}
         }
         if(instrument_cancel_available_ && b==SDL_CONTROLLER_BUTTON_B && down && focused_ &&
-           !pressed_[SDL_CONTROLLER_BUTTON_BACK] && !pressed_[SDL_CONTROLLER_BUTTON_START] &&
-           !pressed_[SDL_CONTROLLER_BUTTON_LEFTSHOULDER] && !pressed_[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER]) {
+           !Held(SDL_CONTROLLER_BUTTON_BACK) && !Held(SDL_CONTROLLER_BUTTON_START) &&
+           !Held(SDL_CONTROLLER_BUTTON_LEFTSHOULDER) && !Held(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) {
             Cancel();return {BringUpAction::InstrumentCancel,false};
         }
         if(action_barrier_ && browser_available_ && down && focused_ &&
-           !pressed_[SDL_CONTROLLER_BUTTON_BACK] && !pressed_[SDL_CONTROLLER_BUTTON_LEFTSHOULDER] && !pressed_[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER]) {
+           !Held(SDL_CONTROLLER_BUTTON_BACK) && !Held(SDL_CONTROLLER_BUTTON_LEFTSHOULDER) && !Held(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) {
             const bool was_blocked=(blocked_ & (1u<<b))!=0;Cancel();
             if(!was_blocked) {
                 if(b==SDL_CONTROLLER_BUTTON_DPAD_UP)return {BringUpAction::BrowserUp,false};
                 if(b==SDL_CONTROLLER_BUTTON_DPAD_DOWN)return {BringUpAction::BrowserDown,false};
-                if(b==SDL_CONTROLLER_BUTTON_X && wav_audition_ && !pressed_[SDL_CONTROLLER_BUTTON_START])return {BringUpAction::BrowserAudition,false};
+                if(b==SDL_CONTROLLER_BUTTON_X && wav_audition_ && !Held(SDL_CONTROLLER_BUTTON_START))return {BringUpAction::BrowserAudition,false};
                 if(b==SDL_CONTROLLER_BUTTON_DPAD_RIGHT)return {BringUpAction::BrowserFocus,false};
                 if(b==SDL_CONTROLLER_BUTTON_A)return {BringUpAction::BrowserConfirm,false};
                 if(b==SDL_CONTROLLER_BUTTON_B)return {BringUpAction::BrowserBack,false};
@@ -180,13 +202,11 @@ private:
                 if(down) {
                     start_pending_=focused_;
                     instrument_start_=focused_ && instrument_transport_ &&
-                        !pressed_[SDL_CONTROLLER_BUTTON_BACK] && !pressed_[SDL_CONTROLLER_BUTTON_LEFTSHOULDER] &&
-                        !pressed_[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER];
+                        !Held(SDL_CONTROLLER_BUTTON_BACK) && !Held(SDL_CONTROLLER_BUTTON_LEFTSHOULDER) &&
+                        !Held(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
                 } else {
-                    const bool exit=start_pending_ && pressed_[SDL_CONTROLLER_BUTTON_LEFTSHOULDER];
                     const bool toggle=start_pending_ && instrument_start_ && instrument_transport_;
                     start_pending_=instrument_start_=false;
-                    if(exit)return {BringUpAction::Exit,false};
                     if(toggle)return {BringUpAction::PatternToggle,false};
                 }
             }
@@ -196,41 +216,36 @@ private:
         if(b==SDL_CONTROLLER_BUTTON_START || b==SDL_CONTROLLER_BUTTON_BACK) {
             Cancel();
             if(!focused_)return {};
-            if(pressed_[SDL_CONTROLLER_BUTTON_START] && pressed_[SDL_CONTROLLER_BUTTON_BACK]) {
-                start_pending_=false;
-                chord_used_=true;return {};
-            }
             if(b==SDL_CONTROLLER_BUTTON_START) {
-                if(down && !chord_used_)start_pending_=true;
+                if(down)start_pending_=true;
                 if(!down && start_pending_) {
                     start_pending_=false;
-                    return {pressed_[SDL_CONTROLLER_BUTTON_LEFTSHOULDER]?BringUpAction::Exit:BringUpAction::PatternToggle,false};
+                    return {Held(SDL_CONTROLLER_BUTTON_LEFTSHOULDER)?BringUpAction::None:BringUpAction::PatternToggle,false};
                 }
             }
-            if(!pressed_[SDL_CONTROLLER_BUTTON_START] && !pressed_[SDL_CONTROLLER_BUTTON_BACK])chord_used_=false;
             return {};
         }
         const auto r1=SDL_CONTROLLER_BUTTON_RIGHTSHOULDER;
         const auto left=SDL_CONTROLLER_BUTTON_DPAD_LEFT, right=SDL_CONTROLLER_BUTTON_DPAD_RIGHT;
         const auto up=SDL_CONTROLLER_BUTTON_DPAD_UP, down_button=SDL_CONTROLLER_BUTTON_DPAD_DOWN;
-        if((b==r1 && down && (pressed_[up] || pressed_[down_button])) ||
-           ((b==up || b==down_button) && pressed_[r1])) {
+        if((b==r1 && down && (Held(up) || Held(down_button))) ||
+           ((b==up || b==down_button) && Held(r1))) {
             const bool blocked = (blocked_ & (1u<<b)) != 0;
             Cancel();
             if(!down) blocked_ &= ~(1u<<b);
-            if(down && connected && focused_ && editor.Ready() && pressed_[up]!=pressed_[down_button] &&
+            if(down && connected && focused_ && editor.Ready() && Held(up)!=Held(down_button) &&
                (b==r1 || !blocked)) {
-                const auto direction = pressed_[up] ? up : down_button;
+                const auto direction = Held(up) ? up : down_button;
                 blocked_ &= ~(1u<<direction); repeat_direction_=direction;
-                navigation_.Begin(pressed_[up] ? EditorAction::PreviousBeat : EditorAction::NextBeat,now,editor);
+                navigation_.Begin(Held(up) ? EditorAction::PreviousBeat : EditorAction::NextBeat,now,editor);
             }
             return {};
         }
-        if(b==r1 || ((b==left || b==right) && pressed_[r1])) {
+        if(b==r1 || ((b==left || b==right) && Held(r1))) {
             Cancel(); // Also blocks held editor directions until physical release.
             if(!down && b!=r1) blocked_ &= ~(1u<<b);
-            if(connected && focused_ && pressed_[r1] && pressed_[left]!=pressed_[right] && down)
-                tempo_step_=tempo_repeat_.Begin(pressed_[right]?1:-1,now);
+            if(connected && focused_ && Held(r1) && Held(left)!=Held(right) && down)
+                tempo_step_=tempo_repeat_.Begin(Held(right)?1:-1,now);
             return {};
         }
         const bool direction=b>=SDL_CONTROLLER_BUTTON_DPAD_UP && b<=SDL_CONTROLLER_BUTTON_DPAD_RIGHT;
@@ -241,7 +256,7 @@ private:
         }
         if(b==SDL_CONTROLLER_BUTTON_LEFTSHOULDER) { Cancel(); return {}; }
         if(!focused_) { if(direction) blocked_|=1u<<b; return {}; }
-        const bool modifier=pressed_[SDL_CONTROLLER_BUTTON_LEFTSHOULDER];
+        const bool modifier=Held(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
         if(direction) {
             const unsigned opposite=b==SDL_CONTROLLER_BUTTON_DPAD_UP ? SDL_CONTROLLER_BUTTON_DPAD_DOWN :
                 b==SDL_CONTROLLER_BUTTON_DPAD_DOWN ? SDL_CONTROLLER_BUTTON_DPAD_UP :
@@ -274,6 +289,8 @@ private:
         if(b==SDL_CONTROLLER_BUTTON_Y && connected) { Cancel(); editor.Apply(modifier ? EditorAction::Restore : EditorAction::Clear); return {BringUpAction::None,false,modifier}; }
         return {};
     }
+    HandheldExitGesture exit_gesture_;
+    bool shared_exit_route_=false;
     bool wav_audition_=false;
     bool instrument_fields_=false,instrument_transport_=false,instrument_start_=false;
     BroTracker::ValueStepDirection value_direction_;
@@ -286,8 +303,9 @@ private:
     ArkOSInputStream stream_=ArkOSInputStream::Controller;
     SDL_GameControllerButtonBind bindings_[SDL_CONTROLLER_BUTTON_MAX]{};
     bool pressed_[SDL_CONTROLLER_BUTTON_MAX]{};
-    bool focused_=true,start_pending_=false,chord_used_=false;
+    bool focused_=true,start_pending_=false;
     unsigned blocked_=0;
+    std::uint32_t consumed_blocked_=0;
     int repeat_direction_=-1;
 };
 

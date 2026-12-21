@@ -2129,7 +2129,7 @@ TEST_CASE(ShutdownSaveErrorAndLostAcknowledgementLogFailureAndCloseWithoutReplay
 TEST_CASE(WindowsHeaderKeysUseTheAcknowledgedMutePathAndRespectInputBarrier) {
     auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();wire->mute_cap=true;
     BringUpSerial serial(nullptr,std::move(peer));LocalPatternEditor editor;Pump(serial,0,100,&editor);CHECK(editor.SelectHeader(1));const auto before=*editor.Draft();WindowsHeaderInput input;
-    const auto key=[&](unsigned type,unsigned repeat,bool enabled){SDL_Event event{};event.type=type;event.key.keysym.sym=SDLK_PAGEUP;event.key.repeat=repeat;const int channel=input.Handle(event,0,0,false,enabled?&editor:nullptr);if(channel>=0){CHECK(editor.SelectHeader(channel));CHECK(serial.ToggleChannelMute(channel));}return channel;};
+    const auto key=[&](unsigned type,unsigned repeat,bool enabled){SDL_Event event{};event.type=type;event.key.keysym.sym=SDLK_UP;event.key.keysym.mod=KMOD_ALT;event.key.repeat=repeat;const int channel=input.Handle(event,0,0,false,enabled?&editor:nullptr);if(channel>=0){CHECK(editor.SelectHeader(channel));CHECK(serial.ToggleChannelMute(channel));}return channel;};
     wire->hold_mute=true;CHECK_EQ(key(SDL_KEYDOWN,0,true),1);Pump(serial,101,105,&editor);CHECK_EQ(wire->mute_mask,2u);CHECK(!wire->mute_reply.empty());CHECK_EQ(key(SDL_KEYDOWN,1,true),-1);CHECK_EQ(key(SDL_KEYDOWN,0,true),-1);
     CHECK_EQ(std::count_if(wire->commands.begin(),wire->commands.end(),[](const auto& line){return line.rfind("BTMUTE1 SET ",0)==0;}),1);wire->rx+=wire->mute_reply;wire->mute_reply.clear();Pump(serial,105,110,&editor);
     key(SDL_KEYUP,0,true);CHECK_EQ(key(SDL_KEYDOWN,0,false),-1);CHECK_EQ(key(SDL_KEYDOWN,1,true),-1);key(SDL_KEYUP,0,true);CHECK_EQ(key(SDL_KEYDOWN,0,true),1);Pump(serial,111,115,&editor);CHECK_EQ(wire->mute_mask,0u);CHECK(SamePattern(before,*editor.Draft()));
@@ -3593,8 +3593,11 @@ TEST_CASE(SharedTextEntryRawMappingCancelAndExitKeepSessionCoordination) {
             else {e.type=down?SDL_CONTROLLERBUTTONDOWN:SDL_CONTROLLERBUTTONUP;e.cbutton.which=7;e.cbutton.button=b;}
             return input.Handle(e,f.controls,f.tick*20,[](int,int,int&,int&){return false;});};
         CHECK(button(SDL_CONTROLLER_BUTTON_A));button(SDL_CONTROLLER_BUTTON_A,false);CHECK(f.controls.text_entry.overlay);
-        f.controls.EditSaveName("discard");CHECK(button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER));CHECK(button(SDL_CONTROLLER_BUTTON_START));
-        CHECK(button(SDL_CONTROLLER_BUTTON_START,false));CHECK(!f.controls.text_entry.active);CHECK(f.controls.SaveName().empty());
+        f.controls.EditSaveName("discard");CHECK(button(SDL_CONTROLLER_BUTTON_BACK));CHECK(button(SDL_CONTROLLER_BUTTON_START));
+        CHECK(button(SDL_CONTROLLER_BUTTON_BACK,false));CHECK(button(SDL_CONTROLLER_BUTTON_START,false));
+        CHECK(f.controls.text_entry.active);CHECK(!f.controls.Exiting());
+        CHECK(button(SDL_CONTROLLER_BUTTON_START));CHECK(button(SDL_CONTROLLER_BUTTON_BACK));
+        CHECK(button(SDL_CONTROLLER_BUTTON_START,false));CHECK(button(SDL_CONTROLLER_BUTTON_BACK,false));CHECK(!f.controls.text_entry.active);CHECK(f.controls.SaveName().empty());
         f.Drive();CHECK(f.controls.Quit());CHECK(f.serial.SessionSaveSucceeded());
     }
 }

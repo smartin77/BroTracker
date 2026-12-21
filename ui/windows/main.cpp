@@ -191,7 +191,11 @@ int main(int argc, char* argv[]) try {
             const bool mouse=event.type==SDL_MOUSEBUTTONDOWN || event.type==SDL_MOUSEBUTTONUP;
             const bool mapped=mouse && display.MouseEventToFramebuffer(event.button.x,event.button.y,mouse_x,mouse_y);
             const int header=header_input.Handle(event,mouse_x,mouse_y,mapped,&editor);
-            if(header>=0) {input_event.Decision("header/mute");if(editor.SelectHeader(unsigned(header))) (void)serial.ToggleChannelMute(unsigned(header));continue;}
+            if(header>=0) {
+                // Share physical arrow tracking so releasing Alt cannot rearm navigation.
+                if(event.type==SDL_KEYDOWN) {(void)editor_input.Handle(event,SDL_GetTicks(),editor);editor_input.Cancel();}
+                input_event.Decision("header/mute");if(editor.SelectHeader(unsigned(header))) (void)serial.ToggleChannelMute(unsigned(header));continue;
+            }
             if(tempo_input.Handle(event,SDL_GetTicks(),serial.TempoAvailable())) {
                 input_event.Decision("tempo");
                 if(const auto step=tempo_input.TakeStep()) (void)serial.StepTempo(step);
