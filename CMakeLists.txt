@@ -182,7 +182,7 @@ target_include_directories(BroTrackerBttResourceTests PRIVATE tests tools/btt sr
 add_test(NAME BroTrackerBttResourceTests COMMAND BroTrackerBttResourceTests
     ${BROTRACKER_BTT_TEST_ARTIFACT_ROOT}/btt-resource-admission)
 add_executable(BroTrackerBttBackingTests tests/test_btt_backing.cpp tools/btt/foundation.cpp)
-target_include_directories(BroTrackerBttBackingTests PRIVATE tests tools/btt)
+target_include_directories(BroTrackerBttBackingTests PRIVATE tests tools/btt src)
 add_test(NAME BroTrackerBttBackingTests COMMAND BroTrackerBttBackingTests
     ${BROTRACKER_BTT_TEST_ARTIFACT_ROOT}/btt-backing-prototype)
 add_executable(BroTrackerBttFoundationTests tests/test_btt_foundation.cpp tools/btt/foundation.cpp)
