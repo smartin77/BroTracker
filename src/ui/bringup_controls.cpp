@@ -315,7 +315,9 @@ std::string BringUpControls::BrowserText()const {
             if(*reason)return std::string("Save unavailable: ")+reason;
             return "Type/Y: edit | Enter/A: confirm Save | Ctrl+S/X: current named Tune";
         }
-        case 7:return "Enter/A: Edit | Ctrl+S/X: Save .btp";
+        case 7:
+            if(serial_.WorkingTune().Ready() && *serial_.NamedPatternSaveBlocker())return std::string("Save unavailable: ")+serial_.NamedPatternSaveBlocker();
+            return "Enter/A: Edit | Ctrl+S/X: Save .btp";
         case 6:return file_browser_.Message();
         default:return file_browser_.Message();
     }
@@ -933,7 +935,7 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
         if(!LoadSaveEnabled()[browser_action_])return;
         if(browser_action_==5){screen_status_="Return to Name; Enter/A confirms this name and destination";return;}
         if(browser_action_==7){screen_status_="Tab to Name; confirm a name, then Ctrl+S or controller X to save";return;}
-        if(browser_action_==4 && !BroTracker::BttFilename(filename)){screen_status_="Select a supported .btt tune";return;}
+        if(browser_action_==4 && !BroTracker::BttFilename(filename) && !BroTracker::BttWorkLoadPath(path)){screen_status_="Select a native BTT tune";return;}
         if(browser_action_==6 && !BroTracker::ValidPatternTarget(path)) {
             screen_status_="Select a supported .btp or .btdev file";return;
         }
@@ -1061,7 +1063,7 @@ void BringUpControls::Tick(std::uint32_t now) {
     }
     if(exit_after_stop_ && serial_.ExitReady()) {quit_=true;return;}
     if(ScreenPending()) {
-        if(serial_.UserActionsBlocked()) {
+        if(serial_.UserActionsBlocked(screen_phase_==ScreenPhase::Save)) {
             screen_phase_=ScreenPhase::Idle;screen_status_="Screen entry cancelled: device unavailable or synchronizing";
         } else if(screen_phase_==ScreenPhase::Stop) {
             if(serial_.Stopped() && serial_.MidiRecoveryStopped()) {
@@ -1072,12 +1074,17 @@ void BringUpControls::Tick(std::uint32_t now) {
                 screen_phase_=ScreenPhase::Idle;screen_status_="Screen entry: STOP unconfirmed";
             }
         } else if(!serial_.FilePending()) {
-            const bool entered=serial_.SessionSaveSucceeded() && serial_.MidiRecoveryStopped();
-            load_save_screen_=entered && !instrument_destination_;
-            instrument_screen_=entered && instrument_destination_;
+            // A refused checkpoint must not lock the owner out of browsing a
+            // saved Tune. Device Load/Save guards still own every storage write.
+            const bool saved=serial_.SessionSaveSucceeded() && serial_.MidiRecoveryStopped();
+            const bool browse=serial_.SessionSaveRecoveryRequired() && serial_.MidiRecoveryStopped();
+            load_save_screen_=(saved || browse) && !instrument_destination_;
+            instrument_screen_=saved && instrument_destination_;
             if(instrument_screen_) {instrument_field_=0;replacement_return_=false;instrument_number_=instrument_entry_.number;definition_draft_={};sample_path_.clear();draft_slot_=0;definition_return_=false;}
             screen_phase_=ScreenPhase::Idle;
-            screen_status_=instrument_screen_?"Session saved | Instrument":load_save_screen_?"Session saved | Load / Save":"Screen entry: session save failed; current work retained";
+            screen_status_=instrument_screen_?"Session saved | Instrument":load_save_screen_?
+                (saved?"Session saved | Load / Save":"Session NOT saved: recovery required | Load / Save"):
+                "Screen entry: session save failed; current work retained";
         }
     }
     if(quick_name_pending_ && !ScreenPending()) {

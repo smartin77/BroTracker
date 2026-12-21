@@ -394,8 +394,10 @@ public:
         bool file_saved=false,device_applied=false,session_persisted=false;
     };
     bool RequestBttSave(LocalPatternEditor&,const char* target,std::uint32_t now,bool complete_context=false,bool pattern_export=false);
-    bool CompleteTuneSaveAvailable()const{return connected_ && handoff_cap_ && upload_cap_ && target_client_.Supported() && bulk_->NamedCommitSupported() && btt_working_.Ready();}
-    const char* CompleteTuneSaveBlocker()const;
+    bool CompleteTuneSaveAvailable()const{return direct_cap_?!*CompleteTuneSaveBlocker():
+        connected_ && handoff_cap_ && upload_cap_ && target_client_.Supported() && bulk_->NamedCommitSupported() && btt_working_.Ready();}
+    const char* CompleteTuneSaveBlocker()const{return BttNamedSaveBlocker(false);}
+    const char* NamedPatternSaveBlocker()const{return BttNamedSaveBlocker(true);}
     void CancelBttSave();
     bool BttSaveInProgress()const{return btt_save_phase_!=BttSavePhase::Idle;}
     const BttSaveFacts& BttSaveResult()const{return btt_save_;}
@@ -427,7 +429,8 @@ public:
     bool NewTuneAvailable()const{return connected_ && new_tune_supported_ && TuneLoadAvailable();}
     bool RequestPatternSaveAs(std::string_view name,std::uint32_t now,LoadPath path=LoadPath::LegacyFilename);
     bool PatternPathsSupported()const{return pattern_path_cap_;}
-    bool NamedPatternSaveAvailable()const{return connected_ && (btt_working_.Ready()?pattern_export_cap_ && upload_cap_:pattern_save_supported_);}
+    bool NamedPatternSaveAvailable()const{return connected_ && (btt_working_.Ready()?
+        pattern_export_cap_ && (direct_cap_?!*NamedPatternSaveBlocker():upload_cap_):pattern_save_supported_);}
     bool TuneLoadAvailable()const{return connected_ && btt_cap_ && download_cap_;}
     bool FileBrowserAvailable()const{return connected_ && file_browser_supported_ && path_supported_;}
     const BroTracker::BttWorkingTune& WorkingTune()const{return btt_working_;}
@@ -491,17 +494,18 @@ public:
     const char* PatternListStatus()const{return list_status_;}
     bool RequestFile(FileAction action, std::uint32_t now, bool wait_for_storage=false,const EditCursor* view=nullptr,std::string_view pattern_destination={},LoadPath path=LoadPath::LegacyFilename);
     bool Done() const {return connected_ && !std::strcmp(state_,"DONE");}
-    void CancelQueuedScreenSave() { BroTracker::DevTraceRequest trace(log_,"CancelQueuedScreenSave");if(file_action_==FileAction::Session && pending_!=Command::File && pending_!=Command::StorageReady) {file_action_=FileAction::None;session_save_succeeded_=false;}}
+    void CancelQueuedScreenSave() { BroTracker::DevTraceRequest trace(log_,"CancelQueuedScreenSave");if(file_action_==FileAction::Session && pending_!=Command::File && pending_!=Command::StorageReady) {file_action_=FileAction::None;session_save_succeeded_=session_save_recovery_required_=false;}}
     bool FilePending() const {return file_action_!=FileAction::None;}
     const char* PatternSource()const{return pattern_source_.c_str();}
     bool PatternSaveAvailable()const{return !btt_working_.Ready() && pattern_save_supported_ && !pattern_source_.empty();}
     bool PatternSaveSucceeded()const{return pattern_save_succeeded_;}
     bool SessionSnapshotAvailable() const {return connected_ && snapshot_metadata_supported_;}
     bool SessionSaveSucceeded() const {return session_save_succeeded_;}
+    bool SessionSaveRecoveryRequired() const {return session_save_recovery_required_;}
     void BeginExit(std::uint32_t now);
     bool ExitReady() const {return exit_done_;}
     bool ExitWarningVisible(std::uint32_t now) const {return exit_requested_ && !exit_done_ && now-exit_requested_at_>=1000;}
-    bool ExitSaving() const {return exit_requested_ && !exit_done_ && exit_phase_==ExitPhase::Saving && pending_==Command::File && tx_offset_==tx_size_;}
+    bool ExitSaving() const {return exit_requested_ && !exit_done_ && exit_phase_==ExitPhase::Saving && ((pending_==Command::File && tx_offset_==tx_size_) || (direct_cap_ && btt_save_session_ && BttSaveInProgress()));}
     const std::string& ExitStatus()const{return exit_status_;}
     BroTracker::HostMidiHealth MidiHealth(std::uint32_t now) const {
         BroTracker::HostMidiHealth h;h.connected=connected_;h.supported=midi_supported_;
@@ -552,8 +556,11 @@ public:
     enum class SdAvailability { Unknown, Available, Unavailable };
     SdAvailability SdStatus() const {return connected_ ? sd_status_ : SdAvailability::Unknown;}
     // Unknown/legacy status is never converted into a card failure.
-    bool UserActionsBlocked() const {
-        return BttSaveInProgress() || target_client_.Active() || bulk_->UploadActive() || btt_restore_pending_ || btt_restore_hold_ || btt_mismatch_ || BttLoading() || export_receiver_.Active() || !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
+    bool UserActionsBlocked(bool wait_for_session_checkpoint=false) const {
+        // A screen transition can wait for its own checkpoint. Every other
+        // storage, restoration, connection and synchronization guard still wins.
+        const bool checkpoint=wait_for_session_checkpoint && btt_save_session_ && BttSaveInProgress();
+        return ((!checkpoint) && (BttSaveInProgress() || bulk_->UploadActive())) || target_client_.Active() || btt_restore_pending_ || btt_restore_hold_ || btt_mismatch_ || BttLoading() || export_receiver_.Active() || !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
             (!startup_selection_enabled_ && !initial_sync_ready_) || !pattern_assembler_.Snapshot() || continuity_pending_;
     }
     bool StopAvailable() const {return connected_ && SdStatus()!=SdAvailability::Unavailable;}
@@ -621,7 +628,7 @@ private:
     uint32_t btt_restore_read_id_=0;bool btt_restore_label_=false;
     std::string btt_context_path_;
     BroTracker::PatternSnapshotAssembler btt_restore_snapshot_; // Host-only working readback.
-    static constexpr uint32_t kBttRestoreTimeoutMs=60000,kBttRestoreExitWaitMs=15000;
+    static constexpr uint32_t kBttRestoreTimeoutMs=60000;
     uint32_t btt_restore_elapsed_=0,btt_restore_tick_=0;
     void ServiceBttRestoreDeadline(uint32_t);
     void StartBttRestore(uint32_t);
@@ -638,6 +645,15 @@ private:
     uint64_t btt_document_lifetime_=0,btt_save_lifetime_=0;
     BroTracker::BttWorkingSnapshot btt_save_snapshot_;
     std::string btt_save_boot_;
+    bool direct_cap_=false,btt_save_session_=false,host_checkpoint_failed_=false;
+    uint64_t checkpoint_revision_=0,checkpoint_lifetime_=0,checkpoint_observed_=0;
+    uint32_t checkpoint_changed_at_=0;
+    unsigned checkpoint_mute_=0,checkpoint_observed_mute_=0;
+    std::string checkpoint_destination_;
+    EditCursor checkpoint_view_{};
+    bool StartDirectCheckpoint(uint32_t);
+    bool StartDirectTransfer(uint32_t);
+    void ServiceHostCheckpoint(uint32_t);
     bool handoff_cap_=false,btt_save_complete_=false;
     bool pattern_export_cap_=false,btt_save_export_=false;
     uint32_t btt_pattern_export_id_=0;
@@ -645,6 +661,7 @@ private:
     BroTracker::DevicePatternSnapshot btt_save_pattern_;
     bool BttSaveLine(uint32_t);
     bool BttSaveSettled()const;
+    const char* BttNamedSaveBlocker(bool pattern_export)const;
     void ServiceBttSave(uint32_t now);
     void FinishBttSave(BttSaveState,const char*);
     void FailBttSave(BttSaveState,const char*);
@@ -721,14 +738,15 @@ private:
     bool pattern_path_cap_=false,pattern_load_path_=false,pattern_save_path_=false,pattern_source_path_=false;
     uint32_t pattern_next_request_=1,pattern_request_=0;
     std::string pattern_pending_path_;
-    bool session_save_succeeded_=false,session_storage_ready_=false,session_ready_required_=false;
+    bool session_save_succeeded_=false,session_save_recovery_required_=false,session_storage_ready_=false,session_ready_required_=false;
     uint32_t session_retry_at_=0;
     char file_status_[160]{};
+    static constexpr uint32_t kCloseDeadlineMs=5000;
     enum class ExitPhase { Idle, Stopping, Readiness, Synchronizing, Saving, Saved, Failed };
     void ServiceExit(std::uint32_t now);
     void FailExit(const std::string& reason);
     ExitPhase exit_phase_=ExitPhase::Idle;std::string exit_status_;
-    std::uint32_t exit_requested_at_=0,exit_stage_at_=0,exit_tempo_=0;bool exit_tempo_pending_=false,exit_tempo_uncertain_=false,session_save_uncertain_=false;
+    std::uint32_t exit_requested_at_=0,exit_tempo_=0;bool exit_tempo_pending_=false,exit_tempo_uncertain_=false,session_save_uncertain_=false;
     bool exit_requested_=false,exit_done_=false;
     std::uint32_t file_requested_at_=0;
     bool FileIdle() const;

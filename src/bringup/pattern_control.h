@@ -96,11 +96,13 @@ namespace BroTracker
         // Frozen bindings share the pattern's ACK lifetime. Only an already
         // stopped, settled owner may enqueue a complete tune configuration.
         [[nodiscard]] PatternRequestStatus SubmitStoppedTune(const RealtimePattern& pattern,
-            const Bindings& bindings,std::uint32_t id,std::uint32_t tempo) noexcept {
+            const Bindings& bindings,std::uint32_t id,std::uint32_t tempo,bool reset_mute=false) noexcept {
             if(!StorageReady())return PatternRequestStatus::InvalidRequest;
             const auto result=SubmitPattern(pattern,id,tempo);
-            if(result==PatternRequestStatus::Accepted)
-                requests_[(request_head_+request_count_-1)%kPatternRequestCapacity].bindings=&bindings;
+            if(result==PatternRequestStatus::Accepted) {
+                auto& entry=requests_[(request_head_+request_count_-1)%kPatternRequestCapacity];
+                entry.bindings=&bindings;entry.reset_mute=reset_mute;
+            }
             return result;
         }
         // Same frozen ownership as publication, but replacement may stage while Playing.
@@ -257,7 +259,11 @@ namespace BroTracker
                             result=player_.Configure(entry.tempo,44100,*entry.pattern,*entry.bindings);
                             if(result==PatternPlayerStatus::Success) {
                                 (void)player_.SetChannelGains(gains);
-                                if constexpr(SupportsChannelMute<Player>::value)(void)player_.SetMuteMask(status_.mute_mask);
+                                if constexpr(SupportsChannelMute<Player>::value) {
+                                    // Commit the new document's default only after Configure succeeds.
+                                    if(entry.reset_mute)status_.mute_mask=0;
+                                    (void)player_.SetMuteMask(status_.mute_mask);
+                                }
                             }
                         }
                     } else result = player_.GetTransportState() == PatternTransportState::Paused
@@ -377,7 +383,7 @@ namespace BroTracker
         MasterVolume volume_;std::uint32_t highest_volume_id_=0;
         Player player_;
         PatternBringUpStatus status_;
-        struct RequestEntry { PatternRequest request = PatternRequest::Stop; const RealtimePattern* pattern = nullptr; std::uint32_t id = 0; Pcm16ChannelGains gains; std::uint32_t tempo=0; const Bindings* bindings=nullptr; };
+        struct RequestEntry { PatternRequest request = PatternRequest::Stop; const RealtimePattern* pattern = nullptr; std::uint32_t id = 0; Pcm16ChannelGains gains; std::uint32_t tempo=0; const Bindings* bindings=nullptr; bool reset_mute=false; };
         RequestEntry requests_[kPatternRequestCapacity]{};
         std::uint32_t highest_gain_id_ = 0, highest_tempo_id_=0, tempo_cancel_through_=0;
         bool publication_pending_ = false;

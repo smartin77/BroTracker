@@ -6,6 +6,9 @@
 #include "fs_save.h"
 #include "export.h"
 #include "sd_session.h"
+#ifdef BTT_RAM_SESSION
+#include "direct_storage.h"
+#endif
 #include "sd_source_service.h"
 #include "bringup/btt_target_protocol.h"
 #include "bringup/btt_commit_protocol.h"
@@ -53,6 +56,58 @@ class StoppedLoad : private Reader,private ReaderControl {
     const void* identity() const override {return this;}
     BTT_FLASHMEM("target_read") unsigned read(uint32_t,void*,unsigned) const override;
     BTT_FLASHMEM("target_step") void StepTarget(bool ready) noexcept;
+#ifdef BTT_RAM_SESSION
+    DirectFile direct_files_[2];
+    DirectStorage direct_storage_;
+    bool direct_sources_session_[2]{};
+    uint8_t direct_path_[325]{};
+    Bulk::Descriptor direct_descriptor_{};
+    bool direct_receipt_=false;
+    char direct_saved_path_[256]{};
+    bool direct_saved_session_=false;
+    // Virtual empty Tune: only its parameters are retained, never payload RAM.
+    class EmptySource final:public Reader,public ReaderControl {
+        uint8_t identity_[16]{};uint32_t rows_=0,bpm_=0,length_=0,refs_=0;
+    public:
+        bool Reset(unsigned rows,const uint8_t (&identity)[16],uint32_t bpm,Workspace& work) {
+            if(refs_)return false;
+            struct Measure final:Writer {
+                uint32_t length=0;
+                const void* identity()const override{return this;}
+                bool resize(uint32_t n)override{length=n;return n<=512;}
+                unsigned write(uint32_t,const void*,unsigned n)override{return n;}
+            } measure;
+            if(WriteEmptyTune(measure,work,rows,identity,bpm)!=Result::Ok)return false;
+            rows_=rows;bpm_=bpm;length_=measure.length;std::memcpy(identity_,identity,16);return true;
+        }
+        uint32_t size()const override{return length_;}
+        const void* identity()const override{return this;}
+        void retain()noexcept override{++refs_;}void release()noexcept override{--refs_;}
+        uint32_t count()const noexcept override{return refs_;}
+        const Reader* reader()const noexcept override{return length_?this:nullptr;}
+        unsigned read(uint32_t at,void* p,unsigned n)const override {
+            if(n>512 || at>length_ || n>length_-at)return 0;
+            struct Slice final:Writer {
+                uint32_t at;void* output;unsigned count;
+                Slice(uint32_t a,void* p,unsigned n):at(a),output(p),count(n){}
+                const void* identity()const override{return this;}
+                bool resize(uint32_t n)override{return at<=n && count<=n-at;}
+                unsigned write(uint32_t,const void* bytes,unsigned n)override {
+                    std::memcpy(output,static_cast<const uint8_t*>(bytes)+at,count);return n;
+                }
+            } slice(at,p,n);
+            Workspace scratch; // Existing bounded codec workspace; no Tune-sized allocation.
+            return WriteEmptyTune(slice,scratch,rows_,identity_,bpm_)==Result::Ok?n:0;
+        }
+    } empty_sources_[2];
+    bool PrepareDirectSource() noexcept;
+    bool ResumeDirectSource(bool completed) noexcept;
+public:
+    bool BeginDirect(const Bulk::Descriptor&,bool ready) noexcept;
+    bool DirectCommitReady()const noexcept{return direct_storage_.Verified();}
+    Bulk::Outcome CommitDirect(WorkingSession* metadata=nullptr) noexcept;
+private:
+#endif
     FsBackend backend_{true};
     FsBackings backings_{backend_};
     FsBackings::Output output_;
@@ -127,6 +182,13 @@ class StoppedLoad : private Reader,private ReaderControl {
     bool private_pending_=false,private_scanning_=false,private_restart_=false;
     bool canonical_invalid_=false,canonical_missing_=false;
     Code private_code_=Code::Ok;
+    uint8_t relocation_owners_=0;
+    uint32_t relocation_crc_=0,relocation_raw_=0;
+    Code relocation_code_=Code::Ok;
+    bool RebindRelocated(const ReaderOwner&) noexcept;
+#ifdef BTT_WORKING_FILES
+    uint8_t pair_check_=0,pair_present_=0;
+#endif
     BTT_FLASHMEM("private_retirement") void ServicePrivate(bool ready) noexcept;
     void ReleaseDocument() noexcept {
         document_.backing.reset();document_.accepted=false;document_.count=0;
@@ -139,6 +201,16 @@ class StoppedLoad : private Reader,private ReaderControl {
     void UseComparison() noexcept;
     BTT_FLASHMEM("edit_snapshot") bool SnapshotEdits() noexcept;
 public:
+    // Backend coordinator operation only: no wire command or new production
+    // naming. Destination remains an exact generated private backing name in
+    // this slice. Begin gates acquisition before detaching its completed owners.
+    BTT_FLASHMEM("load_move_begin") Code BeginBackingRelocation(const char*,bool ready) noexcept;
+    BTT_FLASHMEM("load_move_step") Code StepBackingRelocation(bool ready) noexcept;
+    BTT_FLASHMEM("load_move_cancel") Code CancelBackingRelocation(bool ready) noexcept;
+    BTT_FLASHMEM("load_move_retry") Code RetryBackingRelocation(bool ready) noexcept;
+    bool BackingRelocationActive()const noexcept{return backings_.RelocationActive();}
+    Code BackingRelocationCode()const noexcept{return relocation_code_;}
+    FsBackings::RelocationFailure BackingRelocationFailure()const noexcept{return backings_.RelocationError();}
     using PatternWriter=PatternFileResult(*)(void*,const char*,const RealtimePattern&,uint32_t);
     BTT_FLASHMEM("pattern_export") bool PatternExportCommand(std::string_view,const Bulk::Id&,const Bulk::Descriptor&,
         bool verified,bool ready,RealtimePattern&,void*,PatternWriter,char*,unsigned) noexcept;
@@ -206,10 +278,19 @@ public:
         const RealtimePattern& published,const RealtimePattern& working,uint32_t published_tempo,
         const PatternBringUpStatus&,const InstrumentDefinitions&,const VariableRateSampleBindings&,
         uint32_t& digest) const noexcept;
-    bool Busy() const noexcept {return TargetActive() || (phase_>=LoadPhase::Open && phase_<=LoadPhase::Cleanup);}
+    bool Busy() const noexcept {return BackingRelocationActive() || TargetActive() ||
+#ifdef BTT_WORKING_FILES
+        private_scanning_ ||
+#endif
+        (phase_>=LoadPhase::Open && phase_<=LoadPhase::Cleanup);}
     bool ExportActive() const noexcept {return export_.Active();}
     bool PrivateCleanupPending()const noexcept{return UploadCleanupPending() || private_pending_ || SaveRecoveryPending() || session_.RecoveryPending() || backings_.RetirementPending();}
     bool PrivateCleanupActive()const noexcept{return private_scanning_;}
+    bool BootAudioSetupPending()const noexcept {
+        return boot_projection_ && phase_==LoadPhase::Complete && private_scanning_ &&
+            !BackingRelocationActive() && !TargetActive() && !HandoffActive() &&
+            !upload_owned_ && !ExportActive() && !SaveRecoveryPending();
+    }
     Code PrivateCleanupCode()const noexcept{return private_code_;}
     unsigned PrivateRetainedCount()const noexcept{return backings_.SweepKept();}
     BTT_FLASHMEM("private_retry") bool RetryPrivateCleanup(bool ready) noexcept {
@@ -241,12 +322,12 @@ public:
         if(upload_owned_ || private_scanning_ || private_code_==Code::Io)ready=false;
         if(r.verb==BttExportVerb::Begin && ready && !Busy() && !ExportActive() && !SaveRecoveryPending() && !SnapshotEdits())ready=false;
         return export_.Command(r,AcceptedBacking(),accepted_generation_,
-            AcceptedCrc(),boot,ready && !Busy() && !SaveRecoveryPending(),now,reply);
+            AcceptedCrc(),boot,ready && (!Busy() || (BackingRelocationActive() && r.verb!=BttExportVerb::Begin)) && !SaveRecoveryPending(),now,reply);
     }
     BTT_FLASHMEM("load_export_poll") bool ExportPoll(uint32_t now,bool ready,char* reply) noexcept {return export_.Poll(now,ready,reply);}
     bool RetainsTune() const noexcept {return active_>=0;}
-    ReaderOwner AcceptedBacking() const noexcept {return edited_?edited_:recovered_?recovered_:active_>=0?owners_[active_].backing():ReaderOwner{};}
-    uint32_t AcceptedCrc() const noexcept {return edited_?edited_crc_:active_>=0?maps_[active_].whole_crc:0;}
+    ReaderOwner AcceptedBacking() const noexcept {return BackingRelocationActive()?ReaderOwner{}:edited_?edited_:recovered_?recovered_:active_>=0?owners_[active_].backing():ReaderOwner{};}
+    uint32_t AcceptedCrc() const noexcept {return BackingRelocationActive()?relocation_crc_:edited_?edited_crc_:active_>=0?maps_[active_].whole_crc:0;}
     // RAM only. Call only after the ordinary audio-owner acceptance, before
     // releasing frozen storage. A queued/submitted/rejected edit is not accepted.
     BTT_FLASHMEM("edit_check") bool CanEdit(const RealtimePattern& p) const noexcept;
@@ -273,7 +354,12 @@ public:
     BTT_FLASHMEM("stopped_save") SaveReport Save(uint32_t id,bool ready) noexcept;
     BTT_FLASHMEM("stopped_save_get") SaveReport SavedStatus(uint32_t id) const noexcept;
     BTT_FLASHMEM("stopped_recover") RecoveryReport Recover(uint32_t id,uint32_t target,bool ready) noexcept;
-    LoadPhase phase() const noexcept {return phase_;}
+    LoadPhase phase() const noexcept {
+#ifdef BTT_WORKING_FILES
+        if(phase_==LoadPhase::Complete && (private_scanning_ || BackingRelocationActive()))return LoadPhase::Submitted;
+#endif
+        return phase_;
+    }
     const char* reason() const noexcept {return reason_;}
     unsigned omitted() const noexcept {return omitted_;}
     uint32_t pattern_id() const noexcept {return pattern_id_;}

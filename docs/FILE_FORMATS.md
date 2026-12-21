@@ -31,6 +31,72 @@ host validator/rewriter subset below is implemented; `.btproj`/ZIP BTM
 details remain open. Existing working-session formats below retain their
 separately documented behavior.
 
+## Approved two-session/direct-Save implementation (2026-12-21)
+
+The owner's latest storage approval takes precedence over historical candidate,
+working-BTT and session-before-named-Save descriptions below. In the primary
+`BTT_RAM_SESSION` firmware/profile, BTX composes complete immutable native snapshots
+from its RAM working model. Teensy owns realtime execution and checked stopped-only
+storage (D0034/D0041/D0046); it does not gain a full-Tune RAM buffer.
+
+Internal complete-session versions are only `/BroTracker/current.btsession` and
+`/BroTracker/previous.btsession`. Retire oldest previous, move validated current
+to previous, then stream/verify new current with the existing BTSC envelope.
+An interrupted replacement preserves the last good source; uncertain I/O does not
+authorize overwriting it. No working BTT, candidate, scratch payload or sidecar is
+created. Startup/reconnect adoption does not write an equivalent representation.
+
+Named Tune Save/Save As writes the frozen validated BTX snapshot directly to the
+chosen `.btt`; Pattern export transfers only selected BTDP bytes directly to
+`.btp`. Neither forces a session checkpoint or named-file playback handoff.
+Overwrites are non-atomic and may leave an incomplete target; recovery uses the
+last successfully saved session. Coalesced stopped checkpoints and normal-exit
+persistence remain independent. Playback-time persistence is not implemented.
+
+Save As changes the host's named destination first. A later independent session
+checkpoint persists that destination and updates device `CONTEXT` from the
+verified session, both at commit and checked reader rebind. A fresh BTX in the
+same device boot adopts that complete session body and matching destination,
+without loading the named file, replaying edits or writing another snapshot.
+An unconfirmed write is not saved merely because its bytes were sent.
+
+Broader portable UI, arrangement execution and legacy migration remain separate;
+older dated implementation sections retain their historical scope. Current
+close/reconnect handling is described in [reconnect continuity](RECONNECT_CONTINUITY.md)
+and [logging](LOGGING.md#checkpoint-and-recovery-failure-follow-up).
+
+### Current Tune Save / Save As workflow
+
+Save Tune is implemented. In LOAD/SAVE, accept the separate Name draft, choose
+the confirmed General browser directory, then use a fresh Enter/A on Name to
+open the full-path Save/Save As confirmation. Cancel is initially selected;
+only explicit OK starts storage. Name acceptance alone does not save. The target
+appends `.btt`; changing name/directory performs Save As with the same Tune
+identity/title. Quick Save uses the committed destination, or opens naming when
+unnamed. Failed/cancelled saves retain the draft. Only correlated file success
+updates the named baseline/destination and browser selection.
+
+Both paths require a complete validated host Tune, stopped/settled admission,
+idle storage/transport, synchronized controls and no unresolved recovery:
+
+- The current local `BTT_RAM_SESSION` profile uses `BTBULK1 DIRECTCAP 1` and
+  target-inspection capability. It checks and writes the frozen RAM snapshot
+  directly, verifies reopened output and reports the checked result. Save does
+  not apply a named-file playback handoff or request a session checkpoint.
+- The scoped candidate path requires framed candidate upload, `TARGETCAP 1`,
+  `COMMITCAP 1 scoped` and `HANDOFFCAP 1` for the complete UI workflow. It inspects
+  the target, uploads the immutable snapshot to VERIFIED, binds the operation,
+  integrity and expected target facts, then commits once. After correlated Saved,
+  the integrity-bound same-document handoff waits for audio application and a
+  checked complete-session checkpoint, retaining host history/view/selection/mute.
+
+File saved, device applied and session checkpoint confirmed are separate results.
+A later handoff/checkpoint failure does not undo a successful named-file write;
+direct Save does not establish either of those later results. Timeout/disconnect
+can leave completion unconfirmed; mutations are never replayed automatically.
+See [controls](BTX_CONTROLS.md#load--save) and
+[scoped completion protocol](../tools/btt/SAVE_COMPLETION.md).
+
 ## Teensy SD current-session ownership contract (2026-11-28)
 
 The approved architecture of 2026-11-29 explicitly supersedes the earlier
@@ -59,8 +125,8 @@ readbacks below remain implementation records until deliberately replaced.
 
 - Exactly **one current session belongs on the Teensy SD card**. It preserves the
   complete recoverable working tune plus UI continuation state, independently of
-  explicit BTT Save. Candidate/previous/invalid files are recovery artifacts, not
-  user-visible session history. Undo persistence remains deferred.
+  explicit BTT Save, with the single previous session described above as recovery,
+  not user-visible history. Undo persistence remains deferred.
 - Windows BTX, ArkOS and other terminals must continue the same work from the same
   Teensy and SD card without files from the previous terminal. BTX may cache data;
   neither a host file nor a host session handoff is required for recovery.
@@ -281,8 +347,9 @@ reports pending intent; never silently delete ambiguous artifacts. FAT power-los
 atomicity is not implied. Keep the existing failure latch, not an unbounded retry.
 
 LOAD/SAVE waits as specified above. Session autosave remains independent of BTT
-Save; proposed same-generation ordering is session checkpoint then explicit BTT
-transaction, with separate outcomes and dirtiness. A failed BTT save must not erase
+Save. The earlier proposed session-then-BTT ordering is superseded by the approved
+direct-Save implementation above: neither transaction forces the other, and each
+has separate outcomes and dirtiness. A failed BTT save must not erase
 a successful session checkpoint. Exit settles edits and waits for the SD save ACK;
 current host code logs failure and closes, so keep-open/retry versus explicit
 unsaved-exit UX remains a product decision. Never label that failure as saved.
@@ -579,7 +646,9 @@ Production advertises `BTBULK1 UPLOADCAP 1 1 candidate verified` only alongside 
 framed link capability and valid boot identity. This is object 1, exact logical
 selector `candidate`, and **VERIFIED-only**, not named Save or session capability.
 Old firmware/link-only/download-only peers cannot enable the host upload API.
-Save Tune remains disabled and there is no UI activation or automatic upload.
+This dated section records the upload-only backend, which did not activate UI
+Save. Current [Tune Save / Save As](#current-tune-save--save-as-workflow) composes
+the additional capabilities; upload capability alone still cannot enable Save.
 
 The shared BTX backend observes the current editor, creates a validated immutable
 `BttWorkingSnapshot`, and freezes its host revision, length, raw-file CRC and
@@ -630,12 +699,14 @@ ProductionBulkLink, BttBulkTransport and BringUpSerial's explicit backend API.
 Native tests exercise actual host/device adapters and faulted fake SD. Evidence,
 measured firmware layout delta and remaining qualification are under
 `_backyard/btt-upload`. The later scoped named commit is described below; durable
-reset-safe recovery and product Save Tune remain future work.
+reset-safe recovery remains future work. Product Tune Save is implemented through
+the [current workflow](#current-tune-save--save-as-workflow).
 
 ### Read-only named BTT target inspection (implemented)
 
 `BTBTT1 TARGETCAP 1` independently gates the explicit BTX backend
-`BringUpSerial::RequestBttTarget(path, now)`. It does not enable Save Tune.
+`BringUpSerial::RequestBttTarget(path, now)`. This read-only capability alone does
+not enable Save Tune; see the [current workflow](#current-tune-save--save-as-workflow).
 The existing production command route (legacy lines or negotiated bulk TEXT) accepts:
 
 ```text
@@ -689,10 +760,12 @@ production dispatcher and `_backyard/btt-target-inspection/`.
 ### Checked named BTT commit (connection/boot-scoped backend, implemented)
 
 `BTBTT1 COMMITCAP 1 scoped` independently gates named commit. Upload capability
-alone still means VERIFIED only. Save Tune remains disabled; no current backing,
-accepted destination, playback/session or host saved/adopted revision is updated.
+alone still means VERIFIED only. This backend commit alone updates no current
+backing, accepted device destination, playback/session or host adopted revision.
 The host backend is `BttBulkTransport::CommitUpload(id, path, expected, now)` (also
-exposed by BringUpSerial); no UI sends it automatically.
+exposed by BringUpSerial). The capability-gated UI invokes it after explicit Save
+confirmation in the scoped [complete workflow](#current-tune-save--save-as-workflow);
+the newer direct-Save profile does not use this candidate backend.
 
 ```text
 BTBTT1 BIND 1 <id> <bulk-operation-32hex> <source-length> <source-raw-crc> <source-btt-crc> <present-0-or-1> <base-length> <base-raw-crc> <base-btt-crc> <@hex-target>
@@ -703,10 +776,18 @@ BTBTT1 COMMITTED 1 <id> <operation> <source-length> <source-raw-crc> <source-btt
 BIND travels through existing production command routing/bulk TEXT. It requires
 the matching VERIFIED owned upload and frozen integrity facts, valid SD-relative
 BTT target and existing stopped/settled admission. Absent bases have all three
-base facts zero; present bases require a valid BTT length and both CRCs. IDs are
-strictly increasing for this boot; the current identical binding is repeatable
-without mutations, but a different payload/reused older ID rejects. Rebinding a
-bound candidate to another target is refused. Root/nested destinations, reserved
+base facts zero; present bases require a valid BTT length and both CRCs. New binding
+IDs are nonzero and strictly increasing within a connection. `ExportDisconnect()`
+resets `named_last_`, allowing a fresh connection's fresh operation to restart
+at a lower request ID. It does not clear pending transaction/artifact/recovery
+ownership or authorize replay. New bindings still require the current owned
+VERIFIED upload operation ID, length and both CRCs, plus stopped/settled admission
+and safe storage ownership. The current identical binding is repeatable without
+mutations; reusing an ID with a changed payload or using an older ID otherwise
+rejects. Host completion also correlates request ID, operation, length, both CRCs,
+target and transaction phase. No persistent receipt or reset-safe recovery is
+provided; unrelated protocol counter scopes are unchanged. Rebinding a bound
+candidate to another target is refused. Root/nested destinations, reserved
 paths and FAT alias rules are the same as target inspection. No tune identity or
 title rewrite occurs: named saving copies the complete frozen bytes exactly.
 
@@ -2160,8 +2241,10 @@ and Save passed; original-state restoration was not tested.
 No SD benchmark or historical on-card fixture was repeated/overwritten. The report
 separately records an inherited CTest-path exception: initial regression runs
 regenerated shared host outputs before subsequent runs were isolated with
-`BROTRACKER_BTT_TEST_ARTIFACT_ROOT`. Next work is the separately scoped product
-Save UI/edit lifecycle; Save As/copy identity remains undecided. Runtime resource
+`BROTRACKER_BTT_TEST_ARTIFACT_ROOT`. At that historical stage, product Save UI/edit
+lifecycle was still pending. The [current workflow](#current-tune-save--save-as-workflow)
+implements Save/Save As retaining Tune identity/title; general copy policy remains
+separate. Runtime resource
 admission and FAT interrupted-write/power-loss qualification remain open.
 
 #### Transport boundaries: requirements and current guards
@@ -2204,7 +2287,9 @@ Current code review (static inspection, not a runtime test):
   `SavePattern` additionally rejects transport other than Stopped. These protect
   existing `.btdev` Pattern operations, not future full-tune persistence.
 - Working-session Save is different: current firmware returns `deferred-playing`
-  and retains RAM intent while Playing, and can persist on settled Pause/Stop.
+  and retains RAM intent while Playing in the legacy path, which can persist on
+  settled Pause/Stop. Complete retained BTT checkpoints require stopped, settled
+  admission and checked successful completion; STOP alone proves no persistence.
   This temporary-session policy does not authorize Tune/Project/Module Save while
   Playing or Paused. Shared `SdAccess` read/write leases enforce exclusivity,
   not transport state; future handlers need their own stopped-state guards.
@@ -3516,8 +3601,10 @@ promised; actual failure injection remains a physical validation item. Failed or
 ambiguous boot recovery blocks automatic/explicit session writes until files are
 archived and repaired, so a fallback fixture cannot erase recoverable work.
 
-No persistence SD I/O runs while Playing. Fixed device RAM retains working state;
-Pause/Stop saves after control/preview/MIDI queues settle. A playing explicit Save
+This paragraph describes legacy working-session persistence, not complete retained
+BTT checkpoints (see [reconnect continuity](RECONNECT_CONTINUITY.md)). No persistence
+SD I/O runs while Playing. Fixed device RAM retains working state;
+legacy Pause/Stop saves after control/preview/MIDI queues settle. A playing explicit Save
 freezes one bounded tune snapshot and reports pending until Pause/Stop completes
 the write. Session exit while Playing reports deferred persistence and preserves
 playback. Sudden power loss can lose changes not yet safely saved.
@@ -3895,9 +3982,10 @@ patterns/order, three FX lanes, instrument settings/paths and opaque sections st
 in that complete model. Existing selected-pattern note/assignment/OFF edits and BPM
 update it before acknowledged device publication. Rejected playback edits remain
 unsaved in RAM; BPM differences are explicit. Original SD destination is retained
-separately. Native named BTT Save remains unavailable, including original Save;
-the later VERIFIED-only private upload backend does not change this. The session
-checkpoint is separate and is not a complete host-draft Save.
+separately. This dated adoption-only stage did not include native named Save;
+the [current Tune Save / Save As workflow](#current-tune-save--save-as-workflow)
+now saves the complete frozen host document. Session checkpoints and named-file
+success remain separate.
 
 The transient received candidate is released after adoption/failure/cancellation.
 There are no new disk candidates, cache paths or temporary files on Windows or

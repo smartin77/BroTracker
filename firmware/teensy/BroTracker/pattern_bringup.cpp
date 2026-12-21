@@ -364,6 +364,9 @@ namespace
     struct UploadStorage final:btt::VerifiedBttUpload::Storage {
         bool Ready()override{return g_protocol_connected && BulkSettled() && BttIdle();}
         bool Begin()override{return g_btt_load.BeginUpload(Ready());}
+#ifdef BTT_RAM_SESSION
+        bool Begin(const Bulk::Descriptor& d)override{return g_btt_load.BeginDirect(d,Ready());}
+#endif
         int Write(uint32_t at,const uint8_t* p,unsigned n)override{return g_btt_load.WriteUpload(at,p,n);}
         bool Seal()override{return g_btt_load.SealUpload();}
         bool RawStep(uint32_t at,unsigned n,uint32_t& crc)override{return g_btt_load.RawUploadStep(at,n,crc);}
@@ -371,8 +374,25 @@ namespace
         void Release()override{g_btt_load.ReleaseUpload();}
         bool Owned()const override{return g_btt_load.UploadOwned();}
         uint32_t Micros()override{return micros();}
-        bool CanCommit()const override{return g_btt_load.NamedBound();}
-        Bulk::Outcome Commit()override{return g_btt_load.CommitNamed(BttIdle());}
+        bool CanCommit()const override{
+#ifdef BTT_RAM_SESSION
+            return g_btt_load.DirectCommitReady();
+#else
+            return g_btt_load.NamedBound();
+#endif
+        }
+        Bulk::Outcome Commit()override{
+#ifdef BTT_RAM_SESSION
+            const auto outcome=BttIdle()?g_btt_load.CommitDirect(&g_session):Bulk::Outcome::Failed;
+            if(outcome==Bulk::Outcome::Ok && Owned()) {
+                g_session_saved_valid=g_session.lineage_persisted;
+                if(g_session_saved_valid)g_session_save.Completed(PatternFileResult::Ok);
+            }
+            return outcome;
+#else
+            return g_btt_load.CommitNamed(BttIdle());
+#endif
+        }
     } g_upload_storage;
     btt::VerifiedBttUpload g_upload(g_upload_storage);
     ProductionBulkLink g_link(g_link_buffers,g_command_workspace,g_link_route,&g_download,&g_upload);
@@ -428,6 +448,7 @@ namespace
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
     unsigned g_reported_midi=UINT32_MAX;
     std::uint32_t g_reported_mute=0;
+    unsigned g_reported_mute_mask=0;
     void QueueMuteState() {
         const auto status=Snapshot(); char reply[80];
         std::snprintf(reply,sizeof(reply),"BTMUTE1 STATE 1 %lu %lu %u\n",
@@ -477,7 +498,7 @@ namespace
         if(advertise_snapshot) {
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
             (void)QueueLine(ProductionBulkLink::Capable(g_identity.Facts().boot)?
-                "BTDEVICE1 CAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTBULK1 UPLOADCAP 1 1 candidate verified\n":"BTDEVICE1 CAP 1\n");
+                "BTDEVICE1 CAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTBULK1 DIRECTCAP 1\n":"BTDEVICE1 CAP 1\n");
 #else
             (void)QueueLine("BTDEVICE1 CAP 1\n");
 #endif
@@ -485,7 +506,7 @@ namespace
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
         if(advertise_snapshot) {static const char capability[] PROGMEM="BTBTT1 PIMPORTCAP 1\nBTBTT1 PEXPORTCAP 1\nBTBTT1 CONTEXTCAP 1\n";(void)QueueLine(capability);}
         static constexpr char btt_caps[] BTT_DIGEST_LITERAL=
-            "BTBTT1 HANDOFFCAP 1\nBTBTT1 COMMITCAP 1 scoped\nBTBTT1 TARGETCAP 1\nBTBTT1 NEWCAP 1\nBTBTT1 SAVECAP 1\nBTBTT1 EXPORTCAP 1 64\nBTBTT1 LOADCAP 1\nBTBTT1 DIGESTCAP 1\nBTBTT1 BOOTCAP 1\nBTBTT1 CURRENTCAP 1\n";
+            "BTBTT1 TARGETCAP 1\nBTBTT1 NEWCAP 1\nBTBTT1 EXPORTCAP 1 64\nBTBTT1 LOADCAP 1\nBTBTT1 DIGESTCAP 1\nBTBTT1 BOOTCAP 1\nBTBTT1 CURRENTCAP 1\n";
         if(advertise_snapshot) (void)QueueLine(btt_caps);
 #endif
         QueueDeviceFacts();
@@ -825,8 +846,12 @@ namespace
         if(ParseNewTune(line,fresh)) {
             if(!BttIdle()){(void)QueueLine("BTBTT1 ERROR new-tune-not-settled\n");return;}
             // Protect the complete current authority before any replacement is staged.
+#ifdef BTT_RAM_SESSION
+            g_session_result=PatternFileResult::Ok;
+#else
             if(g_btt_load.RetainsTune())g_session_result=g_btt_load.Checkpoint(g_session,true);
             else StorageCommand("BTSTORE1 SAVE 1",millis());
+#endif
             if(g_session_result!=PatternFileResult::Ok){(void)QueueLine("BTBTT1 ERROR new-tune-prior-checkpoint\n");return;}
             if(g_btt_load.BeginNew(fresh.rows,fresh.identity,BttIdle()))BttReply();
             else (void)QueueLine("BTBTT1 ERROR new-tune-admission\n");
@@ -919,7 +944,7 @@ namespace
         if(g_btt_load.NamedFacts().state==BttCommitState::Recovery && line=="BTBTT1 CLEANUP 1")return BttSerialDisposition::Dispatch;
         if(g_btt_load.TargetActive() && (line=="BTTEST1 STOP" || line=="BTBTT1 CLEANUP 1"))return BttSerialDisposition::Dispatch;
         if(g_btt_load.UploadCleanupPending() && line=="BTBTT1 CLEANUP 1")return BttSerialDisposition::Dispatch;
-        return BttSerialPolicy(line,g_btt_load.Busy(),g_btt_load.RetainsTune(),g_btt_load.SaveRecoveryPending(),BttIdle(),g_btt_load.ExportActive() || g_btt_load.UploadOwned(),g_btt_load.PlaybackBlocked(),g_btt_load.BinaryExportActive() || g_btt_load.UploadOwned(),g_btt_load.PrivateCleanupActive());
+        return BttSerialPolicy(line,g_btt_load.Busy(),g_btt_load.RetainsTune(),g_btt_load.SaveRecoveryPending(),BttIdle(),g_btt_load.ExportActive() || g_btt_load.UploadOwned(),g_btt_load.PlaybackBlocked(),g_btt_load.BinaryExportActive() || g_btt_load.UploadOwned(),g_btt_load.PrivateCleanupActive(),!g_audio_ready && g_btt_load.BootAudioSetupPending());
     }
 #endif
     void ClockCommand(const char* line,std::size_t count,std::uint32_t now) {
@@ -1317,6 +1342,9 @@ namespace
         if(!g_protocol_connected) {StorageReply(operation,"not-connected");return;}
         if(!(op==StorageOperation::Load && !explicit_path && selection.IsNone()) && !g_storage_backend.ready) {StorageReply(operation,"sd-unavailable");return;}
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
+#ifdef BTT_RAM_SESSION
+        if(op==StorageOperation::Save || op==StorageOperation::SaveDraft || op==StorageOperation::SavePattern){StorageReply(operation,"host-snapshot-required");return;}
+#endif
         if(op==StorageOperation::Save && g_btt_load.RetainsTune()) {
             if(g_session_recovery_blocked || !BttIdle()) {StorageReply(operation,g_session_recovery_blocked?"recovery-required":"busy-or-not-ready");return;}
             const auto status=Snapshot();g_session.mute_mask=status.mute_mask;
@@ -1987,9 +2015,13 @@ namespace
         }
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
         const auto mute=Snapshot();
-        if(mute.applied_mute_id!=g_reported_mute && TxRoom(2,2*640)) {
+        const bool mute_id_changed=mute.applied_mute_id!=g_reported_mute;
+        // Tune replacement can change the mask without consuming a host SET ID.
+        if((mute_id_changed || mute.mute_mask!=g_reported_mute_mask) && TxRoom(2,2*640)) {
             char reply[64]; std::snprintf(reply,sizeof(reply),"BTMUTE1 APPLIED 1 %lu\n",(unsigned long)mute.applied_mute_id);
-            if(QueueLine(reply)) {g_reported_mute=mute.applied_mute_id;QueueMuteState();}
+            if(!mute_id_changed || QueueLine(reply)) {
+                g_reported_mute=mute.applied_mute_id;g_reported_mute_mask=mute.mute_mask;QueueMuteState();
+            }
         }
         if(TxRoom(1))QueueMidiOutput(); // Change-only, bounded; counters remain explicit GET.
 #endif
@@ -2059,6 +2091,9 @@ namespace
 #endif
         if(
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
+#ifdef BTT_RAM_SESSION
+            false && // Complete RAM model is owned by BTX; never autosave a projection.
+#endif
             g_session_save.CheckpointReady(true,g_btt_load.RetainsTune(),BttIdle()) &&
             (g_btt_load.LegacyCheckpointAllowed() || g_btt_load.AutomaticCheckpointAllowed()) &&
 #endif
@@ -2275,8 +2310,10 @@ namespace
         if(g_session_result!=PatternFileResult::Ok && g_session_result!=PatternFileResult::BackupRetained)
             g_session.RestoreLineage();
         g_session_recovery_blocked=g_session_result!=PatternFileResult::Ok && g_session_result!=PatternFileResult::Missing;
+#ifndef BTT_RAM_SESSION
         if(g_session_recovery_blocked && (g_session_result==PatternFileResult::Invalid || g_session_result==PatternFileResult::Unsupported))
             g_session_recovery_blocked=!g_session_files.PreserveInvalid(g_storage_backend);
+#endif
         g_session_tempo=g_boot_tempo;
 #endif
         // Start the bounded identity deadline AFTER blocking SD/session boot work.

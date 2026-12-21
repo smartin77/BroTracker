@@ -11,6 +11,7 @@ public:
     struct Storage {
         virtual ~Storage()=default;
         virtual bool Begin()=0;
+        virtual bool Begin(const BroTracker::Bulk::Descriptor&){return Begin();}
         virtual bool Ready()=0;
         virtual int Write(uint32_t,const uint8_t*,unsigned)=0;
         virtual bool Seal()=0;
@@ -28,6 +29,9 @@ private:
     BroTracker::Bulk::Fault fault_=BroTracker::Bulk::Fault::Unsupported;
     uint32_t offset_=0,checked_=0,crc_=0xffffffffu,max_step_us_=0;
     uint8_t phase_=0;
+#ifdef BTT_RAM_SESSION
+    uint8_t path_[325]{};
+#endif
     void Timed(uint32_t start){const auto elapsed=uint32_t(storage_.Micros()-start);if(elapsed>max_step_us_)max_step_us_=elapsed;}
 public:
     explicit VerifiedBttUpload(Storage& s):storage_(s){}
@@ -36,6 +40,14 @@ public:
     bool Verified()const{return phase_==3 && storage_.Owned();}
     BTT_FLASHMEM("upload_open") bool Open(const BroTracker::Bulk::Descriptor& d,bool sender)override {
         fault_=BroTracker::Bulk::Fault::Unsupported;
+#ifdef BTT_RAM_SESSION
+        if(sender || d.object!=3 || !d.path.data || d.path.size>sizeof(path_) || d.path.size<6 ||
+           (d.path.data[0]!='S' && d.path.data[0]!='T' && d.path.data[0]!='P'))return false;
+        if(!d.revision || d.total<(d.path.data[0]=='P'?24u:32u) || d.total>1048576)return false;
+        fault_=BroTracker::Bulk::Fault::Conflict;
+        if(!storage_.Begin(d))return false;
+        std::memcpy(path_,d.path.data,d.path.size);descriptor_=d;descriptor_.path={path_,d.path.size};
+#else
         if(sender || d.object!=1 || d.path.size!=9 || !d.path.data || std::memcmp(d.path.data,"candidate",9) ||
            d.base_present || d.base_length || d.base_crc)return false;
         fault_=BroTracker::Bulk::Fault::Bounds;
@@ -43,6 +55,7 @@ public:
         fault_=BroTracker::Bulk::Fault::Conflict;
         if(!storage_.Begin())return false;
         descriptor_=d;static constexpr uint8_t selector[]="candidate";descriptor_.path={selector,9};
+#endif
         offset_=checked_=0;crc_=0xffffffffu;phase_=0;return true;
     }
     BroTracker::Bulk::Fault OpenFailure()const override{return fault_;}

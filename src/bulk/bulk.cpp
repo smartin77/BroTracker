@@ -41,6 +41,16 @@ BROTRACKER_BULK_FLASH uint8_t DescriptorByte(const void* p,unsigned i) {
     return uint8_t(v>>(8*(i-start)));
 }
 BROTRACKER_BULK_FLASH bool DescriptorValid(const Descriptor& d,bool download_request) {
+    // Capability-gated direct BTT sink. Binary envelope metadata fits the same
+    // 512-byte OPEN frame; legacy UTF-8 path validation remains unchanged.
+    if(d.object==3) {
+        if(download_request || !d.revision || d.total<24 || d.total>1048576 || d.base_present>1 ||
+           !d.path.data || d.path.size<6 || d.path.size>325)return false;
+        return d.path.data[0]=='S'?d.path.size==325 && !d.base_present && !d.base_length && !d.base_crc:
+            ((d.path.data[0]=='T' && d.path.size<=251) || (d.path.data[0]=='P' && d.path.size<=261 && !d.base_present && !d.base_length && !d.base_crc)) &&
+            d.path.data[d.path.size-1]==0 &&
+            !std::memchr(d.path.data+5,0,d.path.size-6);
+    }
     if(d.object!=1 && d.object!=2)return false;
     if(d.path.size>245 || (d.path.size && !d.path.data) || d.base_present>1)return false;
     if(d.object==2 && d.path.size)return false;
@@ -126,7 +136,7 @@ BROTRACKER_BULK_FLASH Decoder::Event Decoder::Feed(uint8_t b,uint8_t* raw) noexc
 BROTRACKER_BULK_FLASH bool ParseDescriptor(Bytes bytes,Descriptor& d) noexcept {
     if(bytes.size<40 || !bytes.data)return false;
     const auto* p=bytes.data;const auto n=Le(p+36,2);
-    if(n>245 || bytes.size!=40+n || Le(p+2,2) || Le(p+38,2))return false;
+    if(n>(Le(p,2)==3?325u:245u) || bytes.size!=40+n || Le(p+2,2) || Le(p+38,2))return false;
     Descriptor candidate;candidate.object=uint16_t(Le(p,2));
     candidate.revision=uint64_t(Le(p+4,4))|(uint64_t(Le(p+8,4))<<32);
     candidate.total=Le(p+12,4);candidate.raw_crc=Le(p+16,4);candidate.btt_crc=Le(p+20,4);
@@ -363,7 +373,7 @@ BROTRACKER_BULK_FLASH void Pump::Dispatch(const Header& h,Bytes body,Endpoint& e
     }
     if(h.kind==Kind::Status || h.kind==Kind::Error || h.kind==Kind::Result) {
         if(h.offset || body.size<32 || body.size!=32+Le(body.data+22,2) || Le(body.data+22,2)>245 ||
-           (h.kind!=Kind::Result && Le(body.data+16,4)>63) || Le(body.data+20,2)>2 ||
+           (h.kind!=Kind::Result && Le(body.data+16,4)>63) || Le(body.data+20,2)>3 ||
            Le(body.data+4,4)>Le(body.data,4) || Le(body.data,4)>Le(body.data+8,4))return;
         if((h.kind==Kind::Status && h.value>9) || (h.kind==Kind::Error && (h.value<1 || h.value>9)))return;
         if(h.kind==Kind::Status)return; // Busy/QUERY cannot fail or rebind active work.

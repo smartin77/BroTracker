@@ -182,7 +182,7 @@ target_include_directories(BroTrackerBttResourceTests PRIVATE tests tools/btt sr
 add_test(NAME BroTrackerBttResourceTests COMMAND BroTrackerBttResourceTests
     ${BROTRACKER_BTT_TEST_ARTIFACT_ROOT}/btt-resource-admission)
 add_executable(BroTrackerBttBackingTests tests/test_btt_backing.cpp tools/btt/foundation.cpp)
-target_include_directories(BroTrackerBttBackingTests PRIVATE tests tools/btt)
+target_include_directories(BroTrackerBttBackingTests PRIVATE tests tools/btt src)
 add_test(NAME BroTrackerBttBackingTests COMMAND BroTrackerBttBackingTests
     ${BROTRACKER_BTT_TEST_ARTIFACT_ROOT}/btt-backing-prototype)
 add_executable(BroTrackerBttFoundationTests tests/test_btt_foundation.cpp tools/btt/foundation.cpp)
@@ -514,6 +514,35 @@ if(BROTRACKER_SDL2_TARGET)
     target_compile_definitions(BroTrackerBttStoppedLoadTests PRIVATE SDL_MAIN_HANDLED BROTRACKER_TEST_HOST_INPUT_ROUTING)
 endif()
 add_test(NAME BroTrackerBttStoppedLoadTests COMMAND BroTrackerBttStoppedLoadTests)
+
+# Focused production work-pair profile; keep the historical private-directory
+# suite intact instead of reinterpreting its sweep expectations as root cleanup.
+get_target_property(btt_work_sources BroTrackerBttStoppedLoadTests SOURCES)
+list(REMOVE_ITEM btt_work_sources tests/test_main.cpp)
+get_target_property(btt_work_includes BroTrackerBttStoppedLoadTests INCLUDE_DIRECTORIES)
+add_executable(BroTrackerBttWorkFilesTests tests/test_btt_work_files_main.cpp ${btt_work_sources})
+target_include_directories(BroTrackerBttWorkFilesTests PRIVATE ${btt_work_includes})
+target_compile_definitions(BroTrackerBttWorkFilesTests PRIVATE BROTRACKER_PATTERN_VARIABLE_RATE
+    BTT_BACKING_DIRECTORY="/BroTracker" BTT_WORKING_FILES)
+target_link_libraries(BroTrackerBttWorkFilesTests PRIVATE BroTrackerBringUp BroTrackerCore BroTrackerBulk)
+if(BROTRACKER_SDL2_TARGET)
+    target_link_libraries(BroTrackerBttWorkFilesTests PRIVATE ${BROTRACKER_SDL2_TARGET})
+    target_compile_definitions(BroTrackerBttWorkFilesTests PRIVATE SDL_MAIN_HANDLED BROTRACKER_TEST_HOST_INPUT_ROUTING)
+endif()
+add_test(NAME BroTrackerBttWorkFilesTests COMMAND BroTrackerBttWorkFilesTests)
+
+# Approved RAM-authority/direct-session production profile.
+add_executable(BroTrackerBttSessionRamTests tests/test_btt_session_main.cpp ${btt_work_sources})
+target_include_directories(BroTrackerBttSessionRamTests PRIVATE ${btt_work_includes})
+target_compile_definitions(BroTrackerBttSessionRamTests PRIVATE BROTRACKER_PATTERN_VARIABLE_RATE
+    BTT_BACKING_DIRECTORY="/BroTracker" BTT_RAM_SESSION)
+target_link_libraries(BroTrackerBttSessionRamTests PRIVATE BroTrackerBringUp BroTrackerCore BroTrackerBulk)
+if(BROTRACKER_SDL2_TARGET)
+    target_link_libraries(BroTrackerBttSessionRamTests PRIVATE ${BROTRACKER_SDL2_TARGET})
+    target_compile_definitions(BroTrackerBttSessionRamTests PRIVATE SDL_MAIN_HANDLED BROTRACKER_TEST_HOST_INPUT_ROUTING)
+endif()
+add_test(NAME BroTrackerBttSessionRamTests COMMAND BroTrackerBttSessionRamTests)
+
 
 add_executable(BroTrackerBttSerialPolicyTests tests/test_main.cpp tests/test_btt_serial_policy.cpp
     src/ui/serial_unavailable.cpp libraries/scheduler/src/musical_timing.cpp

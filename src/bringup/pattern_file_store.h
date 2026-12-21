@@ -11,7 +11,11 @@ constexpr const char* kDevelopmentPattern1Path="/BroTracker/development/patern1.
 constexpr const char* kDevelopmentPattern3Path="/BroTracker/development/patern3.btdev";
 constexpr const char* kSessionPath="/BroTracker/current.btsession";
 constexpr const char* kSessionCandidatePath="/BroTracker/current.btsession.candidate";
+#ifdef BTT_RAM_SESSION
+constexpr const char* kSessionPreviousPath="/BroTracker/previous.btsession";
+#else
 constexpr const char* kSessionPreviousPath="/BroTracker/current.btsession.previous";
+#endif
 inline void SetDevelopmentMidiBassPart(RealtimePattern& p) noexcept {
     // Replace the entire CH5 column, including otherwise ignored OFF metadata.
     for(unsigned row=0;row<32;++row) {

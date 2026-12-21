@@ -55,7 +55,7 @@ static_assert(sizeof(Buffers)==3200,"Reviewed buffer cap");
 // This is an explicit extra caller dependency, not hidden inside the bulk cap.
 struct TextStorage {std::array<uint8_t,640> bytes{};};
 struct Descriptor {
-    uint16_t object=1;
+    uint16_t object=1; // 1 native BTT, 2 diagnostic session, 3 direct BTT destination.
     uint64_t revision=0;
     uint32_t total=0,raw_crc=0,btt_crc=0,base_present=0,base_length=0,base_crc=0;
     Bytes path{}; // Adapter owns these bytes for the operation's lifetime.

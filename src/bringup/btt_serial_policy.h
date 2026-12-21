@@ -106,8 +106,14 @@ inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept
     return C::Unknown;
 }
 inline BttSerialDisposition BttSerialPolicy(std::string_view line,bool busy,bool retained,
-    bool recovery=false,bool settled=true,bool exporting=false,bool playback_blocked=false,bool binary_export=false,bool private_cleanup=false) noexcept {
+    bool recovery=false,bool settled=true,bool exporting=false,bool playback_blocked=false,bool binary_export=false,bool private_cleanup=false,bool boot_audio_setup=false) noexcept {
     using D=BttSerialDisposition;using C=BttSerialCommand;
+    // Boot working-pair promotion needs the audio core to become idle first.
+    // Permit only discovery and audio activation through that circular wait.
+    if(boot_audio_setup && retained && private_cleanup && !recovery && !exporting && !playback_blocked) {
+        const auto command=ClassifyBttSerialCommand(line);
+        if(command==C::Hello || command==C::AudioSetup)return D::Dispatch;
+    }
     // Read-only directory work can pause the cooperative private-file sweep.
     // Its per-step SD lease is released between turns; musical mutations still wait.
     if(private_cleanup && ClassifyBttSerialCommand(line)!=C::Browse)busy=true;

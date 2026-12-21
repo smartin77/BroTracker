@@ -3,6 +3,7 @@
 #include <sstream>
 #include "../../tools/btt/standalone_pattern.h"
 #include "bringup/btt_pattern_export_protocol.h"
+#include "bringup/btt_session_format.h"
 
 bool BringUpSerial::BttSaveLine(uint32_t now) {
     const std::string_view line(line_,used_);
@@ -33,7 +34,15 @@ bool BringUpSerial::BttSaveLine(uint32_t now) {
             btt_mismatch_=btt_restore_hold_=true;
             FinishBttSave(BttSaveState::Saved,"File saved; current device context could not be confirmed");return true;
         }
-        btt_save_context_=gen;btt_save_phase_=BttSavePhase::HandoffRequest;return true;
+        btt_save_context_=gen;
+        if(direct_cap_) {
+            if(btt_save_session_ || btt_save_export_) {
+                if(!StartDirectTransfer(now))FailBttSave(BttSaveState::Failed,"Session snapshot transfer refused");
+            }else if(target_client_.Request(btt_save_.target.c_str(),now)) {
+                btt_save_.base=target_client_.Facts();btt_save_phase_=BttSavePhase::Inspect;
+            }else FailBttSave(BttSaveState::Rejected,"Target inspection refused");
+        }else btt_save_phase_=BttSavePhase::HandoffRequest;
+        return true;
     }
     if(line.rfind("BTBTT1 HANDED 1 ",0)!=0)return false;
     uint32_t f[9]{};
@@ -61,7 +70,7 @@ bool BringUpSerial::BttSaveLine(uint32_t now) {
 
 bool BringUpSerial::BttSaveSettled()const {
     return connected_ && device_facts_valid_ && MidiRecoveryStopped() &&
-        !TransportPending() && !PublicationBusy() && FileIdle() && !FilePending() &&
+        !TransportPending() && !PublicationBusy() && FileIdle() && (!FilePending() || btt_save_session_) &&
         !PatternListBusy() && !InstrumentCommitPending() && !audition_queued_ &&
         !audition_cancel_ && !exit_requested_ && !btt_mismatch_ && !BttLoading() &&
         !btt_restore_pending_ && !btt_restore_hold_ && !export_receiver_.Active() &&
@@ -70,14 +79,15 @@ bool BringUpSerial::BttSaveSettled()const {
         (!mute_.Supported() || mute_.Synchronized());
 }
 
-const char* BringUpSerial::CompleteTuneSaveBlocker()const {
+const char* BringUpSerial::BttNamedSaveBlocker(bool pattern_export)const {
     if(!connected_)return "Connect and synchronize with Teensy";
     if(!btt_working_.Ready())return "Load or create a complete Tune first";
-    if(!handoff_cap_)return "Firmware lacks saved-context handoff capability";
-    if(!upload_cap_)return "Firmware lacks BTT candidate upload capability";
-    if(!target_client_.Supported())return "Firmware lacks target inspection capability";
-    if(!bulk_->NamedCommitSupported())return "Firmware lacks scoped named Save capability";
-    if(BttSaveInProgress())return "Tune Save is in progress";
+    if(!pattern_export && !direct_cap_ && !handoff_cap_)return "Firmware lacks saved-context handoff capability";
+    if(!direct_cap_ && !upload_cap_)return "Firmware lacks BTT candidate upload capability";
+    if(pattern_export && !pattern_export_cap_)return "Firmware lacks selected Pattern export capability";
+    if(!pattern_export && !target_client_.Supported())return "Firmware lacks target inspection capability";
+    if(!pattern_export && !direct_cap_ && !bulk_->NamedCommitSupported())return "Firmware lacks scoped named Save capability";
+    if(BttSaveInProgress())return "Save is in progress";
     if(btt_save_.state==BttSaveState::Unconfirmed || btt_save_.commit.state==BroTracker::BttCommitState::Recovery)
         return "Reconcile the previous uncertain Save before retrying";
     if(SdStatus()==SdAvailability::Unavailable)return "SD storage is unavailable";
@@ -97,15 +107,18 @@ bool BringUpSerial::RequestBttSave(LocalPatternEditor& editor,const char* target
        (btt_save_.commit.id && bulk_->UploadActive()))return false;
     // Preserve outstanding/uncertain result and recovery evidence; no implicit retry.
     btt_save_={};btt_save_.target=target?target:"";
-    btt_save_complete_=complete_context;
+    btt_save_session_=false;btt_save_complete_=complete_context;
     btt_save_export_=pattern_export;
     if(complete_context && !CompleteTuneSaveAvailable()) {
-        FinishBttSave(BttSaveState::Rejected,"Complete Tune Save requires saved-context firmware capability");return false;
+        FinishBttSave(BttSaveState::Rejected,CompleteTuneSaveBlocker());return false;
+    }
+    if(pattern_export && *NamedPatternSaveBlocker()) {
+        FinishBttSave(BttSaveState::Rejected,NamedPatternSaveBlocker());return false;
     }
     if(!target || (pattern_export?!BroTracker::ValidPatternTarget(target):!BroTracker::ValidBttTarget(target))) {
         FinishBttSave(BttSaveState::Rejected,pattern_export?"Invalid or reserved SD-relative Pattern target":"Invalid or reserved SD-relative .btt target");return false;
     }
-    if(!upload_cap_ || (pattern_export?!pattern_export_cap_:!target_client_.Supported() || !bulk_->NamedCommitSupported())) {
+    if((!direct_cap_ && !upload_cap_) || (pattern_export?!pattern_export_cap_:!target_client_.Supported() || (!direct_cap_ && !bulk_->NamedCommitSupported()))) {
         FinishBttSave(BttSaveState::Rejected,"Firmware lacks target inspection, upload or scoped commit capability");return false;
     }
     SyncEditor(editor,now); // Observe the last draft before composing every pattern.
@@ -128,6 +141,10 @@ bool BringUpSerial::RequestBttSave(LocalPatternEditor& editor,const char* target
     }
     btt_save_.raw_crc=crc^0xffffffffu;btt_save_boot_=device_facts_.boot;
     btt_save_lifetime_=btt_document_lifetime_;
+    if(pattern_export && direct_cap_) {
+        btt_save_phase_=BttSavePhase::ContextRequest;btt_save_at_=now;btt_save_.state=BttSaveState::Pending;
+        btt_save_.reason="Saving selected RAM Pattern directly";editor.SetLocked(true);return true;
+    }
     if(pattern_export) {
         btt::Pattern p;btt::Workspace work;BroTracker::RealtimePattern out;
         const auto result=btt::StandalonePattern(d,btt_pattern_,btt_map_.data(),unsigned(btt_map_.size()),p,work,out);
@@ -140,6 +157,10 @@ bool BringUpSerial::RequestBttSave(LocalPatternEditor& editor,const char* target
         ++btt_pattern_export_id_;btt_save_phase_=BttSavePhase::Upload;
         btt_save_.state=BttSaveState::Pending;btt_save_.reason="Uploading authoritative selected-Pattern source";
         editor.SetLocked(true);return true;
+    }
+    if(direct_cap_ && !pattern_export) {
+        editor.SetLocked(true);btt_save_phase_=BttSavePhase::ContextRequest;btt_save_at_=now;
+        btt_save_.state=BttSaveState::Pending;btt_save_.reason="Saving frozen BTX snapshot directly; session unchanged";return true;
     }
     if(complete_context) {
         btt::Pattern p;btt::Workspace work;
@@ -178,7 +199,23 @@ bool BringUpSerial::RequestBttSave(LocalPatternEditor& editor,const char* target
     }
 
 void BringUpSerial::FinishBttSave(BttSaveState state,const char* why) {
-    if(!btt_save_export_ && (state==BttSaveState::Saved || btt_save_.file_saved) && btt_save_snapshot_ &&
+    if(btt_save_session_) {
+        session_save_succeeded_=state==BttSaveState::Saved;
+        session_save_recovery_required_=!session_save_succeeded_;
+        host_checkpoint_failed_=!session_save_succeeded_;
+        if(session_save_succeeded_) {
+            checkpoint_revision_=btt_save_.revision;checkpoint_lifetime_=btt_save_lifetime_;
+            checkpoint_mute_=mute_.Mask();checkpoint_destination_=btt_destination_;checkpoint_view_=save_view_;
+            session_lineage_persisted_=true;
+        }
+        std::snprintf(file_status_,sizeof(file_status_),"Session save: %s",session_save_succeeded_?"ok":"failed; current RAM retained");
+        file_action_=FileAction::None;
+        if(exit_requested_) {
+            if(session_save_succeeded_){exit_phase_=ExitPhase::Saved;exit_done_=true;exit_status_="Latest edits saved; closing.";}
+            else FailExit(why);
+        }
+    }
+    if(!btt_save_session_ && !btt_save_export_ && (state==BttSaveState::Saved || btt_save_.file_saved) && btt_save_snapshot_ &&
        btt_save_lifetime_==btt_document_lifetime_) {
         btt_named_save_={true,btt_save_.target,btt_save_.revision,
             btt_save_.length,btt_save_.raw_crc,btt_save_.btt_crc};
@@ -195,6 +232,10 @@ void BringUpSerial::FailBttSave(BttSaveState state,const char* why) {
 }
 void BringUpSerial::DisconnectBttSave() {
     if(!BttSaveInProgress())return;
+    if(direct_cap_) {
+        bulk_->ReleaseUpload();
+        FinishBttSave(BttSaveState::Unconfirmed,"Direct write outcome unconfirmed after disconnect; target may be incomplete; no replay");return;
+    }
     if(btt_save_phase_==BttSavePhase::PatternWait) {
         bulk_->ReleaseUpload();FinishBttSave(BttSaveState::Unconfirmed,"Pattern Save outcome unconfirmed after disconnect; do not replay");return;
     }
@@ -217,7 +258,7 @@ void BringUpSerial::CancelBttSave() {
     if(btt_save_.file_saved){btt_save_.reason="File saved; waiting for actual device/session handoff outcome";return;}
     using C=BroTracker::BttCommitState;
     const auto state=bulk_->CommitResult().state;
-    if(btt_save_phase_==BttSavePhase::Commit && state!=C::Binding && state!=C::Bound) {
+    if(!direct_cap_ && btt_save_phase_==BttSavePhase::Commit && state!=C::Binding && state!=C::Bound) {
         btt_save_.reason="Commit barrier crossed; awaiting checked completion or explicit recovery evidence";return;
     }
     FailBttSave(BttSaveState::Failed,"Cancelled before commit barrier; private upload release requested");
@@ -295,6 +336,19 @@ void BringUpSerial::ServiceBttSave(uint32_t now) {
         }
         return;
     }
+    if(direct_cap_ && btt_save_phase_==BttSavePhase::Upload) {
+        const auto result=bulk_->UploadResult();
+        if(result==BttBulkTransport::Result::Saved) {
+            btt_save_.session_persisted=btt_save_session_;btt_save_.file_saved=!btt_save_session_;
+            if(btt_save_export_){pattern_source_=btt_save_.target;pattern_source_path_=true;}
+            FinishBttSave(BttSaveState::Saved,btt_save_session_?"Complete session checkpoint confirmed":(btt_save_export_?"Pattern saved directly; session unchanged":"Tune saved directly from BTX RAM; session unchanged"));
+        }else if(result==BttBulkTransport::Result::Unconfirmed) {
+            FinishBttSave(BttSaveState::Unconfirmed,"Direct write acknowledgement unconfirmed; reconnect and inspect; no replay");
+        }else if(result==BttBulkTransport::Result::Failed || result==BttBulkTransport::Result::Released) {
+            FailBttSave(BttSaveState::Failed,"Direct write failed or interrupted; target may be incomplete; no replay");
+        }
+        return;
+    }
     if(!BttSaveSettled()) {FailBttSave(BttSaveState::Rejected,"Stopped/settled admission lost before commit");return;}
     // Let a queued priority STOP and any partially owned TEXT finish first.
     if(stop_queued_ || pending_!=Command::None || tx_offset_!=tx_size_)return;
@@ -310,6 +364,10 @@ void BringUpSerial::ServiceBttSave(uint32_t now) {
                 f.status==T::Busy?"Target inspection Busy":f.status==T::Io?"Target inspection I/O failure":
                 f.status==T::Unconfirmed?"Target inspection timed out; no upload/commit sent":"Target inspection rejected";
             FailBttSave(f.status==T::Io || f.status==T::Unconfirmed?BttSaveState::Failed:BttSaveState::Rejected,reason);return;
+        }
+        if(direct_cap_ && !btt_save_export_) {
+            if(!StartDirectTransfer(now))FailBttSave(BttSaveState::Failed,"Direct named snapshot transfer refused");
+            return;
         }
         if(!bulk_->Upload(btt_save_snapshot_,btt_save_boot_.c_str(),now)) {
             FailBttSave(BttSaveState::Failed,"Frozen snapshot upload admission failed");return;
@@ -329,5 +387,69 @@ void BringUpSerial::ServiceBttSave(uint32_t now) {
         }
         btt_save_phase_=BttSavePhase::Commit;btt_save_.commit=bulk_->CommitResult();
         btt_save_.reason="Binding target/base and committing frozen snapshot; awaiting confirmed result";
+    }
+}
+
+bool BringUpSerial::StartDirectTransfer(uint32_t now) {
+    if(btt_save_lifetime_!=btt_document_lifetime_ || btt_save_.revision!=btt_working_.Revision())return false;
+    std::vector<uint8_t> path,pattern_bytes;
+    if(btt_save_session_) {
+        BroTracker::CompleteSessionInfo info;const auto& d=btt_save_snapshot_.Document();
+        info.bytes=d.saved_bytes;info.crc=d.whole_crc;info.pattern=btt_pattern_;
+        info.view={uint8_t(save_view_.row),uint8_t(save_view_.channel),uint8_t(save_view_.field),uint8_t(save_view_.header)};info.mute=mute_.Mask();
+        std::strcpy(info.lineage,session_lineage_);std::strcpy(info.destination,btt_destination_.c_str());
+        path.resize(325);path[0]='S';if(!BroTracker::EncodeCompleteSession(info,path.data()+5))return false;
+    }else {
+        path.resize(6+btt_save_.target.size());path[0]=btt_save_export_?'P':'T';std::memcpy(path.data()+5,btt_save_.target.c_str(),btt_save_.target.size()+1);
+    }
+    if(btt_save_export_) {
+        btt::Pattern pattern;btt::Workspace work;BroTracker::RealtimePattern out;
+        const auto& d=btt_save_snapshot_.Document();
+        if(btt::StandalonePattern(d,btt_pattern_,btt_map_.data(),unsigned(btt_map_.size()),pattern,work,out)!=BroTracker::PatternFileResult::Ok)return false;
+        pattern_bytes.resize(BroTracker::kPatternFileCapacity);size_t n=0;
+        if(BroTracker::EncodePatternFile(BroTracker::PatternFileKind::Development,out,d.bpm,pattern_bytes.data(),pattern_bytes.size(),n)!=BroTracker::PatternFileResult::Ok)return false;
+        pattern_bytes.resize(n);
+    }
+    BroTracker::PatternFilePut32(path.data()+1,btt_save_context_);
+    if(!bulk_->UploadDirect(btt_save_snapshot_,btt_save_boot_.c_str(),now,std::move(path),btt_save_.base,std::move(pattern_bytes)))return false;
+    if(btt_save_export_){btt_save_.length=bulk_->UploadLength();btt_save_.raw_crc=bulk_->UploadRawCrc();btt_save_.btt_crc=0;}
+    btt_save_phase_=BttSavePhase::Upload;return true;
+}
+bool BringUpSerial::StartDirectCheckpoint(uint32_t now) {
+    if(!direct_cap_ || BttSaveInProgress() || !btt_working_.Ready() || !MidiRecoveryStopped() ||
+       !FileIdle() ||
+       !mute_.Synchronized() || !tempo_.Synchronized())return false;
+    if(checkpoint_revision_==btt_working_.Revision() && checkpoint_lifetime_==btt_document_lifetime_ &&
+       checkpoint_mute_==mute_.Mask() && checkpoint_destination_==btt_destination_ &&
+       checkpoint_view_.row==save_view_.row && checkpoint_view_.channel==save_view_.channel &&
+       checkpoint_view_.field==save_view_.field && checkpoint_view_.header==save_view_.header) {
+        session_save_succeeded_=true;session_save_recovery_required_=false;file_action_=FileAction::None;
+        std::strcpy(file_status_,"Session save: ok; unchanged");
+        if(exit_requested_){exit_phase_=ExitPhase::Saved;exit_done_=true;exit_status_="Latest edits saved; closing.";}
+        return true;
+    }
+    btt_save_session_=true;btt_save_export_=btt_save_complete_=false;btt_save_={};
+    if(btt_working_.Snapshot(btt_save_snapshot_)!=btt::Result::Ok){FinishBttSave(BttSaveState::Failed,"Complete RAM session snapshot composition failed; retained work is volatile");return true;}
+    const auto& d=btt_save_snapshot_.Document();btt_save_.revision=btt_save_snapshot_.Revision();
+    btt_save_.length=d.saved_bytes;btt_save_.btt_crc=d.whole_crc;
+    if(!BroTracker::ValidSessionLineage(session_lineage_)) {
+        std::snprintf(session_lineage_,sizeof(session_lineage_),"%08x%08x%08x%08x",d.whole_crc,d.saved_bytes,btt_pattern_,btt_generation_);
+    }
+    btt_save_boot_=device_facts_.boot;btt_save_lifetime_=btt_document_lifetime_;
+    btt_save_phase_=BttSavePhase::ContextRequest;btt_save_at_=now;btt_save_.state=BttSaveState::Pending;
+    file_action_=FileAction::Session;file_requested_at_=now;session_save_succeeded_=session_save_recovery_required_=false;
+    if(exit_requested_){exit_phase_=ExitPhase::Saving;exit_status_="Saving frozen complete session...";}
+    return true;
+}
+void BringUpSerial::ServiceHostCheckpoint(uint32_t now) {
+    if(!direct_cap_ || !btt_working_.Ready())return;
+    const auto revision=btt_working_.Revision();const auto mask=mute_.Mask();
+    if(revision!=checkpoint_observed_ || mask!=checkpoint_observed_mute_) {
+        checkpoint_observed_=revision;checkpoint_observed_mute_=mask;checkpoint_changed_at_=now;host_checkpoint_failed_=false;
+    }
+    const bool dirty=revision!=checkpoint_revision_ || checkpoint_lifetime_!=btt_document_lifetime_ || mask!=checkpoint_mute_;
+    if(dirty && !host_checkpoint_failed_ && uint32_t(now-checkpoint_changed_at_)>=1000 &&
+       !exit_requested_ && !UserActionsBlocked() && !FilePending() && !PatternListBusy() && BttSaveSettled()) {
+        save_view_=host_view_;(void)StartDirectCheckpoint(now);
     }
 }

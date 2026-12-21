@@ -4,10 +4,13 @@
 #include <sd_access.h>
 
 namespace btt::named_record {class FsSlot;}
+namespace btt::production {class DirectFile;class DirectStorage;}
 namespace btt::prototype {
 class FsBackend {
     template<class> friend class Backings;
     friend class FsSave;
+    friend class btt::production::DirectFile;
+    friend class btt::production::DirectStorage;
     friend class btt::named_record::FsSlot;
     bool ready_;
     class Lease {

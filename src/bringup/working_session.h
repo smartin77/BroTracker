@@ -127,9 +127,17 @@ inline PatternFileResult DecodeWorkingSession(const std::uint8_t* b,std::size_t 
 // Caller owns the SD lease appropriate to each read/exists or promotion operation.
 template<class Read,class Exists> PatternFileResult SelectWorkingSession(Read read,Exists exists) noexcept {
     auto r=read(kSessionPath);
+#ifdef BTT_RAM_SESSION
+    (void)exists;
+    if(r==PatternFileResult::Ok || r==PatternFileResult::Io || r==PatternFileResult::Busy || r==PatternFileResult::RecoveryRequired)return r;
+    const auto previous=read(kSessionPreviousPath);
+    return previous==PatternFileResult::Ok?PatternFileResult::BackupRetained:
+        previous==PatternFileResult::Missing?r:previous;
+#else
     if(r==PatternFileResult::Ok)return (exists(kSessionCandidatePath)||exists(kSessionPreviousPath))?PatternFileResult::BackupRetained:r;
     if(read(kSessionPreviousPath)==PatternFileResult::Ok)return PatternFileResult::BackupRetained;
     return exists(kSessionCandidatePath)||exists(kSessionPreviousPath)?PatternFileResult::RecoveryRequired:r;
+#endif
 }
 template<class Backend> PatternFileResult PromoteWorkingSession(Backend& b) noexcept {
     const bool old=b.Exists(kSessionPath);

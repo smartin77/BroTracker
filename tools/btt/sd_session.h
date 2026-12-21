@@ -2,15 +2,9 @@
 // Complete accepted-BTT payload in the existing SD current-session transaction.
 // Foreground stopped/boot only. No heap allocation or whole-file buffer.
 #include "fs_backend.h"
-#include "bringup/working_session.h"
+#include "bringup/btt_session_format.h"
 namespace btt::production {
-struct BttSessionInfo {
-    BroTracker::SessionView view{};
-    uint8_t mute=0;
-    char lineage[BroTracker::kSessionLineageSize+1]{};
-    char destination[256]{};
-    uint32_t pattern=0,bytes=0,crc=0;
-};
+using BttSessionInfo=BroTracker::CompleteSessionInfo;
 class SdBttSession final:private Reader,private ReaderControl {
     FsFile file_;
     uint32_t bytes_=0,refs_=0;

@@ -13,7 +13,7 @@
 class BttBulkTransport final:public SerialTransport,private BroTracker::Bulk::Endpoint,
     private BroTracker::Bulk::Transport,private BroTracker::Bulk::Clock {
 public:
-    enum class Result {Idle,Pending,Ready,Verified,Released,Failed,Saved};
+    enum class Result {Idle,Pending,Ready,Verified,Released,Failed,Saved,Unconfirmed};
     explicit BttBulkTransport(std::unique_ptr<SerialTransport>);
     bool Open(FILE*,const char*)override;
     void Close()override;
@@ -32,6 +32,11 @@ public:
     void AllowVerifiedUpload(bool allowed){upload_cap_=allowed;}
     bool Upload(BroTracker::BttWorkingSnapshot snapshot,const char* boot,uint32_t now);
     void ReleaseUpload();
+    // Capability-gated direct snapshot destination; descriptor bytes are owned.
+    bool UploadDirect(BroTracker::BttWorkingSnapshot,const char* boot,uint32_t now,
+                      std::vector<uint8_t> destination,const BroTracker::BttTargetFacts& base={},std::vector<uint8_t> pattern={});
+    void AllowDirect(bool allowed){direct_cap_=allowed;}
+    bool Direct()const{return direct_upload_;}
     void AllowNamedCommit(bool allowed){commit_cap_=allowed;}
     bool NamedCommitSupported()const{return commit_cap_;}
     // Conservative host barrier: binary COMMIT has been queued, never replayed.
@@ -65,6 +70,10 @@ private:
     const char* text_frozen_=nullptr;
     uint32_t now_=0,started_=0,offset_=0,total_=0,btt_crc_=0,raw_crc_=0;
     uint64_t generation_=0;
+    bool direct_cap_=false,direct_upload_=false,direct_commit_=false;
+    std::vector<uint8_t> direct_path_,direct_pattern_;
+    BroTracker::BttTargetFacts direct_base_;
+    uint32_t direct_started_=0;
     bool lost_=false,opening_=false,upload_cap_=false,uploading_=false,cancel_queued_=false;
     Result upload_result_=Result::Idle;
     BroTracker::BttWorkingSnapshot upload_snapshot_;

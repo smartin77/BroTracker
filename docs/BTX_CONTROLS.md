@@ -405,9 +405,13 @@ starts Save; Cancel retains the draft. Save uses the confirmed browser directory
 and appends `.btt`; a changed name/directory performs Save As with the same tune
 identity/title. Existing backend collision/admission checks remain authoritative;
 there is no additional overwrite-specific dialog. Editing and competing mutations are blocked
-temporarily; STOP remains available. The complete frozen Tune is checked-committed,
-then integrity-bound to the exact copied backing before device audio application,
-then checkpointed as the same document. Host selection/view and mute are retained.
+temporarily; STOP remains available. With current `DIRECTCAP 1` firmware, the
+complete frozen RAM Tune is written and verified directly; Save does not request
+device application or a session checkpoint. The older scoped candidate path
+requires upload, target inspection, named commit and saved-context handoff
+capabilities: it checked-commits the Tune, integrity-binds the exact copied backing
+before device audio application, then checkpoints the same document. Host
+selection/view and mute are retained. See [capability requirements](FILE_FORMATS.md#current-tune-save--save-as-workflow).
 File saved, device applied and session checkpoint confirmed are separate facts:
 a later handoff/checkpoint failure does not undo a successful named-file write.
 Timeout/disconnect may leave the result unconfirmed; mutations are never replayed

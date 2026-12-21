@@ -6,7 +6,7 @@
 #include "bringup/pattern_import_protocol.h"
 
 bool BringUpSerial::RequestPatternImport(std::string_view path,uint32_t now) {
-    if(!pattern_import_cap_ || !upload_cap_ || pattern_import_cancel_ || !BttSaveSettled() || UserActionsBlocked() ||
+    if(!pattern_import_cap_ || (!direct_cap_ && !upload_cap_) || pattern_import_cancel_ || !BttSaveSettled() || UserActionsBlocked() ||
        pending_!=Command::None || tx_offset_!=tx_size_ || !next_snapshot_id_ ||
        !BroTracker::ValidPatternTarget(path))return false;
     if(btt_working_.Snapshot(pattern_import_snapshot_)!=btt::Result::Ok)return false;
@@ -28,7 +28,7 @@ bool BringUpSerial::PatternImportLine(std::string_view line,uint32_t now) {
         char path[256];
         if(!(input>>generation>>pattern>>token) || input>>extra || !generation || pattern!=btt_pattern_ ||
            (token!="-" && !BroTracker::DecodePathToken(token.c_str(),path,sizeof(path),true)) ||
-           (token=="-"?std::string():std::string(path))!=btt_destination_) {
+           (!direct_cap_ && (token=="-"?std::string():std::string(path))!=btt_destination_)) {
             FailBttLoad("Pattern import context changed; current host Tune retained",true);return true;
         }
         btt_generation_=generation;char encoded[512];
@@ -106,8 +106,44 @@ void BringUpSerial::ServicePatternImport(uint32_t now) {
             FailBttLoad("Pattern import snapshot composition failed; current Tune retained",false);return;
         }
         pattern_import_runtime_=*read;pattern_import_runtime_.tempo_hundredths=btt_working_.Bpm();
+        if(direct_cap_) {
+            if(!next_publication_id_ || !pattern_assembler_.Snapshot() ||
+               !publication_.Begin(next_publication_id_,*pattern_assembler_.Snapshot(),read->pattern,now,btt_working_.Bpm())) {
+                FailBttLoad("Pattern publication unavailable; current Tune retained",false);return;
+            }
+            next_publication_id_=0;next_fresh_=false;next_refresh_=true;
+            pattern_import_phase_=PatternImport::Wait;return;
+        }
         if(!bulk_->Upload(pattern_import_snapshot_,device_facts_.boot,now)){FailBttLoad("Pattern import upload unavailable; current Tune retained",false);return;}
         pattern_import_phase_=PatternImport::Upload;
+    }
+    if(direct_cap_ && pattern_import_phase_==PatternImport::Wait) {
+        publication_.Tick(now);
+        const auto phase=publication_.Phase();
+        if(phase==BroTracker::HostPublicationPhase::Success) {
+            if(btt_working_.AdoptCandidate(pattern_import_snapshot_.Document().backing)!=btt::Result::Ok) {
+                FailBttLoad("Pattern applied; host RAM adoption failed",true);return;
+            }
+            (void)publication_.TakeConfirmed();
+            btt_adopted_revision_=btt_working_.Revision();btt_editor_install_=btt_restore_install_=true;editor_seen_=false;
+            pattern_import_runtime_.transfer_id=pattern_assembler_.Snapshot()->transfer_id;
+            btt_restore_snapshot_.InstallConfirmed(pattern_import_runtime_);
+            preview_.FileLoaded();preview_.Published(pattern_import_runtime_.pattern);preview_.Suspend(false);
+            pattern_load_state_=PatternLoadState::Succeeded;btt_load_=BttLoad::Idle;
+            pattern_import_snapshot_={};pattern_import_read_.Clear();
+            std::strcpy(file_status_,"Pattern imported into current RAM session; checkpoint pending");return;
+        }
+        if(phase==BroTracker::HostPublicationPhase::Rejected || phase==BroTracker::HostPublicationPhase::Mismatch || phase==BroTracker::HostPublicationPhase::Uncertain) {
+            FailBttLoad("Pattern publication failed; host Tune retained",btt_submitted_);return;
+        }
+        if(tx_offset_!=tx_size_ || pending_!=Command::None)return;
+        if(phase==BroTracker::HostPublicationPhase::Sending) {
+            std::size_t n=0;if(publication_.FormatLine(tx_,sizeof(tx_),n)) {
+                tx_size_=unsigned(n);tx_offset_=0;tx_publication_=true;tx_write_attempted_=false;
+                if(publication_.CommitLine())btt_submitted_=true;
+            }
+        }else if(publication_.NeedsReadback() && !pattern_assembler_.Active())RequestBttReadback(now);
+        return;
     }
     if(pattern_import_phase_==PatternImport::Upload) {
         if(bulk_->UploadResult()==BttBulkTransport::Result::Failed){FailBttLoad("Pattern import upload failed; current Tune retained",false);return;}
@@ -163,7 +199,13 @@ void BringUpSerial::CancelBttLoad(){
     BroTracker::DevTraceRequest trace(log_,"CancelBttLoad");
     if(!BttLoading())return;
     if(btt_load_==BttLoad::PatternImport && btt_submitted_){std::strcpy(file_status_,"Pattern application requested; waiting for checked outcome");return;}
-    if(btt_load_==BttLoad::PatternImport){FailBttLoad("Pattern import cancelled before application; current Tune retained",false);return;}
+    if(btt_load_==BttLoad::PatternImport){
+        if(direct_cap_ && pattern_import_phase_==PatternImport::Wait) {
+            if(btt_submitted_){std::strcpy(file_status_,"Pattern publication sent; waiting for its actual result");return;}
+            publication_.StopRequested();stop_queued_=true;
+        }
+        FailBttLoad("Pattern import cancelled before application; current Tune retained",false);return;
+    }
     bulk_->CancelDownload();
     // A transmitted LOAD is never replayed/rolled back. Its cancellation may
     // race publication; keep the prior host model locked until explicit reload.
@@ -203,6 +245,7 @@ void BringUpSerial::StartBttRestore(uint32_t now){
 bool BringUpSerial::BttLine(uint32_t now){
     const std::string_view line(line_,used_);
     if(PatternImportLine(line,now))return true;
+    if(line=="BTBULK1 DIRECTCAP 1"){direct_cap_=connected_;bulk_->AllowDirect(direct_cap_);return true;}
     if(line=="BTBTT1 HANDOFFCAP 1"){handoff_cap_=connected_;return true;}
     if(line=="BTBTT1 PEXPORTCAP 1"){pattern_export_cap_=connected_;return true;}
     if(BttSaveLine(now))return true;
@@ -575,12 +618,15 @@ void BringUpSerial::AdoptBtt(const btt::Document& document){
     if(!restored && !btt_new_tune_ && BroTracker::ValidBttTarget(btt_pending_path_))
         btt_named_save_={true,btt_pending_path_,btt_working_.Revision(),bytes,bulk_->VerifiedRawCrc(),crc};
     btt_received_.reset();btt_adopted_revision_=btt_working_.Revision();btt_destination_=btt_restoring_?btt_context_path_:btt_pending_path_;
+    if(BroTracker::BttWorkReserved(btt_destination_))btt_destination_.clear();
     btt_load_=BttLoad::Idle;btt_mismatch_=btt_restore_hold_=false;btt_editor_install_=true;pattern_load_state_=PatternLoadState::Succeeded;
     continuity_pending_=continuity_ready_=continuity_auto_=false;
     pattern_source_=btt_destination_;
     if(btt_restoring_){
         btt_restore_pending_=btt_restore_hold_=btt_restoring_=false;btt_restore_install_=true;
         startup_decided_=true;initial_sync_ready_=true;
+        if(direct_cap_ && session_lineage_persisted_){checkpoint_revision_=btt_working_.Revision();checkpoint_lifetime_=btt_document_lifetime_;
+            checkpoint_mute_=mute_.Mask();checkpoint_destination_=btt_context_path_;checkpoint_view_=host_view_;host_checkpoint_failed_=false;}
         // Drop old preview readbacks only after validated complete adoption.
         // This does not reset session-owned cursor/view or mute.
         preview_.FileLoaded();
