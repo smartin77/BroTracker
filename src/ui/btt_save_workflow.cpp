@@ -79,14 +79,15 @@ bool BringUpSerial::BttSaveSettled()const {
         (!mute_.Supported() || mute_.Synchronized());
 }
 
-const char* BringUpSerial::CompleteTuneSaveBlocker()const {
+const char* BringUpSerial::BttNamedSaveBlocker(bool pattern_export)const {
     if(!connected_)return "Connect and synchronize with Teensy";
     if(!btt_working_.Ready())return "Load or create a complete Tune first";
-    if(!direct_cap_ && !handoff_cap_)return "Firmware lacks saved-context handoff capability";
+    if(!pattern_export && !direct_cap_ && !handoff_cap_)return "Firmware lacks saved-context handoff capability";
     if(!direct_cap_ && !upload_cap_)return "Firmware lacks BTT candidate upload capability";
-    if(!target_client_.Supported())return "Firmware lacks target inspection capability";
-    if(!direct_cap_ && !bulk_->NamedCommitSupported())return "Firmware lacks scoped named Save capability";
-    if(BttSaveInProgress())return "Tune Save is in progress";
+    if(pattern_export && !pattern_export_cap_)return "Firmware lacks selected Pattern export capability";
+    if(!pattern_export && !target_client_.Supported())return "Firmware lacks target inspection capability";
+    if(!pattern_export && !direct_cap_ && !bulk_->NamedCommitSupported())return "Firmware lacks scoped named Save capability";
+    if(BttSaveInProgress())return "Save is in progress";
     if(btt_save_.state==BttSaveState::Unconfirmed || btt_save_.commit.state==BroTracker::BttCommitState::Recovery)
         return "Reconcile the previous uncertain Save before retrying";
     if(SdStatus()==SdAvailability::Unavailable)return "SD storage is unavailable";
@@ -109,7 +110,10 @@ bool BringUpSerial::RequestBttSave(LocalPatternEditor& editor,const char* target
     btt_save_session_=false;btt_save_complete_=complete_context;
     btt_save_export_=pattern_export;
     if(complete_context && !CompleteTuneSaveAvailable()) {
-        FinishBttSave(BttSaveState::Rejected,"Complete Tune Save requires saved-context firmware capability");return false;
+        FinishBttSave(BttSaveState::Rejected,CompleteTuneSaveBlocker());return false;
+    }
+    if(pattern_export && *NamedPatternSaveBlocker()) {
+        FinishBttSave(BttSaveState::Rejected,NamedPatternSaveBlocker());return false;
     }
     if(!target || (pattern_export?!BroTracker::ValidPatternTarget(target):!BroTracker::ValidBttTarget(target))) {
         FinishBttSave(BttSaveState::Rejected,pattern_export?"Invalid or reserved SD-relative Pattern target":"Invalid or reserved SD-relative .btt target");return false;

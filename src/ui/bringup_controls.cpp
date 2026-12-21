@@ -315,7 +315,9 @@ std::string BringUpControls::BrowserText()const {
             if(*reason)return std::string("Save unavailable: ")+reason;
             return "Type/Y: edit | Enter/A: confirm Save | Ctrl+S/X: current named Tune";
         }
-        case 7:return "Enter/A: Edit | Ctrl+S/X: Save .btp";
+        case 7:
+            if(serial_.WorkingTune().Ready() && *serial_.NamedPatternSaveBlocker())return std::string("Save unavailable: ")+serial_.NamedPatternSaveBlocker();
+            return "Enter/A: Edit | Ctrl+S/X: Save .btp";
         case 6:return file_browser_.Message();
         default:return file_browser_.Message();
     }
@@ -1061,7 +1063,7 @@ void BringUpControls::Tick(std::uint32_t now) {
     }
     if(exit_after_stop_ && serial_.ExitReady()) {quit_=true;return;}
     if(ScreenPending()) {
-        if(serial_.UserActionsBlocked()) {
+        if(serial_.UserActionsBlocked(screen_phase_==ScreenPhase::Save)) {
             screen_phase_=ScreenPhase::Idle;screen_status_="Screen entry cancelled: device unavailable or synchronizing";
         } else if(screen_phase_==ScreenPhase::Stop) {
             if(serial_.Stopped() && serial_.MidiRecoveryStopped()) {

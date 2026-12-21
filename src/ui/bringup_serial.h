@@ -394,8 +394,10 @@ public:
         bool file_saved=false,device_applied=false,session_persisted=false;
     };
     bool RequestBttSave(LocalPatternEditor&,const char* target,std::uint32_t now,bool complete_context=false,bool pattern_export=false);
-    bool CompleteTuneSaveAvailable()const{return connected_ && handoff_cap_ && upload_cap_ && target_client_.Supported() && bulk_->NamedCommitSupported() && btt_working_.Ready();}
-    const char* CompleteTuneSaveBlocker()const;
+    bool CompleteTuneSaveAvailable()const{return direct_cap_?!*CompleteTuneSaveBlocker():
+        connected_ && handoff_cap_ && upload_cap_ && target_client_.Supported() && bulk_->NamedCommitSupported() && btt_working_.Ready();}
+    const char* CompleteTuneSaveBlocker()const{return BttNamedSaveBlocker(false);}
+    const char* NamedPatternSaveBlocker()const{return BttNamedSaveBlocker(true);}
     void CancelBttSave();
     bool BttSaveInProgress()const{return btt_save_phase_!=BttSavePhase::Idle;}
     const BttSaveFacts& BttSaveResult()const{return btt_save_;}
@@ -427,7 +429,8 @@ public:
     bool NewTuneAvailable()const{return connected_ && new_tune_supported_ && TuneLoadAvailable();}
     bool RequestPatternSaveAs(std::string_view name,std::uint32_t now,LoadPath path=LoadPath::LegacyFilename);
     bool PatternPathsSupported()const{return pattern_path_cap_;}
-    bool NamedPatternSaveAvailable()const{return connected_ && (btt_working_.Ready()?pattern_export_cap_ && upload_cap_:pattern_save_supported_);}
+    bool NamedPatternSaveAvailable()const{return connected_ && (btt_working_.Ready()?
+        pattern_export_cap_ && (direct_cap_?!*NamedPatternSaveBlocker():upload_cap_):pattern_save_supported_);}
     bool TuneLoadAvailable()const{return connected_ && btt_cap_ && download_cap_;}
     bool FileBrowserAvailable()const{return connected_ && file_browser_supported_ && path_supported_;}
     const BroTracker::BttWorkingTune& WorkingTune()const{return btt_working_;}
@@ -553,8 +556,11 @@ public:
     enum class SdAvailability { Unknown, Available, Unavailable };
     SdAvailability SdStatus() const {return connected_ ? sd_status_ : SdAvailability::Unknown;}
     // Unknown/legacy status is never converted into a card failure.
-    bool UserActionsBlocked() const {
-        return BttSaveInProgress() || target_client_.Active() || bulk_->UploadActive() || btt_restore_pending_ || btt_restore_hold_ || btt_mismatch_ || BttLoading() || export_receiver_.Active() || !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
+    bool UserActionsBlocked(bool wait_for_session_checkpoint=false) const {
+        // A screen transition can wait for its own checkpoint. Every other
+        // storage, restoration, connection and synchronization guard still wins.
+        const bool checkpoint=wait_for_session_checkpoint && btt_save_session_ && BttSaveInProgress();
+        return ((!checkpoint) && (BttSaveInProgress() || bulk_->UploadActive())) || target_client_.Active() || btt_restore_pending_ || btt_restore_hold_ || btt_mismatch_ || BttLoading() || export_receiver_.Active() || !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
             (!startup_selection_enabled_ && !initial_sync_ready_) || !pattern_assembler_.Snapshot() || continuity_pending_;
     }
     bool StopAvailable() const {return connected_ && SdStatus()!=SdAvailability::Unavailable;}
@@ -655,6 +661,7 @@ private:
     BroTracker::DevicePatternSnapshot btt_save_pattern_;
     bool BttSaveLine(uint32_t);
     bool BttSaveSettled()const;
+    const char* BttNamedSaveBlocker(bool pattern_export)const;
     void ServiceBttSave(uint32_t now);
     void FinishBttSave(BttSaveState,const char*);
     void FailBttSave(BttSaveState,const char*);

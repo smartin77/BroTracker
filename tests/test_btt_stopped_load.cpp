@@ -2042,7 +2042,12 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         if(hello && upload_cap)Reply("BTBULK1 DIRECTCAP 1\nBTBTT1 PIMPORTCAP 1\n");
 #endif
         if(hello && target_cap)Reply("BTBTT1 TARGETCAP 1\n");
-        if(hello && commit_cap)Reply("BTBTT1 PEXPORTCAP 1\nBTBTT1 HANDOFFCAP 1\nBTBTT1 COMMITCAP 1 scoped\n");
+        if(hello && commit_cap) {
+            Reply("BTBTT1 PEXPORTCAP 1\n");
+#ifndef BTT_RAM_SESSION
+            Reply("BTBTT1 HANDOFFCAP 1\nBTBTT1 COMMITCAP 1 scoped\n");
+#endif
+        }
         if(hello)ascii.rx+="BTMUTE1 CAP 1\nBTINS1 LIVEEDITCAP 1\n";
         if(hello && digest_cap)Reply("BTBTT1 DIGESTCAP 1\n");
         if(hello && boot_cap)Reply("BTBTT1 BOOTCAP 1\n");
@@ -4481,7 +4486,7 @@ TEST_CASE(SessionRam_actual_BTX_named_Save_uses_edits_without_checkpoint_and_rej
     const auto it=DeviceSd::files.find("/Tunes/direct.btt");CHECK(it!=DeviceSd::files.end());
     if(it!=DeviceSd::files.end()) {BttWorkingTune model;CHECK_EQ(model.AdoptCandidate(std::make_shared<SavedBytes>(it->second.bytes)),btt::Result::Ok);
         btt::Pattern p;CHECK_EQ(model.ReadPattern(303,p),btt::Result::Ok);CHECK_EQ(p.At(0).note,69u);}
-    app.peer->force_playing=true;app.Pump(100);CHECK(!app.serial->RequestBttSave(app.editor,"Tunes/playing.btt",app.now,true));
+    app.peer->force_playing=true;app.peer->Discovery(false);app.Pump(100);CHECK(!app.serial->RequestBttSave(app.editor,"Tunes/playing.btt",app.now,true));
     CHECK(!DeviceSd::files.count("/Tunes/playing.btt"));app.peer->force_playing=false;NoWorkingFiles();
 }
 TEST_CASE(SessionRam_actual_BTX_checkpoint_complete_RAM_and_mutual_exclusion) {
@@ -4700,5 +4705,77 @@ TEST_CASE(SessionRam_close_deadline_includes_pending_direct_write_and_late_reply
     app.peer->save_service_hook={};app.peer->stall=false;app.Pump(100);
     CHECK_EQ(app.serial->ExitStatus(),status);CHECK(!app.serial->SessionSaveSucceeded());
     CHECK_EQ(app.peer->ascii.commands.size(),commands);CHECK_EQ(DeviceSd::write_calls,writes);NoWorkingFiles();
+}
+
+TEST_CASE(SessionRam_production_capabilities_menu_Save_Tune_and_Pattern_are_independent) {
+    BtxApplication app(true,true);
+    DeviceSd::files["/BroTracker/development/ordinary.btt"].bytes=Tune(false,false,15000,false);
+    DeviceSd::files["/BroTracker/development"].directory=true;
+    CHECK(app.serial->CompleteTuneSaveAvailable());CHECK(app.serial->NamedPatternSaveAvailable());
+    CHECK(app.Load());if(app.serial->PatternLoadResult()!=BringUpSerial::PatternLoadState::Succeeded)return;
+    app.Pump(400);app.controls->Request(BringUpAction::ScreenLeft,"Save menu",app.now);app.Pump(800);
+    CHECK(app.controls->LoadSaveScreen());if(!app.controls->LoadSaveScreen())return;
+    app.controls->ChooseLoadSaveAction(5,app.now);app.controls->CycleBrowserFocus();
+    CHECK(app.controls->LoadSaveEnabled()[5]);CHECK_EQ(std::string(app.serial->CompleteTuneSaveBlocker()),std::string{});
+    app.controls->EditSaveName("-copy");CHECK(app.controls->text_entry.active);
+    if(!app.controls->text_entry.active)return;
+    app.controls->ActivateTextKey({"OK",10});const auto session=DeviceSd::files[kSessionPath].bytes;
+    app.controls->SaveNamedPattern(app.now);CHECK(app.controls->TuneSaveConfirming());
+    app.controls->ResolveTuneSave(true,app.now);CHECK(app.serial->BttSaveInProgress());FinishHostSave(app);
+    CHECK_EQ(app.serial->BttSaveResult().state,SaveState::Saved);
+    CHECK_EQ(app.serial->BttDestination(),std::string("BroTracker/development/ordinary-copy.btt"));
+    CHECK_EQ(DeviceSd::files[kSessionPath].bytes,session);
+    app.controls->Request(BringUpAction::ScreenLeft,"Pattern menu",app.now);app.Pump(1000);
+    CHECK(app.controls->LoadSaveScreen());if(!app.controls->LoadSaveScreen())return;
+    app.controls->ChooseLoadSaveAction(7,app.now);app.controls->CycleBrowserFocus();
+    CHECK(app.controls->LoadSaveEnabled()[7]);app.controls->EditSaveName("part-copy");CHECK(app.controls->text_entry.active);
+    app.controls->ActivateTextKey({"OK",10});const auto pattern_session=DeviceSd::files[kSessionPath].bytes;
+    app.controls->SaveNamedPattern(app.now);CHECK(app.serial->BttSaveInProgress());FinishHostSave(app);
+    CHECK_EQ(app.serial->BttSaveResult().state,SaveState::Saved);
+    CHECK_EQ(DeviceSd::files[kSessionPath].bytes,pattern_session);
+    const auto& pattern=DeviceSd::files["/BroTracker/development/part-copy.btp"].bytes;
+    CHECK_EQ(ValidatePatternFile(PatternFileKind::Development,pattern.data(),pattern.size()),PatternFileResult::Ok);
+    app.peer->force_playing=true;app.peer->Discovery(false);app.Pump(100);const auto writes=DeviceSd::write_calls;
+    CHECK(!app.controls->LoadSaveEnabled()[5]);CHECK(!app.controls->LoadSaveEnabled()[7]);
+    CHECK(!app.serial->RequestBttSave(app.editor,"BroTracker/no-play.btt",app.now,true));
+    CHECK(!app.serial->RequestBttSave(app.editor,"BroTracker/no-play.btp",app.now,false,true));
+    CHECK_EQ(DeviceSd::write_calls,writes);app.peer->force_playing=false;NoWorkingFiles();
+}
+TEST_CASE(SessionRam_first_screen_entry_waits_for_its_owned_checkpoint) {
+    BtxApplication app(true,true);CHECK(app.serial->ToggleChannelMute(3));app.Pump(150);
+    app.peer->save_service_hook=[&]{if(app.device.load->UploadOwned())app.peer->stall=true;};
+    app.controls->Request(BringUpAction::ScreenLeft,"first entry",app.now);app.Pump(400);
+    CHECK(app.device.load->UploadOwned());CHECK(app.controls->ScreenPending());CHECK(!app.controls->LoadSaveScreen());
+    CHECK(!app.controls->LoadSaveEnabled()[5]);CHECK(!app.controls->LoadSaveEnabled()[7]);
+    app.peer->save_service_hook={};app.peer->stall=false;app.Pump(1200);
+    CHECK(app.controls->LoadSaveScreen());CHECK(!app.controls->ScreenPending());CHECK(app.serial->SessionSaveSucceeded());
+    NoWorkingFiles();
+}
+TEST_CASE(SessionRam_digest_dispatch_accepts_root_Tune_and_rejects_live_export_without_replay) {
+    BtxApplication app(true,true);DeviceSd::files["/BroTracker/audit.btt"].bytes=Tune(false,false,15500);
+    CHECK(app.device.load->AcquireBinaryExport(true));const auto generation=app.device.load->MusicalGeneration();
+    const auto source=app.device.load->AcceptedBacking()->identity();const auto files=DeviceSd::files;
+    CHECK(app.serial->RequestPatternLoad("BroTracker/audit.btt",app.now,BringUpSerial::LoadPath::SdRelative));app.Pump(200);
+    CHECK_EQ(app.serial->PatternLoadResult(),BringUpSerial::PatternLoadState::Failed);
+    CHECK_EQ(app.device.load->MusicalGeneration(),generation);CHECK_EQ(app.device.load->AcceptedBacking()->identity(),source);
+    for(const auto& f:files)CHECK_EQ(DeviceSd::files[f.first].bytes,f.second.bytes);
+    app.device.load->ExportLease().ReleaseBinary();
+    CHECK(app.serial->RequestPatternLoad("BroTracker/audit.btt",app.now,BringUpSerial::LoadPath::SdRelative));app.Pump(1500);
+    CHECK_EQ(app.serial->PatternLoadResult(),BringUpSerial::PatternLoadState::Succeeded);
+    CHECK_EQ(app.serial->BttDestination(),std::string("BroTracker/audit.btt"));CHECK_EQ(app.serial->WorkingTune().Bpm(),15500u);
+    const auto count=std::count_if(app.peer->ascii.commands.begin(),app.peer->ascii.commands.end(),[](const auto& c){return c.rfind("BTBTT1 LOAD2 1 ",0)==0;});
+    CHECK_EQ(count,2); // One explicit rejected request, one explicit later request; no replay.
+    for(const char* path:{"BroTracker/current.btsession","BroTracker/current.bttwork","BroTracker/.btt-load/private.btt","BroTracker/.btt-prototype/private.btt"})CHECK(!app.device.load->Begin(path,0,true));
+    CHECK(!app.device.load->Begin("BroTracker/audit.btt",0,false));NoWorkingFiles();
+}
+
+TEST_CASE(SessionRam_screen_checkpoint_exception_still_cancels_on_disconnect) {
+    BtxApplication app(true,true);CHECK(app.serial->ToggleChannelMute(3));app.Pump(150);
+    app.peer->save_service_hook=[&]{if(app.device.load->UploadOwned())app.peer->stall=true;};
+    app.controls->Request(BringUpAction::ScreenLeft,"entry before disconnect",app.now);app.Pump(400);
+    CHECK(app.device.load->UploadOwned());CHECK(app.controls->ScreenPending());
+    app.peer->ascii.healthy=false;app.peer->save_service_hook={};app.peer->stall=false;app.Pump(2);
+    CHECK(!app.serial->Connected());CHECK(!app.controls->ScreenPending());CHECK(!app.controls->LoadSaveScreen());
+    CHECK(!app.serial->SessionSaveSucceeded());NoWorkingFiles();
 }
 #endif

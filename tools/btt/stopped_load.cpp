@@ -760,6 +760,13 @@ bool StoppedLoad::CloseInput() noexcept {
 }
 bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready,BttLoadIdentity request,const ExpectedArtifact* expected) noexcept {
     if(upload_owned_ || !ready || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || accepted_generation_==UINT32_MAX || SaveRecoveryPending() || !path || !ValidSamplePath(path))return false;
+#ifdef BTT_RAM_SESSION
+    // The old registry root is now a normal Tune directory. Keep only the
+    // actual internal paths/namespaces reserved; all readiness/owner gates above
+    // still apply to this explicit Load.
+    if(BttWorkReserved(path) || BttReservedPath(path,"/BroTracker/.btt-load") ||
+       BttReservedPath(path,"/BroTracker/.btt-prototype"))return false;
+#else
     // The reserved registry namespace is never an arbitrary input domain.
     // FAT names are case-insensitive; rejecting only literal spelling could
     // allow retirement of an old snapshot to remove a requested "original".
@@ -773,6 +780,7 @@ bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready,Btt
     unsigned prefix=0;
     while(directory[prefix] && path[prefix] && lower(directory[prefix])==lower(path[prefix]))++prefix;
     if(!directory[prefix] && (!path[prefix] || path[prefix]=='/'))return false;
+#endif
     staging_=active_==0?1:0;
     if(token_live_[staging_] || !owners_[staging_].CanDestroy() || input_.isOpen())return false;
     expected_artifact_=expected!=nullptr;expected_=expected?*expected:ExpectedArtifact{};
