@@ -131,9 +131,16 @@ serial owner to recover MIDI while BTX owns the device.
 The existing SD backend performs synchronous writes/sync/verification/rename, whose
 card latency has no realtime upper bound. It therefore performs **no persistence
 I/O while Playing**. Fixed main-owned working/pending metadata retains the newest
-accepted pattern in RAM. At settled Pause/Stop, after queued controls and audio
-acknowledgments drain, main context saves the session promptly. A paused pending
-preview is saved as working intent without applying it early or continuing playback.
+accepted pattern in RAM. Legacy working-session persistence can save at settled
+Pause/Stop after queued controls and audio acknowledgments drain; a paused pending
+preview can be saved as working intent without applying it early or continuing
+playback. This does not apply to a complete retained BTT Tune: its automatic
+checkpoint remains pending at Pause and waits for stopped, settled admission,
+including storage, publication/preview/MIDI, ownership and recovery guards.
+STOP alone does not establish persistence; checked checkpoint success is required.
+In the newer `BTT_RAM_SESSION` profile BTX coalesces complete RAM checkpoints
+after one second of quiet musical/mute changes under stopped/settled guards;
+device-projection autosaves are disabled. Failed I/O is latched, not tightly retried.
 No filesystem work runs in an ISR and no SD I/O runs under interrupt exclusion.
 
 Sudden power loss before persistence can lose RAM-only changes.

@@ -1,5 +1,11 @@
 # Complete named Tune saving and standalone Pattern export
 
+This document describes the scoped candidate COMMIT/HANDOFF path. The newer
+local `BTT_RAM_SESSION` / `DIRECTCAP 1` profile writes named files directly and
+does not invoke HANDOFF or force a session checkpoint. Shared UI behavior and
+the two capability paths are described in the
+[current Save workflow](../../docs/FILE_FORMATS.md#current-tune-save--save-as-workflow).
+
 Host UI uses accepted Name plus the confirmed General browser directory. Protocol
 paths are SD-relative, without `SD1`. No directory creation or overwrite dialog.
 Tune files remain the same identity/title under Save As. Existing TARGET/BIND/COMMIT
