@@ -2175,7 +2175,7 @@ TEST_CASE(ExitCancelsOnlyWhollyUnsentManualPatternSaveAndPreservesStartedFrames)
             }
             CHECK_EQ(serial.PatternSaveSucceeded(),mode!=5 && mode!=6);
             CHECK(logs().find(mode==6?"Overall close deadline":mode==5?"Pattern Save: io":"Pattern Save: ok")!=std::string::npos);
-            if(mode==6)CHECK(tick*20<=began+6540);
+            if(mode==6)CHECK(tick*20<=began+5040);
         }
         CHECK(controls.Quit());CHECK_EQ(serial.SessionSaveSucceeded(),mode!=6);CHECK(SamePattern(original,*editor.Draft()));
         CHECK_EQ(std::count_if(wire->commands.begin(),wire->commands.end(),[](const auto& c){return c.rfind("BTSTORE1 SAVE ",0)==0;}),mode==6?0:1);
@@ -3640,8 +3640,8 @@ TEST_CASE(WindowCloseUsesOneOverallDeadlineAcrossDelayedStopAndReadiness) {
     BringUpSerial serial(nullptr,std::move(peer));LocalPatternEditor editor;BringUpControls controls(serial,nullptr);controls.ObserveEditor(editor);
     Pump(serial,0,100,&editor);const auto draft=*editor.Draft();wire->state="PLAYING";wire->rx+="BTTEST1 STATE PLAYING\n";controls.Tick(2000);
     wire->hold_stop=true;wire->cleanup_busy=true;controls.Request(BringUpAction::Exit,"overall deadline test",2001);controls.Tick(2002);
-    controls.Tick(8000);CHECK(!controls.Quit());wire->state="IDLE";wire->rx+="BTTEST1 STOPPED\n";controls.Tick(8001);
-    controls.Tick(8501);CHECK(controls.Quit());CHECK(!serial.SessionSaveSucceeded());CHECK(SamePattern(draft,*editor.Draft()));
+    controls.Tick(6999);CHECK(!controls.Quit());wire->state="IDLE";wire->rx+="BTTEST1 STOPPED\n";controls.Tick(7000);
+    controls.Tick(7001);CHECK(controls.Quit());CHECK(!serial.SessionSaveSucceeded());CHECK(SamePattern(draft,*editor.Draft()));
     CHECK(controls.ExitStatus().find("Overall close deadline")!=std::string::npos);
     CHECK(std::none_of(wire->commands.begin(),wire->commands.end(),[](const auto& c){return c.rfind("BTSTORE1 SAVE",0)==0;}));
 }
@@ -3667,4 +3667,19 @@ TEST_CASE(TypedUnexecutedStartRejectionDoesNotReportPlaybackOrReplayMutation) {
  Pump(serial,0,100,&editor);wire->hold_start=true;CHECK(serial.Start());Pump(serial,100,105,&editor);CHECK(serial.TransportPending());
  wire->rx+="BTTEST1 REJECTED 1 START busy\n";serial.Tick(2101);CHECK(!serial.TransportPending());CHECK(!serial.Playing());CHECK(serial.Connected());
  Pump(serial,106,120,&editor);CHECK_EQ(std::count(wire->commands.begin(),wire->commands.end(),"BTTEST1 START"),1);
+}
+
+TEST_CASE(WindowCloseDeadlinePrecedesLateSaveAcknowledgementAndNeverReplays) {
+    auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();wire->metadata_cap=true;wire->hold_save=true;
+    BringUpSerial serial(nullptr,std::move(peer));LocalPatternEditor editor;
+    Pump(serial,0,100,&editor);CHECK(editor.Ready());const auto draft=*editor.Draft();
+    const unsigned requested=2001;serial.BeginExit(requested);Pump(serial,101,150,&editor);
+    CHECK(!wire->save_reply.empty());CHECK(!serial.ExitReady());
+    serial.Tick(requested+4999);CHECK(!serial.ExitReady());
+    wire->rx+=wire->save_reply;wire->save_reply.clear();
+    const auto commands=wire->commands.size();serial.Tick(requested+5000);
+    CHECK(serial.ExitReady());CHECK(!serial.SessionSaveSucceeded());CHECK(!wire->rx.empty());
+    const auto status=serial.ExitStatus();CHECK(status.find("Overall close deadline")!=std::string::npos);
+    serial.Tick(requested+5001);CHECK_EQ(serial.ExitStatus(),status);CHECK(!serial.SessionSaveSucceeded());
+    CHECK_EQ(wire->commands.size(),commands);CHECK(SamePattern(draft,*editor.Draft()));
 }

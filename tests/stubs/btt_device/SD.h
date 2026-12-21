@@ -23,6 +23,8 @@ struct FatLess {
     }
 };
 inline std::map<std::string,Entry,FatLess> files;
+struct WriteCall {std::string path;size_t offset,bytes;};
+inline std::vector<WriteCall> writes;
 inline unsigned begin_calls=0,open_calls=0,write_calls=0,created=0,removed=0;
 inline unsigned rejected_seeks=0;
 inline uint64_t rejected_offset=0,rejected_size=0;
@@ -106,6 +108,7 @@ public:
         DeviceSd::AllocationScope allocation;
         if(at_+n>DeviceSd::max_file_bytes)return 0;
         if(DeviceSd::short_write && n>=DeviceSd::short_write)n=DeviceSd::short_write-1;
+        DeviceSd::writes.push_back({path_,at_,n});
         if(at_+n>entry_->bytes.size())entry_->bytes.resize(at_+n);std::memcpy(entry_->bytes.data()+at_,p,n);at_+=n;return n;}
     bool truncate(uint32_t n){if(!entry_ || !writable_ || n>size())return false;entry_->bytes.resize(n);at_=n;return true;}
     bool sync(){return entry_!=nullptr && path_!=DeviceSd::fail_sync_path;}

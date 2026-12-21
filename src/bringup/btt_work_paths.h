@@ -20,7 +20,7 @@ inline bool BttWorkReserved(std::string_view path) noexcept {
     const auto end=path.find('/',path.empty()?0:path.front()=='/'?1:0);
     if(end==path.npos || !BttPathEqual(path.substr(0,end),"BroTracker"))return false;
     auto name=path.substr(end+1);
-    for(auto base:{"current.bttwork","previous.bttwork","candidate0.bttwork","candidate1.bttwork","candidate2.bttwork","current.btsession"})
+    for(auto base:{"current.bttwork","previous.bttwork","candidate0.bttwork","candidate1.bttwork","candidate2.bttwork","current.btsession","previous.btsession"})
         if(name.size()>=std::strlen(base) && BttPathEqual(name.substr(0,std::strlen(base)),base) &&
            (name.size()==std::strlen(base) || name[std::strlen(base)]=='.' || name[std::strlen(base)]=='/'))return true;
     return false;

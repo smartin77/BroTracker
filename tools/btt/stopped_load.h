@@ -6,6 +6,9 @@
 #include "fs_save.h"
 #include "export.h"
 #include "sd_session.h"
+#ifdef BTT_RAM_SESSION
+#include "direct_storage.h"
+#endif
 #include "sd_source_service.h"
 #include "bringup/btt_target_protocol.h"
 #include "bringup/btt_commit_protocol.h"
@@ -53,6 +56,58 @@ class StoppedLoad : private Reader,private ReaderControl {
     const void* identity() const override {return this;}
     BTT_FLASHMEM("target_read") unsigned read(uint32_t,void*,unsigned) const override;
     BTT_FLASHMEM("target_step") void StepTarget(bool ready) noexcept;
+#ifdef BTT_RAM_SESSION
+    DirectFile direct_files_[2];
+    DirectStorage direct_storage_;
+    bool direct_sources_session_[2]{};
+    uint8_t direct_path_[325]{};
+    Bulk::Descriptor direct_descriptor_{};
+    bool direct_receipt_=false;
+    char direct_saved_path_[256]{};
+    bool direct_saved_session_=false;
+    // Virtual empty Tune: only its parameters are retained, never payload RAM.
+    class EmptySource final:public Reader,public ReaderControl {
+        uint8_t identity_[16]{};uint32_t rows_=0,bpm_=0,length_=0,refs_=0;
+    public:
+        bool Reset(unsigned rows,const uint8_t (&identity)[16],uint32_t bpm,Workspace& work) {
+            if(refs_)return false;
+            struct Measure final:Writer {
+                uint32_t length=0;
+                const void* identity()const override{return this;}
+                bool resize(uint32_t n)override{length=n;return n<=512;}
+                unsigned write(uint32_t,const void*,unsigned n)override{return n;}
+            } measure;
+            if(WriteEmptyTune(measure,work,rows,identity,bpm)!=Result::Ok)return false;
+            rows_=rows;bpm_=bpm;length_=measure.length;std::memcpy(identity_,identity,16);return true;
+        }
+        uint32_t size()const override{return length_;}
+        const void* identity()const override{return this;}
+        void retain()noexcept override{++refs_;}void release()noexcept override{--refs_;}
+        uint32_t count()const noexcept override{return refs_;}
+        const Reader* reader()const noexcept override{return length_?this:nullptr;}
+        unsigned read(uint32_t at,void* p,unsigned n)const override {
+            if(n>512 || at>length_ || n>length_-at)return 0;
+            struct Slice final:Writer {
+                uint32_t at;void* output;unsigned count;
+                Slice(uint32_t a,void* p,unsigned n):at(a),output(p),count(n){}
+                const void* identity()const override{return this;}
+                bool resize(uint32_t n)override{return at<=n && count<=n-at;}
+                unsigned write(uint32_t,const void* bytes,unsigned n)override {
+                    std::memcpy(output,static_cast<const uint8_t*>(bytes)+at,count);return n;
+                }
+            } slice(at,p,n);
+            Workspace scratch; // Existing bounded codec workspace; no Tune-sized allocation.
+            return WriteEmptyTune(slice,scratch,rows_,identity_,bpm_)==Result::Ok?n:0;
+        }
+    } empty_sources_[2];
+    bool PrepareDirectSource() noexcept;
+    bool ResumeDirectSource(bool completed) noexcept;
+public:
+    bool BeginDirect(const Bulk::Descriptor&,bool ready) noexcept;
+    bool DirectCommitReady()const noexcept{return direct_storage_.Verified();}
+    Bulk::Outcome CommitDirect(WorkingSession* metadata=nullptr) noexcept;
+private:
+#endif
     FsBackend backend_{true};
     FsBackings backings_{backend_};
     FsBackings::Output output_;

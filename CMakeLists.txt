@@ -531,6 +531,19 @@ if(BROTRACKER_SDL2_TARGET)
 endif()
 add_test(NAME BroTrackerBttWorkFilesTests COMMAND BroTrackerBttWorkFilesTests)
 
+# Approved RAM-authority/direct-session production profile.
+add_executable(BroTrackerBttSessionRamTests tests/test_btt_session_main.cpp ${btt_work_sources})
+target_include_directories(BroTrackerBttSessionRamTests PRIVATE ${btt_work_includes})
+target_compile_definitions(BroTrackerBttSessionRamTests PRIVATE BROTRACKER_PATTERN_VARIABLE_RATE
+    BTT_BACKING_DIRECTORY="/BroTracker" BTT_RAM_SESSION)
+target_link_libraries(BroTrackerBttSessionRamTests PRIVATE BroTrackerBringUp BroTrackerCore BroTrackerBulk)
+if(BROTRACKER_SDL2_TARGET)
+    target_link_libraries(BroTrackerBttSessionRamTests PRIVATE ${BROTRACKER_SDL2_TARGET})
+    target_compile_definitions(BroTrackerBttSessionRamTests PRIVATE SDL_MAIN_HANDLED BROTRACKER_TEST_HOST_INPUT_ROUTING)
+endif()
+add_test(NAME BroTrackerBttSessionRamTests COMMAND BroTrackerBttSessionRamTests)
+
+
 add_executable(BroTrackerBttSerialPolicyTests tests/test_main.cpp tests/test_btt_serial_policy.cpp
     src/ui/serial_unavailable.cpp libraries/scheduler/src/musical_timing.cpp
     libraries/scheduler/src/musical_tick_cursor.cpp libraries/scheduler/src/pattern_position.cpp)

@@ -139,6 +139,9 @@ public:
     // Infrequent registry mutations are cold. Reads, acquisition, reference
     // release/close and asynchronous Sample preparation retain their placement.
     BTT_FLASHMEM("backing_create") Code Create(Output& candidate,Token& token) noexcept {
+#ifdef BTT_RAM_SESSION
+        (void)candidate;token={};return Code::Invalid;
+#else
         if(RelocationActive())return Code::Busy;
         if(!domain_ || !next_)return Code::Capacity;
         if(candidate.pool_)return Code::Busy;
@@ -171,11 +174,15 @@ public:
         }
         s.created=true;s.state=State::Writing;s.writer=true;
         candidate.pool_=this;candidate.token_=s.token;token=s.token;return Code::Ok;
+#endif
     }
     // One foreground action. A negative Exists is NOT proof of absence (SdFat
     // also returns false on IO); only successful O_EXCL grants ownership.
     // Never retry a failed create, even if a later probe might find a name.
     BTT_FLASHMEM("backing_fresh_step") Code CreateFreshStep(Output& candidate,Token& token) noexcept {
+#ifdef BTT_RAM_SESSION
+        (void)candidate;token={};return Code::Invalid;
+#else
         if(RelocationActive())return Code::Busy;
         if(candidate.pool_)return Code::Busy;
         token={};
@@ -190,6 +197,7 @@ public:
             static_cast<unsigned long>(domain_),index,static_cast<unsigned long>(next_));
         if(backend_.Exists(s.path)) {++next_;return Code::Occupied;}
         return Create(candidate,token);
+#endif
 #endif
     }
     // Synchronous callers (edit snapshot/boot recovery) share the same bounded

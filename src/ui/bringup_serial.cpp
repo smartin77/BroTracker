@@ -128,6 +128,12 @@ bool BringUpSerial::RequestFile(FileAction action,std::uint32_t now,bool wait_fo
         else std::snprintf(load_label_,sizeof(load_label_),"load-%s",BroTracker::DevelopmentPatternName(action==FileAction::Pattern?file_pattern_:startup_pattern_));
         preview_.Suspend(true);
     }
+    if(action==FileAction::Session && direct_cap_ && !btt_working_.Ready()) {
+        session_save_succeeded_=false;session_save_recovery_required_=true;
+        std::strcpy(file_status_,"Session not saved: complete RAM Tune unavailable; current work retained; native Tune Load required");
+        if(exit_requested_){FailExit(file_status_);return false;}
+        return true; // Existing read-only browse result; no fallback/projection write or guard clearing.
+    }
     if(action==FileAction::Session) {
         if(wait_for_storage && !storage_ready_supported_) {std::strcpy(file_status_,"Session save readiness unsupported");return false;}
         save_view_=view?*view:host_view_;session_save_succeeded_=session_save_recovery_required_=session_storage_ready_=false;session_ready_required_=wait_for_storage;
@@ -266,7 +272,7 @@ void BringUpSerial::BeginExit(std::uint32_t now) {
     if(exit_requested_)return;
     CancelBttSave();
     bulk_->ReleaseUpload();
-    exit_requested_=true;exit_done_=false;exit_requested_at_=now;exit_stage_at_=now;
+    exit_requested_=true;exit_done_=false;exit_requested_at_=now;session_save_succeeded_=false;
     if(file_action_==FileAction::PatternSave) {
         // A zero Write result may already own bytes in the Windows worker.
         // Cancel only before the first write attempt, never an uncertain prefix.
@@ -287,38 +293,31 @@ void BringUpSerial::BeginExit(std::uint32_t now) {
 }
 void BringUpSerial::ServiceExit(std::uint32_t now) {
     if(!exit_requested_ || exit_done_)return;
-    if(!connected_){FailExit("Teensy disconnected; save outcome is unconfirmed.");return;}
-    if(now-exit_requested_at_>=6500){
+    if(now-exit_requested_at_>=kCloseDeadlineMs){
         if(BttLoading())CancelBttLoad();
         else if(btt_restore_pending_)FailBttLoad("Exit deadline; current restoration unconfirmed",true);
         FailExit("Overall close deadline: SAVE was not performed or its outcome is uncertain; retained work is not replayed.");return;
     }
+    if(!connected_){FailExit("Teensy disconnected; save outcome is unconfirmed.");return;}
     if(BttSaveInProgress()) {
-        if(now-exit_requested_at_>=6500)FailExit("Named-save completion/cleanup unconfirmed; session SAVE was not sent.");
+        if(btt_save_session_)exit_status_="SAVE sent; waiting for acknowledgement...";
         else exit_status_="Waiting for named-save completion or private candidate release...";
         return;
     }
     if(btt_save_.state==BttSaveState::Unconfirmed || btt_save_.commit.state==BroTracker::BttCommitState::Recovery) {
         FailExit("Named-save outcome requires reconciliation; session SAVE was not sent.");return;
     }
-    // Let a transmitted manual save use its own acknowledgement/timeout budget.
-    // Its wait must not consume the subsequent STOP acknowledgement budget.
-    if(file_action_==FileAction::PatternSave && pending_==Command::File){exit_stage_at_=now;return;}
+    // Pending writes share the same close deadline; preserve their ownership.
+    if(file_action_==FileAction::PatternSave && pending_==Command::File)return;
     if(exit_phase_==ExitPhase::Stopping) {
-        if(!MidiRecoveryStopped()) {
-            if(now-exit_stage_at_>=6500)FailExit("STOP was not acknowledged; SAVE was not sent.");
-            return;
-        }
-        exit_phase_=ExitPhase::Readiness;exit_stage_at_=now;exit_status_="STOP confirmed; waiting for storage readiness...";
+        if(!MidiRecoveryStopped())return;
+        exit_phase_=ExitPhase::Readiness;exit_status_="STOP confirmed; waiting for storage readiness...";
     }
     if(exit_phase_==ExitPhase::Readiness) {
         if(SdStatus()==SdAvailability::Unavailable){FailExit("Teensy SD is unavailable; SAVE was not sent.");return;}
         if(session_save_uncertain_){FailExit("Previous session SAVE outcome is uncertain; reconnect and verify before retrying.");return;}
         if(btt_restore_pending_ || btt_editor_install_){
-            if(now-exit_stage_at_>=kBttRestoreExitWaitMs){
-                if(btt_restore_pending_){bulk_->CancelDownload();FailBttLoad("Current BTT restoration did not finish before exit",true);}
-                FailExit("Current BTT restoration did not finish; session SAVE was not performed.");
-            }else exit_status_="Restoring complete current BTT before session SAVE (bounded wait)";
+            exit_status_="Restoring complete current BTT before session SAVE (bounded wait)";
             return;
         }
         if(btt_restore_hold_){FailExit(std::string("Current BTT restoration failed; session SAVE was not performed: ")+file_status_);return;}
@@ -333,13 +332,10 @@ void BringUpSerial::ServiceExit(std::uint32_t now) {
         if(file_action_==FileAction::None) {
             if(!RequestFile(FileAction::Session,now,true)){FailExit(file_status_);return;}
         }
-        if(file_action_!=FileAction::Session) {
-            if(now-exit_stage_at_>=15000)FailExit("Another file operation has not completed; latest session SAVE was not sent.");
-            return;
-        }
+        if(file_action_!=FileAction::Session)return;
         if(pending_!=Command::File)session_ready_required_=true;
         if(!session_storage_ready_)return;
-        exit_phase_=ExitPhase::Synchronizing;exit_stage_at_=file_requested_at_=now;exit_status_="Storage ready; synchronizing latest edits...";
+        exit_phase_=ExitPhase::Synchronizing;file_requested_at_=now;exit_status_="Storage ready; synchronizing latest edits...";
     }
     if(exit_phase_==ExitPhase::Synchronizing) {
         if(exit_tempo_uncertain_){FailExit("Tempo outcome is uncertain; session SAVE was not sent.");return;}
@@ -352,7 +348,6 @@ void BringUpSerial::ServiceExit(std::uint32_t now) {
         if(!matching) {
             if(!preview_.Supported())FailExit("Firmware cannot synchronize the latest working edits.");
             else if(preview_.Phase()==BroTracker::HostPreviewPhase::Rejected || preview_.IdentitiesExhausted())FailExit(preview_.Status());
-            else if(now-exit_stage_at_>=15000)FailExit(std::string("Working edits could not be verified: ")+preview_.Status());
         }
     }
 }
@@ -372,6 +367,7 @@ void BringUpSerial::Disconnect(const char* reason)
     if(BttLoading())FailBttLoad("Disconnected during BTT LOAD; prior host draft retained",btt_submitted_);
     if(btt_working_.Ready())btt_mismatch_=true;
     btt_restore_survived_=editor_seen_ || btt_working_.Ready();
+    direct_cap_=false;
     btt_context_cap_=btt_restore_pending_=btt_restore_offered_=btt_restore_hold_=false;
     btt_restoring_=false;btt_restore_readiness_=false;btt_private_pending_=true;btt_restore_dirty_=false;btt_restore_snapshot_.Clear();
     pattern_import_cap_=false;pattern_import_cancel_=0;pattern_import_snapshot_={};pattern_import_read_.Clear();
@@ -868,6 +864,9 @@ const char* BringUpSerial::Status() const
 
 void BringUpSerial::Send(Command command, std::uint32_t now)
 {
+    if(command==Command::File && file_action_==FileAction::Session && direct_cap_ && btt_working_.Ready()) {
+        (void)StartDirectCheckpoint(now);return; // Preserve the established queued READY/synchronization path.
+    }
     const char* verb = command == Command::Hello ? "HELLO" :
                        command == Command::Status ? "STATUS" :
                        command == Command::Start ? "START" :
@@ -1577,6 +1576,12 @@ void BringUpSerial::OnLine(std::uint32_t now)
 void BringUpSerial::Tick(std::uint32_t now)
 {
     diagnostic_now_=now;
+    if(exit_requested_) {
+        if(exit_done_)return;
+        // Expire before polling/reading: a late direct or textual ACK cannot
+        // relabel an expired close as saved or replay an owned mutation.
+        if(now-exit_requested_at_>=kCloseDeadlineMs){ServiceExit(now);return;}
+    }
     // Run before reads: silence and replies arriving at/after the deadline cannot
     // keep a commit pending or confirm an automatic assignment. Keep the cached
     // count ready so only Disconnect + fresh collection readback clears the guard.
@@ -1599,7 +1604,7 @@ void BringUpSerial::Tick(std::uint32_t now)
     for (unsigned pass = 0; pass < 64; ++pass) {
         write_backpressure_=false;
         ServiceSerial(now);
-        if (!opened_ || !connected_ || write_backpressure_ || std::chrono::steady_clock::now()-service_started>=std::chrono::milliseconds(4)) break;
+        if (exit_done_ || !opened_ || !connected_ || write_backpressure_ || std::chrono::steady_clock::now()-service_started>=std::chrono::milliseconds(4)) break;
     }
 }
 
@@ -1783,7 +1788,7 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
         file_action_=FileAction::None;pending_=Command::None;Log("SD startup pattern ERROR: timeout; not retrying");
         if(tx_offset_!=tx_size_) {Disconnect("partial storage command; outcome unknown");return;}
     }
-    if((file_action_==FileAction::Save || file_action_==FileAction::Session || file_action_==FileAction::PatternSave) && pending_!=Command::File && now-file_requested_at_>=15000) {
+    if((file_action_==FileAction::Save || file_action_==FileAction::Session || file_action_==FileAction::PatternSave) && pending_!=Command::File && !(btt_save_session_ && BttSaveInProgress()) && now-file_requested_at_>=15000) {
         const char* reason="Save not sent: working edits/tempo could not be verified; current work retained";
         if(exit_requested_) {
             if(tempo_.Supported() && !tempo_.Synchronized())reason="SAVE not sent: latest tempo was not acknowledged.";
@@ -1815,6 +1820,7 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
     midi_delay_.Tick(now);
     if (pending_ != Command::None && pending_!=Command::List && pending_!=Command::File && pending_!=Command::Storage && pending_!=Command::StorageReady && now - sent_at_ >= 6000)
     { Disconnect("command/handshake timeout; execution unconfirmed"); return; }
+    ServiceHostCheckpoint(now);
     ServiceBttSave(now);
     if(BttSaveInProgress()) {
         // Keep priority STOP and the existing serial owner; do not interleave

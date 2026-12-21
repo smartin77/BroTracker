@@ -256,8 +256,11 @@ while another TEXT write remains owned. The queued-control record is not an ACK.
 Host serial service yields after a 4ms burst budget (checked between passes) and
 uses a 256-byte RX quantum. Existing OS I/O/log flushing and an individual service
 step can overrun that budget; this is cooperative scheduling, not a hard realtime
-guarantee. Window close uses one 6500ms deadline across all stages, preserving
-partial/uncertain writes and reporting not-saved/uncertain when it expires.
+guarantee. Window close uses one 5000ms overall deadline from the exit request,
+including pending direct writes and every close stage. It preserves partial/
+uncertain ownership and reports not-saved/uncertain on expiry. Deadline checking
+precedes polling/readback, so late acknowledgements cannot relabel an expired
+close as saved. Other command and transfer timeouts are unchanged.
 Normal acknowledged STOP/readiness/session saving may finish earlier. Deadline
 expiry never means a transmitted mutation was undone or safe to replay.
 

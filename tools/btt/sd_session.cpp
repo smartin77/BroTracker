@@ -15,31 +15,9 @@ struct Paths {
     bool Rename(const char* a,const char* b){return !Exists(b)&&SD.sdfs.rename(a,b);}
     bool Remove(const char* p){return SD.sdfs.remove(p);}
 };
-BTT_FLASHMEM("session_destination") bool Destination(const char* path) {
-    if(!path[0])return true; // An unsaved New Tune still owns a durable current session.
-    if(!ValidSamplePath(path))return false;
-    // FAT case aliases of session/recovery and disposable backing are not Save targets.
-    char lower[256];unsigned i=0;for(;path[i];++i)lower[i]=path[i]>='A'&&path[i]<='Z'?path[i]+32:path[i];lower[i]=0;
-    if(BttWorkReserved(path))return false;
-    const char* reserved[]={"brotracker/current.btsession","brotracker/.btt-load","brotracker/.btt-prototype"};
-    for(const auto* name:reserved) {
-        unsigned n=0;while(name[n] && lower[n] && lower[n]==(name[n]>='A'&&name[n]<='Z'?name[n]+32:name[n]))++n;
-        if(!name[n] && (!lower[n] || lower[n]=='/' || lower[n]=='.'))return false;
-    }
-    return true;
-}
-BTT_FLASHMEM("session_header") bool Decode(const uint8_t* h,BttSessionInfo& info) {
-    if(h[4]!=1||h[5]||h[6]!=64||h[7]!=1||PatternFileU32(h+20)!=PatternFileCrc(h,SdBttSession::kHeader))return false;
-    if(h[29]||h[30]||h[31]||h[26]>1||h[27]>1)return false;
-    info.bytes=PatternFileU32(h+8);info.crc=PatternFileU32(h+12);info.pattern=PatternFileU32(h+16);
-    if(!info.bytes || info.bytes>prototype::FsBackings::kMaxBytes || !info.pattern)return false;
-    info.view={h[24],h[25],h[26],h[27]};info.mute=h[28];
-    std::memcpy(info.lineage,h+32,kSessionLineageSize);info.lineage[kSessionLineageSize]=0;
-    if(!ValidSessionLineage(info.lineage))return false;
-    const auto* end=static_cast<const uint8_t*>(std::memchr(h+64,0,256));if(!end)return false;
-    for(const auto* p=end;p<h+320;++p)if(*p)return false;
-    std::memcpy(info.destination,h+64,256);return Destination(info.destination);
-}
+bool Destination(const char* path){return SessionDestination(path);}
+bool Decode(const uint8_t* h,BttSessionInfo& info){return DecodeCompleteSession(h,info);}
+
 }
 unsigned SdBttSession::read(uint32_t at,void* p,unsigned n) const {
     Scope lease(false);auto& file=const_cast<FsFile&>(file_);

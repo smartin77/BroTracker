@@ -5,6 +5,67 @@
 #include <cstring>
 
 namespace btt::production {
+#ifdef BTT_RAM_SESSION
+bool StoppedLoad::PrepareDirectSource() noexcept {
+    if(active_>=0 && direct_files_[active_].Opened()) {
+        const auto identity=direct_files_[active_].identity();unsigned own=0;
+        const ReaderOwner* pins[]={&document_.backing,&sealed_,&recovered_,&owners_[active_].backing()};
+        for(const auto* p:pins)
+            own+=bool(*p && (*p)->identity()==identity);
+        if(direct_files_[active_].Pins()!=own)return false;
+    }
+    ReleaseDocument();sealed_.reset();recovered_.reset();
+    direct_saved_path_[0]=0;
+    if(active_<0)return true;
+    auto& source=direct_files_[active_];
+    if(source.Opened()) {
+        std::strcpy(direct_saved_path_,source.Path());direct_saved_session_=direct_sources_session_[active_];
+        if(owners_[active_].backing() && !owners_[active_].RelinquishBacking())return false;
+        if(!source.Close())return false; // External export/reader pins are never faked away.
+    }
+    return true;
+}
+bool StoppedLoad::ResumeDirectSource(bool completed) noexcept {
+    if(active_<0)return true;
+    const char* path=direct_saved_path_;
+    bool session=direct_saved_session_;
+    if(completed && direct_storage_.Session()){path=kSessionPath;session=true;}
+    else if(direct_storage_.Rotated() && BttPathEqual(path,kSessionPath))path=kSessionPreviousPath;
+    if(!*path)return true; // New Tune has its bounded empty-RAM source.
+    CompleteSessionInfo info;
+    const auto result=direct_files_[active_].Open(path,session,document_,work_,completed && direct_storage_.Session()?&info:nullptr);
+    if(result!=PatternFileResult::Ok){ReleaseDocument();return false;}
+    recovered_=document_.backing;maps_[active_].whole_crc=document_.whole_crc;
+    direct_sources_session_[active_]=session;
+    if(completed && direct_storage_.Session()) {
+        std::strcpy(active_path_,info.destination);
+        session_generation_=accepted_generation_;edit_dirty_=false;
+    }
+    ReleaseDocument();return true;
+}
+bool StoppedLoad::BeginDirect(const Bulk::Descriptor& d,bool ready) noexcept {
+    if(!ready || upload_owned_ || Busy() || ExportActive() || SaveRecoveryPending() || !d.path.data ||
+       d.path.size<6 || d.path.size>sizeof(direct_path_) || PatternFileU32(d.path.data+1)!=accepted_generation_)return false;
+    for(unsigned i=0;i<2;++i)if(int(i)!=active_ && !direct_files_[i].Close())return false;
+    if(!PrepareDirectSource())return false;
+    std::memcpy(direct_path_,d.path.data,d.path.size);direct_descriptor_=d;direct_descriptor_.path={direct_path_,d.path.size};
+    if(!direct_storage_.Begin(direct_descriptor_,document_,work_)) {
+        ReleaseDocument();(void)direct_storage_.Release();
+        if(!ResumeDirectSource(false)){playback_blocked_=true;reason_="source-reconciliation-required";}
+        return false;
+    }
+    upload_owned_=true;upload_release_=false;upload_code_=Code::Ok;direct_receipt_=false;return true;
+}
+Bulk::Outcome StoppedLoad::CommitDirect(WorkingSession* metadata) noexcept {
+    if(!upload_owned_ || !direct_storage_.Verified())return Bulk::Outcome::Failed;
+    if(direct_storage_.Session()) {
+        CompleteSessionInfo info;if(!DecodeCompleteSession(direct_path_+5,info))return Bulk::Outcome::Failed;
+        std::strcpy(active_path_,info.destination); // Match the verified session before emitting its receipt/CONTEXT.
+        if(metadata){metadata->view=info.view;metadata->mute_mask=info.mute;metadata->RestoreLineage(info.lineage);}
+    }
+    direct_receipt_=true;return Bulk::Outcome::Ok;
+}
+#endif
 Code StoppedLoad::BeginBackingRelocation(const char* destination,bool ready) noexcept {
     if(!ready || Busy() || !RetainsTune() || upload_owned_ || HandoffActive() ||
        SaveRecoveryPending() || session_.RecoveryPending() || private_scanning_ ||
@@ -91,6 +152,9 @@ Code StoppedLoad::RetryBackingRelocation(bool ready) noexcept {
     return relocation_code_=backings_.RetryRelocation();
 }
 bool StoppedLoad::PatternAdoptCommand(std::string_view line,const Bulk::Descriptor& d,bool verified,bool ready,char* reply,unsigned capacity) noexcept {
+#ifdef BTT_RAM_SESSION
+    (void)line;(void)d;(void)verified;(void)ready;(void)reply;(void)capacity;return false;
+#else
     BttHandoff f;if(!ParseBttHandoff(line,f,"PADOPT"))return false;
     reply[0]=0;
     if(pattern_adoption_ && handoff_phase_ && f.id==handoff_.id) {
@@ -118,6 +182,8 @@ bool StoppedLoad::PatternAdoptCommand(std::string_view line,const Bulk::Descript
     handoff_=f;handoff_phase_=2;handoff_result_=0;pattern_adoption_=true;
     handoff_checkpoint_=unsigned(PatternFileResult::Busy);handoff_generation_=handoff_publication_=0;
     return true;
+
+#endif
 }
 bool StoppedLoad::PatternExportCommand(std::string_view line,const Bulk::Id& operation,const Bulk::Descriptor& d,
     bool verified,bool ready,RealtimePattern& scratch,void* context,PatternWriter writer,char* reply,unsigned capacity) noexcept {
@@ -144,6 +210,9 @@ bool StoppedLoad::PatternExportCommand(std::string_view line,const Bulk::Id& ope
     FormatBttPatternExport(f,path,reply,capacity);return true;
 }
 bool StoppedLoad::HandoffCommand(std::string_view line,bool ready,char* reply,unsigned capacity) noexcept {
+#ifdef BTT_RAM_SESSION
+    (void)line;(void)ready;(void)reply;(void)capacity;return false;
+#else
     BttHandoff f;if(!ParseBttHandoff(line,f))return false;
     reply[0]=0;
     if(handoff_phase_ && f.id==handoff_.id) {
@@ -159,6 +228,8 @@ bool StoppedLoad::HandoffCommand(std::string_view line,bool ready,char* reply,un
     }
     pattern_adoption_=false;handoff_=f;handoff_phase_=1;handoff_result_=0;handoff_checkpoint_=unsigned(PatternFileResult::Busy);
     handoff_generation_=handoff_publication_=0;return true;
+
+#endif
 }
 unsigned StoppedLoad::ServiceHandoff(WorkingSession& metadata,bool ready,char* reply,unsigned capacity,SessionSaveSchedule* schedule) noexcept {
     if(!handoff_phase_ || handoff_phase_==5)return 0;
@@ -188,6 +259,9 @@ unsigned StoppedLoad::ServiceHandoff(WorkingSession& metadata,bool ready,char* r
     handoff_phase_=5;return unsigned(n);
 }
 bool StoppedLoad::BindNamed(std::string_view line,const Bulk::Id& operation,const Bulk::Descriptor& d,bool verified,bool ready,char* reply,unsigned capacity) noexcept {
+#ifdef BTT_RAM_SESSION
+    (void)line;(void)operation;(void)d;(void)verified;(void)ready;(void)reply;(void)capacity;return false;
+#else
     BttCommitFacts request;char path[256];if(!ParseBttBind(line,request,path,sizeof(path)))return false;
     if(request.id==named_.id && request.operation==named_.operation && !std::strcmp(path,path_) &&
        request.length==named_.length && request.raw==named_.raw && request.btt==named_.btt &&
@@ -202,6 +276,8 @@ bool StoppedLoad::BindNamed(std::string_view line,const Bulk::Id& operation,cons
     ReleaseDocument(); // FsSave owns its own validation/comparison phases from here.
     named_=request;named_context_=accepted_generation_;named_.state=BttCommitState::Bound;named_last_=request.id;named_reply_=false;std::strcpy(path_,path);
     FormatBttCommit("BOUND",named_,path_,reply,capacity);return true;
+
+#endif
 }
 Bulk::Outcome StoppedLoad::CommitNamed(bool ready) noexcept {
     if(named_.state==BttCommitState::Bound) {
@@ -291,8 +367,11 @@ unsigned StoppedLoad::TargetReply(char* out,unsigned capacity) noexcept {
 }
 bool StoppedLoad::CanEdit(const RealtimePattern& p) const noexcept {
     if(upload_owned_ || !RetainsTune() || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || SaveRecoveryPending() || PlaybackBlocked() ||
-       accepted_generation_==UINT32_MAX || p.active_rows!=edit_pattern_.active_rows ||
-       p.active_channels!=edit_pattern_.active_channels)return false;
+       accepted_generation_==UINT32_MAX ||
+#ifndef BTT_RAM_SESSION
+       p.active_rows!=edit_pattern_.active_rows ||
+#endif
+       !p.active_rows || p.active_rows>kRealtimePatternRowCapacity || p.active_channels!=edit_pattern_.active_channels)return false;
     for(unsigned r=0;r<p.active_rows;++r)for(unsigned c=0;c<p.active_channels;++c) {
         const auto slot=p.cells[r][c].instrument;
         if(slot!=kNoInstrumentUpdate && !StableId(slot))return false;
@@ -309,6 +388,10 @@ void StoppedLoad::AcceptTempo(uint32_t bpm) noexcept {
     if(accepted_generation_!=UINT32_MAX)++accepted_generation_;
 }
 bool StoppedLoad::SnapshotEdits() noexcept {
+#ifdef BTT_RAM_SESSION
+    // Device previews are not a complete musical authority. BTX snapshots are.
+    return !edit_dirty_;
+#else
     if(private_scanning_ || private_code_==Code::Io || backings_.RetirementPending())return false;
     if(edit_candidate_live_)return false; // Retain uncertain ownership; never replay IO.
     if(!edit_dirty_)return true;
@@ -352,6 +435,9 @@ bool StoppedLoad::SnapshotEdits() noexcept {
                 edited_=std::move(candidate);edited_token_=edit_candidate_;edited_crc_=checked.whole_crc;
                 edit_candidate_live_=false;edit_dirty_=false;
                 private_pending_=true;
+#ifdef BTT_RAM_SESSION
+    private_pending_=false;
+#endif
 #ifdef BTT_WORKING_FILES
                 private_scanning_=true;
                 sealed_.reset();recovered_.reset();
@@ -373,6 +459,8 @@ bool StoppedLoad::SnapshotEdits() noexcept {
     if(edit_candidate_live_ && backings_.InspectResources(edit_candidate_,resources) && !resources.quarantined &&
        backings_.Discard(edit_candidate_)==Code::Ok)edit_candidate_live_=false;
     return false;
+
+#endif
 }
 void StoppedLoad::UsePattern() noexcept {
     if(comparing_) {buffers_.comparison.~Document();new(&buffers_.pattern) Pattern;comparing_=false;}
@@ -386,6 +474,9 @@ SaveReport StoppedLoad::SavedStatus(uint32_t id) const noexcept {
     SaveReport report;report.id=id;report.reason="unknown-request";return report;
 }
 SaveReport StoppedLoad::Save(uint32_t id,bool ready) noexcept {
+#ifdef BTT_RAM_SESSION
+    (void)ready;SaveReport r;r.id=id;r.reason="host-snapshot-required";return r;
+#else
     SaveReport report;report.id=id;
     if(!id || id<last_save_.id) {report.reason="stale-request";return report;}
     if(id==last_save_.id)return last_save_; // Includes rejected requests; never re-execute.
@@ -430,6 +521,8 @@ SaveReport StoppedLoad::Save(uint32_t id,bool ready) noexcept {
     if(report.status==SaveStatus::Saved)btt_generation_=accepted_generation_;
     ReleaseDocument(); // Immutable active backing stays unchanged even on success.
     transaction_=last_save_=report;return report;
+
+#endif
 }
 RecoveryReport StoppedLoad::Recover(uint32_t id,uint32_t target,bool ready) noexcept {
     RecoveryReport report{id,target,RecoveryStatus::Rejected,"stale-request"};
@@ -453,6 +546,9 @@ RecoveryReport StoppedLoad::Recover(uint32_t id,uint32_t target,bool ready) noex
     return last_recovery_=report;
 }
 PatternFileResult StoppedLoad::Checkpoint(WorkingSession& metadata,bool ready) noexcept {
+#ifdef BTT_RAM_SESSION
+    (void)metadata;(void)ready;return PatternFileResult::Unsupported; // Host snapshot required.
+#else
     if(upload_owned_ || !ready || Busy() || ExportActive() || SaveRecoveryPending() || !RetainsTune())return PatternFileResult::Busy;
     // Do not snapshot edits, invalidate lineage or replace the selected recovery
     // authority while sibling cleanup is still in progress.
@@ -475,8 +571,45 @@ PatternFileResult StoppedLoad::Checkpoint(WorkingSession& metadata,bool ready) n
     if(saved==PatternFileResult::RecoveryRequired){session_.RecoverSelected(true);private_pending_=true;}
     if(saved==PatternFileResult::Ok){metadata.lineage_persisted=true;session_generation_=accepted_generation_;}
     return saved;
+
+#endif
 }
 PatternFileResult StoppedLoad::RestoreSession(const char* path,WorkingSession& metadata) noexcept {
+#ifdef BTT_RAM_SESSION
+    session_recognized_=false;
+    if(upload_owned_ || Busy() || RetainsTune())return PatternFileResult::Busy;
+    UsePattern();ReleaseDocument();CompleteSessionInfo info;
+    auto result=direct_files_[0].Open(path,true,document_,work_,&info);
+    // Distinguish complete wrappers from legacy session formats without guessing.
+    session_recognized_=result!=PatternFileResult::Missing && result!=PatternFileResult::Unsupported;
+    if(result!=PatternFileResult::Ok){ReleaseDocument();if(!direct_files_[0].Close())return PatternFileResult::RecoveryRequired;return result;}
+    staging_=0;direct_sources_session_[0]=true;recovered_=document_.backing;
+    // Lossless recovery is now established, even if runtime admission fails.
+    active_=0;accepted_generation_=1;accepted_pattern_=info.pattern;maps_[0].whole_crc=info.crc;
+    session_generation_=accepted_generation_;btt_generation_=0;
+    std::strcpy(active_path_,info.destination);pattern_id_=info.pattern;tempo_=document_.bpm;
+    metadata.view=info.view;metadata.mute_mask=info.mute;metadata.RestoreLineage(info.lineage);
+    playback_blocked_=true;reason_="session-runtime-blocked";phase_=LoadPhase::Complete;
+    if(ValidInteractiveTempo(tempo_) && owners_[0].Begin(document_,{pattern_id_,{}},work_,buffers_.pattern,scratch_)==Result::Ok) {
+        bool supported=buffers_.pattern.rows<=kRealtimePatternRowCapacity && buffers_.pattern.channels<=kRealtimePatternChannelCapacity;
+        for(unsigned i=0;i<buffers_.pattern.rows*buffers_.pattern.channels;++i)
+            for(unsigned fx=0;fx<3;++fx)supported&=!buffers_.pattern.fx[i][fx];
+        if(supported) {
+            // Boot-only bounded admission: no audio callbacks or transport yet.
+            Admission state=Admission::Progress;
+            for(unsigned i=0;i<8192 && (state==Admission::Progress || state==Admission::Scanned);++i) {
+                (void)sources_.Service();state=owners_[0].Step(sources_,scratch_);
+            }
+            if(state==Admission::Ready && Project()) {playback_blocked_=false;boot_projection_=true;reason_="session-restored";}
+            else reason_="session-resources-unavailable";
+        } else reason_="session-effects-or-geometry-unsupported";
+    }
+    // Project failure uses the ordinary load-failure path; boot retains music.
+    phase_=LoadPhase::Complete;ReleaseDocument();
+    edit_pattern_=projection_;edit_tempo_=tempo_;edit_dirty_=false;
+    private_pending_=private_scanning_=false;
+    return PatternFileResult::Ok;
+#else
     session_recognized_=false;
     if(upload_owned_ || Busy() || RetainsTune() || token_live_[0] || token_live_[1])return PatternFileResult::Busy;
     UsePattern();ReleaseDocument();BttSessionInfo info;
@@ -542,8 +675,13 @@ PatternFileResult StoppedLoad::RestoreSession(const char* path,WorkingSession& m
     private_scanning_=true;
 #endif
     return PatternFileResult::Ok;
+
+#endif
 }
 void StoppedLoad::ServicePrivate(bool ready) noexcept {
+#ifdef BTT_RAM_SESSION
+    (void)ready;private_pending_=private_scanning_=false;
+#else
     if(!ready || BackingRelocationActive() || TargetActive() || (phase_>=LoadPhase::Open && phase_<=LoadPhase::Cleanup) || ExportActive() || !RetainsTune() || SaveRecoveryPending() || private_code_==Code::Io)return;
     if(backings_.RetirementPending()) {
         private_code_=backings_.RetirementStep();return;
@@ -612,6 +750,8 @@ void StoppedLoad::ServicePrivate(bool ready) noexcept {
         private_scanning_=private_pending_=false;private_code_=Code::Ok;
     }
 #endif
+
+#endif
 }
 bool StoppedLoad::CloseInput() noexcept {
     if(!input_.isOpen())return true;
@@ -653,6 +793,9 @@ bool StoppedLoad::BeginNew(unsigned rows,const char* identity,bool ready) noexce
     return true;
 }
 PatternFileResult StoppedLoad::CheckpointNew(WorkingSession& metadata) noexcept {
+#ifdef BTT_RAM_SESSION
+    (void)metadata;new_session_pending_=false;return PatternFileResult::Ok; // Host coalesced checkpoint owns persistence.
+#else
     if(!new_session_pending_ || Busy())return PatternFileResult::Busy;
     metadata.view={};metadata.RestoreLineage();
     const auto result=Checkpoint(metadata,true);
@@ -660,6 +803,8 @@ PatternFileResult StoppedLoad::CheckpointNew(WorkingSession& metadata) noexcept 
     new_session_pending_=false;
     if(result!=PatternFileResult::Ok){phase_=LoadPhase::Failed;reason_="new-tune-session-save-failed";}
     return result;
+
+#endif
 }
 bool StoppedLoad::Cancel() noexcept {
     if(BackingRelocationActive())return false; // Needs explicit settled backing cancellation.
@@ -680,6 +825,9 @@ void StoppedLoad::Cleanup() noexcept {
         if(backings_.Discard(tokens_[staging_])!=Code::Ok)return;
         token_live_[staging_]=false;
     }
+#ifdef BTT_RAM_SESSION
+    if(!direct_files_[staging_].Close()){private_code_=Code::Io;return;}
+#endif
     phase_=committed_cleanup_?LoadPhase::Complete:LoadPhase::Failed;
     if(committed_cleanup_){committed_cleanup_=false;reason_="ok";}
 }
@@ -699,6 +847,17 @@ void StoppedLoad::Step(bool ready) noexcept {
     if(!ready){Fail("device-no-longer-idle");return;}
     switch(phase_) {
     case LoadPhase::Open: {
+#ifdef BTT_RAM_SESSION
+        if(new_tune_) {
+            if(!empty_sources_[staging_].Reset(new_rows_,new_identity_,kDefaultTempo,work_)){Fail("new-tune-compose");return;}
+            sealed_=ReaderOwner::Pin(empty_sources_[staging_]);
+        }else {
+            const auto result=direct_files_[staging_].Open(path_,false,document_,work_);
+            if(result!=PatternFileResult::Ok){Fail("input-validation-or-io");return;}
+            direct_sources_session_[staging_]=false;sealed_=document_.backing;ReleaseDocument();
+        }
+        phase_=LoadPhase::Validate;return;
+#else
         LoadWriteScope lease;if(!lease)return;
         // SdFat mkdir fails when the final directory already exists. Reuse it
         // only after a checked directory open/close; a regular file is no namespace.
@@ -713,7 +872,9 @@ void StoppedLoad::Step(bool ready) noexcept {
         bytes_=static_cast<uint32_t>(input_.size());
         // Do not nest registry's SD write guard.
         phase_=LoadPhase::Copy;return;
+#endif
     }
+#ifndef BTT_RAM_SESSION
     case LoadPhase::Copy: {
         if(!token_live_[staging_]) {
             if(fresh_attempts_==FsBackings::kFreshAttempts){Fail("snapshot-namespace-exhausted");return;}
@@ -747,6 +908,7 @@ void StoppedLoad::Step(bool ready) noexcept {
         if(!CloseInput()){Fail("input-close-quarantine");return;}
         if(output_.Finish(sealed_)!=Code::Ok){Fail("snapshot-seal-or-reopen");return;}
         phase_=LoadPhase::Validate;return;
+#endif
     case LoadPhase::Validate: {
         uint32_t raw_crc=0;
         const auto result=btt::Validate(sealed_,document_,work_,{},expected_artifact_?&raw_crc:nullptr);
@@ -964,9 +1126,16 @@ bool StoppedLoad::Complete(const PatternAppliedRequest& applied,InstrumentDefini
     if(BttWorkReserved(path_))active_path_[0]=0; // Explicit work-file Load is unsaved, never a Save target.
 #endif
     definitions_.Reset(false);bindings_={};
+#ifdef BTT_RAM_SESSION
+    new_session_pending_=false;
+#else
     new_session_pending_=new_tune_;
+#endif
     reason_="ok";phase_=LoadPhase::Complete;
     private_pending_=true;
+#ifdef BTT_RAM_SESSION
+    private_pending_=false;
+#endif
 #ifdef BTT_WORKING_FILES
     private_scanning_=true;
 #endif
@@ -978,9 +1147,15 @@ bool StoppedLoad::Complete(const PatternAppliedRequest& applied,InstrumentDefini
             committed_cleanup_=true;reason_="committed-old-backing-cleanup-pending";phase_=LoadPhase::Cleanup;
         } else token_live_[previous]=false;
     }
+#ifdef BTT_RAM_SESSION
+    if(previous>=0 && !direct_files_[previous].Close()){playback_blocked_=true;reason_="old-source-close-uncertain";}
+#endif
     return true;
 }
 bool StoppedLoad::BeginUpload(bool ready) noexcept {
+#ifdef BTT_RAM_SESSION
+    (void)ready;return false; // Old candidate selector is unsupported in production.
+#else
     if(!ready || upload_owned_ || HandoffActive() || Busy() || ExportActive() || PrivateCleanupPending() ||
        private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || session_.RecoveryPending())return false;
     if(!save_.CanDestroy())return false;
@@ -990,8 +1165,14 @@ bool StoppedLoad::BeginUpload(bool ready) noexcept {
     upload_context_=accepted_generation_;
     upload_attempts_=upload_cleanup_phase_=0;upload_token_={};upload_code_=Code::Ok;
     return true;
+
+#endif
 }
 int StoppedLoad::WriteUpload(uint32_t at,const uint8_t* bytes,unsigned n) noexcept {
+#ifdef BTT_RAM_SESSION
+    if(!upload_owned_ || upload_release_)return -1;
+    const auto count=direct_storage_.Write(at,bytes,n);if(count<0)upload_code_=Code::Io;return count;
+#else
     if(!upload_owned_ || upload_release_ || !n || n>512)return -1;
     if(!upload_writer_) {
         if(upload_attempts_++>=FsBackings::kFreshAttempts){upload_code_=Code::NamespaceExhausted;return -1;}
@@ -1003,23 +1184,51 @@ int StoppedLoad::WriteUpload(uint32_t at,const uint8_t* bytes,unsigned n) noexce
     const auto count=output_.write(at,bytes,n);
     if(count!=n)upload_code_=Code::Io;
     return count==n?int(n):-1;
+
+#endif
 }
 bool StoppedLoad::SealUpload() noexcept {
+#ifdef BTT_RAM_SESSION
+    return upload_owned_ && !upload_release_ && direct_storage_.Seal();
+#else
     if(!upload_owned_ || upload_release_ || !upload_writer_)return false;
     upload_writer_=false;upload_code_=output_.Finish(sealed_);return upload_code_==Code::Ok;
+
+#endif
 }
 bool StoppedLoad::RawUploadStep(uint32_t at,unsigned n,uint32_t& crc) noexcept {
+#ifdef BTT_RAM_SESSION
+    return upload_owned_ && !upload_release_ && direct_storage_.RawStep(at,n,crc,work_);
+#else
     if(!upload_owned_ || upload_release_ || !sealed_ || !n || n>work_.block.size() || sealed_->read(at,work_.block.data(),n)!=n){upload_code_=Code::Io;return false;}
     crc=Bulk::Crc(crc,work_.block.data(),n);return true;
+
+#endif
 }
 bool StoppedLoad::ValidateUpload(uint32_t length,uint32_t crc) noexcept {
+#ifdef BTT_RAM_SESSION
+    (void)length;(void)crc;
+    ReleaseDocument();
+    const bool ok=upload_owned_ && !upload_release_ && direct_storage_.ValidateBody(document_,work_);
+    upload_code_=ok?Code::Ok:Code::Io;return ok;
+#else
     if(!upload_owned_ || upload_release_ || !sealed_)return false;
     ReleaseDocument();const auto result=Validate(sealed_,document_,work_);
     const bool ok=result==Result::Ok && document_.saved_bytes==length && document_.whole_crc==crc;
     if(!ok)ReleaseDocument();
     upload_code_=ok?Code::Ok:result==Result::Io?Code::Io:Code::Invalid;return ok;
+
+#endif
 }
 void StoppedLoad::ServiceUploadCleanup(bool ready) noexcept {
+#ifdef BTT_RAM_SESSION
+    if(!ready || !upload_release_)return;
+    ReleaseDocument();sealed_.reset();
+    const bool completed=direct_storage_.Verified();
+    if(!direct_storage_.Release()){upload_code_=Code::Io;upload_cleanup_blocked_=true;return;}
+    if(!ResumeDirectSource(completed)){upload_code_=Code::Io;playback_blocked_=true;reason_="source-reconciliation-required";}
+    upload_owned_=upload_release_=false;
+#else
     if(!ready || !upload_release_ || upload_cleanup_blocked_)return;
     if(upload_cleanup_phase_==0) {
         ReleaseDocument();sealed_.reset();upload_cleanup_phase_=1;
@@ -1038,6 +1247,8 @@ void StoppedLoad::ServiceUploadCleanup(bool ready) noexcept {
         if(code!=Code::Ok){if(code!=Code::Busy){upload_code_=code;upload_cleanup_blocked_=true;}return;}
     }
     upload_owned_=upload_release_=false;upload_token_={};
+
+#endif
 }
 
 }

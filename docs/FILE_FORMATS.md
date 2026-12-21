@@ -31,6 +31,40 @@ host validator/rewriter subset below is implemented; `.btproj`/ZIP BTM
 details remain open. Existing working-session formats below retain their
 separately documented behavior.
 
+## Approved two-session/direct-Save implementation (2026-12-21)
+
+The owner's latest storage approval takes precedence over historical candidate,
+working-BTT and session-before-named-Save descriptions below. In the primary
+`BTT_RAM_SESSION` firmware/profile, BTX composes complete immutable native snapshots
+from its RAM working model. Teensy owns realtime execution and checked stopped-only
+storage (D0034/D0041/D0046); it does not gain a full-Tune RAM buffer.
+
+Internal complete-session versions are only `/BroTracker/current.btsession` and
+`/BroTracker/previous.btsession`. Retire oldest previous, move validated current
+to previous, then stream/verify new current with the existing BTSC envelope.
+An interrupted replacement preserves the last good source; uncertain I/O does not
+authorize overwriting it. No working BTT, candidate, scratch payload or sidecar is
+created. Startup/reconnect adoption does not write an equivalent representation.
+
+Named Tune Save/Save As writes the frozen validated BTX snapshot directly to the
+chosen `.btt`; Pattern export transfers only selected BTDP bytes directly to
+`.btp`. Neither forces a session checkpoint or named-file playback handoff.
+Overwrites are non-atomic and may leave an incomplete target; recovery uses the
+last successfully saved session. Coalesced stopped checkpoints and normal-exit
+persistence remain independent. Playback-time persistence is not implemented.
+
+Save As changes the host's named destination first. A later independent session
+checkpoint persists that destination and updates device `CONTEXT` from the
+verified session, both at commit and checked reader rebind. A fresh BTX in the
+same device boot adopts that complete session body and matching destination,
+without loading the named file, replaying edits or writing another snapshot.
+An unconfirmed write is not saved merely because its bytes were sent.
+
+Broader portable UI, arrangement execution and legacy migration remain separate;
+older dated implementation sections retain their historical scope. Current
+close/reconnect handling is described in [reconnect continuity](RECONNECT_CONTINUITY.md)
+and [logging](LOGGING.md#checkpoint-and-recovery-failure-follow-up).
+
 ## Teensy SD current-session ownership contract (2026-11-28)
 
 The approved architecture of 2026-11-29 explicitly supersedes the earlier
@@ -59,8 +93,8 @@ readbacks below remain implementation records until deliberately replaced.
 
 - Exactly **one current session belongs on the Teensy SD card**. It preserves the
   complete recoverable working tune plus UI continuation state, independently of
-  explicit BTT Save. Candidate/previous/invalid files are recovery artifacts, not
-  user-visible session history. Undo persistence remains deferred.
+  explicit BTT Save, with the single previous session described above as recovery,
+  not user-visible history. Undo persistence remains deferred.
 - Windows BTX, ArkOS and other terminals must continue the same work from the same
   Teensy and SD card without files from the previous terminal. BTX may cache data;
   neither a host file nor a host session handoff is required for recovery.
@@ -281,8 +315,9 @@ reports pending intent; never silently delete ambiguous artifacts. FAT power-los
 atomicity is not implied. Keep the existing failure latch, not an unbounded retry.
 
 LOAD/SAVE waits as specified above. Session autosave remains independent of BTT
-Save; proposed same-generation ordering is session checkpoint then explicit BTT
-transaction, with separate outcomes and dirtiness. A failed BTT save must not erase
+Save. The earlier proposed session-then-BTT ordering is superseded by the approved
+direct-Save implementation above: neither transaction forces the other, and each
+has separate outcomes and dirtiness. A failed BTT save must not erase
 a successful session checkpoint. Exit settles edits and waits for the SD save ACK;
 current host code logs failure and closes, so keep-open/retry versus explicit
 unsaved-exit UX remains a product decision. Never label that failure as saved.

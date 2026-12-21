@@ -6,6 +6,30 @@ accepted audio-owner notifications. Audio and connected hardware service continu
 while Teensy remains powered. Physical USB removal can independently disrupt USB
 MIDI/audio endpoints; CDC continuity is not a guarantee of external delivery.
 
+## Current two-session/direct-Save review corrections (2026-12-21)
+
+The approved two-path implementation uses `/BroTracker/current.btsession` and
+`/BroTracker/previous.btsession`, with complete BTX RAM snapshots and independent,
+stopped-only direct named Tune/Pattern Save. No working BTT/candidate copy is made.
+This supersedes historical storage transactions later in this document; broader
+portable UI and playback-preparation goals remain target architecture.
+
+Save As alone advances the host named-file destination, not the device session.
+An independent successful checkpoint persists that destination in BTSC and updates
+live device `CONTEXT` at commit and after checked session-reader reopening. Fresh
+BTX reconnect in the same boot validates/adopts the complete body and the same
+path through existing context/map/readback checks. It does not reload the named
+Tune or write a duplicate checkpoint. Failed/uncertain operations retain existing
+ownership/recovery protections and do not imply rollback.
+
+Normal close has one **5000 ms overall deadline from the exit request**, including
+already pending direct writes, STOP, readiness, restoration and session completion.
+Confirmed success may finish sooner. Expiry is checked before I/O polling/readback;
+late replies cannot turn an expired close into a saved result. Expiry reports
+not-saved/uncertain without replaying or claiming to undo transmitted writes.
+Other command/transfer timeouts remain unchanged. This is cooperative host service,
+not a hard realtime bound on an individual OS/logging call.
+
 ## Corrected product ownership and lifecycle
 
 The approved 2026-11-29 architecture puts the complete in-memory working tune,

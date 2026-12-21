@@ -502,7 +502,7 @@ public:
     void BeginExit(std::uint32_t now);
     bool ExitReady() const {return exit_done_;}
     bool ExitWarningVisible(std::uint32_t now) const {return exit_requested_ && !exit_done_ && now-exit_requested_at_>=1000;}
-    bool ExitSaving() const {return exit_requested_ && !exit_done_ && exit_phase_==ExitPhase::Saving && pending_==Command::File && tx_offset_==tx_size_;}
+    bool ExitSaving() const {return exit_requested_ && !exit_done_ && exit_phase_==ExitPhase::Saving && ((pending_==Command::File && tx_offset_==tx_size_) || (direct_cap_ && btt_save_session_ && BttSaveInProgress()));}
     const std::string& ExitStatus()const{return exit_status_;}
     BroTracker::HostMidiHealth MidiHealth(std::uint32_t now) const {
         BroTracker::HostMidiHealth h;h.connected=connected_;h.supported=midi_supported_;
@@ -622,7 +622,7 @@ private:
     uint32_t btt_restore_read_id_=0;bool btt_restore_label_=false;
     std::string btt_context_path_;
     BroTracker::PatternSnapshotAssembler btt_restore_snapshot_; // Host-only working readback.
-    static constexpr uint32_t kBttRestoreTimeoutMs=60000,kBttRestoreExitWaitMs=15000;
+    static constexpr uint32_t kBttRestoreTimeoutMs=60000;
     uint32_t btt_restore_elapsed_=0,btt_restore_tick_=0;
     void ServiceBttRestoreDeadline(uint32_t);
     void StartBttRestore(uint32_t);
@@ -639,6 +639,15 @@ private:
     uint64_t btt_document_lifetime_=0,btt_save_lifetime_=0;
     BroTracker::BttWorkingSnapshot btt_save_snapshot_;
     std::string btt_save_boot_;
+    bool direct_cap_=false,btt_save_session_=false,host_checkpoint_failed_=false;
+    uint64_t checkpoint_revision_=0,checkpoint_lifetime_=0,checkpoint_observed_=0;
+    uint32_t checkpoint_changed_at_=0;
+    unsigned checkpoint_mute_=0,checkpoint_observed_mute_=0;
+    std::string checkpoint_destination_;
+    EditCursor checkpoint_view_{};
+    bool StartDirectCheckpoint(uint32_t);
+    bool StartDirectTransfer(uint32_t);
+    void ServiceHostCheckpoint(uint32_t);
     bool handoff_cap_=false,btt_save_complete_=false;
     bool pattern_export_cap_=false,btt_save_export_=false;
     uint32_t btt_pattern_export_id_=0;
@@ -725,11 +734,12 @@ private:
     bool session_save_succeeded_=false,session_save_recovery_required_=false,session_storage_ready_=false,session_ready_required_=false;
     uint32_t session_retry_at_=0;
     char file_status_[160]{};
+    static constexpr uint32_t kCloseDeadlineMs=5000;
     enum class ExitPhase { Idle, Stopping, Readiness, Synchronizing, Saving, Saved, Failed };
     void ServiceExit(std::uint32_t now);
     void FailExit(const std::string& reason);
     ExitPhase exit_phase_=ExitPhase::Idle;std::string exit_status_;
-    std::uint32_t exit_requested_at_=0,exit_stage_at_=0,exit_tempo_=0;bool exit_tempo_pending_=false,exit_tempo_uncertain_=false,session_save_uncertain_=false;
+    std::uint32_t exit_requested_at_=0,exit_tempo_=0;bool exit_tempo_pending_=false,exit_tempo_uncertain_=false,session_save_uncertain_=false;
     bool exit_requested_=false,exit_done_=false;
     std::uint32_t file_requested_at_=0;
     bool FileIdle() const;
