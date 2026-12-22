@@ -86,25 +86,41 @@ renumber them. Remaining Undo/Redo, Sample mutation and arrangement gaps are bel
 
 ### Pattern paging: next implementation
 
-Follow the [owner-agreed draft](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented);
-these controls/page behaviors are **not implemented**.
+Follow the [approved navigation/playback contract and mode table](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented).
+The revised behavior is **intended, not implemented or qualified**. Resolve only
+the contract's genuinely unspecified interactions with the owner before dependent
+implementation; do not reopen agreed D0054 continuation semantics.
 
-* [ ] Add two fixed 32-row pages for 64-row Patterns, without row scrolling;
-  retain single-page 32-row behavior.
-* [ ] Add PgUp/PgDn previous/next page. Proposed handheld R2+D-pad Up/Down needs
-  physical R36H R2 support/mapping verification before relying on that binding.
-* [ ] Follow full-pattern playback at the 32/33 page boundary and loop wrap;
-  manual page selection lasts until the next playback page boundary.
-* [ ] Keep playback ribbon and editor independent; page changes preserve cursor
-  channel, field and relative on-screen row.
-* [ ] End held edit repetition on page changes and require a fresh press.
+* [ ] Add one fixed page for 32-row Patterns and two for 64-row Patterns, without
+  row scrolling; playback-driven changes preserve cursor channel/field/screen row.
+* [ ] Implement Stopped/Paused cross-page arrows and independent PgUp/PgDn page
+  navigation; Playing ordinary row arrows wrap within the displayed page.
+* [ ] Hide playback ribbon while Stopped/Paused; retain independent edit frame,
+  realtime editing/jamming and playback-priority following with agreed browsing intervals.
+* [ ] Cancel held edit repetition on page changes and require a fresh press.
+* [ ] Keep saved playback continuation separate from editor/view browsing. Continue
+  replays the beginning of the reported paused row with its loop index per D0054;
+  add intended display return to the original paused playback Pattern/page after
+  browsing/editing other pages/screens, without using the editor as resume point.
+* [ ] Pattern playback: PgUp/PgDn immediately displays previous/next Pattern,
+  replacing the one pending target. Finish the previous Pattern, switch seamlessly
+  to the selected page's beginning, and lock display for one beat/four rows from
+  actual transition. Retain normal automatic page following without a replacement.
+* [ ] Tune playback: PgUp/PgDn browses distinct POS entries, including duplicate
+  Pattern references, changing display only. Keep the browsing view after release
+  and internal page boundaries; restore now-playing POS/page at actual next-POS
+  transition. Further browsing updates view without changing playback.
+* [ ] Obtain owner decisions on 64-row page/Pattern browsing order, additional
+  lock/input and Pause cursor/pending-target interactions, plus header/beat input
+  integration. Verify proposed handheld R2 mapping physically before relying on it.
 
 ### Later Pattern proposals
 
-* [ ] Assess a separate explicit Play Page action, then future Tune following of
-  the current playing pattern/page. Neither is implemented playback.
-* [ ] Leave cross-pattern navigation undecided and 16-row UI behavior deferred;
-  retain existing 16-row format support.
+* [ ] Assess a separate explicit Play Page action; do not conflate it with entry
+  at the selected page during Pattern switching.
+* [ ] Design/qualify deferred Live mode for seamless realtime Pattern selection/
+  reordering in live arrangement. Ordinary Tune POS browsing is display-only.
+* [ ] Keep 16-row UI work deferred and preserve existing 16-row format support.
 
 ### MOD import: remaining work
 

@@ -177,27 +177,117 @@ Handheld visual approval remains pending.
 
 ### Future Pattern paging - owner-agreed draft, NOT IMPLEMENTED
 
-This draft records only the owner's agreed direction for future implementation.
-It supersedes the older edit-cursor-controlled paging/no-automatic-flip proposal
-and centered row-scrolling proposals. Current bindings do not implement paging.
+Approved intended navigation/playback contract (owner revision, 2026-12-22).
+This replaces conflicting paging drafts; it does not claim implementation or
+qualification. The owner is architect and final decision-maker; ChatGPT provides
+technical guidance/review and Codex implements agreed tasks. See
+[D0056](ARCHITECTURE_DECISIONS.md#d0056--pattern-length-and-playback-flow).
 
-- 32-row patterns use one page. 64-row patterns use two fixed 32-row pages,
-  without row scrolling.
-- Proposed Windows PgUp/PgDn selects the previous/next page. Proposed handheld
-  R2+D-pad Up/Down selects the previous/next page. R2 support and mapping on the
-  physical R36H still require verification; no R2 handling is implemented.
-- Full-pattern playback automatically changes page at the displayed 32/33 boundary
-  and loop wrap. Playback ribbon and edit cursor remain independent.
-- Page changes preserve cursor channel, field and relative on-screen row.
-  Manual page selection lasts until the next playback page boundary.
-- Page changes end held edit repetition and require a fresh press.
-- Separate explicit Play Page is a future proposal, not implemented playback.
-  Future Tune playback follows the current playing pattern/page.
-- 16-row UI behavior is deferred; existing 16-row format support remains.
-  Future navigation across patterns remains undecided.
+#### Common page and cursor model
 
-No page navigation, page playback or broader handheld control redesign is
-implemented by the input-binding update.
+32-row Patterns use one page; 64-row Patterns use two fixed 32-row pages with no
+row scrolling. Examples use decimal one-based rows **01-32** and **33-64**.
+D0016's alternative numbering modes remain presentation choices. 16-row UI work
+is deferred; existing 16-row format support is preserved.
+
+Playback ribbon and edit cursor are independent. Playback-driven page changes
+preserve cursor channel, field and relative on-screen row: screen row 16 maps to
+absolute row 16 or 48. Page changes cancel held edit repetition and require a
+fresh press. Realtime editing/jamming and the independent edit frame remain
+available while Playing. Native display follows actual playback with priority,
+subject to the explicit browsing intervals below. Teensy owns actual playback
+timing/transitions; BTX owns UI and suitable preparation. This contract designs
+no new protocol or host-driven playback clock.
+
+#### Mode table
+
+All rows below describe intended behavior, not current controls.
+
+| State / mode | Ribbon and row arrows | PgUp / PgDn and display return |
+|---|---|---|
+| Stopped or Paused - Pattern and Tune | No playback ribbon; edit frame shows editing position. Arrows cross the 32/33 boundary to the adjacent actual Pattern row. | Independent explicit page navigation. Paused browsing/editing leaves saved playback continuation unchanged. |
+| Playing - Pattern | Independent edit frame; ordinary row arrows wrap within the displayed page (32 -> 1), without changing pages. | Browse/select previous/next Patterns immediately; one replaceable pending target. Transition after the previous playing Pattern finishes; enter at the selected displayed page's beginning. Display lock is one beat/four rows from actual transition. |
+| Playing - Tune | Same page-local arrow wrapping and independent editing. | Browse previous/next POS entries, including repeated references to the same Pattern. Display-only browsing persists until the currently playing POS finishes; at actual next-POS transition, follow the now-playing POS/page. Key release and internal page boundaries do not end browsing. |
+
+#### Pause and Continue
+
+[D0054](ARCHITECTURE_DECISIONS.md#d0054---paused-pattern-row-replay) remains
+unchanged and authoritative: Continue resumes from the **beginning of the reported
+paused row**, preserving its loop index and existing exactly-once row-command
+semantics. It does not resume at the next row. Browsing/editing while Paused must
+not move this saved continuation.
+
+Intended UI behavior consistent with D0054: Continue restores the display to the
+original paused playback Pattern/page, even after another page or screen was
+browsed or edited. The edit cursor's browsing position must not become the resume
+point. Playback continuation context and editor/view context are independent.
+This return is not claimed to be implemented. Additional cursor-restoration and
+pending-target policies are unspecified; obtain owner decisions before dependent
+implementation.
+
+#### Pattern playback browsing and switching
+
+PgUp/PgDn immediately displays the selected previous/next Pattern while the
+previous Pattern continues playing. There is one pending target; subsequent
+selections replace it, rather than append a queue. The previous playing Pattern
+finishes before the seamless transition. At actual transition playback starts at
+the beginning of the selected displayed page: for a 64-row target this can be
+absolute row 33, rather than always row 1. The ribbon appears in the now-playing
+displayed page.
+
+The agreed display lock lasts one beat/four rows **starting at actual playback
+transition**, not at initial browsing. Afterwards browsing can continue. Preserve
+normal automatic page following at page boundaries and loop wrap when no pending
+target replaces that flow. Entry at the selected page during Pattern switching
+is distinct from the separate deferred **Play Page** proposal.
+
+#### Tune playback browsing
+
+PgUp/PgDn browses previous/next **POS entries in the Tune order list**, not unique
+Patterns. Two POS entries referencing the same Pattern remain distinct positions.
+Browsing changes display only: playback order, timing, playing POS and its
+completion remain unchanged. Releasing PgUp/PgDn does not immediately restore
+playback following. The selected browsing view remains until the currently playing
+POS finishes. Further browsing before that transition updates the viewed POS
+without changing the playback transition.
+
+At the actual transition to the next POS, restore the display to the now-playing
+POS and its playback page containing the ribbon. An internal 32-row page boundary
+within the same playing POS does not end this browsing interval. Ordinary Tune
+browsing is distinct from deferred Live mode.
+
+#### Deferred proposals and unresolved decisions
+
+- **Live mode:** deferred intent for seamless realtime selection/reordering of
+  playing Patterns for live arrangement. Requires later design and practical
+  qualification; ordinary Tune browsing does not provide it.
+- **Play Page:** separate deferred explicit action; its playback scope/controls
+  need later design. It is not Pattern-switch entry at a selected page.
+- Decide the browsing order of 64-row pages versus Pattern selection before
+  implementing that interaction; this contract does not choose an order.
+- Decide any additional lock/input policies (including input received during the
+  four-row display lock) before dependent implementation; duration and actual
+  transition origin alone are agreed.
+- Decide additional cursor restoration or pending-target interactions with
+  Pause/Continue before dependent implementation; no such policy is implied.
+- Handheld R2+D-pad Up/Down remains a proposed binding only. Physical R36H R2
+  support/mapping needs verification. Header access and beat-navigation interaction
+  with the revised ordinary row-arrow rules need owner review before changes.
+
+#### Current implementation differences
+
+Current code has bounded 64-row storage/transfer and a 32-row display, not the
+fixed-page navigation or Pattern/Tune browsing/transition contract above.
+PgUp/PgDn paging and R2 handling are not implemented. Ordinary editor Up enters
+channel headers from row one; Down is bounded by active rows, rather than using
+the agreed Playing page-local wrap. `ResolvePatternDisplay` currently permits a
+fresh Paused playback highlight, contrary to the intended no-ribbon Paused view.
+Independent editor and telemetry positions exist; player Continue already replays
+the reported paused row per D0054. The paused-page/screen return, pending Pattern
+target, transition lock and POS browsing lifecycle remain intended UI behavior,
+not implemented/tested features. See the
+[review evidence](../_backyard/pattern-navigation-contract/REPORT.md) and
+[implementation TODO](TODO_LIST.md#pattern-paging-next-implementation).
 
 ### 2. Event Detail
 
@@ -454,8 +544,8 @@ actionable as their backend support is established.
   coexist with a pinned selected-event editor without changing its target?
 - UI/UX Beat Highlighting uses LPB terminology; D0029/D0056 fix four rows per
   quarter note. Treat that older example as fixed-grid illustration, not a setting.
-  Older centered-scroll descriptions also conflict with the current fixed view
-  and are superseded proposals; see the not-implemented Pattern paging draft above.
+  Fixed pages and state-specific browsing now follow the approved, not-implemented
+  Pattern navigation/playback contract above; centered scrolling is superseded.
 - Instrument entry and previous/next/return bindings are provisional owner-validation
   choices. Headers, NOTE_OFF timing fields and IDs outside 01-99
   remain unavailable; their future interpretation needs an owner decision.

@@ -61,7 +61,7 @@ size against the current usable bounds.
 | Toggle selected header mute once per press | Alt+Up or Alt+Down on channel-number header | A on header |
 | Start / pause / continue | Space | Start |
 | Stop and reset | Enter / keypad Enter | B (also L1+B) |
-| Decrease / increase BPM | Keypad ? / + | R1+D-pad Left / Right |
+| Decrease / increase BPM | Keypad - / + | R1+D-pad Left / Right |
 | Open Instrument for this cell's slot | Ctrl+Up | Select+D-pad Up |
 | Open Load / Save | Ctrl+Left | Select+D-pad Left |
 | Exit and save session | Ctrl+X or close window | Select+Start twice within 400 ms |
@@ -72,6 +72,24 @@ Alt+Up/Down and L1+Up/Down, not Instrument editor Left/Right, OFF timing or BPM.
 Unmodified PgUp/PgDn have no Pattern value, OFF timing or mute action; paging is
 not implemented. Alt+arrows do not fall through to ordinary arrow navigation.
 No Undo/Redo or direct typed note/slot shortcut is currently mapped.
+
+### Approved future Pattern navigation (not implemented)
+
+The [mode table and navigation/playback contract](UI_SCREEN_MAP.md#mode-table)
+define the intended controls. Stopped/Paused arrows cross between fixed pages and
+PgUp/PgDn explicitly selects pages. While Playing, ordinary row arrows wrap within
+the displayed page; PgUp/PgDn selects a pending Pattern target in Pattern playback,
+or browses distinct Tune POS entries without changing playback in Tune playback.
+Pattern switching enters the selected page after the previous Pattern finishes;
+the four-row display lock begins at actual transition. Tune browsing persists
+through key release/internal page boundaries until actual next-POS transition.
+
+Stopped/Paused has no ribbon. Continue retains D0054's reported paused-row
+beginning and loop index; intended UI return is to the original paused playback
+Pattern/page, independently of editor browsing. See the contract for deferred
+Play Page/Live mode and unresolved policies. Handheld R2+D-pad Up/Down is only a
+proposal pending physical R36H mapping verification. The current controls table
+above describes implemented behavior and does not claim these navigation changes.
 
 Instrument entry preserves Pattern playback with current live-edit firmware and
 captures the visit baseline in RAM. It opens the cell's explicit slot, otherwise
@@ -85,7 +103,7 @@ Load / Save retains STOP and session-save entry coordination.
 |---|---|---|
 | Previous / next actionable field | Up / Down (also Shift+Tab / Tab) | D-pad Up / Down |
 | Previous / next defined slot (focus Instrument slot) | Left / Right | D-pad Left / Right |
-| Edit MIDI Channel 1?16, on Channel | Left / Right | D-pad Left / Right |
+| Edit MIDI Channel 1-16, on Channel | Left / Right | D-pad Left / Right |
 | Edit Sample Root Note or Fine Tune | Left / Right | D-pad Left / Right |
 | Cycle Type backward / forward | Left / Right on Type | D-pad Left / Right on Type |
 | Open Sample Browser | Enter on Load | A on Load |
@@ -451,7 +469,7 @@ acknowledgement and synchronization. Successful Load returns to Pattern stopped.
 | Cancel recovery confirmation / leave recovery | Escape / Backspace | B |
 | Stop playback while device state is uncertain | Enter | B |
 | Exit during device/storage warning | Ctrl+X or close window | Select+Start twice within 400 ms |
-| Raise / lower internal listening volume | No keyboard binding | Physical volume + / ? when captured by BTX |
+| Raise / lower internal listening volume | No keyboard binding | Physical volume + / - when captured by BTX |
 | Cancel an opt-in diagnostic run | Escape / close window | B / Select |
 
 Recovery never starts playback automatically. Physical volume keys remain OS

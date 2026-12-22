@@ -1867,6 +1867,24 @@ introduce LPB or change the timing model. External-format importers remain
 responsible for conversion per [D0031](#d0031---external-format-import); this
 decision does not adopt an external format's FX encoding or combination rules.
 
+### Approved navigation and playback intent
+
+The owner-approved [Pattern navigation/playback contract](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented)
+is the canonical UI specification: fixed 32-row pages, independent edit/playback
+positions, state-specific arrows and PgUp/PgDn, one pending Pattern target with
+selected-page entry and a four-row lock from actual transition, and display-only
+Tune POS browsing until the playing POS completes. Teensy remains authoritative
+for timing/transitions; BTX handles UI/preparation. No new protocol is specified.
+
+D0054 remains unchanged: Continue replays the beginning of the reported paused
+row with its loop index and exactly-once commands. Returning the display to the
+original paused playback Pattern/page is intended UI behavior consistent with
+D0054, not an implemented claim. Editor browsing never selects the resume point.
+Live mode and explicit Play Page remain separate deferred proposals; 16-row UI
+work is deferred without removing format support. Unspecified browsing order,
+lock/input and Pause interaction policies require owner review as listed in the
+canonical contract.
+
 ### Pending decisions
 
 - FX names, codes and parameter representation.
@@ -1877,13 +1895,16 @@ decision does not adopt an external format's FX encoding or combination rules.
   OFF handling at transitions. Interaction with paused current-row replay per
   [D0054](#d0054---paused-pattern-row-replay) must also be defined.
 - Live length changes, resizing/data retention and undo semantics.
-- Paging/scrolling for 64-row patterns on the current 32-row display.
+- Remaining navigation interactions listed in the approved contract; fixed pages
+  and the state-specific browsing lifecycle are decided, not scrolling.
 
 ### Implementation status
 
-The current 16-row realtime capacity and single-pattern looping remain unchanged.
-This decision records design only; it does not implement variable realtime pattern
-capacity, multiple-pattern sequencing or flow FX.
+The earlier 16-row capacity note is superseded by current bounded 64-row support
+and the 32-row default fixture/display. Single-pattern looping remains the runtime
+baseline. Capacity is not evidence of paging, multiple-pattern/order sequencing,
+selected-page transitions or flow FX. The navigation contract records approved
+intent only; it adds no implementation or test/physical acceptance claim.
 
 ## D0057 — Host Configuration and Safe Recovery
 
