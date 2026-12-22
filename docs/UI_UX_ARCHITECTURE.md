@@ -232,7 +232,8 @@ without row scrolling. Alternative numbering modes change presentation only.
 16-row UI work remains deferred while format support is preserved. See the
 [Pattern navigation/playback contract](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented);
 the same-Pattern fixed-page foundation is implemented, with the full mode contract
-and physical/listening acceptance still incomplete.
+still incomplete. The owner confirmed physical acceptance of single-Pattern
+paging and editing. Multi-Pattern and Tune playback acceptance remain open.
 
 ## Pattern Row Geometry
 

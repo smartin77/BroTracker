@@ -79,6 +79,26 @@ Up or Previous Beat from absolute row 1 enters the header, and Down or Next Beat
 returns to absolute row 1. Alt+arrows do not fall through to ordinary arrow navigation.
 No Undo/Redo or direct typed note/slot shortcut is currently mapped.
 
+### Approved future playback mode controls
+
+| Action | Windows | Handheld |
+|---|---|---|
+| Cycle playback mode backward / forward | Home / End | Standalone Select cycles forward on release |
+| Start / Pause / Continue | Space | Start |
+| Stop | Enter | B |
+
+A single left click anywhere on the mode indicator (triangle, label, or
+background) cycles forward like End or standalone Select. Mouse, keyboard and
+handheld requests follow the same transition rules.
+
+Mode selection is allowed while Stopped and Playing. Select in any chord must
+leave the mode unchanged, including existing Select combinations and double
+Select+Start Exit. Existing transport bindings remain in use. The mode cycling
+actions and seamless transitions are future work. Start in Tun uses the selected
+POS. During Playing a mode request takes effect at the actual playing Pattern's
+end. The full rules and pending decisions are in
+[D0056](ARCHITECTURE_DECISIONS.md#approved-playback-modes-and-transitions).
+
 ### Approved navigation contract and implemented foundation
 
 The [mode table and navigation/playback contract](UI_SCREEN_MAP.md#mode-table)

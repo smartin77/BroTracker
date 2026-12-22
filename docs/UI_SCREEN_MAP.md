@@ -260,6 +260,35 @@ POS and its playback page containing the ribbon. An internal 32-row page boundar
 within the same playing POS does not end this browsing interval. Ordinary Tune
 browsing is distinct from deferred Live mode.
 
+#### Playback mode controls and header
+
+Approved future behavior. Home/End cycles backward/forward through available
+playback modes. A standalone handheld Select press cycles forward on release.
+Select used in any chord must not change mode. Preserve existing Select
+combinations and double Select+Start Exit. Space/Start handles Start, Pause and
+Continue. Enter/B stops playback. Mode selection is allowed while Stopped and
+Playing. Starting in Tun starts at the selected POS. During Playing the actual
+Pattern end controls the mode transition under
+[D0056](ARCHITECTURE_DECISIONS.md#approved-playback-modes-and-transitions).
+
+Approved exact header order and example:
+
+```text
+TUNE: Joes04.btt    BPM:140.00  PAT:01  POS:01  ► Pat
+```
+
+The mode indicator is rightmost and always visible. Its labels are `► Pat`,
+`► Tun`, and `► Live` (future mode, unavailable for selection). While Playing,
+use the existing turquoise background with black text. While Stopped or Paused,
+show the indicator without inversion. Draw the isosceles playback triangle
+directly in the UI and preserve the BT font. Pending-mode indication is a
+separate owner decision.
+
+The entire mode indicator is clickable, including its triangle, label and
+background. A single left mouse click cycles forward through available modes,
+equivalent to End or standalone Select. During Playing, the same seamless
+transition rules apply at the actual playing Pattern end.
+
 #### Deferred proposals and unresolved decisions
 
 - **Live mode:** deferred intent for seamless realtime selection/reordering of
@@ -306,7 +335,10 @@ PgUp/PgDn Pattern target selection while Playing, selected-page transitions,
 four-row locks, Tune POS browsing/return, Live mode, Play Page and R2 handling
 remain unimplemented. The approved Tune view return remains only at the actual
 next-POS transition. Automated functional/rendering checks are separate from
-physical/listening acceptance. See the
+physical/listening acceptance. The owner confirmed physical acceptance of
+single-Pattern paging and editing. Multi-Pattern and Tune playback acceptance
+remain outside that scope. Mode controls, transitions and the revised header
+remain approved future work. See the
 [implementation report](../_backyard/pattern-paging/REPORT.md), prior
 [contract review](../_backyard/pattern-navigation-contract/REPORT.md) and
 [remaining TODO](TODO_LIST.md#pattern-paging-next-implementation).
@@ -598,7 +630,8 @@ context/persistence is not implemented; no project is fabricated from dummy tune
 data. Accepted/restored document destination, where already available to BTX,
 remains authoritative across navigation/reconnect and unsuccessful replacement.
 The full name is preserved in context; glyphs are clipped to the existing title
-space without moving BPM/PAT/POS. Connection/mismatch stays in status areas.
+space without moving the current BPM/POS/PAT fields. The approved future
+header uses BPM/PAT/POS followed by the mode indicator. Connection/mismatch stays in status areas.
 The general Load / Save layout is implemented; see the current controls below.
 
 The general Load / Save screen shares the Instrument browser and full-width Pattern

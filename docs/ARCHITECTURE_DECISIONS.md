@@ -1885,12 +1885,34 @@ work is deferred without removing format support. Unspecified browsing order,
 lock/input and Pause interaction policies require owner review as listed in the
 canonical contract.
 
+### Approved playback modes and transitions
+
+Pat loops the playing Pattern. Changing PAT during Pat playback preserves POS.
+Tun starts at the selected POS and loops the Tune order continuously by default,
+wrapping from the final POS to POS 01. Configurable Stop At End is deferred.
+
+During Playing, apply a requested mode change at the actual end of the currently
+playing Pattern. An internal 32-row display-page boundary does not trigger a mode
+change. Tun to Pat finishes the playing POS and starts looping its Pattern.
+Pat to Tun finishes the playing Pattern and continues at the POS after the
+preserved playback POS, wrapping to POS 01 as needed.
+
+Use authoritative playback context for these transitions. Browsed PAT/POS
+display context does not determine the transition source or destination. Teensy
+owns realtime timing and transitions. BTX owns UI and preparation. Existing
+approved PAT/POS browsing, selected-page entry, and the four-row display lock on
+Pattern switching still apply. Continue follows D0054.
+
+Pending mode request behavior, interactions with Pause and overlapping
+transitions, and pending-mode indication require separate owner decisions. See
+the [mode controls and header](UI_SCREEN_MAP.md#playback-mode-controls-and-header).
+
 ### Pending decisions
 
 - FX names, codes and parameter representation.
 - Conflict resolution for multiple flow commands on one row.
 - Invalid destination handling.
-- End-of-sequence behavior and standalone pattern-loop semantics.
+- Configurable Stop At End behavior. Default Tune looping and POS wrap are approved.
 - Sounding audio/MIDI notes, instrument continuation and deferred EndOfPosition
   OFF handling at transitions. Interaction with paused current-row replay per
   [D0054](#d0054---paused-pattern-row-replay) must also be defined.
@@ -1902,9 +1924,9 @@ canonical contract.
 
 The earlier 16-row capacity note is superseded by current bounded 64-row support
 and the 32-row default fixture/display. Single-pattern looping remains the runtime
-baseline. Capacity is not evidence of paging, multiple-pattern/order sequencing,
-selected-page transitions or flow FX. The navigation contract records approved
-intent only; it adds no implementation or test/physical acceptance claim.
+baseline. Single-Pattern paging and editing are implemented and physically accepted by
+the owner. Multi-Pattern transitions, Tune sequencing, playback mode selection
+and transitions, and flow FX remain future work.
 
 ## D0057 — Host Configuration and Safe Recovery
 

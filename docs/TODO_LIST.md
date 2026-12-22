@@ -88,7 +88,8 @@ renumber them. Remaining Undo/Redo, Sample mutation and arrangement gaps are bel
 
 Follow the [approved navigation/playback contract and mode table](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented).
 The full contract remains intended behavior. The same-Pattern foundation below is
-implemented with automated coverage; physical/listening acceptance is separate.
+implemented with automated coverage and owner-confirmed physical acceptance
+of single-Pattern paging and editing.
 See the [implementation report](../_backyard/pattern-paging/REPORT.md).
 
 * [x] Add one fixed page for 32-row Patterns and two for existing 64-row Patterns,
@@ -105,8 +106,9 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
   the current page. Beat steps remain page-local.
 * [ ] Add cross-screen/Pattern Continue display return under the approved contract;
   agree additional cursor-restoration/pending-target interactions before implementation.
-* [ ] Physically qualify both pages and held-edit release barriers on Windows and
-  handheld, including JOES04 playback/listening without assuming full MOD fidelity.
+* [x] Record owner-confirmed physical acceptance of single-Pattern paging and editing.
+* [ ] Qualify platform-specific held-edit release barriers and JOES04 listening
+  separately. Multi-Pattern and Tune playback acceptance remain open.
 * [ ] Pattern playback: PgUp/PgDn immediately displays previous/next Pattern,
   replacing the one pending target. Finish the previous Pattern, switch seamlessly
   to the selected page's beginning, and lock display for one beat/four rows from
@@ -118,6 +120,21 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
 * [ ] Obtain owner decisions on 64-row page/Pattern browsing order, additional
   lock/input and Pause cursor/pending-target interactions. Verify proposed
   handheld R2 mapping before relying on it.
+
+### Playback modes and seamless transitions
+
+* [ ] Implement approved Home/End and standalone Select release mode cycling,
+  preserving Select chords, double Select+Start Exit and current transport bindings.
+  A single left click anywhere on the mode indicator cycles forward under the
+  same transition rules.
+* [ ] Implement selected-POS Tune start, default continuous looping and POS 01
+  wrap, and seamless Pat/Tun transitions at actual Pattern end using authoritative
+  playback context. Preserve POS on PAT changes.
+* [ ] Implement the approved rightmost mode indicator and TUNE/BPM/PAT/POS order
+  with direct triangle rendering and Playing colors.
+* [ ] Obtain owner decisions on pending requests, Pause and overlapping transitions,
+  and pending-mode indication. Keep configurable Stop At End and Live deferred.
+  [D0056](ARCHITECTURE_DECISIONS.md#approved-playback-modes-and-transitions)
 
 ### Later Pattern proposals
 
@@ -157,7 +174,7 @@ Project/Module packaging and XM remain deferred. Reuse existing
 ### Sequencing and Pattern lengths
 
 * [ ] Design native order sequencing, Pattern Break/Position Jump, transition
-  ordering, sounding audio/MIDI and deferred OFF handling, loop/end behavior and
+  ordering, sounding audio/MIDI and deferred OFF handling, optional Stop At End behavior and
   temporary playback ranges. Resolve FX conflict/invalid-target and undo rules.
   [D0056](ARCHITECTURE_DECISIONS.md) [Scheduler](SCHEDULER.md)
 * [ ] Specify Pattern creation/resize/data retention and apply the configured
