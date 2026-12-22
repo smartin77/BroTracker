@@ -27,6 +27,7 @@ struct LivePlaybackView
     std::optional<BroTracker::PatternPerformance> callback_performance;
     std::uint32_t tempo_hundredths=0,desired_tempo=0; bool tempo_pending=false;
     std::array<float,8> channel_meter_levels{};
+    bool device_playing = false;
 };
 constexpr std::uint32_t kLivePositionStaleMs = 500;
 constexpr std::uint32_t kCallbackPerformanceStaleMs = 3000;

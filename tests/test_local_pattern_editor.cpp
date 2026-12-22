@@ -53,13 +53,13 @@ TEST_CASE(TuneHeaderClipsLongIdentityOnlyAtRenderingAndKeepsBpmPatPosPixels) {
     Framebuffer normal(640,480),long_name(640,480);auto live=ConnectedDraft();
     RenderMainScreen(long_name,tune,pattern,live,nullptr,host);
     host.project_name={};RenderMainScreen(normal,tune,pattern,live,nullptr,host);
-    for(unsigned y=0;y<26;++y)for(unsigned x=485;x<640;++x){const auto i=y*640+x;
+    for(unsigned y=0;y<26;++y)for(unsigned x=449;x<640;++x){const auto i=y*640+x;
         CHECK(!std::memcmp(&normal.PixelData()[i],&long_name.PixelData()[i],sizeof(Color)));}
-    CHECK(!PatternRenderReference::SameRect(normal,long_name,43,9,485-43,8));
+    CHECK(!PatternRenderReference::SameRect(normal,long_name,43,9,449-43,8));
     CHECK_EQ(BroTracker::ResolveTuneTitle(full,"Tunes/a.btt"),full);
     const std::string destination="Tunes/"+std::string(500,'W')+".btt";
     host.btt_destination=destination;RenderMainScreen(long_name,tune,pattern,live,nullptr,host);
-    for(unsigned y=0;y<26;++y)for(unsigned x=485;x<640;++x){const auto i=y*640+x;
+    for(unsigned y=0;y<26;++y)for(unsigned x=449;x<640;++x){const auto i=y*640+x;
         CHECK(!std::memcmp(&normal.PixelData()[i],&long_name.PixelData()[i],sizeof(Color)));}
     CHECK_EQ(BroTracker::ResolveTuneTitle({},destination),destination.substr(6));
     Framebuffer expected=normal;DrawText(expected,43,9,"new tune",Color{255,255,255});
@@ -74,8 +74,8 @@ TEST_CASE(TuneHeaderClipsLongIdentityOnlyAtRenderingAndKeepsBpmPatPosPixels) {
     host.btt_pattern_id=1234;live->tempo_hundredths=100005;host.btt_destination={};
     host.project_name=full;RenderMainScreen(long_name,tune,pattern,live,nullptr,host);
     host.project_name={};RenderMainScreen(normal,tune,pattern,live,nullptr,host);
-    CHECK(PatternRenderReference::SameRect(normal,long_name,467,0,640-467,26));
-    CHECK(!PatternRenderReference::SameRect(normal,long_name,43,9,467-43,8));
+    CHECK(PatternRenderReference::SameRect(normal,long_name,431,0,640-431,26));
+    CHECK(!PatternRenderReference::SameRect(normal,long_name,43,9,431-43,8));
 }
 
 namespace {
@@ -92,6 +92,27 @@ std::optional<LivePlaybackView> ConnectedDraft() {
     return live;
 }
 }
+TEST_CASE(SharedPatHeaderShowsAuthoritativePlayingInversion) {
+    CHECK(LoadUiFont("assets/fonts/brotracker.btf"));
+    Tune tune;
+    Pattern pattern;
+    HostPanelInformation host;
+    host.btt_destination = "Tunes/Joes04.btt";
+    auto live = ConnectedDraft();
+    live->tempo_hundredths = 14000;
+    Framebuffer actual(640, 480), expected(640, 480);
+    for (bool browser : {false, true}) {
+        host.load_save_screen = browser;
+        for (int state = 0; state < 3; ++state) {
+            live->position.paused = state == 1;
+            live->device_playing = state == 2;
+            RenderMainScreen(actual, tune, pattern, live, nullptr, host);
+            PatternRenderReference::Header(expected, "Joes04.btt", "140.00", false, state == 2);
+            CHECK(PatternRenderReference::SameRect(actual, expected, 0, 0, 640, 26));
+        }
+    }
+}
+
 TEST_CASE(BpmPendingIndicationChangesOnlyNumberColorAndClearsWithExistingState) {
     CHECK(LoadUiFont("assets/fonts/brotracker.btf"));
     Framebuffer fb(640, 480); Tune tune; Pattern preview;
@@ -100,8 +121,8 @@ TEST_CASE(BpmPendingIndicationChangesOnlyNumberColorAndClearsWithExistingState) 
     RenderMainScreen(fb, tune, preview, live);
     const Framebuffer white = fb;
     Framebuffer expected = white;
-    // BPM label at489; its reserved six-cell value starts513. Only the value changes color.
-    DrawFixedText(expected, 513, 9, "125.05", Color{255, 160, 64});
+    // BPM label at453; its reserved six-cell value starts477. Only the value changes color.
+    DrawFixedText(expected, 477, 9, "125.05", Color{255, 160, 64});
     CHECK(std::memcmp(white.PixelData(), expected.PixelData(), 640 * 26 * sizeof(Color)) != 0);
 
     for (int indication = 0; indication < 2; ++indication) {

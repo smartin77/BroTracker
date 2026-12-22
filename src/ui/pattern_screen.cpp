@@ -125,7 +125,7 @@ namespace
             constexpr int cell_width = 6;
             constexpr int title_x = 43;
             constexpr int title_gap = 4;
-            constexpr int right_inset = 7;
+            constexpr int mode_width = 36;
 
             const int width = static_cast<int>(framebuffer.Width());
             framebuffer.Rectangle(layout.pattern_x, 0, width - layout.pattern_x, layout.header_height, border);
@@ -145,15 +145,30 @@ namespace
             const std::string tempo_label = "BPM:";
             const std::string position_text = FormatHeaderNumber(position);
             const std::string pattern_text = FormatHeaderNumber(pattern_id);
-            const int pat_x = width - right_inset - text_width("PAT:") - text_width(pattern_text);
-            const int pos_x = pat_x - cell_width - text_width("POS:") - text_width(position_text);
+            const int mode_x = width - 1 - mode_width;
+            const int pos_x = mode_x - cell_width - text_width("POS:") - text_width(position_text);
+            const int pat_x = pos_x - cell_width - text_width("PAT:") - text_width(pattern_text);
             const int tempo_value_width = std::max(6 * cell_width, text_width(tempo));
-            const int tempo_x = pos_x - cell_width - text_width(tempo_label) - tempo_value_width;
+            const int tempo_x = pat_x - cell_width - text_width(tempo_label) - tempo_value_width;
             DrawText(framebuffer, 7, y, "TUNE:", header_name);
             DrawClippedText(framebuffer, title_x, y, tempo_x - title_gap - title_x, title, header_value);
             draw_field(tempo_x, tempo_label, tempo, tempo_color);
-            draw_field(pos_x, "POS:", position_text, header_value);
             draw_field(pat_x, "PAT:", pattern_text, header_value);
+            draw_field(pos_x, "POS:", position_text, header_value);
+
+            const bool playing = live && live->device_playing;
+            const Color mode_ink = playing ? Color{0, 0, 0} : row_header_bright;
+            if (playing) {
+                framebuffer.FilledRectangle(mode_x, 1, mode_width, layout.header_height - 2, row_header_bright);
+            }
+            constexpr int triangle_half_height = 4;
+            constexpr int triangle_center_y = 13;
+            for (int column = 0; column <= triangle_half_height; ++column) {
+                const int half_height = triangle_half_height - column;
+                framebuffer.VerticalLine(mode_x + 5 + column,
+                    triangle_center_y - half_height, triangle_center_y + half_height, mode_ink);
+            }
+            DrawFixedText(framebuffer, mode_x + 12, y, "Pat", mode_ink);
             return;
         }
 

@@ -130,8 +130,9 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
 * [ ] Implement selected-POS Tune start, default continuous looping and POS 01
   wrap, and seamless Pat/Tun transitions at actual Pattern end using authoritative
   playback context. Preserve POS on PAT changes.
-* [ ] Implement the approved rightmost mode indicator and TUNE/BPM/PAT/POS order
-  with direct triangle rendering and Playing colors.
+* [x] Display the rightmost Pat indicator in TUNE/BPM/PAT/POS order, with a
+  directly drawn triangle and Playing inversion from device state.
+* [ ] Physically verify the shared Pat header on Windows and handheld.
 * [ ] Obtain owner decisions on pending requests, Pause and overlapping transitions,
   and pending-mode indication. Keep configurable Stop At End and Live deferred.
   [D0056](ARCHITECTURE_DECISIONS.md#approved-playback-modes-and-transitions)

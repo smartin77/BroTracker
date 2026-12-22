@@ -4,6 +4,7 @@
 #include "ui/text_renderer.h"
 #include "ui/bitmap_font.h"
 #include <cstring>
+#include <cstdlib>
 namespace PatternRenderReference {
 inline constexpr Color background{16,16,16},purple{130,130,196},turquoise{76,195,201};
 inline bool SameRect(const Framebuffer& a,const Framebuffer& b,int x,int y,int width,int height) {
@@ -28,14 +29,21 @@ inline void Counter(Framebuffer& fb,const std::string& text) {
     HostBitmap::Text(fb,face,(29-HostBitmap::Measure(face,text).width)/2,
         29+(26-face.line)/2+face.ascent,text,turquoise);
 }
-// Two-digit POS/PAT, six-cell BPM reserve, no performance field. Literal approved anchors.
-inline void Header(Framebuffer& fb,const std::string& title,const std::string& tempo,bool pending=false) {
+// Literal 640px anchors for the shared header and Pat indicator.
+inline void Header(Framebuffer& fb,const std::string& title,const std::string& tempo,
+                   bool pending=false,bool playing=false) {
     fb.Clear(background);fb.Rectangle(0,0,640,26,{64,64,64});
     DrawText(fb,7,9,"TUNE:",purple);
-    DrawClippedText(fb,43,9,485-43,title,{255,255,255});
-    DrawFixedText(fb,489,9,"BPM:",purple);
-    DrawFixedText(fb,513,9,tempo,pending?Color{255,160,64}:Color{255,255,255});
-    DrawFixedText(fb,555,9,"POS:",purple);DrawFixedText(fb,579,9,"01",{255,255,255});
-    DrawFixedText(fb,597,9,"PAT:",purple);DrawFixedText(fb,621,9,"01",{255,255,255});
+    DrawClippedText(fb,43,9,449-43,title,{255,255,255});
+    DrawFixedText(fb,453,9,"BPM:",purple);
+    DrawFixedText(fb,477,9,tempo,pending?Color{255,160,64}:Color{255,255,255});
+    DrawFixedText(fb,519,9,"PAT:",purple);
+    DrawFixedText(fb,543,9,"01",{255,255,255});
+    DrawFixedText(fb,561,9,"POS:",purple);
+    DrawFixedText(fb,585,9,"01",{255,255,255});
+    const Color ink=playing?Color{0,0,0}:turquoise;
+    if(playing)fb.FilledRectangle(603,1,36,24,turquoise);
+    for(int y=9;y<=17;++y)fb.HorizontalLine(608,612-std::abs(y-13),y,ink);
+    DrawFixedText(fb,615,9,"Pat",ink);
 }
 }

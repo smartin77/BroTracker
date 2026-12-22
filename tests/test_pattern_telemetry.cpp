@@ -155,11 +155,13 @@ TEST_CASE(PatternTelemetryPausedVersion2ReconnectAndCommandBarriers) {
     session.port->output.clear();
     session.Receive("BTTEST1 PAUSED\n"); CHECK(session.serial.TransportPending()); // Wrong ACK.
     session.Receive("BTTEST1 CONTINUED\nBTPATTERN1 POS 2 1 1 96 1 0 16 2\n");
-    CHECK(session.serial.Playing()); CHECK_EQ(session.View().position.row, 1);
+    CHECK(session.serial.Playing()); CHECK(session.View().device_playing);
+    CHECK_EQ(session.View().position.row, 1);
     CHECK(session.serial.Pause());
     session.Tick(); session.Tick(); CHECK_EQ(session.port->output, "BTTEST1 PAUSE\n");
     session.Receive("BTTEST1 PAUSED\nBTPATTERN1 POS 2 2 1 100 1 0 16 2\n");
-    CHECK(session.serial.Paused()); CHECK_EQ(session.View().position.tick, 100);
+    CHECK(session.serial.Paused()); CHECK(!session.View().device_playing);
+    CHECK_EQ(session.View().position.tick, 100);
     session.port->online = false; session.Tick(); CHECK(!session.serial.PlaybackView(session.now));
     CHECK(!session.serial.SupportsPatternTransport());
     session.port->online = true; session.port->output.clear(); session.now += 1000;

@@ -79,6 +79,10 @@ Up or Previous Beat from absolute row 1 enters the header, and Down or Next Beat
 returns to absolute row 1. Alt+arrows do not fall through to ordinary arrow navigation.
 No Undo/Redo or direct typed note/slot shortcut is currently mapped.
 
+The rightmost Pat indicator displays the current supported mode. It inverts
+while the device reports Playing and remains visible while Stopped or Paused.
+Mode selection is future work.
+
 ### Approved future playback mode controls
 
 | Action | Windows | Handheld |

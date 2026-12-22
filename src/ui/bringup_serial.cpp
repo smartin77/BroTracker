@@ -940,6 +940,7 @@ std::optional<LivePlaybackView> BringUpSerial::PlaybackView(std::uint32_t now) c
     }
     if (!connected_) return std::nullopt;
     auto view = live_;
+    view.device_playing = Playing();
     view.channel_meter_levels=channel_meters_.Levels(now);
     if(now-performance_at_>=kCallbackPerformanceStaleMs) view.callback_performance.reset();
     if (const auto* snapshot = pattern_assembler_.Snapshot()) view.device_pattern = *snapshot;
