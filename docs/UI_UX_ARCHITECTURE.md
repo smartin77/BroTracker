@@ -231,7 +231,8 @@ Approved intended behavior uses one fixed page for 32 rows and two for 64 rows,
 without row scrolling. Alternative numbering modes change presentation only.
 16-row UI work remains deferred while format support is preserved. See the
 [Pattern navigation/playback contract](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented);
-fixed-page navigation is not implemented.
+the same-Pattern fixed-page foundation is implemented, with the full mode contract
+and physical/listening acceptance still incomplete.
 
 ## Pattern Row Geometry
 
@@ -489,10 +490,11 @@ The playback marker may be rendered as a horizontal frame/highlight spanning the
 ### Edit Mode
 
 Editing and realtime jamming retain an independent edit frame while Playing.
-The approved, not-implemented
+The approved
 [Pattern navigation/playback contract](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented)
 replaces centered cursor/row scrolling: fixed pages, cross-page arrows while
-Stopped/Paused, and page-local row-arrow wrap while Playing. Playback-driven page
+Stopped/Paused, and intended page-local row-arrow wrap while Playing (wrap/header
+redesign is deferred in the first same-Pattern slice). Playback-driven page
 changes preserve channel, field and relative screen row; page changes cancel
 held edit repetition until a fresh press.
 
@@ -505,8 +507,9 @@ Live mode/Play Page and unresolved interactions are specified in the contract.
 ## Current Position Highlighting
 
 Intended behavior: show the playback ribbon only while Playing. Stopped/Paused
-shows the independent edit frame without a playback ribbon. Current Paused
-highlight behavior differs; see the contract's implementation notes. While Playing,
+shows the independent edit frame without a playback ribbon. The former Paused
+highlight has been removed in the same-Pattern foundation; see the contract's
+implementation notes. While Playing,
 actual playback drives display following with the explicit Pattern/Tune browsing
 intervals defined there.
 

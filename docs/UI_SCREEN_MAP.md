@@ -175,11 +175,14 @@ no new background bands. See [palette and priorities](UI_UX_ARCHITECTURE.md).
 Implemented 2026-10-22; actual Windows BTX changes visually approved by the user.
 Handheld visual approval remains pending.
 
-### Future Pattern paging - owner-agreed draft, NOT IMPLEMENTED
+<a id="future-pattern-paging---owner-agreed-draft-not-implemented"></a>
+
+### Pattern navigation/playback contract - partial implementation
 
 Approved intended navigation/playback contract (owner revision, 2026-12-22).
 This replaces conflicting paging drafts; it does not claim implementation or
-qualification. The owner is architect and final decision-maker; ChatGPT provides
+qualification of the full contract. The same-Pattern foundation is described
+in the implementation notes below. The owner is architect and final decision-maker; ChatGPT provides
 technical guidance/review and Codex implements agreed tasks. See
 [D0056](ARCHITECTURE_DECISIONS.md#d0056--pattern-length-and-playback-flow).
 
@@ -221,7 +224,8 @@ Intended UI behavior consistent with D0054: Continue restores the display to the
 original paused playback Pattern/page, even after another page or screen was
 browsed or edited. The edit cursor's browsing position must not become the resume
 point. Playback continuation context and editor/view context are independent.
-This return is not claimed to be implemented. Additional cursor-restoration and
+Same-Pattern playback-page return is implemented as noted below; switching back
+from another screen/Pattern remains intended behavior. Additional cursor-restoration and
 pending-target policies are unspecified; obtain owner decisions before dependent
 implementation.
 
@@ -276,18 +280,36 @@ browsing is distinct from deferred Live mode.
 
 #### Current implementation differences
 
-Current code has bounded 64-row storage/transfer and a 32-row display, not the
-fixed-page navigation or Pattern/Tune browsing/transition contract above.
-PgUp/PgDn paging and R2 handling are not implemented. Ordinary editor Up enters
-channel headers from row one; Down is bounded by active rows, rather than using
-the agreed Playing page-local wrap. `ResolvePatternDisplay` currently permits a
-fresh Paused playback highlight, contrary to the intended no-ribbon Paused view.
-Independent editor and telemetry positions exist; player Continue already replays
-the reported paused row per D0054. The paused-page/screen return, pending Pattern
-target, transition lock and POS browsing lifecycle remain intended UI behavior,
-not implemented/tested features. See the
-[review evidence](../_backyard/pattern-navigation-contract/REPORT.md) and
-[implementation TODO](TODO_LIST.md#pattern-paging-next-implementation).
+Implemented same-Pattern foundation (2026-12-22): one fixed page for 32 rows,
+two for existing 64-row Patterns, with absolute row labels/cell targeting and all
+existing numbering modes. Stopped/Paused row navigation reveals the adjacent page
+at 32/33. Windows PgUp/PgDn selects the previous/next page, bounded within the
+current Pattern and preserving cursor channel/field/relative screen row.
+
+Fresh, validated Playing telemetry follows page boundaries and loop wrap, preserving
+the independent edit frame's relative row/channel/field. Stopped/Paused has no
+ribbon; a Playing ribbon requires matching displayed dimensions/data and page.
+Page changes cancel held value repetition until a physical release/fresh press;
+already captured edits retain their original absolute cells. Continue follows
+D0054 unchanged and returns the viewport to the reported playback page after
+same-Pattern paused browsing. No viewport change sends a playback command.
+Existing 16-row support remains; its UI is not redesigned.
+
+Owner clarification for this slice: beat navigation uses the current cursor's
+32-row page, with existing four-row steps and no page crossing. Existing header
+access above absolute row 1 is preserved. Playing ordinary arrow wrap/header
+redesign remains deferred; existing absolute row navigation can leave the edit
+cursor outside the followed page. This foundation does not claim that part of
+the full contract, or cross-screen/Pattern Continue display return, is implemented.
+
+PgUp/PgDn Pattern target selection while Playing, selected-page transitions,
+four-row locks, Tune POS browsing/return, Live mode, Play Page and R2 handling
+remain unimplemented. The approved Tune view return remains only at the actual
+next-POS transition. Automated functional/rendering checks are separate from
+physical/listening acceptance. See the
+[implementation report](../_backyard/pattern-paging/REPORT.md), prior
+[contract review](../_backyard/pattern-navigation-contract/REPORT.md) and
+[remaining TODO](TODO_LIST.md#pattern-paging-next-implementation).
 
 ### 2. Event Detail
 

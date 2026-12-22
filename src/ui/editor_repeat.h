@@ -20,12 +20,13 @@ public:
     {
         Cancel();
         if (!editor.Ready() || (action != EditorAction::Increment && action != EditorAction::Decrement)) return false;
+        page_revision_ = editor.PageRevision();
         action_ = action; started_ = last_ = now; repeated_ = false;
         return editor.Apply(action);
     }
     bool Tick(std::uint32_t now, bool enabled, LocalPatternEditor& editor) noexcept
     {
-        if (!enabled || !editor.Ready()) { Cancel(); return false; }
+        if (!enabled || !editor.Ready() || page_revision_ != editor.PageRevision()) { Cancel(); return false; }
         if (action_ == EditorAction::None) return false;
         const auto held = std::uint32_t(now - started_);
         const auto interval = EditorRepeatTiming::Interval(held,repeated_);
@@ -50,6 +51,7 @@ private:
         return note == NOTE_OFF || (action_ == EditorAction::Increment && note == kPatternNoteMaximum) ||
             (action_ == EditorAction::Decrement && note == kPatternNoteMinimum);
     }
+    std::uint32_t page_revision_=0;
     EditorAction action_ = EditorAction::None;
     std::uint32_t started_ = 0, last_ = 0;
     bool repeated_ = false;

@@ -47,7 +47,8 @@ size against the current usable bounds.
 
 | Visible action | Windows | Handheld |
 |---|---|---|
-| Move between rows | Up / Down | D-pad Up / Down |
+| Move between rows (Stopped/Paused crosses fixed-page boundaries) | Up / Down | D-pad Up / Down |
+| Previous / next page within this Pattern (Stopped/Paused only) | PgUp / PgDn | No binding in this slice |
 | Move between Note and Instrument fields | Left / Right | D-pad Left / Right |
 | Previous / next channel | Shift+Tab / Tab | L1+D-pad Left / Right |
 | Previous / next beat | Shift+Up / Down | R1+D-pad Up / Down |
@@ -69,11 +70,14 @@ size against the current usable bounds.
 Up/Down and field/channel/beat navigation repeat when held. Note, Instrument and
 BPM value controls also repeat. The Pattern value-direction preference affects
 Alt+Up/Down and L1+Up/Down, not Instrument editor Left/Right, OFF timing or BPM.
-Unmodified PgUp/PgDn have no Pattern value, OFF timing or mute action; paging is
-not implemented. Alt+arrows do not fall through to ordinary arrow navigation.
+Unmodified PgUp/PgDn selects fixed pages only while Stopped/Paused, bounded
+within the current Pattern, preserving channel, field and relative screen row.
+It has no Pattern value, OFF timing or mute action and no Playing target-selection
+action. Beat steps stay within the cursor's current page; header access remains
+above absolute row 1. Alt+arrows do not fall through to ordinary arrow navigation.
 No Undo/Redo or direct typed note/slot shortcut is currently mapped.
 
-### Approved future Pattern navigation (not implemented)
+### Approved navigation contract and implemented foundation
 
 The [mode table and navigation/playback contract](UI_SCREEN_MAP.md#mode-table)
 define the intended controls. Stopped/Paused arrows cross between fixed pages and
@@ -88,8 +92,13 @@ Stopped/Paused has no ribbon. Continue retains D0054's reported paused-row
 beginning and loop index; intended UI return is to the original paused playback
 Pattern/page, independently of editor browsing. See the contract for deferred
 Play Page/Live mode and unresolved policies. Handheld R2+D-pad Up/Down is only a
-proposal pending physical R36H mapping verification. The current controls table
-above describes implemented behavior and does not claim these navigation changes.
+proposal pending physical R36H mapping verification. The controls table above
+describes implemented behavior.
+The [same-Pattern foundation notes](UI_SCREEN_MAP.md#current-implementation-differences)
+identify completed paging/following, paused ribbon removal, same-Pattern Continue
+page return and held-value cancellation. Playing arrow-wrap/header redesign,
+Pattern selection, Tune POS browsing and cross-screen Continue return remain
+deferred; the full navigation contract is not implemented.
 
 Instrument entry preserves Pattern playback with current live-edit firmware and
 captures the visit baseline in RAM. It opens the cell's explicit slot, otherwise

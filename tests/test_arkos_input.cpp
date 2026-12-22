@@ -963,3 +963,20 @@ TEST_CASE(SharedExitStillHeldDirectionsAndShouldersRequirePhysicalRelease) {
         CHECK(x.tempo_steps>previous_steps); // Both have now had their physical release.
     }
 }
+
+TEST_CASE(ArkOSPlaybackPageChangeBlocksHeldValueUntilPhysicalRelease) {
+    auto view=PatternView();view->position.rows=64;view->position.version=2;
+    view->device_pattern->pattern.active_rows=64;
+    view->device_pattern->pattern.cells[15][0]={60,0};view->device_pattern->pattern.cells[47][0]={69,0};
+    InputFixture f;f.editor.ResetContext();f.editor.Sync(view);f.editor.RestoreCursor({15,0,EditField::Note});
+    f.Edge(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);f.Edge(SDL_CONTROLLER_BUTTON_DPAD_UP);
+    CHECK_EQ(f.editor.Draft()->cells[15][0].note,61);
+    view->fresh=true;view->position.running=true;view->position.valid=true;
+    view->position.row=32;view->position.tick=32*96;f.editor.Sync(view);
+    CHECK_EQ(f.editor.Cursor().row,47u);f.input.Tick(400,true,f.editor);
+    CHECK_EQ(f.editor.Draft()->cells[47][0].note,69);
+    f.Edge(SDL_CONTROLLER_BUTTON_DPAD_UP);f.input.Tick(800,true,f.editor);
+    CHECK_EQ(f.editor.Draft()->cells[47][0].note,69);
+    f.Edge(SDL_CONTROLLER_BUTTON_DPAD_UP,false);f.now=801;f.Edge(SDL_CONTROLLER_BUTTON_DPAD_UP);
+    CHECK_EQ(f.editor.Draft()->cells[47][0].note,70);
+}

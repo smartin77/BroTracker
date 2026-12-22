@@ -4,6 +4,33 @@
 #include <cstdio>
 #include <utility>
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "%s\n", #x); return 1; } } while (0)
+static int PagingRegression() {
+    LivePlaybackView view;view.telemetry_available=true;view.position.rows=64;view.position.channels=2;view.position.version=2;
+    BroTracker::DevicePatternSnapshot snapshot;snapshot.transfer_id=1;snapshot.tempo_hundredths=12500;
+    snapshot.pattern.active_rows=64;snapshot.pattern.active_channels=2;
+    snapshot.pattern.cells[15][0]={60,0};snapshot.pattern.cells[47][0]={69,0};view.device_pattern=snapshot;
+    LocalPatternEditor editor;editor.Sync(view);editor.RestoreCursor({15,0,EditField::Note});WindowsEditorInput input;
+    auto key=[&](SDL_Keycode code,unsigned now,Uint32 type=SDL_KEYDOWN,SDL_Keymod mod=KMOD_NONE) {
+        SDL_Event e{};e.type=type;e.key.keysym.sym=code;e.key.keysym.mod=mod;return input.Handle(e,now,editor);
+    };
+    CHECK(key(SDLK_PAGEDOWN,0));CHECK(editor.PageStart()==32 && editor.Cursor().row==47);
+    key(SDLK_PAGEDOWN,1,SDL_KEYUP);CHECK(key(SDLK_PAGEUP,2));CHECK(editor.Cursor().row==15);
+    key(SDLK_PAGEUP,3,SDL_KEYUP);
+    CHECK(key(SDLK_UP,10,SDL_KEYDOWN,KMOD_ALT));CHECK(editor.Draft()->cells[15][0].note==61);
+    view.fresh=true;view.position.valid=true;view.position.paused=false;view.position.running=true;
+    view.position.row=32;view.position.tick=32*96;editor.Sync(view);
+    input.Tick(410,KMOD_ALT,editor);CHECK(editor.Draft()->cells[47][0].note==69);
+    key(SDLK_UP,411,SDL_KEYDOWN,KMOD_ALT);CHECK(editor.Draft()->cells[47][0].note==69);
+    key(SDLK_UP,412,SDL_KEYUP,KMOD_ALT);key(SDLK_UP,413,SDL_KEYDOWN,KMOD_ALT);
+    CHECK(editor.Draft()->cells[47][0].note==70);key(SDLK_UP,414,SDL_KEYUP,KMOD_ALT);
+    key(SDLK_PAGEUP,415);CHECK(editor.PageStart()==32);key(SDLK_PAGEUP,416,SDL_KEYUP);
+    view.position.running=false;view.position.paused=true;editor.Sync(view);
+    key(SDLK_PAGEUP,417);CHECK(editor.PageStart()==0 && editor.Cursor().row==15);
+    CHECK(view.position.row==32 && view.position.tick==32*96);key(SDLK_PAGEUP,418,SDL_KEYUP);
+    view.position.running=true;view.position.paused=false;editor.Sync(view);
+    CHECK(editor.PageStart()==32 && editor.Cursor().row==47);
+    return 0;
+}
 static int NavigationRegression() {
     LocalPatternEditor editor;
     std::optional<LivePlaybackView> live=LivePlaybackView{};
@@ -226,7 +253,7 @@ static int AltBindingAndRetiredPageRegression() {
         const auto before=*editor.Draft();const auto timing=editor.OffTiming(0,0);
         for(auto page:{SDLK_PAGEUP,SDLK_PAGEDOWN}) {
             SDL_Event e{};e.type=SDL_KEYDOWN;e.key.keysym.sym=page;
-            CHECK(MapWindowsEditorAction(e)==EditorAction::None);CHECK(!input.Handle(e,0,editor));
+            CHECK(MapWindowsEditorAction(e)==(page==SDLK_PAGEUP?EditorAction::PreviousPage:EditorAction::NextPage));CHECK(input.Handle(e,0,editor));
             CHECK(header.Handle(e,0,0,false,&editor)==-1);CHECK(screen.Handle(e)==BringUpAction::None);
             input.Tick(10000,KMOD_NONE,editor);e.type=SDL_KEYUP;input.Handle(e,10001,editor);
         }
@@ -278,6 +305,7 @@ int main() {
     CHECK(ScreenFocusRegression()==0);
     CHECK(HeaderMouseRegression()==0);CHECK(HeaderKeyboardMuteRegression()==0);
     CHECK(CollectionChoiceRegression()==0);
+    CHECK(PagingRegression()==0);
     CHECK(NavigationRegression()==0);
     CHECK(BeatNavigationRegression()==0);
     CHECK(TempoRegression()==0);
@@ -298,7 +326,7 @@ int main() {
     mapping.key.keysym.sym = SDLK_TAB; mapping.key.keysym.mod = KMOD_SHIFT;
     CHECK(MapWindowsEditorAction(mapping) == EditorAction::PreviousChannel);
     CHECK(MapWindowsAction(mapping) == BringUpAction::None);
-    mapping.key.keysym.sym = SDLK_PAGEUP; CHECK(MapWindowsEditorAction(mapping) == EditorAction::None);
+    mapping.key.keysym.mod=KMOD_NONE; mapping.key.keysym.sym = SDLK_PAGEUP; CHECK(MapWindowsEditorAction(mapping) == EditorAction::PreviousPage);
     LocalPatternEditor editor;
     std::optional<LivePlaybackView> live = LivePlaybackView{};
     live->telemetry_available = true; live->position.rows = 16; live->position.channels = 2;

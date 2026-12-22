@@ -1,0 +1,220 @@
+#include "test_framework.h"
+#include "pattern_render_reference.h"
+#include "ui/pattern_screen.h"
+#include "core/note_formatter.h"
+#include "ui/editor_repeat.h"
+#include <cstring>
+#include <cstdlib>
+#include <fstream>
+#include "../tools/btt/standalone_pattern.h"
+#include "ui/btt_working_tune.h"
+
+namespace {
+std::optional<LivePlaybackView> PageView(unsigned rows=64) {
+    LivePlaybackView view;
+    view.telemetry_available=true; view.position.rows=rows; view.position.channels=2;
+    view.position.version=2;
+    BroTracker::DevicePatternSnapshot snapshot;
+    snapshot.transfer_id=1; snapshot.tempo_hundredths=12500;
+    snapshot.pattern.active_rows=rows; snapshot.pattern.active_channels=2;
+    snapshot.pattern.cells[0][0]={60,0};
+    snapshot.pattern.cells[31][0]={62,1};
+    if(rows==64) {
+        snapshot.pattern.cells[32][0]={69,2};
+        snapshot.pattern.cells[33][0]={NOTE_OFF,255};
+        snapshot.pattern.note_off_timing[33][0]=BroTracker::NoteOffTiming::EndOfPosition;
+        snapshot.pattern.cells[34][0]={NOTE_OFF,255};
+        snapshot.pattern.cells[63][0]={71,3};
+    }
+    view.device_pattern=snapshot;return view;
+}
+void Position(std::optional<LivePlaybackView>& view,unsigned row,unsigned loop=0,bool paused=false) {
+    auto& p=view->position;view->fresh=true;
+    p.running=!paused;p.paused=paused;p.valid=true;p.row=row;p.loop=loop;
+    p.tick=(loop*p.rows+row)*96+17;
+}
+void Glyph(const Framebuffer& actual,unsigned row,unsigned channel,bool instrument,
+    const std::string& text,Color ink) {
+    Framebuffer expected(18,9);expected.Clear({16,16,16});
+    DrawFixedText(expected,0,0,text,ink);
+    bool painted=false;
+    for(int y=0;y<9;++y)for(int x=0;x<(instrument?12:18);++x) {
+        const auto& a=actual.PixelData()[(64+13*row+y)*640+38+53*channel+(instrument?24:0)+x];
+        const auto& b=expected.PixelData()[y*18+x];
+        CHECK(PatternRenderReference::Is(a,b));painted|=b.r!=16||b.g!=16||b.b!=16;
+    }
+    CHECK(painted);
+}
+}
+TEST_CASE(PatternPagesRenderDistinctAbsoluteCellsNumbersAndOffTiming) {
+    CHECK(LoadUiFont("assets/fonts/brotracker.btf"));
+    auto view=PageView();LocalPatternEditor editor;editor.Sync(view);
+    editor.RestoreCursor({4,1,EditField::Instrument});
+    Framebuffer fb(640,480),first(640,480);Tune tune;Pattern unused;
+    RenderMainScreen(first,tune,unused,view,&editor);
+    Glyph(first,0,0,false,"C-3",{255,255,255});
+    Glyph(first,31,0,false,"D-3",{208,208,208});
+    for(auto label:{std::pair<unsigned,const char*>{0,"01"},{31,"32"}}) {
+        Framebuffer expected=first;
+        expected.FilledRectangle(1,64+13*label.first,27,9,{16,16,16});
+        DrawFixedText(expected,8,64+13*label.first,label.second,
+            label.first?Color{78,78,118}:Color{130,130,196});
+        CHECK(PatternRenderReference::SameRect(first,expected,1,64+13*label.first,27,9));
+    }
+
+    CHECK(editor.Apply(EditorAction::NextPage));CHECK_EQ(editor.PageStart(),32u);
+    CHECK_EQ(editor.Cursor().row,36u);CHECK_EQ(editor.Cursor().channel,1u);
+    CHECK(editor.Cursor().field==EditField::Instrument);
+    RenderMainScreen(fb,tune,unused,view,&editor);
+    Glyph(fb,0,0,false,"A-3",{255,255,255});Glyph(fb,0,0,true,"03",{174,174,232});
+    Glyph(fb,1,0,true,"_",{130,130,196});Glyph(fb,2,0,true,"\xC2\xAF",{130,130,196});
+    Glyph(fb,31,0,false,"B-3",{208,208,208});Glyph(fb,31,0,true,"04",{130,130,196});
+    // Independent row-label oracle, including both page boundaries and final row.
+    for(auto mode:{BroTracker::RowNumbering::D1,BroTracker::RowNumbering::D0,
+                  BroTracker::RowNumbering::H1,BroTracker::RowNumbering::H0}) {
+        HostPanelInformation host;host.row_numbering=mode;
+        RenderMainScreen(fb,tune,unused,view,&editor,host);
+        const bool hex=mode==BroTracker::RowNumbering::H1||mode==BroTracker::RowNumbering::H0;
+        const bool one=mode==BroTracker::RowNumbering::D1||mode==BroTracker::RowNumbering::H1;
+        for(unsigned row:{0u,31u}) {
+            char number[8];std::snprintf(number,sizeof(number),hex?"%02X":"%02u",32+row+unsigned(one));
+            Framebuffer expected=fb;
+            expected.FilledRectangle(1,64+13*row,27,9,{16,16,16});
+            DrawFixedText(expected,(29-12)/2,64+13*row,number,row?Color{78,78,118}:Color{130,130,196});
+            CHECK(PatternRenderReference::SameRect(fb,expected,1,64+13*row,27,9));
+        }
+    }
+    CHECK(editor.Apply(EditorAction::PreviousPage));
+    RenderMainScreen(fb,tune,unused,view,&editor);
+    CHECK(PatternRenderReference::SameRect(fb,first,0,29,454,451));
+}
+TEST_CASE(PatternPageBoundaryNavigationTargetsAbsoluteCellsAndRetainsCapturedEdits) {
+    auto view=PageView();LocalPatternEditor editor;editor.Sync(view);
+    editor.RestoreCursor({31,0,EditField::Note});
+    CHECK_EQ(editor.PageStart(),0u);CHECK(editor.Apply(EditorAction::Down));
+    CHECK_EQ(editor.Cursor().row,32u);CHECK_EQ(editor.PageStart(),32u);
+    const auto original=editor.Draft()->cells[0][0];
+    CHECK(editor.Apply(EditorAction::SetValue,70));
+    CHECK_EQ(editor.Draft()->cells[32][0].note,70);
+    CHECK_EQ(editor.Draft()->cells[0][0].note,original.note);
+    CHECK(editor.Apply(EditorAction::Up));CHECK_EQ(editor.PageStart(),0u);
+    BroTracker::SparsePreviewCell captured;
+    CHECK(editor.TakeCapturedCell(32*BroTracker::kRealtimePatternChannelCapacity,captured));
+    CHECK_EQ(captured.row,32);CHECK_EQ(captured.channel,0);CHECK_EQ(captured.note,70);
+    CHECK(!editor.TakeCapturedCell(0,captured));
+    editor.RestoreCursor({63,0,EditField::Instrument});
+    CHECK(!editor.Apply(EditorAction::Down));CHECK(!editor.Apply(EditorAction::NextPage));
+    CHECK_EQ(editor.Cursor().row,63u);CHECK(editor.Apply(EditorAction::PreviousPage));
+    CHECK_EQ(editor.Cursor().row,31u);CHECK(!editor.Apply(EditorAction::PreviousPage));
+}
+TEST_CASE(PatternPlaybackPagesFollowOnlyFreshAuthorityAndContinueReturnsToPausedPage) {
+    auto view=PageView();LocalPatternEditor editor;editor.Sync(view);
+    editor.RestoreCursor({15,1,EditField::Instrument});
+    Position(view,31);editor.Sync(view);CHECK_EQ(editor.PageStart(),0u);
+    Position(view,32);editor.Sync(view);CHECK_EQ(editor.PageStart(),32u);
+    CHECK_EQ(editor.Cursor().row,47u);CHECK_EQ(editor.Cursor().channel,1u);
+    CHECK(editor.Cursor().field==EditField::Instrument);
+    CHECK(!editor.Apply(EditorAction::PreviousPage));
+    CHECK(ResolvePatternDisplay(view,false,32).playback_highlight);
+    CHECK(!ResolvePatternDisplay(view,false,0).playback_highlight);
+    Position(view,0,1);editor.Sync(view);CHECK_EQ(editor.PageStart(),0u);
+    CHECK_EQ(editor.Cursor().row,15u);
+    Position(view,32,1);view->fresh=false;editor.Sync(view);CHECK_EQ(editor.PageStart(),0u);
+    view->fresh=true;view->position.tick=0;editor.Sync(view);CHECK_EQ(editor.PageStart(),0u); // Invalid telemetry.
+    Position(view,48,3,true);editor.Sync(view);
+    CHECK(!ResolvePatternDisplay(view).playback_highlight);
+    const auto paused=view->position;
+    CHECK(editor.Apply(EditorAction::NextPage));CHECK(editor.Apply(EditorAction::PreviousPage));
+    CHECK(editor.Apply(EditorAction::SetValue,72));
+    CHECK_EQ(view->position.tick,paused.tick);CHECK_EQ(view->position.loop,3u);CHECK_EQ(view->position.row,48u);
+    // Continue acknowledgement reports the same paused row/loop; UI sends no command.
+    Position(view,48,3);editor.Sync(view);CHECK_EQ(editor.PageStart(),32u);
+    CHECK_EQ(editor.Cursor().row,47u);CHECK_EQ(view->position.row,48u);
+    CHECK_EQ(view->position.loop,3u);
+    auto mismatch=view;mismatch->device_pattern->pattern.active_rows=32;
+    CHECK(!ResolvePatternDisplay(mismatch).device_pattern);
+    CHECK(!ResolvePatternDisplay(mismatch).playback_highlight);
+}
+TEST_CASE(PatternPageChangeCancelsValueRepeatWithoutRetargetingCapturedCell) {
+    auto view=PageView();LocalPatternEditor editor;editor.Sync(view);
+    EditorRepeat repeat;CHECK(repeat.Begin(EditorAction::Increment,0,editor));
+    CHECK(editor.SelectPage(true));CHECK(!repeat.Tick(400,true,editor));
+    CHECK_EQ(editor.Draft()->cells[32][0].note,69);
+    BroTracker::SparsePreviewCell captured;CHECK(editor.TakeCapturedCell(0,captured));
+    CHECK_EQ(captured.row,0);CHECK_EQ(captured.note,61);
+    CHECK(repeat.Begin(EditorAction::Increment,500,editor));CHECK_EQ(editor.Draft()->cells[32][0].note,70);
+}
+TEST_CASE(PatternSinglePageAndPageLocalBeatsPreserveExistingHeaderRoute) {
+    for(unsigned rows:{16u,32u}) {
+        auto view=PageView(rows);LocalPatternEditor editor;editor.Sync(view);
+        CHECK(!editor.SelectPage(true));CHECK(!editor.SelectPage(false));
+        editor.RestoreCursor({rows-1,1,EditField::Instrument});CHECK(!editor.Apply(EditorAction::Down));
+        CHECK_EQ(editor.PageStart(),0u);editor.RestoreCursor({});
+        CHECK(editor.Apply(EditorAction::Up));CHECK(editor.Cursor().header);
+        CHECK(editor.Apply(EditorAction::Down));CHECK(!editor.Cursor().header);CHECK_EQ(editor.Cursor().row,0u);
+    }
+    auto view=PageView();LocalPatternEditor editor;editor.Sync(view);
+    editor.RestoreCursor({32,0,EditField::Note});
+    CHECK(!editor.Apply(EditorAction::PreviousBeat));CHECK(editor.Apply(EditorAction::NextBeat));
+    CHECK_EQ(editor.Cursor().row,36u);CHECK(editor.Apply(EditorAction::PreviousBeat));
+    CHECK_EQ(editor.Cursor().row,32u);editor.RestoreCursor({63,0,EditField::Note});
+    CHECK(!editor.Apply(EditorAction::NextBeat));CHECK(editor.Apply(EditorAction::PreviousBeat));
+    CHECK_EQ(editor.Cursor().row,60u);CHECK_EQ(editor.PageStart(),32u);
+}
+
+TEST_CASE(PatternPagingExistingBttOptionalOfflineAcceptance) {
+    // CI uses the mandatory synthetic regressions above; local acceptance may
+    // additionally inspect an existing BTT without conversion or any device IO.
+    const auto* path=std::getenv("BROTRACKER_PAGING_BTT");
+    if(!path) return;
+    struct File final : btt::Reader {
+        std::vector<uint8_t> bytes;
+        uint32_t size() const override {return uint32_t(bytes.size());}
+        const void* identity() const override {return this;}
+        unsigned read(uint32_t at,void* out,unsigned n) const override {
+            if(at>bytes.size()||n>bytes.size()-at)return 0;
+            std::memcpy(out,bytes.data()+at,n);return n;
+        }
+    };
+    auto file=std::make_shared<File>();std::ifstream input(path,std::ios::binary);
+    CHECK(bool(input));if(!input)return;
+    file->bytes.assign(std::istreambuf_iterator<char>(input),{});
+    BroTracker::BttWorkingTune model;CHECK(model.AdoptCandidate(file)==btt::Result::Ok);
+    if(!model.Ready())return;
+    btt::Document document;btt::Workspace workspace;
+    CHECK(btt::Validate(file,document,workspace)==btt::Result::Ok);
+    const auto slots=model.InstrumentIds();unsigned pages=0,distinct=0;
+    CHECK(LoadUiFont("assets/fonts/brotracker.btf"));
+    for(auto id:model.PatternIds()) {
+        btt::Pattern native;BroTracker::RealtimePattern projected;
+        CHECK(btt::StandalonePattern(document,id,slots.data(),unsigned(slots.size()),native,workspace,projected)==BroTracker::PatternFileResult::Ok);
+        CHECK_EQ(native.rows,64u);
+        auto view=PageView();view->device_pattern->pattern=projected;
+        view->device_pattern->tempo_hundredths=model.Bpm();
+        view->position.rows=projected.active_rows;view->position.channels=projected.active_channels;
+        LocalPatternEditor editor;editor.Sync(view);CHECK(editor.Ready());
+        CHECK(editor.SelectHeader(projected.active_channels-1));
+        Framebuffer fb(640,480);Tune tune;Pattern unused;
+        BroTracker::BttTuneSettings settings;CHECK(model.Settings(settings)==btt::Result::Ok);
+        HostPanelInformation host;host.project_name=settings.name;host.btt_pattern_id=id;
+        for(unsigned page=0;page<2;++page) {
+            if(page)CHECK(editor.SelectPage(true));
+            RenderMainScreen(fb,tune,unused,view,&editor,host);++pages;
+            for(unsigned row=0;row<32;++row)for(unsigned ch=0;ch<projected.active_channels;++ch) {
+                const auto cell=native.At((page*32+row)*native.channels+ch);
+                CHECK_EQ(editor.Draft()->cells[page*32+row][ch].note,cell.note);
+                const auto text=FormatNote(cell.note,AccidentalMode::Sharp);
+                const bool empty=cell.note==NOTE_EMPTY,beat=row%4==0;
+                Glyph(fb,row,ch,false,text,empty?(beat?Color{152,152,152}:Color{104,104,104}):
+                    (beat?Color{255,255,255}:Color{208,208,208}));
+                if(page && native.At(row*native.channels+ch).note!=cell.note)++distinct;
+            }
+            if(id==model.PatternIds().front()) {
+                if(const auto* out=std::getenv("BROTRACKER_PAGING_OUTPUT"))
+                    CHECK(fb.SaveBMP(std::filesystem::path(out)/(page?"joes04-page2.bmp":"joes04-page1.bmp")));
+            }
+        }
+    }
+    CHECK(pages>0);CHECK(distinct>0);
+    std::printf("Existing BTT offline paging: %zu patterns, %u pages, %u distinct second-page note cells; no device IO\n",model.PatternIds().size(),pages,distinct);
+}

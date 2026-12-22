@@ -87,21 +87,27 @@ renumber them. Remaining Undo/Redo, Sample mutation and arrangement gaps are bel
 ### Pattern paging: next implementation
 
 Follow the [approved navigation/playback contract and mode table](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented).
-The revised behavior is **intended, not implemented or qualified**. Resolve only
-the contract's genuinely unspecified interactions with the owner before dependent
-implementation; do not reopen agreed D0054 continuation semantics.
+The full contract remains intended behavior. The same-Pattern foundation below is
+implemented with automated coverage; physical/listening acceptance is separate.
+See the [implementation report](../_backyard/pattern-paging/REPORT.md).
 
-* [ ] Add one fixed page for 32-row Patterns and two for 64-row Patterns, without
-  row scrolling; playback-driven changes preserve cursor channel/field/screen row.
-* [ ] Implement Stopped/Paused cross-page arrows and independent PgUp/PgDn page
-  navigation; Playing ordinary row arrows wrap within the displayed page.
-* [ ] Hide playback ribbon while Stopped/Paused; retain independent edit frame,
-  realtime editing/jamming and playback-priority following with agreed browsing intervals.
-* [ ] Cancel held edit repetition on page changes and require a fresh press.
-* [ ] Keep saved playback continuation separate from editor/view browsing. Continue
-  replays the beginning of the reported paused row with its loop index per D0054;
-  add intended display return to the original paused playback Pattern/page after
-  browsing/editing other pages/screens, without using the editor as resume point.
+* [x] Add one fixed page for 32-row Patterns and two for existing 64-row Patterns,
+  without row scrolling; playback-driven changes preserve cursor channel/field/screen row.
+* [x] Stopped/Paused arrows reveal adjacent pages; Windows PgUp/PgDn selects pages
+  explicitly within the current Pattern, preserving relative cursor coordinates.
+* [x] Remove Stopped/Paused ribbon; follow fresh, validated same-Pattern playback
+  page boundaries and loop wrap. Capture musical edits at absolute coordinates.
+* [x] Cancel held value repetition on page changes until physical release/fresh press.
+* [x] Preserve D0054 and independent playback continuation; Continue returns to
+  the reported playback page after same-Pattern paused browsing/editing.
+* [x] Owner clarified page-local four-row beat steps with no page crossing and
+  existing header access only above absolute row 1 for this slice.
+* [ ] Playing ordinary row-arrow wrap/header redesign remains deferred; current
+  absolute navigation can leave the edit cursor outside the followed page.
+* [ ] Add cross-screen/Pattern Continue display return under the approved contract;
+  agree additional cursor-restoration/pending-target interactions before implementation.
+* [ ] Physically qualify both pages and held-edit release barriers on Windows and
+  handheld, including JOES04 playback/listening without assuming full MOD fidelity.
 * [ ] Pattern playback: PgUp/PgDn immediately displays previous/next Pattern,
   replacing the one pending target. Finish the previous Pattern, switch seamlessly
   to the selected page's beginning, and lock display for one beat/four rows from
@@ -111,8 +117,8 @@ implementation; do not reopen agreed D0054 continuation semantics.
   and internal page boundaries; restore now-playing POS/page at actual next-POS
   transition. Further browsing updates view without changing playback.
 * [ ] Obtain owner decisions on 64-row page/Pattern browsing order, additional
-  lock/input and Pause cursor/pending-target interactions, plus header/beat input
-  integration. Verify proposed handheld R2 mapping physically before relying on it.
+  lock/input and Pause cursor/pending-target interactions, plus remaining Playing
+  header/arrow integration. Verify proposed handheld R2 mapping before relying on it.
 
 ### Later Pattern proposals
 

@@ -25,9 +25,10 @@ constexpr bool IsBeatRow(unsigned row) noexcept {
 }
 // Strictly directional, visible destinations only; no destination means no move.
 inline unsigned BeatDestination(unsigned row, unsigned active_rows, bool forward) noexcept {
-    const auto limit = std::min(active_rows, visible_rows);
+    const auto first = (row / visible_rows) * visible_rows;
+    const auto limit = std::min(active_rows, first + visible_rows);
     auto destination = row;
-    for (unsigned beat = first_beat_row; beat < limit; beat += beat_rows) {
+    for (unsigned beat = first + first_beat_row; beat < limit; beat += beat_rows) {
         if (forward && beat > row) return beat;
         if (!forward && beat < row) destination = beat;
     }

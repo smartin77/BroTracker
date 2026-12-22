@@ -6,6 +6,7 @@
 #include <array>
 #include "bringup/host_channel_gains.h"
 #include <string>
+#include "pattern_grid.h"
 
 // UI-only snapshot. Freshness never advances or extrapolates musical position.
 // Connected legacy devices have no telemetry; stale/pending/error snapshots have
@@ -37,9 +38,10 @@ struct PatternDisplayState
     bool playback_highlight = false;
     std::uint32_t row = 0, rows = 0, channels = 0;
     const BroTracker::DevicePatternSnapshot* device_pattern = nullptr;
+    std::uint32_t first_row = 0; // Absolute musical row at screen row zero.
 };
 inline PatternDisplayState ResolvePatternDisplay(
-    const std::optional<LivePlaybackView>& live, bool preview = false) noexcept
+    const std::optional<LivePlaybackView>& live, bool preview = false, unsigned first_row = ~0u) noexcept
 {
     if (!live) { PatternDisplayState unavailable; unavailable.device_mode=!preview; return unavailable; }
     const auto& p = live->position;
@@ -47,10 +49,14 @@ inline PatternDisplayState ResolvePatternDisplay(
         p.rows <= BroTracker::kRealtimePatternRowCapacity && p.channels > 0 &&
         p.channels <= BroTracker::kRealtimePatternChannelCapacity;
     const bool highlight = dimensions && live->fresh &&
-        BroTracker::ValidPatternTelemetry(p) && (p.running || p.paused) && p.valid;
+        BroTracker::ValidPatternTelemetry(p) && p.running && !p.paused && p.valid;
     const auto* snapshot = live->device_pattern ? &*live->device_pattern : nullptr;
     if (!dimensions || !snapshot || snapshot->pattern.active_rows != p.rows ||
         snapshot->pattern.active_channels != p.channels) snapshot = nullptr;
-    return {true, highlight, highlight ? static_cast<std::uint32_t>(p.row) : 0,
-        dimensions ? p.rows : 0, dimensions ? p.channels : 0, snapshot};
+    if(first_row == ~0u) first_row = highlight ? (p.row / PatternGrid::visible_rows) * PatternGrid::visible_rows : 0;
+    if(!dimensions || first_row >= p.rows) first_row = 0;
+    first_row = (first_row / PatternGrid::visible_rows) * PatternGrid::visible_rows;
+    const bool visible = highlight && snapshot && p.row >= first_row && p.row < first_row + PatternGrid::visible_rows;
+    return {true, visible, highlight ? static_cast<std::uint32_t>(p.row) : 0,
+        dimensions ? p.rows : 0, dimensions ? p.channels : 0, snapshot, first_row};
 }

@@ -478,7 +478,7 @@ TEST_CASE(LiveGreyRowAndFontArrowFollowReportedPositionOnly) {
         if (mode == 4) view->position.running = false;
         if (mode == 5) view->telemetry_available = false;
         RenderMainScreen(fb, tune, preview, view, &editor);
-        const bool visible = mode < 2;
+        const bool visible = mode == 0;
         const auto& background = fb.PixelData()[218 * 640 + 32];
         CHECK_EQ(background.r, visible ? 30 : 16);
         CHECK_EQ(background.g, background.r); CHECK_EQ(background.b, background.r);
@@ -865,11 +865,11 @@ TEST_CASE(BeatNavigationUsesHighlightedRowsVisibleBoundsAndPreservesEditorData) 
                 // Independent row-by-row oracle, using the renderer's highlight predicate.
                 auto expected = origin;
                 if (forward) {
-                    for (unsigned r = origin + 1; r < length && r < PatternGrid::visible_rows; ++r)
+                    for (unsigned r = origin + 1; r < length && r < ((origin/32)+1)*32; ++r)
                         if (PatternGrid::IsBeatRow(r)) { expected = r; break; }
                 } else {
-                    for (unsigned r = origin; r > 0; --r)
-                        if (r-1 < PatternGrid::visible_rows && PatternGrid::IsBeatRow(r-1)) { expected = r-1; break; }
+                    for (unsigned r = origin; r > (origin/32)*32; --r)
+                        if (PatternGrid::IsBeatRow(r-1)) { expected = r-1; break; }
                 }
                 editor.SetLocked(true); // Publication locks data, not navigation.
                 CHECK_EQ(editor.Apply(forward ? EditorAction::NextBeat : EditorAction::PreviousBeat), expected != origin || (!forward && !origin));

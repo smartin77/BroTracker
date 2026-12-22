@@ -79,6 +79,7 @@ public:
             if(pressed_[b]) blocked_|=1u<<b;
     }
     void Tick(std::uint32_t now, bool connected, LocalPatternEditor& editor) noexcept {
+        ObservePage(editor);
         if(!connected || !focused_ || !editor.Ready()) {
             // Exit detection is local and remains available without Teensy/session data.
             if(!focused_ || (!instrument_transport_ && !Held(SDL_CONTROLLER_BUTTON_LEFTSHOULDER))) start_pending_=false;
@@ -95,6 +96,7 @@ public:
     }
     ArkOSInputResult Handle(const SDL_Event& event, std::uint32_t now,
                            bool connected, LocalPatternEditor& editor) noexcept {
+        ObservePage(editor);
         if(!connected && !instrument_transport_ && !Held(SDL_CONTROLLER_BUTTON_LEFTSHOULDER))start_pending_=false;
         if(!connected || !editor.Ready() || (editor.Locked() && !navigation_.Active())) Cancel();
         if(event.type==SDL_QUIT) { Cancel(); return {BringUpAction::Exit,false}; }
@@ -135,6 +137,13 @@ public:
         return {};
     }
 private:
+    void ObservePage(const LocalPatternEditor& editor) noexcept {
+        if(page_revision_!=editor.PageRevision()) {
+            if(repeat_direction_>=0 && !navigation_.Active()) Cancel();
+            page_revision_=editor.PageRevision();
+        }
+    }
+    std::uint32_t page_revision_=0;
     bool Held(unsigned button) const noexcept {
         return pressed_[button] && !(consumed_blocked_ & (1u<<button));
     }
