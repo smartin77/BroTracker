@@ -20,6 +20,11 @@ over screen updates and auxiliary work.
 visualization, user interaction, editing, file parsing, conversion and suitable
 playback preparation. Teensy remains the authority for when events play.
 
+Desktop Linux and macOS support are planned for the near future.
+The existing Linux-based handheld implementation provides a
+foundation for desktop Linux builds. Community contributions
+are especially welcome for macOS porting, testing and validation.
+
 Keeping internal sample audio and external MIDI instruments musically aligned
 takes priority over minimizing audio latency alone. The design calls for
 measuring or calculating path delays and compensating for stable offsets where
