@@ -79,7 +79,7 @@ Up or Previous Beat from absolute row 1 enters the header, and Down or Next Beat
 returns to absolute row 1. Alt+arrows do not fall through to ordinary arrow navigation.
 No Undo/Redo or direct typed note/slot shortcut is currently mapped.
 
-The rightmost Pat indicator displays the current supported mode. It inverts
+The rightmost PAT indicator displays the current supported mode. It inverts
 while the device reports Playing and remains visible while Stopped or Paused.
 Mode selection is future work.
 
@@ -98,7 +98,7 @@ handheld requests follow the same transition rules.
 Mode selection is allowed while Stopped and Playing. Select in any chord must
 leave the mode unchanged, including existing Select combinations and double
 Select+Start Exit. Existing transport bindings remain in use. The mode cycling
-actions and seamless transitions are future work. Start in Tun uses the selected
+actions and seamless transitions are future work. Start in TUN uses the selected
 POS. During Playing a mode request takes effect at the actual playing Pattern's
 end. The full rules and pending decisions are in
 [D0056](ARCHITECTURE_DECISIONS.md#approved-playback-modes-and-transitions).

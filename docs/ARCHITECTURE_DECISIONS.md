@@ -1887,14 +1887,15 @@ canonical contract.
 
 ### Approved playback modes and transitions
 
-Pat loops the playing Pattern. Changing PAT during Pat playback preserves POS.
-Tun starts at the selected POS and loops the Tune order continuously by default,
+PAT mode loops the playing Pattern. Changing the PAT identifier in this mode
+preserves POS.
+TUN starts at the selected POS and loops the Tune order continuously by default,
 wrapping from the final POS to POS 01. Configurable Stop At End is deferred.
 
 During Playing, apply a requested mode change at the actual end of the currently
 playing Pattern. An internal 32-row display-page boundary does not trigger a mode
-change. Tun to Pat finishes the playing POS and starts looping its Pattern.
-Pat to Tun finishes the playing Pattern and continues at the POS after the
+change. TUN to PAT finishes the playing POS and starts looping its Pattern.
+PAT to TUN finishes the playing Pattern and continues at the POS after the
 preserved playback POS, wrapping to POS 01 as needed.
 
 Use authoritative playback context for these transitions. Browsed PAT/POS

@@ -92,7 +92,7 @@ std::optional<LivePlaybackView> ConnectedDraft() {
     return live;
 }
 }
-TEST_CASE(SharedPatHeaderShowsAuthoritativePlayingInversion) {
+TEST_CASE(SharedPATHeaderShowsAuthoritativePlayingInversion) {
     CHECK(LoadUiFont("assets/fonts/brotracker.btf"));
     Tune tune;
     Pattern pattern;

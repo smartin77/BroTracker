@@ -161,14 +161,14 @@ namespace
             if (playing) {
                 framebuffer.FilledRectangle(mode_x, 1, mode_width, layout.header_height - 2, row_header_bright);
             }
-            constexpr int triangle_half_height = 4;
-            constexpr int triangle_center_y = 13;
+            constexpr int triangle_half_height = 3;
+            constexpr int triangle_center_y = y + 4;
             for (int column = 0; column <= triangle_half_height; ++column) {
                 const int half_height = triangle_half_height - column;
-                framebuffer.VerticalLine(mode_x + 5 + column,
+                framebuffer.VerticalLine(mode_x + 6 + column,
                     triangle_center_y - half_height, triangle_center_y + half_height, mode_ink);
             }
-            DrawFixedText(framebuffer, mode_x + 12, y, "Pat", mode_ink);
+            DrawFixedText(framebuffer, mode_x + 14, y, "PAT", mode_ink);
             return;
         }
 

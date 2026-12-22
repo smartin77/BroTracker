@@ -29,7 +29,7 @@ inline void Counter(Framebuffer& fb,const std::string& text) {
     HostBitmap::Text(fb,face,(29-HostBitmap::Measure(face,text).width)/2,
         29+(26-face.line)/2+face.ascent,text,turquoise);
 }
-// Literal 640px anchors for the shared header and Pat indicator.
+// Literal 640px anchors for the shared header and PAT indicator.
 inline void Header(Framebuffer& fb,const std::string& title,const std::string& tempo,
                    bool pending=false,bool playing=false) {
     fb.Clear(background);fb.Rectangle(0,0,640,26,{64,64,64});
@@ -43,7 +43,7 @@ inline void Header(Framebuffer& fb,const std::string& title,const std::string& t
     DrawFixedText(fb,585,9,"01",{255,255,255});
     const Color ink=playing?Color{0,0,0}:turquoise;
     if(playing)fb.FilledRectangle(603,1,36,24,turquoise);
-    for(int y=9;y<=17;++y)fb.HorizontalLine(608,612-std::abs(y-13),y,ink);
-    DrawFixedText(fb,615,9,"Pat",ink);
+    for(int y=10;y<=16;++y)fb.HorizontalLine(609,612-std::abs(y-13),y,ink);
+    DrawFixedText(fb,617,9,"PAT",ink);
 }
 }

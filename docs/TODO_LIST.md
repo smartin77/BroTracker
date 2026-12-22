@@ -128,11 +128,13 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
   A single left click anywhere on the mode indicator cycles forward under the
   same transition rules.
 * [ ] Implement selected-POS Tune start, default continuous looping and POS 01
-  wrap, and seamless Pat/Tun transitions at actual Pattern end using authoritative
+  wrap, and seamless PAT/TUN transitions at actual Pattern end using authoritative
   playback context. Preserve POS on PAT changes.
-* [x] Display the rightmost Pat indicator in TUNE/BPM/PAT/POS order, with a
+* [x] Display the rightmost PAT indicator in TUNE/BPM/PAT/POS order, with a
   directly drawn triangle and Playing inversion from device state.
-* [ ] Physically verify the shared Pat header on Windows and handheld.
+* [x] Record owner visual confirmation of Playing inversion and Stopped/Paused
+  presentation before label capitalization.
+* [ ] Physically verify the uppercase PAT header on Windows and handheld.
 * [ ] Obtain owner decisions on pending requests, Pause and overlapping transitions,
   and pending-mode indication. Keep configurable Stop At End and Live deferred.
   [D0056](ARCHITECTURE_DECISIONS.md#approved-playback-modes-and-transitions)

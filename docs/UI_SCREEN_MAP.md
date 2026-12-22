@@ -267,22 +267,25 @@ playback modes. A standalone handheld Select press cycles forward on release.
 Select used in any chord must not change mode. Preserve existing Select
 combinations and double Select+Start Exit. Space/Start handles Start, Pause and
 Continue. Enter/B stops playback. Mode selection is allowed while Stopped and
-Playing. Starting in Tun starts at the selected POS. During Playing the actual
+Playing. Starting in TUN starts at the selected POS. During Playing the actual
 Pattern end controls the mode transition under
 [D0056](ARCHITECTURE_DECISIONS.md#approved-playback-modes-and-transitions).
 
-Implemented Pat header order and example:
+Implemented PAT header order and example:
 
 ```text
-TUNE: Joes04.btt    BPM:140.00  PAT:01  POS:01  ► Pat
+TUNE: Joes04.btt    BPM:140.00  PAT:01  POS:01  ► PAT
 ```
 
 The mode indicator is rightmost and always visible. This implementation displays
-only `► Pat`. The approved future labels are `► Tun` and `► Live`. While Playing,
-use the existing turquoise background with black text. While Stopped or Paused,
-show the indicator without inversion. Draw the isosceles playback triangle
-directly in the UI and preserve the BT font. Pending-mode indication is a
-separate owner decision.
+only `► PAT`. The owner visually confirmed Playing inversion and
+Stopped/Paused presentation before the label was capitalized. The approved
+future labels are `► TUN` and `► LIVE`. While Playing, use the existing
+turquoise background with black text. While Stopped or Paused,
+show the indicator without inversion. Draw the four-pixel-wide, seven-pixel-high
+isosceles triangle directly in the UI and align it with the uppercase glyphs.
+Leave four blank pixels between the tip and the label, and use the same gap
+for future modes. Pending-mode indication is a separate owner decision.
 
 For future mouse activation, the entire mode indicator is clickable, including its triangle, label and
 background. A single left mouse click cycles forward through available modes,
@@ -337,7 +340,7 @@ remain unimplemented. The approved Tune view return remains only at the actual
 next-POS transition. Automated functional/rendering checks are separate from
 physical/listening acceptance. The owner confirmed physical acceptance of
 single-Pattern paging and editing. Multi-Pattern and Tune playback acceptance
-remain outside that scope. The Pat indicator and revised header order are
+remain outside that scope. The PAT indicator and revised header order are
 implemented. Mode controls and transitions remain approved future work. See the
 [implementation report](../_backyard/pattern-paging/REPORT.md), prior
 [contract review](../_backyard/pattern-navigation-contract/REPORT.md) and
@@ -630,7 +633,7 @@ context/persistence is not implemented; no project is fabricated from dummy tune
 data. Accepted/restored document destination, where already available to BTX,
 remains authoritative across navigation/reconnect and unsuccessful replacement.
 The full name is preserved in context; glyphs are clipped to the existing title
-space before BPM. The shared header uses BPM/PAT/POS followed by the Pat
+space before BPM. The shared header uses BPM/PAT/POS followed by the PAT
 indicator. Connection/mismatch stays in status areas.
 The general Load / Save layout is implemented; see the current controls below.
 
