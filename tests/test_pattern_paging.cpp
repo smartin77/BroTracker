@@ -3,6 +3,7 @@
 #include "ui/pattern_screen.h"
 #include "core/note_formatter.h"
 #include "ui/editor_repeat.h"
+#include "ui/navigation_repeat.h"
 #include <cstring>
 #include <cstdlib>
 #include <fstream>
@@ -217,4 +218,94 @@ TEST_CASE(PatternPagingExistingBttOptionalOfflineAcceptance) {
     }
     CHECK(pages>0);CHECK(distinct>0);
     std::printf("Existing BTT offline paging: %zu patterns, %u pages, %u distinct second-page note cells; no device IO\n",model.PatternIds().size(),pages,distinct);
+}
+
+TEST_CASE(PlayingArrowsAndHeadersStayOnTheDisplayedPage) {
+    for (unsigned rows : {32u, 64u}) {
+        for (unsigned first = 0; first < rows; first += 32) {
+            auto view = PageView(rows);
+            Position(view, first);
+            LocalPatternEditor editor;
+            editor.Sync(view);
+            editor.RestoreCursor({first, 1, EditField::Instrument});
+            CHECK(editor.Apply(EditorAction::Up));
+            CHECK_EQ(editor.Cursor().row, first + 31);
+            CHECK(editor.Apply(EditorAction::Down));
+            CHECK_EQ(editor.Cursor().row, first);
+            CHECK_EQ(editor.Cursor().channel, 1u);
+            CHECK(editor.Cursor().field == EditField::Instrument);
+            CHECK(editor.Apply(EditorAction::NextBeat));
+            CHECK_EQ(editor.Cursor().row, first + 4);
+            CHECK(editor.Apply(EditorAction::PreviousBeat));
+            CHECK(editor.Apply(EditorAction::PreviousBeat));
+            CHECK(editor.Cursor().header);
+            CHECK(editor.Apply(EditorAction::Left));
+            CHECK_EQ(editor.Cursor().channel, 0u);
+            CHECK(editor.Apply(EditorAction::Down));
+            CHECK_EQ(editor.Cursor().row, first);
+            CHECK(editor.Apply(EditorAction::PreviousBeat));
+            CHECK(editor.Apply(EditorAction::NextBeat));
+            CHECK_EQ(editor.Cursor().row, first);
+            CHECK(editor.Apply(EditorAction::Up));
+            CHECK(editor.Apply(EditorAction::SetValue, 7));
+            BroTracker::SparsePreviewCell cell;
+            CHECK(editor.TakeCapturedCell((first+31)*BroTracker::kRealtimePatternChannelCapacity, cell));
+            CHECK_EQ(cell.row, first+31);
+            CHECK_EQ(editor.PageStart(), first);
+        }
+    }
+}
+
+TEST_CASE(PlayingPageTransitionsPreserveHeaderAndHeldNavigation) {
+    auto view = PageView();
+    Position(view, 31);
+    LocalPatternEditor editor;
+    editor.Sync(view);
+    CHECK(editor.Apply(EditorAction::PreviousBeat));
+    Position(view, 32);
+    editor.Sync(view);
+    CHECK(editor.Cursor().header);
+    CHECK_EQ(editor.PageStart(), 32u);
+    CHECK(editor.Apply(EditorAction::NextBeat));
+    CHECK_EQ(editor.Cursor().row, 32u);
+    NavigationRepeat repeat;
+    repeat.Begin(EditorAction::Up, 0, editor);
+    CHECK_EQ(editor.Cursor().row, 63u);
+    Position(view, 0, 1);
+    editor.Sync(view);
+    CHECK_EQ(editor.Cursor().row, 31u);
+    repeat.Tick(NavigationRepeatTiming::first_ms, editor);
+    CHECK_EQ(editor.Cursor().row, 30u);
+    CHECK_EQ(editor.PageStart(), 0u);
+    // An Instrument visit can finish after playback has left its source page.
+    CHECK(editor.AssignInstrumentAt({63, 0, EditField::Instrument}, 7));
+    CHECK_EQ(editor.Draft()->cells[63][0].instrument, 7);
+    CHECK_EQ(editor.Draft()->cells[31][0].instrument, 1);
+    CHECK_EQ(editor.Cursor().row, 31u);
+    CHECK_EQ(editor.PageStart(), 0u);
+}
+
+TEST_CASE(PlayingWrapDoesNotChangePausedStoppedOrSixteenRowNavigation) {
+    for (bool paused : {false, true}) {
+        auto view = PageView();
+        if (paused) Position(view, 32, 0, true);
+        LocalPatternEditor editor;
+        editor.Sync(view);
+        editor.RestoreCursor({31, 0, EditField::Note});
+        CHECK(editor.Apply(EditorAction::Down));
+        CHECK_EQ(editor.PageStart(), 32u);
+        CHECK(!editor.Apply(EditorAction::PreviousBeat));
+        CHECK(editor.Apply(EditorAction::Up));
+        CHECK_EQ(editor.Cursor().row, 31u);
+    }
+    auto view = PageView(16);
+    Position(view, 0);
+    LocalPatternEditor editor;
+    editor.Sync(view);
+    CHECK(editor.Apply(EditorAction::Up));
+    CHECK(editor.Cursor().header);
+    CHECK(editor.Apply(EditorAction::Down));
+    editor.RestoreCursor({15, 0, EditField::Note});
+    CHECK(!editor.Apply(EditorAction::Down));
+    CHECK_EQ(editor.Cursor().row, 15u);
 }

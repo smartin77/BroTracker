@@ -110,6 +110,11 @@ public:
         cursor.channel=cursor.channel<draft_.active_channels?cursor.channel:draft_.active_channels-1;
         if(cursor.field!=EditField::Note && cursor.field!=EditField::Instrument)cursor.field=EditField::Note;
         if(cursor.header)cursor.row=0;
+        if (UsesPlayingPage()) {
+            if (!cursor.header) cursor.row = first_row_ + cursor.row % PatternGrid::visible_rows;
+            cursor_ = cursor;
+            return;
+        }
         cursor_=cursor;
         ChangePage((cursor.row / PatternGrid::visible_rows) * PatternGrid::visible_rows);
     }
@@ -148,7 +153,11 @@ public:
             target.channel>=draft_.active_channels || instrument>kEditableInstrumentMaximum ||
             (target.field==EditField::Instrument && draft_.cells[target.row][target.channel].note==NOTE_OFF))return false;
         const auto previous=cursor_;cursor_=target;
-        if(Apply(EditorAction::AssignInstrument,instrument))return true;
+        if (Apply(EditorAction::AssignInstrument, instrument)) {
+            // The assignment targets the captured cell even if playback moved pages.
+            if (UsesPlayingPage()) RestoreCursor(target);
+            return true;
+        }
         cursor_=previous;return false;
     }
     // Visit rollback restores the raw reference, including 0xff (inherit).
@@ -214,14 +223,44 @@ private:
         {
         case EditorAction::PreviousPage: return SelectPage(false);
         case EditorAction::NextPage: return SelectPage(true);
-        case EditorAction::Up: if(next.header) return false; if(!next.row) next.header=true; else --next.row; break;
-        case EditorAction::Down: if(next.header) {next.header=false;next.row=0;break;} if (next.row + 1 >= draft_.active_rows) return false; ++next.row; break;
-        case EditorAction::PreviousBeat: case EditorAction::NextBeat:
-            if(next.header) {if(action==EditorAction::PreviousBeat) return false;next.header=false;next.row=0;break;}
-            if(!next.row && action==EditorAction::PreviousBeat) {next.header=true;break;}
+        case EditorAction::Up:
+            if (next.header) return false;
+            if (UsesPlayingPage()) {
+                next.row = next.row == first_row_ ? first_row_ + PatternGrid::visible_rows - 1 : next.row - 1;
+            } else if (!next.row) {
+                next.header = true;
+            } else {
+                --next.row;
+            }
+            break;
+        case EditorAction::Down:
+            if (next.header) {
+                next.header = false;
+                next.row = UsesPlayingPage() ? first_row_ : 0;
+            } else if (UsesPlayingPage()) {
+                next.row = next.row + 1 == first_row_ + PatternGrid::visible_rows ? first_row_ : next.row + 1;
+            } else {
+                if (next.row + 1 >= draft_.active_rows) return false;
+                ++next.row;
+            }
+            break;
+        case EditorAction::PreviousBeat: case EditorAction::NextBeat: {
+            const unsigned first = UsesPlayingPage() ? first_row_ : 0;
+            if (next.header) {
+                if (action == EditorAction::PreviousBeat) return false;
+                next.header = false;
+                next.row = first;
+                break;
+            }
+            if (next.row == first && action == EditorAction::PreviousBeat) {
+                next.header = true;
+                next.row = 0;
+                break;
+            }
             next.row = PatternGrid::BeatDestination(next.row, draft_.active_rows, action == EditorAction::NextBeat);
             if (next.row == cursor_.row) return false;
             break;
+        }
         case EditorAction::Left:
             if(next.header) {if(!next.channel) return false;--next.channel;break;}
             if (next.field == EditField::Instrument) next.field = EditField::Note;
@@ -335,6 +374,9 @@ private:
         return true;
     }
 private:
+    bool UsesPlayingPage() const noexcept {
+        return playing_ && (draft_.active_rows == 32 || draft_.active_rows == 64);
+    }
     void ChangePage(unsigned first_row) noexcept {
         if(first_row_ == first_row) return;
         first_row_ = first_row; ++page_revision_; instrument_cycle_empty_=false;

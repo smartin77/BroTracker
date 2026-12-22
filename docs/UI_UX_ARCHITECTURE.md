@@ -493,8 +493,7 @@ Editing and realtime jamming retain an independent edit frame while Playing.
 The approved
 [Pattern navigation/playback contract](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented)
 replaces centered cursor/row scrolling: fixed pages, cross-page arrows while
-Stopped/Paused, and intended page-local row-arrow wrap while Playing (wrap/header
-redesign is deferred in the first same-Pattern slice). Playback-driven page
+Stopped/Paused, and page-local row-arrow wrap while Playing 32- and 64-row Patterns. Playback-driven page
 changes preserve channel, field and relative screen row; page changes cancel
 held edit repetition until a fresh press.
 

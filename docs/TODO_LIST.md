@@ -100,10 +100,9 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
 * [x] Cancel held value repetition on page changes until physical release/fresh press.
 * [x] Preserve D0054 and independent playback continuation; Continue returns to
   the reported playback page after same-Pattern paused browsing/editing.
-* [x] Owner clarified page-local four-row beat steps with no page crossing and
-  existing header access only above absolute row 1 for this slice.
-* [ ] Playing ordinary row-arrow wrap/header redesign remains deferred; current
-  absolute navigation can leave the edit cursor outside the followed page.
+* [x] Wrap Playing Up/Down within the displayed 32-row page. Previous Beat
+  enters its header from the first visible row; Down or Next Beat returns to
+  the current page. Beat steps remain page-local.
 * [ ] Add cross-screen/Pattern Continue display return under the approved contract;
   agree additional cursor-restoration/pending-target interactions before implementation.
 * [ ] Physically qualify both pages and held-edit release barriers on Windows and
@@ -117,8 +116,8 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
   and internal page boundaries; restore now-playing POS/page at actual next-POS
   transition. Further browsing updates view without changing playback.
 * [ ] Obtain owner decisions on 64-row page/Pattern browsing order, additional
-  lock/input and Pause cursor/pending-target interactions, plus remaining Playing
-  header/arrow integration. Verify proposed handheld R2 mapping before relying on it.
+  lock/input and Pause cursor/pending-target interactions. Verify proposed
+  handheld R2 mapping before relying on it.
 
 ### Later Pattern proposals
 

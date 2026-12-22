@@ -47,7 +47,7 @@ size against the current usable bounds.
 
 | Visible action | Windows | Handheld |
 |---|---|---|
-| Move between rows (Stopped/Paused crosses fixed-page boundaries) | Up / Down | D-pad Up / Down |
+| Move between rows (Stopped/Paused crosses pages; Playing wraps on the displayed page for 32/64 rows) | Up / Down | D-pad Up / Down |
 | Previous / next page within this Pattern (Stopped/Paused only) | PgUp / PgDn | No binding in this slice |
 | Move between Note and Instrument fields | Left / Right | D-pad Left / Right |
 | Previous / next channel | Shift+Tab / Tab | L1+D-pad Left / Right |
@@ -57,7 +57,8 @@ size against the current usable bounds.
 | Toggle OFF timing | Alt+Up or Alt+Down on OFF timing | L1+D-pad Up or Down on OFF timing |
 | Clear the selected cell or Instrument field | Delete | Y |
 | Reset OFF timing to Arrival | Delete on OFF timing | Y on OFF timing |
-| Enter channel headers / return to row one | Up from first row / Down | D-pad Up from first row / Down |
+| Enter header from first visible row while Playing 32/64 rows | Shift+Up | R1+D-pad Up |
+| Return from header to the first row of the displayed page | Down or Shift+Down | D-pad Down or R1+D-pad Down |
 | Select a header and mute/unmute its channel | Click channel-number header | Move to header; A |
 | Toggle selected header mute once per press | Alt+Up or Alt+Down on channel-number header | A on header |
 | Start / pause / continue | Space | Start |
@@ -73,8 +74,9 @@ Alt+Up/Down and L1+Up/Down, not Instrument editor Left/Right, OFF timing or BPM.
 Unmodified PgUp/PgDn selects fixed pages only while Stopped/Paused, bounded
 within the current Pattern, preserving channel, field and relative screen row.
 It has no Pattern value, OFF timing or mute action and no Playing target-selection
-action. Beat steps stay within the cursor's current page; header access remains
-above absolute row 1. Alt+arrows do not fall through to ordinary arrow navigation.
+action. Beat steps stay within the current page. Outside Playing 32/64 rows,
+Up or Previous Beat from absolute row 1 enters the header, and Down or Next Beat
+returns to absolute row 1. Alt+arrows do not fall through to ordinary arrow navigation.
 No Undo/Redo or direct typed note/slot shortcut is currently mapped.
 
 ### Approved navigation contract and implemented foundation
@@ -96,7 +98,7 @@ proposal pending physical R36H mapping verification. The controls table above
 describes implemented behavior.
 The [same-Pattern foundation notes](UI_SCREEN_MAP.md#current-implementation-differences)
 identify completed paging/following, paused ribbon removal, same-Pattern Continue
-page return and held-value cancellation. Playing arrow-wrap/header redesign,
+page return, held-value cancellation and Playing page-local arrows and headers.
 Pattern selection, Tune POS browsing and cross-screen Continue return remain
 deferred; the full navigation contract is not implemented.
 

@@ -275,8 +275,7 @@ browsing is distinct from deferred Live mode.
 - Decide additional cursor restoration or pending-target interactions with
   Pause/Continue before dependent implementation; no such policy is implied.
 - Handheld R2+D-pad Up/Down remains a proposed binding only. Physical R36H R2
-  support/mapping needs verification. Header access and beat-navigation interaction
-  with the revised ordinary row-arrow rules need owner review before changes.
+  support/mapping needs verification.
 
 #### Current implementation differences
 
@@ -295,12 +294,13 @@ D0054 unchanged and returns the viewport to the reported playback page after
 same-Pattern paused browsing. No viewport change sends a playback command.
 Existing 16-row support remains; its UI is not redesigned.
 
-Owner clarification for this slice: beat navigation uses the current cursor's
-32-row page, with existing four-row steps and no page crossing. Existing header
-access above absolute row 1 is preserved. Playing ordinary arrow wrap/header
-redesign remains deferred; existing absolute row navigation can leave the edit
-cursor outside the followed page. This foundation does not claim that part of
-the full contract, or cross-screen/Pattern Continue display return, is implemented.
+While Playing a 32- or 64-row Pattern, Up/Down wraps on the displayed page
+and preserves channel and field. Previous Beat from the first visible row
+enters the channel header. Down or Next Beat returns to the first row of the
+current page, including after playback changes pages with a header selected.
+Beat steps stay within the page. Stopped/Paused and 16-row navigation retain
+their existing behavior. Cross-screen/Pattern Continue display return remains
+deferred.
 
 PgUp/PgDn Pattern target selection while Playing, selected-page transitions,
 four-row locks, Tune POS browsing/return, Live mode, Play Page and R2 handling
