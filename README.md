@@ -1,26 +1,57 @@
 # BroTracker
 
-**BroTracker** is an open-source hardware-oriented music tracker focused on deterministic timing, low-latency MIDI sequencing and sample playback.
-
-The project targets **Teensy 4.1** as the realtime engine and Linux-based handheld devices as the user interface.
+BroTracker is an open-source, hardware-oriented realtime music sequencer for
+live editing, jamming, sample playback and external MIDI instruments.
+Tracker-style Pattern editing is central to the instrument. The workflow is
+designed around playing and editing live on dedicated hardware.
 
 **Teensy-powered (HW). Human driven, AI-assisted (OpenAI).**
 
-The project is designed and developed with AI assistance (OpenAI), under human direction, review and hardware validation.
+The project is designed and developed with AI assistance (OpenAI), under human
+direction, review and hardware validation.
 
-## Project Goals
+## How it works
 
-- Classic tracker workflow inspired by ProTracker and FastTracker
-- Deterministic timing for both internal audio and external MIDI devices
-- Low-latency sample playback
-- Sample Regions (non-destructive slicing)
-- MOD/XM support – rather use an external tool to convert to native BroTracker module
-- Modular architecture with clearly separated and replaceable subsystems
-- Simple and community-friendly development model
-- Modular instrument architecture with built-in core instruments and optional loadable instrument modules
-- Generic MIDI controller support without requiring device-specific drivers
-- Optional loadable hardware controller modules for enhanced device-specific functionality
-- Clear and transparent documentation to help future contributors, instrument developers and hardware manufacturers understand, extend and integrate with BroTracker
+**Teensy 4.1 runs the central BroTracker application.** It owns realtime
+playback, scheduling and the musical clock. Audio and MIDI timing take priority
+over screen updates and auxiliary work.
+
+**BroTracker Terminal (BTX)** runs on Windows and ArkOS handhelds. It handles
+visualization, user interaction, editing, file parsing, conversion and suitable
+playback preparation. Teensy remains the authority for when events play.
+
+Keeping internal sample audio and external MIDI instruments musically aligned
+takes priority over minimizing audio latency alone. The design calls for
+measuring or calculating path delays and compensating for stable offsets where
+needed. Configurable MIDI delay has been exercised on specific audio/MIDI
+setups. Automatic calibration and full timing qualification across routes
+remain open. See [audio architecture](docs/TEENSY_AUDIO_ARCHITECTURE.md) and
+[MIDI foundation](docs/MIDI_FOUNDATION.md).
+
+## Current status
+
+BroTracker is functional and in active development. Windows and ArkOS BTX
+support native Tune and Pattern file workflows, realtime Pattern editing, and
+fixed-page navigation for 32- and 64-row Patterns. Teensy provides sample
+playback, SD streaming and MIDI instrument foundations. Playback currently
+loops a selected Pattern. Complete Tune sequencing, seamless mode changes,
+sample slicing and additional instrument features remain future work.
+See [BTX controls](docs/BTX_CONTROLS.md), [native file formats](docs/FILE_FORMATS.md)
+and the [development checklist](docs/TODO_LIST.md).
+
+## MOD and legacy formats
+
+MOD import is designed as an integrated BroTracker feature. BTX will convert
+imported content to native BroTracker formats before Teensy plays it. The
+partially implemented conversion currently runs offline in the repository's
+[MOD conversion tool](tools/mod_import/README.md). Integrated BTX import is
+future work, and XM is deferred.
+
+BroTracker's native architecture and realtime sequencing model take precedence.
+Import maps features that fit native behavior and reports unsupported features
+and approximations, including effects that have no native equivalent. Exact
+legacy playback and reproduction of traditional desktop tracker workflows are
+outside the project's goals.
 
 ## Runtime configuration
 
@@ -32,53 +63,26 @@ only. Updates preserve existing user settings. Restart BTX to apply edits.
 See the [Windows](tools/windows/README.md#runtime-configuration) and
 [ArkOS](tools/arkos/README.md#installed-runtime-configuration-arkos-and-darkos) guides.
 
-## Repository Structure
+## Repository structure
 
-The repository is organized around clear architectural boundaries:
+- `firmware/teensy/` contains the realtime application and hardware integration.
+- `src/core/` and `libraries/` contain shared tracker logic and reusable components.
+- `ui/windows/` and `ui/arkos/` contain the BTX platform clients. `src/ui/` and
+  `src/renderer/` contain shared UI and rendering code.
+- `tools/` contains conversion, preview, packaging and diagnostic tools.
+- `assets/`, `tests/` and `docs/` contain UI resources, automated checks and
+  project documentation.
 
-- `src/core/` contains the platform-independent tracker logic and data
-  structures referred to as the BroTracker core.
-- `firmware/teensy/` contains the Teensy 4.1 firmware and hardware
-  integration.
-- `src/ui/` and `src/renderer/` contain the current shared UI and framebuffer
-  rendering code. The top-level `ui/` directory is reserved for host UI
-  clients and platform integration as those are implemented.
-- `tools/ui_preview/` contains the current host-side UI preview tool. It
-  renders the UI programmatically into the 640 × 480 BroTracker framebuffer
-  and can save the result as `assets/ui_main_screen.bmp`.
-- `assets/` contains project resources such as fonts and preview input data.
-  `assets/ui_main_screen.bmp`, when generated, is a preview artifact rather
-  than the source of the UI.
-- `tests/` contains host-side tests for platform-independent components.
-- `docs/` contains the project architecture, design decisions and other
-  contributor documentation.
-- `libraries/` contains reusable components shared by firmware, host tools or
-  diagnostics where appropriate.
-
-Major runtime functionality is implemented as separate logical subsystems within the single BroTracker application. Subsystems are designed to remain independently testable and replaceable where practical.
-
-Optional instrument and hardware controller functionality may be provided as independently distributed binary modules. This allows third-party developers and hardware manufacturers to provide proprietary extensions without becoming part of the BroTracker core.
-
-## Documentation
-
-Complete project documentation is available in the [`docs`](docs/) directory.
-
-Start here:
-
-[Documentation Index](./docs/README.md)
-
-## Project Status
-
-This project is currently in its early proof-of-concept stage.
-
-The primary goal is **not** to build the biggest tracker, but to build a solid and reliable foundation that can grow over time.
+Start with the [documentation index](docs/README.md) and
+[architecture decisions](docs/ARCHITECTURE_DECISIONS.md).
 
 ## Contributing
 
-BroTracker is developed as an open-source community project. Contributions, ideas and constructive discussions are welcome.
+BroTracker is developed as an open-source community project. Contributions,
+ideas and constructive discussions are welcome. The modular design allows for
+optional instrument and hardware controller extensions alongside the open core.
 
 ## License
 
 BroTracker is licensed under the GNU General Public License v3.0 (or later).
-
-See the `LICENSE` file for details.
+See [LICENSE](LICENSE).
