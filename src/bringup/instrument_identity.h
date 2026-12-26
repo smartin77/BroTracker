@@ -142,6 +142,18 @@ inline bool ParseInstrumentEdit(const char* line,std::size_t length,InstrumentDe
     std::memcpy(normalized,"BTINS1 DEFINE ",14);std::memcpy(normalized+14,line+prefix,length-prefix);
     return ParseInstrumentDefine(normalized,length+2,out);
 }
+// A gate rejected this command before dispatch. The existing REPLACED
+// failure envelope settles the request without claiming any application.
+inline unsigned FormatLiveInstrumentRejection(std::string_view line,char* out,unsigned capacity) noexcept {
+    InstrumentDefineRequest request;
+    uint32_t fields[3]{};
+    if(ParseInstrumentEdit(line.data(),line.size(),request))
+        return std::snprintf(out,capacity,"BTINS1 REPLACED 1 %u 3 0\n",request.request);
+    if(SnapshotFields(line.data(),line.size(),"BTINS1 RESTORE ",fields,3) &&
+       fields[0]==1 && fields[1] && fields[2]<99)
+        return std::snprintf(out,capacity,"BTINS1 REPLACED 1 %lu 3 0\n",(unsigned long)fields[1]);
+    return 0;
+}
 inline bool ParseInstrumentDefined(const char* line,std::size_t length,unsigned& request,unsigned& result,unsigned& count) noexcept {
     std::uint32_t f[4]{};if(!SnapshotFields(line,length,"BTINS1 DEFINED ",f,4) || std::memcmp(line,"BTINS1 DEFINED 1 ",16) || f[0]!=1 || !f[1] || (f[2]>7 && f[2]!=9) || f[3]>99)return false;
     request=f[1];result=f[2];count=f[3];return true;

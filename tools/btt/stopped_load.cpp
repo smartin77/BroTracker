@@ -1102,8 +1102,8 @@ StoppedLoad::BootProof StoppedLoad::CurrentContextDigest(uint32_t generation,uin
        !SamePattern(working,edit_pattern_) || definitions.Count()!=maps_[active_].count)
         return BootProof::Unavailable;
     if(!SamePattern(published,working) || published_tempo!=status.tempo)return BootProof::Diverged;
-    // Publication and preview share one admitted binding set. Retained tunes
-    // exclude live definition mutation; previews change only cells.
+    // Use the acknowledged runtime definitions and bindings, including kept
+    // Sample replacements, when verifying the current context.
     digest=ComputeRuntimeDigest(working,status.tempo,definitions,bindings,maps_[active_]);
     return BootProof::Matched;
 }

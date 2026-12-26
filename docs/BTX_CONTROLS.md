@@ -175,8 +175,9 @@ built-in slots. Existing-slot Type/WAV changes apply live in Teensy RAM. Sample
 conversion retains the previous playable binding until Load supplies a valid WAV.
 Load requires confirmed stopped transport or a ready live Instrument visit,
 subject to the existing Sample/browser, pending-operation and recovery guards.
-Replacing a binding releases its voices while
-Pattern transport continues. Failures retain the previous binding and show a reason;
+Sample replacement affects subsequent triggers while Pattern transport continues.
+Voices already playing retain their trigger-time source.
+Failures retain the previous binding and show a reason;
 unconfirmed outcomes require reconciliation/restoration, not assumed success.
 
 Ctrl+Down / Select+Down keeps live changes; Escape / unmodified B restores the

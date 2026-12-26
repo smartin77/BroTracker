@@ -333,6 +333,10 @@ bool BringUpSerial::BttLine(uint32_t now){
         }return true;
     }
     if(line.rfind("BTBTT1 STATE 1 ",0)==0){
+        if(((visit_scoped_ && InstrumentVisitActive()) || AbandonedInstrumentVisit()) && !BttLoading()) {
+            btt_restore_offered_=true;
+            return true;
+        }
         if(btt_context_cap_ && !btt_restore_offered_ && !BttLoading()) {
             unsigned phase,pattern,bpm,omitted,retained;char reason[80];int n=0;
             if(std::sscanf(line_,"BTBTT1 STATE 1 %u %79s %u %u %u %u%n",&phase,reason,&pattern,&bpm,&omitted,&retained,&n)==6 && !line_[n] && retained && pattern){

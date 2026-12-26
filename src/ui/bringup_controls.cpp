@@ -246,7 +246,7 @@ void BringUpControls::OpenGeneralBrowser(std::uint32_t now) {
 }
 FileListView BringUpControls::BrowserList()const {
     if(replace_prompt_)return FileListView{};
-    if(recovery_screen_) {FileListView view;view.names={"Recover retained host work"};return view;}
+    if(recovery_screen_) {FileListView view;view.names={serial_.AbandonedInstrumentVisit()?"Roll back abandoned Instrument visit":"Recover retained host work"};return view;}
     return file_browser_.View();
 }
 bool BringUpControls::FileListNavigationAvailable()const {
@@ -300,6 +300,8 @@ std::string BringUpControls::BrowserText()const {
     if(replace_prompt_)return std::string(serial_.LiveEditSupported()?"Replace current Sample WAV?\nOld: ":"Replace saved Sample WAV?\nOld: ")+SavedInstrumentPath()+"\nNew: "+replacement_candidate_+(serial_.LiveEditSupported()?"\n\nEnter / A: prepare and apply\nEscape / B: keep current path":"\n\nEnter / A: stage replacement\nEscape / B: keep saved path");
     if(wav_picker_)return !audition_feedback_.empty()?audition_feedback_:
         serial_.WavAuditionError().empty()?file_browser_.Message():serial_.WavAuditionError();
+    if(recovery_screen_ && serial_.AbandonedInstrumentVisit())
+        return recovery_confirm_?"Confirm again to restore the Instrument visit's original bindings.":"Select the abandoned Instrument visit to review rollback.";
     if(recovery_screen_)return recovery_confirm_?"Confirm recovery: replace device RAM with retained host work? Confirm again, or Cancel to keep both unchanged.":"Host work retained. Select recovery to review before replacing device RAM. No pattern file is overwritten.";
     if(browser_saving_)return "Saving pattern; waiting for confirmed result...";
     if(browser_loading_)return serial_.PublicationStatus();
@@ -453,7 +455,13 @@ void BringUpControls::TickLiveTypes(std::uint32_t now) {
             applied_types_[live_type_slot_]=0;
             if(!serial_.InstrumentCommitPreservesSource())applied_resources_[live_type_slot_].clear();
         }
-        live_type_failed_=!success && !serial_.InstrumentCommitCancelled() && !assignment_rollback_;
+        const auto slot=live_type_slot_;
+        const bool outstanding=desired_types_[slot]!=applied_types_[slot] ||
+            desired_resources_[slot]!=applied_resources_[slot] || desired_channels_[slot]!=applied_channels_[slot] ||
+            desired_tuning_[slot]!=applied_tuning_[slot];
+        // An explicit Escape can retry a rejected RESTORE. Never automatically
+        // resubmit it each tick or release an unresolved rollback snapshot.
+        live_type_failed_=!success && !serial_.InstrumentCommitCancelled() && outstanding;
         live_type_inflight_=false;
         if(!success && !serial_.InstrumentCommitCancelled()) {
             screen_status_=serial_.InstrumentCommitError()+(known_failure?"; previous binding retained, retry with Load or roll back":"; outcome unconfirmed, roll back to restore the retained snapshot");
@@ -663,7 +671,7 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
         Log(serial_.MidiDelayStatus());return;
     }
     if(load_save_screen_ && action==BringUpAction::ScreenLeft)action=BringUpAction::BrowserBack;
-    if(serial_.BttMismatch() && action==BringUpAction::ScreenLeft && !load_save_screen_ && serial_.MidiRecoveryStopped()) {
+    if(serial_.BttMismatch() && !serial_.AbandonedInstrumentVisit() && action==BringUpAction::ScreenLeft && !load_save_screen_ && serial_.MidiRecoveryStopped()) {
         // Do not save an old host draft onto a different device document. Keep
         // the prior durable checkpoint; explicit file confirmation is still required.
         recovery_screen_=false;load_save_screen_=true;browser_initialized_=browser_confirm_=false;show_all_files_=false;
@@ -1029,6 +1037,12 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
 void BringUpControls::Tick(std::uint32_t now) {
     ControlTraceState trace(*this,"automatic tick/result");
     serial_.Tick(now);
+    if(serial_.TakeInstrumentVisitBootLost() && instrument_screen_) {
+        wav_picker_=wav_collecting_=replace_prompt_=definition_return_=replacement_return_=false;
+        replacement_candidate_.clear();
+        FinishInstrumentVisit();
+        screen_status_=serial_.InstrumentVisitError();
+    }
     if(fine_tune_held_!=BringUpAction::None) {
         if(instrument_field_!=FineTuneField || !InstrumentSampleTuningEditable() || serial_.UserActionsBlocked() ||
             !editor_ || editor_->Locked() || assignment_confirm_ || assignment_rollback_ || visit_closing_ || wav_picker_)ReleaseInstrumentFineTune();

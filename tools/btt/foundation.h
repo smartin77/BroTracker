@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <string_view>
 #include <utility>
 
 namespace btt {
@@ -150,8 +151,15 @@ struct NewTune {
     const NewPattern* patterns=nullptr; unsigned pattern_count=0;
 };
 Result WriteTune(Writer&,const NewTune&);
+struct SampleResourceEdit {
+    uint32_t instrument_id;
+    std::string_view path;
+};
+// A Sample resource edit replaces only the existing SD-relative resource TLV.
+// In this mode, unrelated Sample tuning defaults are not inserted.
 BTT_FLASHMEM("rewrite") Result Rewrite(const Document&, Writer& temporary, Workspace&, uint32_t bpm=0,
-    uint32_t pattern_id=0, const Pattern* pattern=nullptr);
+    uint32_t pattern_id=0, const Pattern* pattern=nullptr, const SampleResourceEdit* sample=nullptr,
+    bool insert_sample_defaults=true);
 // Abstract host transaction. finish() checks sync/close; reopen() returns owned
 // immutable candidate storage. promote() must retain the previous valid bytes on
 // every failure. fs_save.h supplies the bounded FsFile adapter; the abstract

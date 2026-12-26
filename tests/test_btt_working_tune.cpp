@@ -119,6 +119,88 @@ void SameCell(const btt::Cell& a,const btt::Cell& b) {
     CHECK_EQ(a.note,b.note);CHECK_EQ(a.timing,b.timing);CHECK_EQ(a.instrument,b.instrument);
     CHECK_EQ(a.fx,b.fx);CHECK_EQ(a.values,b.values);
 }
+TEST_CASE(PreparedSampleEditCommitsWithoutReplacingConcurrentPatternEdits) {
+    const auto sections=Sections();
+    BttWorkingTune model;
+    Adopt(model,f::Envelope(sections));
+    const auto revision=model.Revision();
+    BttWorkingTune::PreparedSampleEdit replacement,stale;
+    Require(model.PrepareSampleEdit(7001,"Samples/another.wav",replacement)==Result::Ok);
+    Require(model.PrepareSampleEdit(7001,"Samples/stale.wav",stale)==Result::Ok);
+    CHECK_EQ(model.Revision(),revision);
+    BttWorkingSnapshot before,after;
+    Require(model.Snapshot(before)==Result::Ok);
+    CHECK_EQ(Section(before.Document(),"INST",7001),sections[2].bytes);
+    Require(model.EditCell(17,0,1,71,7001,0)==Result::Ok);
+    Require(model.CommitSampleEdit(std::move(replacement))==Result::Ok);
+    CHECK_EQ(model.Revision(),revision+2);
+    CHECK_EQ(model.CommitSampleEdit(std::move(stale)),Result::Backing);
+    Require(model.Snapshot(after)==Result::Ok);
+    btt::SavedInstrument instrument;
+    btt::Workspace work;
+    Require(btt::InspectInstrument(after.Document(),7001,instrument,work)==Result::Ok);
+    const auto bytes=All(after.Document().backing);
+    CHECK_EQ(std::string(bytes.begin()+instrument.resource_offset+1,
+                         bytes.begin()+instrument.resource_offset+instrument.resource_length),
+             std::string("Samples/another.wav"));
+    CHECK_EQ(Section(after.Document(),"INST",88003),sections[3].bytes);
+    CHECK_EQ(Section(after.Document(),"ORDR",0),sections[1].bytes);
+    btt::Pattern pattern;
+    Require(btt::Materialize(after.Document(),17,pattern,work)==Result::Ok);
+    CHECK_EQ(pattern.At(1).note,71);
+    CHECK_EQ(pattern.At(1).instrument,7001u);
+}
+TEST_CASE(OwnerTuneSampleReplacementSurvivesSnapshotAndReload) {
+    struct Replay {const char* variable;const char* original;};
+    for(const auto& replay:{
+        Replay{"BROTRACKER_TEST_JOES04","BroTracker/Mod/Joes04/sample5.wav"},
+        Replay{"BROTRACKER_TEST_THEME","Samples/Wav-LQ/Acid/303-02_a.wav"}
+    }) {
+        const auto* path=std::getenv(replay.variable);
+        if(!path)continue;
+        std::ifstream input(path,std::ios::binary);
+        Require(bool(input));
+        auto source=std::make_shared<Bytes>(std::vector<uint8_t>{
+            std::istreambuf_iterator<char>(input),std::istreambuf_iterator<char>()});
+        BttWorkingTune model;
+        Require(model.AdoptCandidate(source)==Result::Ok);
+        auto saved_path=[](const btt::SavedInstrument& instrument,const btt::Reader& reader) {
+            std::string value(instrument.resource_length-1,'\0');
+            Require(reader.read(instrument.resource_offset+1,value.data(),unsigned(value.size()))==value.size());
+            return value;
+        };
+        uint32_t id=0;
+        for(const auto stable:model.InstrumentIds()) {
+            btt::SavedInstrument instrument;
+            Require(model.ReadInstrument(stable,instrument)==Result::Ok);
+            if(instrument.type==1 && instrument.resource_encoding==6 && instrument.resource_length>1 &&
+               saved_path(instrument,*source)==replay.original){id=stable;break;}
+        }
+        Require(id!=0);
+        BttWorkingTune::PreparedSampleEdit replacement;
+        const char* new_path="Samples/replacement fixture.wav";
+        Require(model.PrepareSampleEdit(id,new_path,replacement)==Result::Ok);
+        Require(model.CommitSampleEdit(std::move(replacement))==Result::Ok);
+        BttWorkingSnapshot snapshot;
+        Require(model.Snapshot(snapshot)==Result::Ok);
+        BttWorkingTune reloaded;
+        Require(reloaded.AdoptCandidate(snapshot.Document().backing)==Result::Ok);
+        CHECK_EQ(reloaded.InstrumentIds(),model.InstrumentIds());
+        CHECK_EQ(reloaded.Order(),model.Order());
+        CHECK_EQ(reloaded.PatternIds(),model.PatternIds());
+        btt::SavedInstrument instrument;
+        Require(reloaded.ReadInstrument(id,instrument)==Result::Ok);
+        CHECK_EQ(saved_path(instrument,*snapshot.Document().backing),new_path);
+        for(const auto& entry:snapshot.Document().entries) {
+            if(!entry.length || (entry.id==id && !std::memcmp(entry.type,"INST",4)))continue;
+            const char type[]{entry.type[0],entry.type[1],entry.type[2],entry.type[3],0};
+            std::vector<uint8_t> original,updated;
+            Require(model.OriginalSection(type,entry.id,original)==Result::Ok);
+            Require(reloaded.OriginalSection(type,entry.id,updated)==Result::Ok);
+            CHECK_EQ(original,updated);
+        }
+    }
+}
 void CheckEdited(const BttWorkingSnapshot& snapshot,const std::vector<f::Section>& original) {
     btt::Document reread;btt::Workspace work;
     Require(btt::Validate(snapshot.Document().backing,reread,work)==Result::Ok);

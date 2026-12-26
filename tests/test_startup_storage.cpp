@@ -16,6 +16,7 @@
 #include "bringup/master_volume_protocol.h"
 #include "bringup/pattern_preview.h"
 #include "bringup/instrument_identity.h"
+#include "bringup/btt_serial_policy.h"
 #include "bringup/instrument_commit.h"
 #include "bringup/live_instrument_visit.h"
 #include <string>
@@ -67,6 +68,7 @@ struct StoragePeer:SerialTransport {
     bool transport_cap=false;
     bool relink_cap=false,replace_cap=false,live_type_cap=false,live_edit_cap=false;
     bool midi_instrument_cap=false,sample_tuning_cap=false,hold_sample_tuning=false,reject_sample_tuning=false;
+    bool retained_instrument_gate=false,reject_restore=false;
     LiveInstrumentVisit visit;bool hold_prepare=false,edit_pending=false;InstrumentDefineRequest pending_edit;
     VariableRateSampleBinding live_prepared;
     void EditReply(unsigned id,unsigned result,unsigned slot=99) {
@@ -107,6 +109,15 @@ struct StoragePeer:SerialTransport {
         const auto line=tx.substr(0,end);tx.erase(0,end+1);commands.push_back(line);
         PatternPathRequest path_request;const bool explicit_pattern=ParsePatternPathRequest(line,path_request);
         if(silent)return n; // No incoming bytes, including periodic STATUS replies.
+        const bool edit=line.rfind("BTINS1 EDIT ",0)==0;
+        const bool restore=line.rfind("BTINS1 RESTORE ",0)==0;
+        const bool cancel=line.rfind("BTINS1 CANCEL ",0)==0;
+        if((retained_instrument_gate && (edit || restore || cancel) &&
+            BttSerialPolicy(line,false,true)==BttSerialDisposition::Reject) || (reject_restore && restore)) {
+            char reply[96];FormatBttSerialRejection(line,reply,sizeof(reply));
+            (hold_define && !cancel?define_reply:rx)+=reply;
+            return n;
+        }
         if(line=="BTTEST1 START" && hold_start)return n;
         if(line=="BTTEST1 STATUS" && !reject_status.empty()) {rx+=reject_status+"\nBTPATTERN1 POS 2 1 0 0 0 0 32 8\n";return n;}
         if(line=="BTTEST1 HELLO" || line=="BTTEST1 STATUS") {
@@ -3043,7 +3054,15 @@ TEST_CASE(ManualWavAuditionNegotiatesLiveTransportAndPreservesBrowserDraft) {
     controls.Request(BringUpAction::BrowserAudition,"playing restart",6401);drive(321,330);CHECK_EQ(plays(),3);
     wire->rx+="BTWAV1 RESULT 1 2 8\n";drive(331,340);
     CHECK(controls.BrowserText().find("stopped for streaming")==std::string::npos);
-    controls.Request(BringUpAction::BrowserCancel,"leave",6801);drive(341,360);CHECK(!controls.WavPicker());
+    wire->rx+="BTWAV1 RESULT 1 3 3\n";drive(341,350);
+    CHECK_EQ(serial.WavAuditionError(),std::string("Audition unavailable while device is busy"));
+    controls.Request(BringUpAction::BrowserAudition,"no result",7001);drive(351,360);CHECK_EQ(plays(),4);
+    drive(361,960);
+    CHECK_EQ(serial.WavAuditionError(),std::string("Audition preparation timed out"));
+    CHECK(std::find(wire->commands.begin(),wire->commands.end(),"BTWAV1 CANCEL 1 4")!=wire->commands.end());
+    wire->rx+="BTWAV1 RESULT 1 4 0\n";drive(961,970);
+    CHECK_EQ(serial.WavAuditionError(),std::string("Audition preparation timed out"));
+    controls.Request(BringUpAction::BrowserCancel,"leave",19401);drive(971,990);CHECK(!controls.WavPicker());
     CHECK(std::any_of(wire->commands.begin(),wire->commands.end(),[](const auto& c){return c.rfind("BTWAV1 CANCEL",0)==0;}));
     CHECK(controls.InstrumentDraftResource().empty());CHECK(SamePattern(before,*editor.Draft()));
 }
@@ -3685,4 +3704,110 @@ TEST_CASE(WindowCloseDeadlinePrecedesLateSaveAcknowledgementAndNeverReplays) {
     const auto status=serial.ExitStatus();CHECK(status.find("Overall close deadline")!=std::string::npos);
     serial.Tick(requested+5001);CHECK_EQ(serial.ExitStatus(),status);CHECK(!serial.SessionSaveSucceeded());
     CHECK_EQ(wire->commands.size(),commands);CHECK(SamePattern(draft,*editor.Draft()));
+}
+
+TEST_CASE(RetainedSampleTypeRejectionSettlesEscapeAndCheckpoint) {
+    for(bool imported:{false,true}) {
+        auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();
+        wire->metadata_cap=wire->collection_cap=wire->facts_cap=wire->live_edit_cap=
+            wire->replace_cap=wire->preview_cap=wire->simulate_working=wire->waveform_cap=true;
+        wire->retained_instrument_gate=true;
+        wire->define_cap=wire->path_cap=true;
+        const unsigned slot=imported?3:5;
+        const unsigned rows=imported?64:32;
+        const unsigned rate=imported?8363:16000;
+        const char* path=imported?"BroTracker/Mod/Joes04/sample5.wav":"Samples/Wav-LQ/Acid/303-02_a.wav";
+        if(slot==wire->definitions.Count())CHECK(wire->definitions.Append(slot,1,path));
+        else CHECK(wire->definitions.Replace(slot,1,path));
+        wire->collection_count=wire->definitions.Count();
+        wire->configured_rows=rows;wire->simulated_working.active_rows=rows;
+        wire->simulated_working.active_channels=8;wire->simulated_working.cells[0][0]={60,static_cast<std::uint8_t>(slot)};
+        BringUpSerial serial(nullptr,std::move(peer));LocalPatternEditor editor;BringUpControls controls(serial,nullptr);
+        controls.ObserveEditor(editor);
+        unsigned now=0;
+        auto view=[&]()->const SampleWaveformCache& {
+            return serial.SelectWaveform(controls.InstrumentNumber(),controls.AcknowledgedSamplePath());
+        };
+        auto drive=[&](unsigned duration){
+            for(const auto end=now+duration;now<end;) {
+                now+=5;wire->now=now;wire->AudioService();controls.Tick(now);serial.SyncEditor(editor,now);
+                if(controls.InstrumentScreen())(void)view();
+            }
+        };
+        auto act=[&](BringUpAction a){controls.Request(a,"retained type regression",now);};
+        auto count=[&](std::string_view prefix){
+            return std::count_if(wire->commands.begin(),wire->commands.end(),
+                [&](const auto& command){return command.rfind(prefix,0)==0;});
+        };
+        auto hydrate=[&]{
+            const auto get=std::find_if(wire->commands.rbegin(),wire->commands.rend(),
+                [](const auto& line){return line.rfind("BTWAVE1 GET ",0)==0;});
+            CHECK(get!=wire->commands.rend());
+            if(get==wire->commands.rend())return;
+            unsigned version=0,id=0,wire_slot=99;
+            CHECK_EQ(std::sscanf(get->c_str(),"BTWAVE1 GET %u %u %u",&version,&id,&wire_slot),3);
+            CHECK_EQ(wire_slot,slot);
+            wire->rx+="BTWAVE1 META 1 "+std::to_string(id)+" 17 8 "+std::to_string(rate)+" 1 8\n";
+            drive(40);
+            char line[kWaveformLineCapacity];const std::uint8_t pcm[8]{};
+            wire->rx.append(line,FormatWaveformData(line,id,0,pcm,sizeof(pcm)));
+            drive(40);
+            CHECK_EQ(view().Status(),SampleWaveformCache::State::Ready);
+            CHECK_EQ(view().Metadata().token,17u);
+            CHECK_EQ(view().Metadata().rate,rate);
+        };
+        drive(1400);CHECK(editor.Draft());if(!editor.Draft())continue;
+        editor.RestoreCursor({0,0,EditField::Instrument,false});const auto before=*editor.Draft();
+        wire->state="PLAYING";wire->rx+="BTTEST1 STATE PLAYING\n";drive(40);
+        act(BringUpAction::ScreenUp);drive(180);CHECK(serial.InstrumentVisitReady());
+        CHECK_EQ(controls.AcknowledgedSamplePath(),std::string_view(path));hydrate();
+        wire->hold_define=true;
+        act(BringUpAction::InstrumentIncrease);drive(40);CHECK(serial.InstrumentCommitPending());
+        act(BringUpAction::InstrumentDecrease);drive(40);
+        wire->hold_define=false;wire->rx+=wire->define_reply;wire->define_reply.clear();drive(100);
+        CHECK(!serial.InstrumentCommitPending());CHECK_EQ(serial.InstrumentCommitResult(),3u);
+        CHECK_EQ(controls.InstrumentDraftTypeCode(),1u);
+        CHECK_EQ(controls.AcknowledgedSamplePath(),std::string_view(path));hydrate();
+        CHECK_EQ(count("BTINS1 EDIT "),1);CHECK_EQ(count("BTINS1 RESTORE "),0);
+        CHECK_EQ(std::string(wire->definitions.At(slot)->resource),std::string(path));
+        CHECK(SamePattern(before,*editor.Draft()));
+        act(BringUpAction::InstrumentCancel);drive(150);
+        CHECK(!controls.InstrumentScreen());CHECK(!wire->visit.Active());CHECK(serial.Playing());
+        CHECK_EQ(editor.Cursor().field,EditField::Instrument);
+        CHECK_EQ(count("BTINS1 RESTORE "),0);
+        // Close directly from a second visit after another definitive rejection.
+        act(BringUpAction::ScreenUp);drive(150);act(BringUpAction::InstrumentIncrease);drive(70);
+        CHECK_EQ(serial.InstrumentCommitResult(),3u);CHECK(wire->visit.Active());
+        act(BringUpAction::Exit);drive(500);
+        CHECK(controls.Quit());CHECK(serial.SessionSaveSucceeded());CHECK(!wire->visit.Active());
+        CHECK_EQ(count("BTINS1 VISIT END "),2);
+        CHECK_EQ(count("BTSTORE1 READY "),1);CHECK_EQ(count("BTSTORE1 SAVE "),1);
+        CHECK(SamePattern(before,wire->simulated_working));
+    }
+}
+
+TEST_CASE(RejectedRestoreRetainsVisitUntilExplicitEscapeRetry) {
+    auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();
+    wire->metadata_cap=wire->collection_cap=wire->facts_cap=wire->live_edit_cap=
+        wire->replace_cap=wire->preview_cap=wire->simulate_working=true;
+    wire->configured_rows=2;wire->simulated_working.active_rows=2;wire->simulated_working.active_channels=8;
+    wire->simulated_working.cells[0][0]={60,0};
+    BringUpSerial serial(nullptr,std::move(peer));LocalPatternEditor editor;BringUpControls controls(serial,nullptr);
+    controls.ObserveEditor(editor);unsigned now=0;
+    auto drive=[&](unsigned duration){
+        for(const auto end=now+duration;now<end;){now+=5;controls.Tick(now);serial.SyncEditor(editor,now);}
+    };
+    auto act=[&](BringUpAction a){controls.Request(a,"rollback retry",now);};
+    auto restores=[&]{return std::count_if(wire->commands.begin(),wire->commands.end(),
+        [](const auto& line){return line.rfind("BTINS1 RESTORE ",0)==0;});};
+    drive(1400);editor.RestoreCursor({0,0,EditField::Instrument,false});
+    act(BringUpAction::ScreenUp);drive(180);act(BringUpAction::InstrumentIncrease);drive(100);
+    CHECK_EQ(wire->definitions.At(0)->type,InstrumentType::MIDI);
+    wire->reject_restore=true;act(BringUpAction::InstrumentCancel);drive(300);
+    CHECK_EQ(restores(),1);CHECK(!serial.InstrumentCommitPending());
+    CHECK(controls.InstrumentScreen());CHECK(wire->visit.Active());
+    CHECK_EQ(wire->definitions.At(0)->type,InstrumentType::MIDI);
+    wire->reject_restore=false;act(BringUpAction::InstrumentCancel);drive(150);
+    CHECK_EQ(restores(),2);CHECK(!controls.InstrumentScreen());CHECK(!wire->visit.Active());
+    CHECK_EQ(wire->definitions.At(0)->type,InstrumentType::Sample);
 }

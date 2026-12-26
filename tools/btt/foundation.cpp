@@ -295,7 +295,7 @@ BTT_FLASHMEM("copy") Result Copy(const Reader& r,uint32_t at,uint32_t n,Workspac
     return Result::Ok;
 }
 BTT_FLASHMEM("emit") Result Emit(const Document& d,const Entry& e,Workspace& w,uint32_t bpm,Sink& sink,
-    uint32_t pattern_id,const Pattern* pattern) {
+    uint32_t pattern_id,const Pattern* pattern,const SampleResourceEdit* sample,bool insert_sample_defaults) {
     auto& r=*d.backing;
     if(pattern && Type(e,"PATT") && e.id==pattern_id) {
         Status status;auto result=Fields(r,e,w,status);if(result!=Result::Ok)return result;
@@ -321,7 +321,27 @@ BTT_FLASHMEM("emit") Result Emit(const Document& d,const Entry& e,Workspace& w,u
         }
         return Result::Ok;
     }
-    if(!Type(e,"INST") && !(Type(e,"TUNE") && bpm))return Copy(r,e.offset,e.length,w,sink);
+    if(sample && Type(e,"INST")) {
+        if(e.id!=sample->instrument_id)return Copy(r,e.offset,e.length,w,sink);
+        Status status;
+        auto result=Fields(r,e,w,status);if(result!=Result::Ok)return result;
+        const auto resource=w.fields[2];
+        uint32_t type;
+        if((result=Scalar(r,w.fields[1],type))!=Result::Ok)return result;
+        if(type!=1 || !resource.present || resource.encoding!=6 || !resource.length)return Result::Unsupported;
+        uint8_t header[9];
+        if(!Read(r,resource.offset-8,header,sizeof(header)))return Result::Io;
+        if(header[8]!=0)return Result::Unsupported;
+        const auto begin=resource.offset-8;
+        const auto end=resource.offset+resource.length;
+        if((result=Copy(r,e.offset,begin-e.offset,w,sink))!=Result::Ok)return result;
+        Put(header+4,uint32_t(sample->path.size()+1),4);
+        if(!sink.bytes(header,sizeof(header)) ||
+           !sink.bytes(reinterpret_cast<const uint8_t*>(sample->path.data()),unsigned(sample->path.size())))return Result::Io;
+        return Copy(r,end,e.offset+e.length-end,w,sink);
+    }
+    if((!Type(e,"INST") || !insert_sample_defaults) && !(Type(e,"TUNE") && bpm))
+        return Copy(r,e.offset,e.length,w,sink);
     Status status;auto result=Fields(r,e,w,status);if(result!=Result::Ok)return result;
     if(Type(e,"TUNE")) {
         const auto s=w.fields[3];
@@ -343,9 +363,12 @@ BTT_FLASHMEM("wire") void Wire(const Entry& e,uint8_t* b) {
     std::memcpy(b,e.type,4);Put(b+4,e.id,4);Put(b+8,e.offset,4);Put(b+12,e.length,4);Put(b+16,e.crc,4);Put(b+20,e.flags,4);
 }
 }
-Result Rewrite(const Document& d,Writer& output,Workspace& w,uint32_t bpm,uint32_t pattern_id,const Pattern* pattern) {
+Result Rewrite(const Document& d,Writer& output,Workspace& w,uint32_t bpm,uint32_t pattern_id,const Pattern* pattern,
+    const SampleResourceEdit* sample,bool insert_sample_defaults) {
     if(!d.accepted || !d.backing || !output.identity() || output.identity()==d.backing->identity())return Result::Backing;
     if(pattern && (!pattern_id || !Find(d,"PATT",pattern_id)))return Result::Invalid;
+    if(sample && (!Find(d,"INST",sample->instrument_id) || sample->path.empty() ||
+       sample->path.size()>255 || sample->path.find('\0')!=std::string_view::npos))return Result::Invalid;
     // Check immutable backing integrity again before touching temporary output.
     uint8_t h[32];if(!Read(*d.backing,0,h,32))return Result::Io;
     if(d.backing->size()!=d.saved_bytes || LE(h+20,4)!=d.whole_crc)return Result::Backing;
@@ -356,7 +379,7 @@ Result Rewrite(const Document& d,Writer& output,Workspace& w,uint32_t bpm,uint32
     // Directory is generated from one dry section at a time; no duplicate index.
     for(unsigned i=0;i<d.count;++i) {
         const auto& e=d.entries[i];Sink dry{nullptr,end};
-        if((result=Emit(d,e,w,bpm,dry,pattern_id,pattern))!=Result::Ok)return result;
+        if((result=Emit(d,e,w,bpm,dry,pattern_id,pattern,sample,insert_sample_defaults))!=Result::Ok)return result;
         Entry changed=e;changed.offset=end;changed.length=dry.at-end;changed.crc=dry.crc^0xffffffffu;
         if(changed.length>65536 || dry.at>1048576)return Result::Capacity;
         uint8_t b[24];Wire(changed,b);if(output.write(32+i*24,b,24)!=24)return Result::Io;
@@ -369,12 +392,13 @@ Result Rewrite(const Document& d,Writer& output,Workspace& w,uint32_t bpm,uint32
     uint32_t at=32+d.count*24;
     for(unsigned i=0;i<d.count;++i) {
         const auto& e=d.entries[i];Sink dry{nullptr,at};
-        if((result=Emit(d,e,w,bpm,dry,pattern_id,pattern))!=Result::Ok)return result;
+        if((result=Emit(d,e,w,bpm,dry,pattern_id,pattern,sample,insert_sample_defaults))!=Result::Ok)return result;
         Entry changed=e;changed.offset=at;changed.length=dry.at-at;changed.crc=dry.crc^0xffffffffu;
         uint8_t b[24];Wire(changed,b);whole=Step(whole,b,24);at=dry.at;
     }
     Sink sink{&output,32+d.count*24};sink.crc=whole;
-    for(unsigned i=0;i<d.count;++i)if((result=Emit(d,d.entries[i],w,bpm,sink,pattern_id,pattern))!=Result::Ok)return result;
+    for(unsigned i=0;i<d.count;++i)
+        if((result=Emit(d,d.entries[i],w,bpm,sink,pattern_id,pattern,sample,insert_sample_defaults))!=Result::Ok)return result;
     Put(h+20,sink.crc^0xffffffffu,4);
     if(output.write(0,h,32)!=32)return Result::Io;
     return Result::Ok;

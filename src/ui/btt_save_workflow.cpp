@@ -71,8 +71,8 @@ bool BringUpSerial::BttSaveLine(uint32_t now) {
 bool BringUpSerial::BttSaveSettled()const {
     return connected_ && device_facts_valid_ && MidiRecoveryStopped() &&
         !TransportPending() && !PublicationBusy() && FileIdle() && (!FilePending() || btt_save_session_) &&
-        !PatternListBusy() && !InstrumentCommitPending() && !audition_queued_ &&
-        !audition_cancel_ && !exit_requested_ && !btt_mismatch_ && !BttLoading() &&
+        !PatternListBusy() && !InstrumentVisitActive() && !AbandonedInstrumentVisit() && !InstrumentCommitPending() && !audition_queued_ &&
+        !audition_cancel_id_ && !exit_requested_ && !btt_mismatch_ && !BttLoading() &&
         !btt_restore_pending_ && !btt_restore_hold_ && !export_receiver_.Active() &&
         SdStatus()!=SdAvailability::Unavailable &&
         (!tempo_.Supported() || tempo_.Synchronized()) &&
@@ -417,7 +417,7 @@ bool BringUpSerial::StartDirectTransfer(uint32_t now) {
 }
 bool BringUpSerial::StartDirectCheckpoint(uint32_t now) {
     if(!direct_cap_ || BttSaveInProgress() || !btt_working_.Ready() || !MidiRecoveryStopped() ||
-       !FileIdle() ||
+       !FileIdle() || InstrumentVisitActive() || AbandonedInstrumentVisit() ||
        !mute_.Synchronized() || !tempo_.Synchronized())return false;
     if(checkpoint_revision_==btt_working_.Revision() && checkpoint_lifetime_==btt_document_lifetime_ &&
        checkpoint_mute_==mute_.Mask() && checkpoint_destination_==btt_destination_ &&

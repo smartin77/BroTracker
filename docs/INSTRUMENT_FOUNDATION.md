@@ -72,6 +72,35 @@ the old binding; Load can retry or Escape can restore. An unconfirmed outcome is
 reported separately and Escape restores the retained snapshot. Do not infer success
 from a locally displayed desired Type or path.
 
+In a retained BTT Tune, Load WAV can replace the resource of an existing
+Sample. BTX resolves the acknowledged runtime slot to its stable instrument
+ID and prepares a validated resource edit before submitting the request.
+Teensy prepares and installs the binding for subsequent triggers. Voices
+already playing retain their source. BTX applies the resource edit after
+the correlated application acknowledgement and requests fresh Sample identity
+and waveform data. Native and imported BTT files use this same path.
+
+Keep waits for visit-end acknowledgement before Save and checkpoint become
+available. Escape restores the original binding and resource reference.
+Rejected or unresolved changes cannot enter a Save or checkpoint. Type and
+parameter mutations remain gated for retained Tunes.
+
+Capable firmware pairs the visit number with a separate BTX process identity.
+The originating process can resume its visit on the same Teensy boot after a
+connection interruption. A new process uses the Pattern recovery menu to
+review and explicitly roll back an abandoned visit. Recovery restores only
+touched instrument bindings. Reconnect leaves the transport and Tune alone.
+See [session continuity](RECONNECT_CONTINUITY.md) for the ownership contract.
+
+When the device rejects a live EDIT or RESTORE before dispatch, it returns the
+request ID and a failure result. A rejected edit leaves the acknowledged Sample
+identity available for waveform selection when the draft returns to Sample.
+Escape ends an unchanged visit after the device acknowledges END. When a
+RESTORE is rejected while a change remains outstanding, the visit keeps the
+rollback snapshot and Escape can explicitly retry. Shutdown ends an unchanged
+visit before requesting checkpoint readiness and waits for acknowledgement.
+
+
 Outside the live slot Keep path, a changed reference requires STOP. Keeping an
 unchanged resolved entry slot preserves its raw assignment. There is no queued automatic assignment across safety barriers.
 
@@ -453,6 +482,11 @@ or opens a directory. Navigation and row selection are silent; directories and
 unsupported WAVs cannot audition. Pressing P/X again replaces active or queued
 audition and restarts at frame zero. Holding the control does not retrigger.
 
+Settled retained BTT Tunes use the same audition path for native and imported
+material. Load, storage recovery and bulk transfer keep their existing exclusion
+for PLAY. CANCEL remains available to stop audition and drain its own preparation.
+On the framed link it also cancels a covered PLAY waiting in the command slot.
+
 Audition uses the existing Teensy SD streaming engine with a separate ninth voice
 ring (4096 frames), the bounded immutable start (2048 frames) and bounded refill
 reads. It does not load an entire file or truncate playback to a preview duration.
@@ -470,9 +504,13 @@ Paused/Playing audition during an active Instrument visit. BTX sends
 `BTWAV1 PLAY 2 request encoded_resource` after BTPATH1 negotiation, or legacy
 PLAY 1; `BTWAV1 CANCEL 1 request` is unchanged. Resources use the bounded
 255-byte SD-relative path rules described in [path storage](SAMPLE_PATH_STORAGE.md). `BTWAV1 RESULT 1 request result` is
-correlated to the latest host request: 0 accepted/success, 1 invalid request,
+correlated to the latest host request. QUEUED reports admission. Result 0 confirms
+voice start, 1 means invalid request,
 3 transport/coordination unavailable, 4 preparation/playback setup failed,
-9 shared path storage exhausted.
+8 streaming underrun, 9 shared path storage exhausted, 10 preparation timeout.
+Queued device preparation expires after 12 seconds. BTX also cancels after
+12 seconds without a result. Cancelled work cannot start and retains SD ownership
+until its cleanup completes under the existing refill priority.
 Firmware checks transport, visit and coordination readiness independently of
 the host gate. Preparation runs outside the audio interrupt guard. The audio
 owner renders prepared streaming PCM. Automatic preview remains deferred.

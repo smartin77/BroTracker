@@ -1,5 +1,6 @@
 #pragma once
 #include "sd_sample_streaming.h"
+#include "bringup/wav_audition_protocol.h"
 #include "core/audio/variable_rate_sample_voice.h"
 namespace BroTracker {
 // Foreground owns preparation and file lifetime. Voice and span publication are
@@ -12,14 +13,24 @@ public:
     }
     void Cancel() {
         pending_=false;path_[0]=0;completed_=0;active_id_=0;
-        if(preparing_)stream_.CancelPreparation();
+        if(preparing_) {
+            job_id_=0;
+            stream_.CancelPreparation();
+        }
         StreamInterruptGuard guard;voice_.Stop();stream_.PublishVoice(kAuditionStreamChannel,voice_.StreamSnapshot());
     }
-    bool Request(std::uint32_t id,const char* path) {
+    bool Request(std::uint32_t id,const char* path,std::uint32_t now=0) {
         if(!id || !InstrumentDefinitions::ValidResource(path))return false;
-        Cancel();id_=id;std::strcpy(path_,path);pending_=true;return true;
+        Cancel();id_=id;requested_at_=now;std::strcpy(path_,path);pending_=true;return true;
     }
     void CancelThrough(std::uint32_t id) {if(id>=id_)Cancel();}
+    void CheckDeadline(std::uint32_t now) {
+        if(pending_ && now-requested_at_>=kWavAuditionTimeoutMs) {
+            Cancel();
+            completed_=id_;
+            result_=10;
+        }
+    }
     // Foreground: terminate only the audition if its low-priority refill misses.
     void CheckPlayback() {
         if(!active_id_)return;
@@ -88,6 +99,6 @@ public:
 private:
     SdSampleStreaming& stream_;VariableRateSampleVoice voice_;
     char path_[kSamplePathMaximum+1]{};bool pending_=false,preparing_=false;
-    std::uint32_t id_=0,job_id_=0,completed_=0,active_id_=0,start_underruns_=0;unsigned result_=0;
+    std::uint32_t id_=0,requested_at_=0,job_id_=0,completed_=0,active_id_=0,start_underruns_=0;unsigned result_=0;
 };
 }

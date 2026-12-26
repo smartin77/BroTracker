@@ -11,6 +11,7 @@
 #include "pattern_storage_protocol.h"
 #include "pattern_publication.h"
 #include "wav_directory.h"
+#include "wav_audition_protocol.h"
 #include "new_tune_protocol.h"
 #include "btt_target_protocol.h"
 #include "btt_commit_protocol.h"
@@ -24,7 +25,7 @@ namespace BroTracker {
 // readiness, identity, parameter-range and resource checks.
 enum class BttSerialCommand { Unknown, Query, PatternRead, WaveformRead, Hello,
     Transport, AudioSetup, MidiDelaySetup, ClockSetup, LineageClaim, Load, LoadStatus, Cancel,
-    Save, SaveStatus, Recover, Media, Export, SessionSave, StorageReady, MusicalEdit, LoadList, Browse, Mute, Visit, CandidateAdopt };
+    Save, SaveStatus, Recover, Media, Export, SessionSave, StorageReady, MusicalEdit, LoadList, Browse, Mute, Visit, InstrumentEdit, CandidateAdopt, AuditionPlay, AuditionCancel };
 enum class BttSerialDisposition { Dispatch, Reject, EphemeralLineage };
 inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept {
     using C=BttSerialCommand;
@@ -51,6 +52,9 @@ inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept
     if(line=="BTBTT1 CANCEL")return C::Cancel;
     if(line=="BTBTT1 CLEANUP 1")return C::Recover;
     if(line=="BTBTT1 MEDIA 1")return C::Media;
+    uint32_t audition_id;char audition_path[kSamplePathMaximum+1];
+    if(ParseWavAuditionCancel(line,audition_id))return C::AuditionCancel;
+    if(ParseWavAuditionPlay(line,audition_id,audition_path))return C::AuditionPlay;
     WavOpenRequest browse;
     if(ParseWavOpen(line.data(),line.size(),browse))return C::Browse;
     uint32_t view[4]{};
@@ -60,8 +64,18 @@ inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept
     if(line=="BTSTORE1 READY 1")return C::StorageReady;
     uint32_t request[2]{};
     if(SnapshotFields(line.data(),line.size(),"BTMUTE1 SET 1 ",request,2) && request[0] && request[1]<=255)return C::Mute;
-    for(const auto verb:{"BTINS1 VISIT BEGIN ","BTINS1 VISIT END "})
+    for(const auto verb:{"BTINS1 VISIT BEGIN ","BTINS1 VISIT END ","BTINS1 VISIT RECOVER "}) {
+        uint32_t owner[6]{};
+        if(SnapshotFields(line.data(),line.size(),verb,owner,6) && owner[0]==2 && owner[1] &&
+           (owner[2] || owner[3] || owner[4] || owner[5]))return C::Visit;
         if(SnapshotFields(line.data(),line.size(),verb,request,2) && request[0]==1 && request[1])return C::Visit;
+    }
+    InstrumentDefineRequest instrument;
+    uint32_t edit[3]{};
+    if((ParseInstrumentEdit(line.data(),line.size(),instrument) && instrument.type==1 && !instrument.tuning.Valid()) ||
+       (SnapshotFields(line.data(),line.size(),"BTINS1 RESTORE ",edit,3) && edit[0]==1 && edit[1] && edit[2]<99) ||
+       (SnapshotFields(line.data(),line.size(),"BTINS1 CANCEL ",edit,2) && edit[0]==1 && edit[1]))
+        return C::InstrumentEdit;
     PublicationMessage publication;SparsePreviewMessage sparse;uint32_t tempo[2]{};
     if(ParsePublication(line.data(),line.size(),publication,false) ||
        ParsePublication(line.data(),line.size(),publication,true) ||
@@ -106,8 +120,10 @@ inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept
     return C::Unknown;
 }
 inline BttSerialDisposition BttSerialPolicy(std::string_view line,bool busy,bool retained,
-    bool recovery=false,bool settled=true,bool exporting=false,bool playback_blocked=false,bool binary_export=false,bool private_cleanup=false,bool boot_audio_setup=false) noexcept {
+    bool recovery=false,bool settled=true,bool exporting=false,bool playback_blocked=false,bool binary_export=false,bool private_cleanup=false,bool boot_audio_setup=false,bool instrument_edits=false) noexcept {
     using D=BttSerialDisposition;using C=BttSerialCommand;
+    uint32_t audition_id;
+    if(ParseWavAuditionCancel(line,audition_id))return D::Dispatch;
     // Boot working-pair promotion needs the audio core to become idle first.
     // Permit only discovery and audio activation through that circular wait.
     if(boot_audio_setup && retained && private_cleanup && !recovery && !exporting && !playback_blocked) {
@@ -136,11 +152,9 @@ inline BttSerialDisposition BttSerialPolicy(std::string_view line,bool busy,bool
         }
     }
     switch(command) {
-    // Mute and visit ownership do not mutate retained instrument definitions.
-    // Existing handlers still validate IDs and readiness. Mutation verbs remain
-    // unclassified, so EDIT/RESTORE/REPLACE/DEFINE cannot bypass the document.
     case C::Mute:case C::Visit:return busy?D::Reject:D::Dispatch;
-    case C::MusicalEdit:return busy || playback_blocked?D::Reject:D::Dispatch;
+    case C::InstrumentEdit:return busy || playback_blocked || !instrument_edits?D::Reject:D::Dispatch;
+    case C::AuditionPlay:case C::MusicalEdit:return busy || playback_blocked?D::Reject:D::Dispatch;
     case C::SessionSave:case C::StorageReady:return !busy && settled?D::Dispatch:D::Reject;
     case C::Export:case C::Query:case C::LoadStatus:case C::Cancel:case C::Save:case C::SaveStatus:case C::Recover:case C::Media:return D::Dispatch;
     // LOAD still goes through the real stopped/admission guard. It cannot
@@ -157,12 +171,18 @@ inline BttSerialDisposition BttSerialPolicy(std::string_view line,bool busy,bool
 // Correlated rejection lets clients settle the rejected request without an ACK.
 // Keep unknown/mutation rejections generic; never manufacture a success reply.
 inline unsigned FormatBttSerialRejection(std::string_view line,char* out,unsigned capacity) noexcept {
+    if(const auto size=FormatLiveInstrumentRejection(line,out,capacity))return size;
     {BttHandoff f;if(ParseBttHandoff(line,f,"PADOPT"))
         return std::snprintf(out,capacity,"BTBTT1 PADOPTED 1 %lu 1 0 0 0 %lu %lu %lu 5\n",
             (unsigned long)f.id,(unsigned long)f.length,(unsigned long)f.raw,(unsigned long)f.btt);}
     {uint32_t id;char path[256];if(ParsePatternRead(line,id,path,sizeof(path)))
         return std::snprintf(out,capacity,"BTBTT1 PREADERROR 1 %lu busy\n",(unsigned long)id);}
     uint32_t f[2]{};const auto command=ClassifyBttSerialCommand(line);
+    if(command==BttSerialCommand::AuditionPlay) {
+        uint32_t id;char path[kSamplePathMaximum+1];
+        if(ParseWavAuditionPlay(line,id,path))
+            return std::snprintf(out,capacity,"BTWAV1 RESULT 1 %lu 3\n",(unsigned long)id);
+    }
     if(command==BttSerialCommand::Browse) {
         WavOpenRequest request;
         if(ParseWavOpen(line.data(),line.size(),request))return std::snprintf(out,capacity,"BTSTORE1 WAVERROR %u %lu 4\n",request.version,(unsigned long)request.request);
@@ -172,9 +192,14 @@ inline unsigned FormatBttSerialRejection(std::string_view line,char* out,unsigne
     if(command==BttSerialCommand::Mute && SnapshotFields(line.data(),line.size(),"BTMUTE1 SET 1 ",f,2))
         return std::snprintf(out,capacity,"BTMUTE1 REJECTED 1 %lu\n",(unsigned long)f[0]);
     if(command==BttSerialCommand::Visit) {
-        const auto prefix=line.substr(0,19)=="BTINS1 VISIT BEGIN "?"BTINS1 VISIT BEGIN ":"BTINS1 VISIT END ";
-        if(SnapshotFields(line.data(),line.size(),prefix,f,2))
-            return std::snprintf(out,capacity,"BTINS1 VISIT BUSY 1 %lu\n",(unsigned long)f[1]);
+        for(const auto verb:{"BTINS1 VISIT BEGIN ","BTINS1 VISIT END ","BTINS1 VISIT RECOVER "}) {
+            uint32_t owner[6]{};
+            if(SnapshotFields(line.data(),line.size(),verb,owner,6))
+                return std::snprintf(out,capacity,"BTINS1 VISIT %s 1 %lu\n",
+                    std::string_view(verb)=="BTINS1 VISIT RECOVER "?"ABANDONED":"BUSY",(unsigned long)owner[1]);
+            if(SnapshotFields(line.data(),line.size(),verb,f,2))
+                return std::snprintf(out,capacity,"BTINS1 VISIT BUSY 1 %lu\n",(unsigned long)f[1]);
+        }
     }
     return std::snprintf(out,capacity,"BTBTT1 ERROR retained-tune-or-load-busy\n");
 }

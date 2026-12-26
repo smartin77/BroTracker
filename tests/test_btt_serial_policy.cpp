@@ -60,8 +60,7 @@ const char* queries[]={"BTTEST1 STATUS","BTDEVICE1 GET 1","BTTEMPO1 GET 1","BTMU
 const char* mutations[]={"BTTEMPO1 SET 1 1 16000","BTMUTE1 SET 1 1 255","BTVOL1 SET 1 1 50",
     "BTGAIN1 SET 1 1 0 0 0 0 0 0 0 0","BTINS1 DEFINE 1 1 0 3 -","BTINS1 REPLACE 1 1 0 3 -",
     "BTINS1 RELINK 1 1 0 1 Samples/a.wav","BTINS1 EDIT 4 1 0 1 60 0","BTINS1 RESTORE 1 1 0",
-    "BTINS1 VISIT BEGIN 1 1","BTINS1 VISIT END 1 1","BTINS1 CANCEL 1 1","BTWAV1 PLAY 1 1 Samples/a.wav",
-    "BTWAV1 CANCEL 1 1","BTPUBLISH1 BEGIN 2 1 16 8 128 12500","BTPUBLISH1 CELL 1 1 0 60 0 0",
+    "BTINS1 VISIT BEGIN 1 1","BTINS1 VISIT END 1 1","BTINS1 CANCEL 1 1","BTPUBLISH1 BEGIN 2 1 16 8 128 12500","BTPUBLISH1 CELL 1 1 0 60 0 0",
     "BTPUBLISH1 COMMIT 1 1 128 42","BTPREVIEW1 BEGIN 1 1 16 8 128","BTPREVIEW1 DBEGIN 1 1 0 1",
     "BTSTORE1 LOAD 1 patern1","BTSTORE1 RESTORE 1",
     "BTSTORE1 NEW 1 64","BTSTORE1 DRAFTLOAD 1","BTSTORE1 DRAFTSAVE 1","BTSTORE1 PATTERNSAVE 1 mine",
@@ -285,6 +284,26 @@ TEST_CASE(BttSerial_mute_and_visit_lifecycle_are_narrow_not_definition_mutations
     FormatBttSerialRejection("BTINS1 VISIT BEGIN 1 7",reply,sizeof(reply));CHECK_EQ(std::string(reply),"BTINS1 VISIT BUSY 1 7\n");
     FormatBttSerialRejection("BTINS1 VISIT END 1 7",reply,sizeof(reply));CHECK_EQ(std::string(reply),"BTINS1 VISIT BUSY 1 7\n");
 }
+TEST_CASE(BttSerial_retained_sample_scope_requires_an_owned_visit) {
+    const auto owned=[](std::string_view line,bool busy=false,bool recovering=false,bool exporting=false) {
+        return BttSerialPolicy(line,busy,true,recovering,true,exporting,false,false,false,false,true);
+    };
+    const auto sample="BTINS1 EDIT 1 7 0 1 Samples/replacement.wav";
+    CHECK_EQ(BttSerialPolicy(sample,false,true),D::Reject);
+    CHECK_EQ(owned(sample),D::Dispatch);
+    CHECK_EQ(owned(sample,true),D::Reject);
+    CHECK_EQ(owned(sample,false,true),D::Reject);
+    CHECK_EQ(owned(sample,false,false,true),D::Reject);
+    CHECK_EQ(owned("BTINS1 EDIT 4 7 0 1 60 2"),D::Reject);
+    CHECK_EQ(owned("BTINS1 EDIT 1 7 0 2 -"),D::Reject);
+    CHECK_EQ(owned("BTINS1 RESTORE 1 7 0"),D::Dispatch);
+    CHECK_EQ(owned("BTINS1 VISIT BEGIN 2 7 1 2 3 4"),D::Dispatch);
+    CHECK_EQ(owned("BTINS1 VISIT RECOVER 2 19 1 2 3 4"),D::Dispatch);
+    CHECK_EQ(owned("BTINS1 VISIT RECOVER 2 19 0 0 0 0"),D::Reject);
+    char reply[96];
+    FormatBttSerialRejection("BTINS1 VISIT RECOVER 2 19 1 2 3 4",reply,sizeof(reply));
+    CHECK_EQ(std::string(reply),"BTINS1 VISIT ABANDONED 1 19\n");
+}
 
 TEST_CASE(MuteRejectedRequestIsVisibleButSettlesForCheckpointOnlyAfterState) {
     HostChannelMute h;auto rx=[&](const char* s){return h.Response(s,std::strlen(s));};
@@ -318,4 +337,23 @@ TEST_CASE(RetainedTuneAdmitsStrictSharedDirectoryRequestsAndCorrelatesBusyReject
     CHECK_EQ(ClassifyBttSerialCommand("BTSTORE1 WAVOPEN 9 0 0 0 @2f"),BttSerialCommand::Unknown);
     CHECK_EQ(ClassifyBttSerialCommand("BTSTORE1 WAVOPEN 9 1 1 0 @2f"),BttSerialCommand::Unknown);
     CHECK_EQ(ClassifyBttSerialCommand("BTSTORE1 WAVOPEN 9 1 0 0 @2f2e2e"),BttSerialCommand::Unknown);
+}
+
+TEST_CASE(BttSerial_retained_audition_play_is_narrow_and_cancel_is_always_safe) {
+    for(const auto play:{"BTWAV1 PLAY 1 23 Samples/a.wav",
+                         "BTWAV1 PLAY 2 23 @53616d706c65732f612e776176"}) {
+        CHECK_EQ(BttSerialPolicy(play,false,true),D::Dispatch);
+        CHECK_EQ(BttSerialPolicy(play,true,true),D::Reject);
+        CHECK_EQ(BttSerialPolicy(play,false,true,true),D::Reject);
+        CHECK_EQ(BttSerialPolicy(play,false,true,false,true,true),D::Reject);
+        CHECK_EQ(BttSerialPolicy(play,false,true,false,true,false,true),D::Reject);
+        CHECK_EQ(BttSerialPolicy(play,false,true,false,true,false,false,false,true),D::Reject);
+        char reply[96];
+        FormatBttSerialRejection(play,reply,sizeof(reply));
+        CHECK_EQ(std::string(reply),std::string("BTWAV1 RESULT 1 23 3\n"));
+    }
+    for(const auto line:{"BTWAV1 PLAY 3 23 Samples/a.wav","BTWAV1 PLAY 1 0 Samples/a.wav",
+                         "BTWAV1 PLAY 2 23 @xyz","BTWAV1 CANCEL 1 23 extra","BTWAV1 CANCEL 1 0"})
+        CHECK_EQ(BttSerialPolicy(line,false,true),D::Reject);
+    CHECK_EQ(BttSerialPolicy("BTWAV1 CANCEL 1 23",true,true,true,false,true,true,true,true),D::Dispatch);
 }

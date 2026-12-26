@@ -33,6 +33,11 @@ class BttWorkingTune {
     std::unique_ptr<State> state_;
     uint64_t revision_=0, snapshot_revision_=0;
 public:
+    class PreparedSampleEdit {
+        friend class BttWorkingTune;
+        btt::ReaderOwner base_;
+        btt::Document document_;
+    };
     BttWorkingTune();
     ~BttWorkingTune();
     BttWorkingTune(const BttWorkingTune&)=delete;
@@ -51,6 +56,10 @@ public:
     std::vector<uint32_t> Order() const;
     btt::Result ReadPattern(uint32_t stable_id,btt::Pattern&) const;
     btt::Result ReadInstrument(uint32_t stable_id,btt::SavedInstrument&) const;
+    // Validate and allocate before requesting device application. Commit is
+    // allocation-free and refuses a candidate from another instrument baseline.
+    btt::Result PrepareSampleEdit(uint32_t stable_id,std::string_view path,PreparedSampleEdit&) const;
+    btt::Result CommitSampleEdit(PreparedSampleEdit&&) noexcept;
     // Original validated section bytes, including opaque TLVs/resource paths.
     // TUNE/PATT bytes describe the adopted source; use Settings/ReadPattern for
     // local edits, or Snapshot for a complete composed document.
