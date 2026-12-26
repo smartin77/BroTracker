@@ -71,7 +71,7 @@ The primary external MIDI routing hardware is the CME H4MIDI.
 ### M-VAVE FM-1 qualification
 
 On dArkOS, the owner heard FM-1 play USB MIDI sent from the host command line
-after a manual ALSA connection, with Wi-Fi active on the unpowered OTG hub.
+using direct ALSA raw MIDI output, with Wi-Fi active on the unpowered OTG hub.
 The FM-1 receiver was in Omni mode. The reported ALSA kernel client is
 `M-VAVE FM-1`, with bidirectional port `M-VAVE FM-1 MIDI 1` and raw card ID
 `FM1`. Its USB identity is `4d4a:4155` and it enumerates at Full Speed.
@@ -111,6 +111,26 @@ do not route between themselves. The H4MIDI WC USB-A host port is a different
 physical topology and does not automatically preserve BTX's Teensy CDC control.
 See [routing prerequisites and measurement procedure](MIDI_FOUNDATION.md#actual-routing-prerequisites).
 Direct physical DIN MIDI circuitry on Teensy remains deferred.
+
+## Standalone MIDI Connect route recovery
+
+The upcoming standalone MIDI Connect component on Windows and dArkOS must
+automatically recover the configured host route after transient connection
+loss, USB re-enumeration, or a MIDI transport stall. Automatic route recovery
+remains an implementation and qualification requirement on both platforms.
+
+- Rediscover the source and selected destination by their configured endpoint
+  names. Verify USB VID/PID where available. Treat numeric endpoint identifiers
+  as temporary and resolve them again after re-enumeration. Require an
+  unambiguous match before restoring a route.
+- Revalidate endpoint identity and route state before restoring a missing or
+  invalid route. Repeated recovery attempts must leave one valid route without
+  creating duplicate connections or taking ownership of unrelated subscriptions.
+  Release or replace only connections owned by MIDI Connect.
+- Keep host route recovery independent of Teensy playback recovery. Restoring
+  a route must never send playback commands, replay missed events, or clear a
+  Teensy MIDI fault. Preserve the existing explicit Teensy recovery procedure,
+  MIDI fault protection, and realtime audio and MIDI scheduling priorities.
 
 ## MIDI Input
 
