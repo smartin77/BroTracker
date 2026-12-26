@@ -67,6 +67,7 @@ btt::Result Section(const btt::Document& d,const char* type,uint32_t id,std::vec
 }
 struct BttWorkingTune::State {
     btt::Document document;
+    btt::Document instrument_document;
     BttTuneSettings settings;
     std::vector<uint32_t> patterns,instruments,order;
     struct Edited {uint32_t id; btt::Pattern pattern;};
@@ -129,7 +130,37 @@ btt::Result BttWorkingTune::ReadPattern(uint32_t id,btt::Pattern& out) const {
 }
 btt::Result BttWorkingTune::ReadInstrument(uint32_t id,btt::SavedInstrument& out) const {
     if(!state_)return btt::Result::Backing;
-    btt::Workspace work;return btt::InspectInstrument(state_->document,id,out,work);
+    const auto& document=state_->instrument_document.accepted?state_->instrument_document:state_->document;
+    btt::Workspace work;return btt::InspectInstrument(document,id,out,work);
+}
+btt::Result BttWorkingTune::PrepareSampleEdit(uint32_t id,std::string_view path,PreparedSampleEdit& output) const {
+    if(!state_)return btt::Result::Backing;
+    if(revision_==UINT64_MAX)return btt::Result::Capacity;
+    try {
+        const auto& document=state_->instrument_document.accepted?state_->instrument_document:state_->document;
+        btt::Workspace work;
+        RamWriter writer(kMaxBytes);
+        const btt::SampleResourceEdit edit{id,path};
+        auto result=btt::Rewrite(document,writer,work,0,0,nullptr,&edit);
+        if(result!=btt::Result::Ok)return writer.capacity_failed?btt::Result::Capacity:result;
+        PreparedSampleEdit candidate;
+        result=btt::Validate(std::make_shared<RamReader>(std::move(writer.bytes)),candidate.document_,work);
+        if(result!=btt::Result::Ok)return result;
+        candidate.base_=document.backing;
+        output=std::move(candidate);
+        return btt::Result::Ok;
+    } catch(const std::bad_alloc&) {return btt::Result::Capacity;}
+      catch(const std::length_error&) {return btt::Result::Capacity;}
+}
+btt::Result BttWorkingTune::CommitSampleEdit(PreparedSampleEdit&& candidate) noexcept {
+    if(!state_ || !candidate.document_.accepted || !candidate.document_.backing)return btt::Result::Backing;
+    const auto& document=state_->instrument_document.accepted?state_->instrument_document:state_->document;
+    if(candidate.base_->identity()!=document.backing->identity())return btt::Result::Backing;
+    if(revision_==UINT64_MAX)return btt::Result::Capacity;
+    state_->instrument_document=std::move(candidate.document_);
+    candidate.base_.reset();
+    ++revision_;
+    return btt::Result::Ok;
 }
 btt::Result BttWorkingTune::OriginalSection(const char* type,uint32_t id,std::vector<uint8_t>& out) const {
     if(!state_)return btt::Result::Backing;
@@ -180,7 +211,8 @@ btt::Result BttWorkingTune::ImportPattern(uint32_t id,const RealtimePattern& sou
 btt::Result BttWorkingTune::Snapshot(BttWorkingSnapshot& out,uint32_t max_bytes) {
     if(!state_)return btt::Result::Backing;
     try {
-        btt::Document current=state_->document;btt::Workspace work;
+        btt::Document current=state_->instrument_document.accepted?state_->instrument_document:state_->document;
+        btt::Workspace work;
         // One full rewrite per edited definition; repeated order entries never
         // create extra definitions. Validate each intermediate before reuse.
         const size_t passes=std::max<size_t>(1,state_->edits.size());
@@ -188,7 +220,8 @@ btt::Result BttWorkingTune::Snapshot(BttWorkingSnapshot& out,uint32_t max_bytes)
             RamWriter writer(max_bytes);
             const auto* edit=state_->edits.empty()?nullptr:&state_->edits[i];
             auto result=btt::Rewrite(current,writer,work,state_->settings.bpm,
-                                     edit?edit->id:0,edit?&edit->pattern:nullptr);
+                                     edit?edit->id:0,edit?&edit->pattern:nullptr,nullptr,
+                                     !state_->instrument_document.accepted);
             if(result!=btt::Result::Ok)return writer.capacity_failed?btt::Result::Capacity:result;
             btt::Document checked;
             result=btt::Validate(std::make_shared<RamReader>(std::move(writer.bytes)),checked,work);

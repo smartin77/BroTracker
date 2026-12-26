@@ -227,7 +227,13 @@ The default `d1` display uses two screens for a 64-row pattern:
 33 ... 64
 ```
 
-Pattern lengths of 16, 32 and 64 rows, and the exact relationship between pattern length and screen/page behaviour, remain subject to further investigation and development.
+Approved intended behavior uses one fixed page for 32 rows and two for 64 rows,
+without row scrolling. Alternative numbering modes change presentation only.
+16-row UI work remains deferred while format support is preserved. See the
+[Pattern navigation/playback contract](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented);
+the same-Pattern fixed-page foundation is implemented, with the full mode contract
+still incomplete. The owner confirmed physical acceptance of single-Pattern
+paging and editing. Multi-Pattern and Tune playback acceptance remain open.
 
 ## Pattern Row Geometry
 
@@ -484,24 +490,28 @@ The playback marker may be rendered as a horizontal frame/highlight spanning the
 
 ### Edit Mode
 
-When playback is not active, the main screen automatically behaves as the pattern editing screen.
+Editing and realtime jamming retain an independent edit frame while Playing.
+The approved
+[Pattern navigation/playback contract](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented)
+replaces centered cursor/row scrolling: fixed pages, cross-page arrows while
+Stopped/Paused, and page-local row-arrow wrap while Playing 32- and 64-row Patterns. Playback-driven page
+changes preserve channel, field and relative screen row; page changes cancel
+held edit repetition until a fresh press.
 
-The edit position is kept at the centre of the visible pattern area whenever practical.
-
-Instead of moving the cursor through the screen, the pattern scrolls by complete rows as the edit position moves.
-
-This creates a stable visual focus:
-
-```text
-pattern moves
-cursor remains centred
-```
-
-The exact navigation and input behaviour will be defined separately.
+Playback continuation and editor/view contexts remain separate. Continue follows
+D0054's reported paused-row beginning/loop semantics and is intended to return the
+display to the original paused playback Pattern/page. Browsing never changes its
+resume point. Pattern target switching, Tune POS browsing intervals, deferred
+Live mode/Play Page and unresolved interactions are specified in the contract.
 
 ## Current Position Highlighting
 
-The current playback row may use a horizontal frame/highlight across all visible channels.
+Intended behavior: show the playback ribbon only while Playing. Stopped/Paused
+shows the independent edit frame without a playback ribbon. The former Paused
+highlight has been removed in the same-Pattern foundation; see the contract's
+implementation notes. While Playing,
+actual playback drives display following with the explicit Pattern/Tune browsing
+intervals defined there.
 
 In edit mode, the currently edited channel/position may use a stronger visual treatment, potentially including inverse rendering.
 

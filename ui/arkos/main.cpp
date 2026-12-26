@@ -301,6 +301,7 @@ int main(int argc, char* argv[])
 
     FileBrowserInput browser_input;
     ArkOSEditorInput editor_input(host_config.config.value_step_direction);
+    editor_input.UseSharedExitRoute();
     auto select_controller = [&]() {
         if (!game_controller) return;
         const auto stream = SDL_GameControllerEventState(SDL_ENABLE)==SDL_ENABLE ?
@@ -399,10 +400,22 @@ int main(int argc, char* argv[])
                    button==SDL_CONTROLLER_BUTTON_START || button==SDL_CONTROLLER_BUTTON_LEFTSHOULDER ||
                    button==SDL_CONTROLLER_BUTTON_RIGHTSHOULDER))controls.ReleaseInstrumentFineTune();
             }
+            // Device lifecycle must be observed even when a modal consumes all input.
+            if((event.type==SDL_CONTROLLERDEVICEREMOVED && event.cdevice.which==editor_input.Device()) ||
+               (event.type==SDL_JOYDEVICEREMOVED && event.jdevice.which==editor_input.Device())) {
+                editor_input.Select(-1);browser_input.Select(-1);
+            }
+            if (game_controller && editor_input.Device()<0) {
+                SDL_GameControllerClose(game_controller); game_controller=nullptr;
+                WriteBringUpDiagnostic(bring_up_log,"selected controller removed; held edits cancelled");
+            }
+            if (!game_controller && event.type==SDL_CONTROLLERDEVICEADDED && SDL_IsGameController(event.cdevice.which)) {
+                game_controller=SDL_GameControllerOpen(event.cdevice.which); select_controller();
+            }
             if(controls.text_entry.active)editor_input.ResetForTextEntry();
             if(browser_input.Handle(event,controls,SDL_GetTicks(),[&](int x,int y,int& fx,int& fy) {
                 return display.MouseEventToFramebuffer(x,y,fx,fy);
-            })){input_event.Decision("shared browser/modal","handled-or-filtered");continue;}
+            })){if(browser_input.ExitGestureConsumed())editor_input.ConsumeExitChord(browser_input.HeldButtons());input_event.Decision("shared browser/modal","handled-or-filtered");continue;}
             LocalPatternEditor blocked_editor;
             const bool blocked=serial.UserActionsBlocked() || controls.PatternInputBlocked();
             if(blocked)editor_input.Cancel();
@@ -419,13 +432,6 @@ int main(int argc, char* argv[])
             }
             if(result.mute_channel>=0) (void)serial.ToggleChannelMute(unsigned(result.mute_channel));
             if(const auto step=editor_input.TakeTempoStep()) (void)serial.StepTempo(step);
-            if (game_controller && editor_input.Device()<0) {
-                SDL_GameControllerClose(game_controller); game_controller=nullptr;
-                WriteBringUpDiagnostic(bring_up_log,"selected controller removed; held edits cancelled");
-            }
-            if (!game_controller && event.type==SDL_CONTROLLERDEVICEADDED && SDL_IsGameController(event.cdevice.which)) {
-                game_controller=SDL_GameControllerOpen(event.cdevice.which); select_controller();
-            }
             if(result.transport!=BringUpAction::None) {
                 input_event.Decision("mapped transport/action");controls.Request(result.transport,"ArkOS mapped input",SDL_GetTicks());
             }
@@ -471,7 +477,7 @@ int main(int argc, char* argv[])
         panel.tune_save_confirmation=controls.TuneSaveConfirming();panel.tune_save_ok_selected=controls.TuneSaveOkSelected();
         if(controls.RecoveryScreen())panel.sample_browser_confirmation=true;
         panel.transport_hints=controls.LoadSaveScreen()?std::string("Up/Down: select | A: Select/Confirm | ")+
-            (controls.BrowserConfirming()?"B: Cancel":"B: Back")+" | Select+Right: Pattern | L1+Start: EXIT":
+            (controls.BrowserConfirming()?"B: Cancel":"B: Back")+" | Select+Right: Pattern | Select+Start twice (400ms): EXIT":
             "Select+Left: Load / Save | "+panel.transport_hints;
         panel.sample_waveform=&serial.SelectWaveform(panel.instrument_identity=="Sample"?panel.instrument_number:0,
             panel.instrument_number?controls.AcknowledgedSamplePath():std::string_view{});

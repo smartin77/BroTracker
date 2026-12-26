@@ -1,3 +1,4 @@
+#include "bringup/wav_audition_protocol.h"
 #include <random>
 #include <chrono>
 #include "bringup_serial.h"
@@ -15,6 +16,65 @@ BringUpSerial::BringUpSerial(FILE* log, const char* test_device)
 BringUpSerial::BringUpSerial(FILE* log, std::unique_ptr<SerialTransport> transport, std::shared_ptr<BttCandidateIo> candidate_io)
     : export_receiver_(std::move(candidate_io)), transport_(std::make_unique<BttBulkTransport>(std::move(transport))), log_(log), test_device_(nullptr) {bulk_=static_cast<BttBulkTransport*>(transport_.get());}
 BringUpSerial::~BringUpSerial() = default;
+bool BringUpSerial::RecoverRetainedWork(std::uint32_t now) {
+    if(AbandonedInstrumentVisit()) {
+        if(!connected_ || !EnsureInstrumentProcess() || FilePending() || TransportPending())return false;
+        recover_visit_queued_=true;
+        return true;
+    }
+    LocalPatternEditor unused;
+    return Publish(unused,now);
+}
+bool BringUpSerial::EnsureInstrumentProcess() {
+    if(instrument_process_!=std::array<std::uint32_t,4>{})return true;
+    try {
+        std::random_device random;
+        for(auto& word:instrument_process_)word=uint32_t(random());
+    } catch(...) {
+        instrument_process_={};
+    }
+    return instrument_process_!=std::array<std::uint32_t,4>{};
+}
+unsigned BringUpSerial::FormatInstrumentVisit(const char* verb) {
+    if(!visit_scoped_)return std::snprintf(tx_,sizeof(tx_),"BTINS1 VISIT %s 1 %lu\n",verb,(unsigned long)visit_id_);
+    return std::snprintf(tx_,sizeof(tx_),"BTINS1 VISIT %s 2 %lu %lu %lu %lu %lu\n",verb,
+        (unsigned long)visit_id_,(unsigned long)instrument_process_[0],(unsigned long)instrument_process_[1],
+        (unsigned long)instrument_process_[2],(unsigned long)instrument_process_[3]);
+}
+bool BringUpSerial::QueueInstrumentCommand(std::uint32_t now,bool rollback_only) {
+    if(!connected_ || pattern_assembler_.Active())return false;
+    const bool visit_boot_verified=!visit_scoped_ || ScopedVisitSameBoot();
+    if(visit_boot_verified && visit_begin_queued_ && !visit_ending_) {
+        tx_size_=FormatInstrumentVisit("BEGIN");tx_offset_=0;visit_begin_queued_=false;visit_sent_at_=now;
+    }
+    else if(visit_boot_verified && cancel_live_queued_) {
+        tx_size_=std::snprintf(tx_,sizeof(tx_),"BTINS1 CANCEL 1 %lu\n",(unsigned long)cancel_live_id_);tx_offset_=0;cancel_live_queued_=false;
+    }
+    else if(visit_boot_verified && visit_end_queued_) {
+        tx_size_=FormatInstrumentVisit("END");tx_offset_=0;visit_end_queued_=false;visit_sent_at_=now;
+    }
+    else if(visit_boot_verified && define_queued_ && (!rollback_only || define_restore_)) {
+        if(define_restore_)tx_size_=std::snprintf(tx_,sizeof(tx_),"BTINS1 RESTORE 1 %u %u\n",define_id_,define_slot_);
+        else if(define_edit_ && define_tuning_.Valid())tx_size_=std::snprintf(tx_,sizeof(tx_),
+            "BTINS1 EDIT 4 %u %u 1 %u %u\n",define_id_,define_slot_,define_tuning_.root,define_tuning_.cents);
+        else if(define_edit_ && define_midi_channel_)tx_size_=std::snprintf(tx_,sizeof(tx_),
+            "BTINS1 EDIT 3 %u %u 2 %u\n",define_id_,define_slot_,define_midi_channel_);
+        else {
+            char path[BroTracker::kPathProtocolCapacity];
+            if(path_supported_)BroTracker::EncodePathToken(define_resource_,path,sizeof(path));
+            else std::strcpy(path,define_resource_);
+            tx_size_=std::snprintf(tx_,sizeof(tx_),"BTINS1 %s %u %u %u %u %s\n",
+                define_edit_?"EDIT":define_replace_?"REPLACE":define_relink_?"RELINK":"DEFINE",
+                path_supported_?2:1,define_id_,(define_relink_ || define_replace_)?define_slot_:define_expected_,define_type_,path);
+        }
+        tx_offset_=0;define_queued_=false;
+    }
+    else if(collection_supported_ && collection_request_) {
+        std::strcpy(tx_,"BTINS1 COLLECTION GET 1\n");tx_size_=std::strlen(tx_);tx_offset_=0;collection_request_=false;
+    }
+    else return false;
+    return true;
+}
 void BringUpSerial::TraceRejectionFlags() {
     if(!BroTracker::HostDebugLogging())return;
     BroTracker::HostLogf(log_,BroTracker::HostLogLevel::Debug,"Trace admission","rejected/noop guards connected=%u user_blocked=%u stopped=%u file_pending=%u publication_busy=%u transport_pending=%u instrument_pending=%u btt_loading=%u btt_saving=%u; cached status is not a per-branch rejection reason",
@@ -314,6 +374,13 @@ void BringUpSerial::ServiceExit(std::uint32_t now) {
         exit_phase_=ExitPhase::Readiness;exit_status_="STOP confirmed; waiting for storage readiness...";
     }
     if(exit_phase_==ExitPhase::Readiness) {
+        if(visit_id_) {
+            if(!visit_ending_ && !define_pending_ && !define_reconcile_required_ &&
+               std::none_of(visit_definition_changed_.begin(),visit_definition_changed_.end(),[](bool changed){return changed;}))
+                EndInstrumentVisit();
+            exit_status_="Waiting for Instrument visit settlement before session SAVE...";
+            return;
+        }
         if(SdStatus()==SdAvailability::Unavailable){FailExit("Teensy SD is unavailable; SAVE was not sent.");return;}
         if(session_save_uncertain_){FailExit("Previous session SAVE outcome is uncertain; reconnect and verify before retrying.");return;}
         if(btt_restore_pending_ || btt_editor_install_){
@@ -355,9 +422,33 @@ void BringUpSerial::ServiceExit(std::uint32_t now) {
 void BringUpSerial::MarkDefinitionUnconfirmed()
 {
     define_reconcile_required_=true;
+    if(visit_id_ && define_edit_)visit_definition_changed_[define_slot_]=true;
     if(define_preserves_source_)return;
     define_source_unconfirmed_=true;
     if(visit_id_ && (define_replace_ || define_relink_))visit_source_changed_[define_slot_]=true;
+}
+void BringUpSerial::RetireInstrumentVisitAfterBootChange() {
+    visit_boot_lost_=true;
+    visit_id_=0;
+    visit_scoped_=visit_established_=visit_ready_=visit_begin_queued_=visit_ending_=visit_end_queued_=false;
+    visit_definition_changed_.fill(false);
+    visit_source_changed_.fill(false);
+    visit_error_="Teensy rebooted during Instrument visit; rollback unconfirmed, host work retained";
+    define_pending_=define_queued_=define_success_=define_cancelled_=false;
+    cancel_live_id_=0;
+    cancel_live_queued_=false;
+    define_result_=8;
+    define_error_=visit_error_;
+    prepared_sample_edit_={};
+    waveform_.Select(0,{},false);
+    identity_ready_=identity_facts_ready_=false;
+
+    // Keep the surviving model and editor. The replacement boot owns its
+    // own runtime state, which requires the existing explicit reconciliation.
+    btt_mismatch_=btt_restore_hold_=btt_restore_offered_=true;
+    btt_restore_pending_=false;
+    std::snprintf(file_status_,sizeof(file_status_),"%s",visit_error_.c_str());
+    Log(visit_error_.c_str());
 }
 
 void BringUpSerial::Disconnect(const char* reason)
@@ -437,7 +528,8 @@ void BringUpSerial::Disconnect(const char* reason)
     if(define_pending_)MarkDefinitionUnconfirmed();
     replace_supported_=relink_supported_=false;
     path_supported_=false;
-    audition_live_supported_=audition_supported_=audition_queued_=audition_cancel_=false;audition_path_.clear();audition_error_.clear();
+    audition_live_supported_=audition_supported_=audition_queued_=audition_waiting_=false;audition_cancel_id_=0;audition_path_.clear();audition_error_.clear();
+    retained_edit_cap_=false;abandoned_visit_=0;recover_visit_queued_=false;
     define_supported_=define_pending_=define_queued_=define_success_=false;live_type_supported_=live_edit_supported_=false;if(visit_id_ && visit_established_)visit_begin_queued_=true;visit_ready_=false;visit_error_.clear();define_error_="Disconnected; definition outcome unconfirmed";
     collection_supported_=collection_request_=collection_ready_=false;collection_count_=0;
     identity_supported_=identity_ready_=identity_extended_=identity_facts_ready_=snapshot_metadata_supported_=false;identity_resource_[0]=0;
@@ -940,6 +1032,7 @@ std::optional<LivePlaybackView> BringUpSerial::PlaybackView(std::uint32_t now) c
     }
     if (!connected_) return std::nullopt;
     auto view = live_;
+    view.device_playing = Playing();
     view.channel_meter_levels=channel_meters_.Levels(now);
     if(now-performance_at_>=kCallbackPerformanceStaleMs) view.callback_performance.reset();
     if (const auto* snapshot = pattern_assembler_.Snapshot()) view.device_pattern = *snapshot;
@@ -1125,6 +1218,7 @@ void BringUpSerial::OnLine(std::uint32_t now)
             std::snprintf(file_status_,sizeof(file_status_),"Session recovery/storage: %.115s",line_+18);
         return;
     }
+    if(!std::strcmp(line_,"BTINS1 RETAINEDCAP 1")) {retained_edit_cap_=connected_;return;}
     if(!std::strcmp(line_,"BTINS1 DEFINECAP 1")) {define_supported_=connected_;return;}
     if(!std::strcmp(line_,"BTINS1 RELINKCAP 1")){relink_supported_=connected_;return;}
     if(!std::strcmp(line_,"BTINS1 REPLACECAP 1")){replace_supported_=connected_;return;}
@@ -1133,12 +1227,18 @@ void BringUpSerial::OnLine(std::uint32_t now)
     if(!std::strcmp(line_,"BTWAV1 CAP 2")){audition_live_supported_=audition_supported_=connected_;return;}
     {std::uint32_t f[2]{};
         if(BroTracker::SnapshotFields(line_,std::strlen(line_),"BTWAV1 QUEUED ",f,2) && f[0]==1) {
-            if(f[1]==audition_id_ && !audition_path_.empty())audition_error_="Audition waiting for SD headroom";
+            if(f[1]==audition_id_ && !audition_path_.empty()) {
+                audition_waiting_=true; // Legacy firmware sent an optimistic RESULT before QUEUED.
+                audition_error_="Audition waiting for SD headroom";
+            }
             return;
         }
     }
     {std::uint32_t f[3]{};if(BroTracker::SnapshotFields(line_,std::strlen(line_),"BTWAV1 RESULT ",f,3) && f[0]==1) {
-        if(f[1]==audition_id_ && !audition_path_.empty())audition_error_=f[2]==9?"Sample path storage full":f[2]==8?"Audition stopped for streaming headroom":f[2]==3?"Audition unavailable while device is busy":f[2]?"WAV audition unavailable or preparation failed":std::string{};
+        if(f[1]==audition_id_ && !audition_path_.empty()) {
+            audition_waiting_=false;
+            audition_error_=f[2]==10?"Audition preparation timed out":f[2]==9?"Sample path storage full":f[2]==8?"Audition stopped for streaming headroom":f[2]==3?"Audition unavailable while device is busy":f[2]?"WAV audition unavailable or preparation failed":std::string{};
+        }
         return;
     }}
     if(!std::strcmp(line_,"BTINS1 LIVEEDITCAP 1")){live_edit_supported_=connected_;return;}
@@ -1170,11 +1270,25 @@ void BringUpSerial::OnLine(std::uint32_t now)
             visit_error_=visit_established_ || visit_ending_?"Instrument visit unresolved; retaining rollback ownership until device acknowledgement":"Instrument visit rejected by device; return to Pattern or retry entry";
             // No definition can be sent before READY. A rejected BEGIN acquired
             // no rollback ownership; an END rejection must retain that ownership.
-            if(!visit_established_ && !visit_ready_ && !visit_ending_){visit_id_=0;visit_begin_queued_=false;}
+            if((!visit_scoped_ || ScopedVisitSameBoot()) && !visit_established_ && !visit_ready_ && !visit_ending_){visit_id_=0;visit_begin_queued_=false;}
             return;
         }
-        if(BroTracker::SnapshotFields(line_,used_,"BTINS1 VISIT READY ",v,2) && v[0]==1 && v[1]==visit_id_){visit_established_=visit_ready_=true;visit_begin_queued_=false;return;}
-        if(BroTracker::SnapshotFields(line_,used_,"BTINS1 VISIT ENDED ",v,2) && v[0]==1 && v[1]==visit_id_){visit_id_=0;visit_established_=visit_ready_=visit_ending_=visit_end_queued_=false;return;}
+        if(BroTracker::SnapshotFields(line_,used_,"BTINS1 VISIT ABANDONED ",v,2) && v[0]==1 && v[1]){abandoned_visit_=v[1];return;}
+        if(BroTracker::SnapshotFields(line_,used_,"BTINS1 VISIT RECOVERED ",v,2) && v[0]==1 && v[1]==abandoned_visit_){
+            abandoned_visit_=0;waveform_.Select(0,{},false);
+            identity_ready_=identity_facts_ready_=false;identity_request_=identity_number_>0 && identity_number_<=99;
+            if(btt_context_cap_ && !btt_working_.Ready() && !BttLoading()) {
+                btt_restore_pending_=true;btt_restore_readiness_=false;btt_status_pending_=false;
+                btt_restore_elapsed_=0;btt_restore_tick_=now;btt_poll_=now-1000;
+            }
+            return;
+        }
+        if(BroTracker::SnapshotFields(line_,used_,"BTINS1 VISIT READY ",v,2) && v[0]==1 && v[1] && v[1]==visit_id_){
+            if(!visit_scoped_ || ScopedVisitSameBoot()){abandoned_visit_=0;visit_established_=visit_ready_=true;visit_begin_queued_=false;}return;
+        }
+        if(BroTracker::SnapshotFields(line_,used_,"BTINS1 VISIT ENDED ",v,2) && v[0]==1 && v[1] && v[1]==visit_id_){
+            if(!visit_scoped_ || ScopedVisitSameBoot()){abandoned_visit_=0;visit_id_=0;visit_scoped_=visit_established_=visit_ready_=visit_ending_=visit_end_queued_=false;}return;
+        }
     }
     {
         std::uint32_t fields[4]{};
@@ -1203,8 +1317,12 @@ void BringUpSerial::OnLine(std::uint32_t now)
                 return;
             }
             define_pending_=false;define_cancelled_=result==7;define_result_=result;
-            if(!result && count==define_expected_+((relink_reply || replace_reply)?0:1)) {
+            if(cancel_live_id_==request)cancel_live_queued_=false;
+            if(!result && count==define_expected_+((relink_reply || replace_reply)?0:1) &&
+               (!visit_scoped_ || !define_edit_ ||
+                btt_working_.CommitSampleEdit(std::move(prepared_sample_edit_))==btt::Result::Ok)) {
                 collection_count_=count;collection_ready_=true;define_success_=true;
+                if(visit_id_ && define_edit_)visit_definition_changed_[define_slot_]=!define_restore_;
                 if(define_edit_ && define_restore_)define_reconcile_required_=define_source_unconfirmed_=false;
                 if(visit_id_ && (define_replace_ || define_relink_) && !define_preserves_source_)
                     visit_source_changed_[define_slot_]=!define_restore_;
@@ -1362,8 +1480,12 @@ void BringUpSerial::OnLine(std::uint32_t now)
     }
     if(!std::strcmp(line_,"BTDEVICE1 CAP 1")) {if(connected_)device_facts_supported_=true;return;}
     if(!std::strncmp(line_,"BTDEVICE1 FACTS",15)) {
-        if(connected_ && device_facts_supported_)
+        if(connected_ && device_facts_supported_) {
             device_facts_valid_=BroTracker::ParseDeviceFacts(std::string_view(line_,used_),device_facts_);
+            if(visit_scoped_ && visit_id_ && device_facts_valid_ &&
+               BroTracker::CompareDeviceBoot(visit_device_,device_facts_)==BroTracker::BootComparison::NewBoot)
+                RetireInstrumentVisitAfterBootChange();
+        }
         return;
     }
     if(!std::strcmp(line_,"BTAUDIO1 CAP 1")) { if(connected_) audio_supported_=true; return; }
@@ -1585,7 +1707,7 @@ void BringUpSerial::Tick(std::uint32_t now)
     // Run before reads: silence and replies arriving at/after the deadline cannot
     // keep a commit pending or confirm an automatic assignment. Keep the cached
     // count ready so only Disconnect + fresh collection readback clears the guard.
-    if(visit_id_ && connected_ && live_edit_supported_ && now-visit_sent_at_>=1000) {
+    if(visit_id_ && connected_ && live_edit_supported_ && (!visit_scoped_ || ScopedVisitSameBoot()) && now-visit_sent_at_>=1000) {
         if(visit_ending_)visit_end_queued_=true;
         else if(!visit_ready_ && !visit_established_ && now-visit_sent_at_>=3000) {
             visit_error_="Instrument entry unconfirmed; ending visit before return";
@@ -1756,6 +1878,10 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
             else overflow_ = true;
         }
     }
+    if(audition_waiting_ && now-audition_sent_at_>=BroTracker::kWavAuditionTimeoutMs) {
+        CancelWavAudition();
+        audition_error_="Audition preparation timed out";
+    }
     waveform_.Tick(now,Playing()); // Apply new transport acknowledgements before granting a credit.
     ServiceBttRestoreDeadline(now);
     ServiceExit(now);
@@ -1841,10 +1967,12 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
     if(btt_mismatch_ && !btt_restore_pending_ && AudioTransportReady() && MidiDelayReady()) {
         if(pending_==Command::None && tx_offset_==tx_size_) {
             if(stop_queued_){Send(Command::Stop,now);stop_queued_=false;}
+            else if(ScopedVisitSameBoot() && SdStatus()!=SdAvailability::Unavailable &&
+                    QueueInstrumentCommand(now,true)) {}
             else if(list_queued_ && FileIdle())Send(Command::List,now);
             else if(next_refresh_ || now-sent_at_>=1000)Send(Command::Status,now);
         }
-        return; // No old preview, BPM, lineage, file or definition writes.
+        return; // Only the verified original visit can settle here.
     }
     if(connected_ && stop_queued_ && !start_queued_ && pending_==Command::None && tx_offset_==tx_size_) {
         Send(Command::Stop,now);stop_queued_=false;return;
@@ -1860,11 +1988,19 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
             if(now-sent_at_>=1000)Send(Command::Status,now);
             return;
         }
-        if(connected_ && (audition_cancel_ || audition_queued_)) {
-            if(audition_cancel_)tx_size_=std::snprintf(tx_,sizeof(tx_),"BTWAV1 CANCEL 1 %lu\n",(unsigned long)audition_id_);
-            else {char path[BroTracker::kPathProtocolCapacity];if(path_supported_)BroTracker::EncodePathToken(audition_path_.c_str(),path,sizeof(path));else std::strcpy(path,audition_path_.c_str());
-                tx_size_=std::snprintf(tx_,sizeof(tx_),"BTWAV1 PLAY %u %lu %s\n",path_supported_?2:1,(unsigned long)audition_id_,path);}
-            tx_offset_=0;audition_cancel_=audition_queued_=false;
+        if(connected_ && (audition_cancel_id_ || audition_queued_)) {
+            if(audition_cancel_id_) {
+                tx_size_=std::snprintf(tx_,sizeof(tx_),"BTWAV1 CANCEL 1 %lu\n",(unsigned long)audition_cancel_id_);
+                audition_cancel_id_=0;
+            }
+            else {
+                audition_sent_at_=now;
+                audition_waiting_=true;
+                char path[BroTracker::kPathProtocolCapacity];if(path_supported_)BroTracker::EncodePathToken(audition_path_.c_str(),path,sizeof(path));else std::strcpy(path,audition_path_.c_str());
+                tx_size_=std::snprintf(tx_,sizeof(tx_),"BTWAV1 PLAY %u %lu %s\n",path_supported_?2:1,(unsigned long)audition_id_,path);
+                audition_queued_=false;
+            }
+            tx_offset_=0;
         }
         else if(connected_ && !audio_sent_ && AudioConfigurationRequired()) {
             Send(Command::Audio,now);
@@ -1953,28 +2089,13 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
                 tx_offset_ = 0; // Independent request: never replaces a BTTEST1 ACK wait.
             }
         }
-        else if(connected_ && visit_begin_queued_ && !visit_ending_ && !pattern_assembler_.Active()) {
-            tx_size_=std::snprintf(tx_,sizeof(tx_),"BTINS1 VISIT BEGIN 1 %lu\n",(unsigned long)visit_id_);tx_offset_=0;visit_begin_queued_=false;visit_sent_at_=now;
+        else if(connected_ && recover_visit_queued_ && !pattern_assembler_.Active()) {
+            tx_size_=std::snprintf(tx_,sizeof(tx_),"BTINS1 VISIT RECOVER 2 %lu %lu %lu %lu %lu\n",
+                (unsigned long)abandoned_visit_,(unsigned long)instrument_process_[0],(unsigned long)instrument_process_[1],
+                (unsigned long)instrument_process_[2],(unsigned long)instrument_process_[3]);
+            tx_offset_=0;recover_visit_queued_=false;
         }
-        else if(connected_ && cancel_live_queued_ && !pattern_assembler_.Active()) {
-            tx_size_=std::snprintf(tx_,sizeof(tx_),"BTINS1 CANCEL 1 %lu\n",(unsigned long)cancel_live_id_);tx_offset_=0;cancel_live_queued_=false;
-        }
-        else if(connected_ && visit_end_queued_ && !pattern_assembler_.Active()) {
-            tx_size_=std::snprintf(tx_,sizeof(tx_),"BTINS1 VISIT END 1 %lu\n",(unsigned long)visit_id_);tx_offset_=0;visit_end_queued_=false;visit_sent_at_=now;
-        }
-        else if(connected_ && define_queued_ && !pattern_assembler_.Active()) {
-            if(define_restore_)tx_size_=std::snprintf(tx_,sizeof(tx_),"BTINS1 RESTORE 1 %u %u\n",define_id_,define_slot_);
-            else if(define_edit_ && define_tuning_.Valid())tx_size_=std::snprintf(tx_,sizeof(tx_),
-                "BTINS1 EDIT 4 %u %u 1 %u %u\n",define_id_,define_slot_,define_tuning_.root,define_tuning_.cents);
-            else if(define_edit_ && define_midi_channel_)tx_size_=std::snprintf(tx_,sizeof(tx_),
-                "BTINS1 EDIT 3 %u %u 2 %u\n",define_id_,define_slot_,define_midi_channel_);
-            else {char path[BroTracker::kPathProtocolCapacity];if(path_supported_)BroTracker::EncodePathToken(define_resource_,path,sizeof(path));else std::strcpy(path,define_resource_);
-                tx_size_=std::snprintf(tx_,sizeof(tx_),"BTINS1 %s %u %u %u %u %s\n",define_edit_?"EDIT":define_replace_?"REPLACE":define_relink_?"RELINK":"DEFINE",path_supported_?2:1,define_id_,(define_relink_ || define_replace_)?define_slot_:define_expected_,define_type_,path);}
-            tx_offset_=0;define_queued_=false;
-        }
-        else if(connected_ && collection_supported_ && collection_request_ && !pattern_assembler_.Active()) {
-            std::strcpy(tx_,"BTINS1 COLLECTION GET 1\n");tx_size_=std::strlen(tx_);tx_offset_=0;collection_request_=false;
-        }
+        else if(QueueInstrumentCommand(now)) {}
         else if(connected_ && identity_supported_ && !pattern_assembler_.Active() &&
             (identity_request_ || (SampleTuningSupported() && InspectedSample(identity_number_) &&
                 !identity_tuning_.Valid() && !define_pending_ && now-identity_requested_at_>=1000))) {
@@ -2072,7 +2193,7 @@ bool BringUpSerial::RequestBttUpload(LocalPatternEditor& editor,uint32_t now) {
     if(!upload_cap_ || !device_facts_valid_ || !btt_working_.Ready() || UserActionsBlocked() ||
        !MidiRecoveryStopped() || !FileIdle() || FilePending() || PatternListBusy() ||
        pending_!=Command::None || tx_offset_!=tx_size_ || InstrumentCommitPending() ||
-       audition_queued_ || audition_cancel_ || exit_requested_)return false;
+       audition_queued_ || audition_cancel_id_ || exit_requested_)return false;
     BroTracker::BttWorkingSnapshot snapshot;
     if(btt_working_.Snapshot(snapshot)!=btt::Result::Ok)return false;
     if(!bulk_->Upload(std::move(snapshot),device_facts_.boot,now))return false;
@@ -2090,7 +2211,7 @@ bool BringUpSerial::RequestBttTarget(const char* path,uint32_t now) {
         const bool trace_result=[&]() -> bool {
     if(!target_client_.Supported() || UserActionsBlocked() || !MidiRecoveryStopped() || !FileIdle() || FilePending() ||
        PatternListBusy() || pending_!=Command::None || tx_offset_!=tx_size_ || PublicationBusy() || TransportPending() ||
-       InstrumentCommitPending() || audition_queued_ || audition_cancel_ || exit_requested_)return false;
+       InstrumentCommitPending() || audition_queued_ || audition_cancel_id_ || exit_requested_)return false;
     return target_client_.Request(path,now);
 
         }();

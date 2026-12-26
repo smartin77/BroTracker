@@ -137,7 +137,7 @@ TEST_CASE(PatternTelemetryPausedVersion2ReconnectAndCommandBarriers) {
     session.Receive(std::string("BTPATTERN1 TRANSPORTCAP 1\n") + paused + "\n");
     CHECK(session.serial.Paused()); CHECK(session.serial.SupportsPatternTransport());
     CHECK(session.View().fresh && session.View().position.paused);
-    CHECK(ResolvePatternDisplay(session.serial.PlaybackView(session.now)).playback_highlight);
+    CHECK(!ResolvePatternDisplay(session.serial.PlaybackView(session.now)).playback_highlight);
     CHECK(LoadUiFont("assets/fonts/brotracker.btf"));
     Framebuffer fb(640, 480); Tune tune; Pattern preview;
     auto paused_view = session.serial.PlaybackView(session.now);
@@ -155,11 +155,13 @@ TEST_CASE(PatternTelemetryPausedVersion2ReconnectAndCommandBarriers) {
     session.port->output.clear();
     session.Receive("BTTEST1 PAUSED\n"); CHECK(session.serial.TransportPending()); // Wrong ACK.
     session.Receive("BTTEST1 CONTINUED\nBTPATTERN1 POS 2 1 1 96 1 0 16 2\n");
-    CHECK(session.serial.Playing()); CHECK_EQ(session.View().position.row, 1);
+    CHECK(session.serial.Playing()); CHECK(session.View().device_playing);
+    CHECK_EQ(session.View().position.row, 1);
     CHECK(session.serial.Pause());
     session.Tick(); session.Tick(); CHECK_EQ(session.port->output, "BTTEST1 PAUSE\n");
     session.Receive("BTTEST1 PAUSED\nBTPATTERN1 POS 2 2 1 100 1 0 16 2\n");
-    CHECK(session.serial.Paused()); CHECK_EQ(session.View().position.tick, 100);
+    CHECK(session.serial.Paused()); CHECK(!session.View().device_playing);
+    CHECK_EQ(session.View().position.tick, 100);
     session.port->online = false; session.Tick(); CHECK(!session.serial.PlaybackView(session.now));
     CHECK(!session.serial.SupportsPatternTransport());
     session.port->online = true; session.port->output.clear(); session.now += 1000;
@@ -262,7 +264,7 @@ TEST_CASE(PatternDisplay_ReportedRowUnknownContentsAndPreviewRemainDistinct)
     const std::optional<LivePlaybackView> live = LivePlaybackView{true, true,
         {true, true, 96, 1, 0, 16, 2}};
     const auto display = ResolvePatternDisplay(live);
-    CHECK(display.device_mode); CHECK(display.playback_highlight);
+    CHECK(display.device_mode); CHECK(!display.playback_highlight);
     CHECK_EQ(display.row, 1); CHECK_EQ(display.rows, 16); CHECK_EQ(display.channels, 2);
     RenderMainScreen(framebuffer, tune, preview, live);
     const std::vector<Color> device(framebuffer.PixelData(), framebuffer.PixelData() + 640 * 480);
@@ -276,10 +278,10 @@ TEST_CASE(PatternDisplay_ReportedRowUnknownContentsAndPreviewRemainDistinct)
     }
     RenderMainScreen(framebuffer, other_tune, other_preview, live);
     CHECK(std::memcmp(device.data(), framebuffer.PixelData(), device.size() * sizeof(Color)) == 0);
-    // Reported row 1 receives neutral grey playback background; fixed edit row 12 does
-    // not move to row 1 or masquerade as firmware content. No data on row 16+.
+    // Telemetry without matching Pattern data cannot establish a displayed playback
+    // context. Neither ribbon nor preview content masquerades as firmware data.
     const auto pixel = [&](int x, int y) { return framebuffer.PixelData()[y * 640 + x]; };
-    CHECK_EQ(pixel(32, 62 + 13).g, 30);
+    CHECK_EQ(pixel(32, 62 + 13).g, 16);
     CHECK_EQ(pixel(32, 62 + 12 * 13).g, 16);
     CHECK_EQ(pixel(32, 62 + 16 * 13).g, 16);
     auto stale = live; stale->fresh = false;

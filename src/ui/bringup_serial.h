@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 #include "serial_transport.h"
 #include "bringup/pattern_directory.h"
 #include "bringup/pattern_target.h"
@@ -181,16 +182,20 @@ public:
     bool InstrumentCommitPending() const {return define_pending_;}
     bool LiveTypeSupported()const{return connected_ && live_type_supported_;}
     bool LiveEditSupported()const{return connected_ && live_edit_supported_;}
-    bool InstrumentVisitReady()const{return LiveEditSupported() && visit_id_ && visit_ready_;}
+    bool InstrumentVisitReady()const{return LiveEditSupported() && visit_id_ && visit_ready_ && (!visit_scoped_ || ScopedVisitSameBoot());}
     bool InstrumentVisitActive()const{return visit_id_!=0;}
+    bool TakeInstrumentVisitBootLost(){return std::exchange(visit_boot_lost_,false);}
     const std::string& InstrumentVisitError()const{return visit_error_;}
     bool BeginInstrumentVisit(std::uint32_t now) {
         BroTracker::DevTraceRequest trace(log_,"BeginInstrumentVisit");
         const bool trace_result=[&]() -> bool {
-        if(!LiveEditSupported() || UserActionsBlocked())return false;
+        if(!LiveEditSupported() || UserActionsBlocked() || AbandonedInstrumentVisit())return false;
         if(visit_id_)return true;
         if(visit_sequence_==UINT32_MAX)return false;
-        visit_source_changed_.fill(false);visit_error_.clear();
+        visit_scoped_=retained_edit_cap_ && btt_working_.Ready();
+        if(visit_scoped_ && (!device_facts_valid_ || !*device_facts_.board || !*device_facts_.boot || !EnsureInstrumentProcess()))return false;
+        if(visit_scoped_)visit_device_=device_facts_;
+        visit_source_changed_.fill(false);visit_definition_changed_.fill(false);visit_error_.clear();
         visit_id_=++visit_sequence_;visit_established_=visit_ready_=false;visit_begin_queued_=true;visit_end_queued_=visit_ending_=false;visit_sent_at_=now;return true;
 
         }();
@@ -212,9 +217,17 @@ public:
         if(tuning.root && (type!=1 || !SampleTuningSupported() || !tuning.Valid() || restore))return false;
         if(type==1 && !tuning.root && !restore && !ResourceWireAvailable(resource))return false;
         if(!InstrumentVisitReady() || visit_ending_ || (define_reconcile_required_ && !restore) || !number || number>collection_count_ ||
-            UserActionsBlocked() || FilePending() || PublicationBusy() || TransportPending() || define_pending_ || define_id_==UINT32_MAX ||
+            (UserActionsBlocked() && !(visit_scoped_ && restore && ScopedVisitSameBoot() && !BttLoading() && !BttSaveInProgress())) ||
+            FilePending() || PublicationBusy() || TransportPending() || define_pending_ || define_id_==UINT32_MAX ||
             type<1 || type>3 || (midi_channel && (type!=2 || midi_channel>16 || !MidiInstrumentChannelSupported())) || (!restore && type==1 && !tuning.root && !BroTracker::InstrumentDefinitions::ValidResource(resource))) {
             define_error_="Live instrument update unavailable: synchronize the retained Instrument visit";return false;
+        }
+        prepared_sample_edit_={};
+        if(visit_scoped_) {
+            if(type!=1 || tuning.Valid() || midi_channel || !resource || !btt_map_[number-1] ||
+               btt_working_.PrepareSampleEdit(btt_map_[number-1],resource,prepared_sample_edit_)!=btt::Result::Ok) {
+                define_error_="Retained Tune accepts WAV replacement for an existing Sample only";return false;
+            }
         }
         ++define_id_;define_expected_=collection_count_;define_slot_=number-1;define_type_=type;
         define_relink_=false;define_replace_=true;define_edit_=true;define_midi_channel_=midi_channel;define_restore_=restore;define_cancelled_=false;
@@ -371,8 +384,9 @@ public:
     void SetStartupPattern(std::string_view value) { startup_configured_=true;startup_pattern_valid_=startup_pattern_.Assign(value); }
     void SetStartupPattern(const BroTracker::DevelopmentPattern& value) { SetStartupPattern(std::string_view(value.stem)); }
     void ConfigureStartupFallback(unsigned rows) {startup_fallback_enabled_=true;startup_blank_rows_=rows;}
-    bool RecoverRetainedWork(std::uint32_t now) {LocalPatternEditor unused;return Publish(unused,now);}
-    bool RecoveryMenuAvailable()const{return ReconnectRecoveryActionsAvailable() || PublicationReadbackRetryAvailable();}
+    bool RecoverRetainedWork(std::uint32_t now);
+    bool AbandonedInstrumentVisit()const{return abandoned_visit_ && !visit_id_;}
+    bool RecoveryMenuAvailable()const{return AbandonedInstrumentVisit() || ReconnectRecoveryActionsAvailable() || PublicationReadbackRetryAvailable();}
     bool StartupPatternReady() const {return startup_selection_enabled_ ? (startup_editor_ready_ || load_rejected_) : (!startup_configured_ || initial_sync_ready_);}
     enum class FileAction { None, Save, Load, Test, Session, Pattern, PatternSave };
     enum class PatternLoadState { Idle, Pending, Succeeded, Failed };
@@ -452,7 +466,7 @@ public:
         if(!ResourceWireAvailable(path.c_str()) || !connected_ || !audition_supported_ || (!MidiRecoveryStopped() && !(audition_live_supported_ && (Playing() || Paused()))) || UserActionsBlocked() ||
             FilePending() || PublicationBusy() || TransportPending() || InstrumentCommitPending() ||
             !BroTracker::InstrumentDefinitions::ValidResource(path.c_str()) || audition_id_==UINT32_MAX)return false;
-        ++audition_id_;audition_path_=path;audition_queued_=true;audition_cancel_=false;audition_error_.clear();return true;
+        ++audition_id_;audition_path_=path;audition_queued_=true;audition_waiting_=false;audition_error_.clear();return true;
 
         }();
         if(!trace_result)TraceRejectionFlags();
@@ -461,8 +475,8 @@ public:
         return trace_result;
     }
     void CancelWavAudition() { BroTracker::DevTraceRequest trace(log_,"CancelWavAudition");
-        audition_queued_=false;audition_path_.clear();audition_error_.clear();
-        if(audition_supported_ && audition_id_)audition_cancel_=true;
+        audition_queued_=audition_waiting_=false;audition_path_.clear();audition_error_.clear();
+        if(audition_supported_ && audition_id_)audition_cancel_id_=audition_id_;
     }
     bool LiveWavAuditionSupported()const{return audition_live_supported_;}
     const std::string& WavAuditionError()const{return audition_error_;}
@@ -843,11 +857,24 @@ private:
     bool visit_established_=false,visit_ready_=false,visit_begin_queued_=false,visit_end_queued_=false,visit_ending_=false;
     std::string visit_error_;
     std::uint32_t visit_id_=0,visit_sequence_=0,visit_sent_at_=0,cancel_live_id_=0;
+    std::array<std::uint32_t,4> instrument_process_{};
+    bool retained_edit_cap_=false,visit_scoped_=false;
+    BroTracker::DeviceFacts visit_device_;
+    bool visit_boot_lost_=false;
+    bool ScopedVisitSameBoot()const{return visit_scoped_ && visit_id_ && device_facts_valid_ &&
+        BroTracker::CompareDeviceBoot(visit_device_,device_facts_)==BroTracker::BootComparison::SameBoot;}
+    void RetireInstrumentVisitAfterBootChange();
+    std::uint32_t abandoned_visit_=0;
+    bool recover_visit_queued_=false;
+    BroTracker::BttWorkingTune::PreparedSampleEdit prepared_sample_edit_;
+    bool EnsureInstrumentProcess();
+    unsigned FormatInstrumentVisit(const char* verb);
+    bool QueueInstrumentCommand(std::uint32_t now,bool rollback_only=false);
     bool define_reconcile_required_=false; // Cleared only by a fresh count after disconnect.
     bool define_preserves_source_=false,define_source_unconfirmed_=false;
     // A restore is source-safe only until the device may have replaced this
     // slot's binding during the retained visit, even if its path matches.
-    std::array<bool,99> visit_source_changed_{};
+    std::array<bool,99> visit_source_changed_{},visit_definition_changed_{};
     void MarkDefinitionUnconfirmed();
     unsigned define_expected_=0,define_type_=0;std::uint32_t define_id_=0,define_started_=0;char define_resource_[BroTracker::kSamplePathMaximum+1]{};std::string define_error_;
     bool collection_supported_=false,collection_request_=false,collection_ready_=false;unsigned collection_count_=0;
@@ -870,8 +897,8 @@ private:
     bool tx_publication_ = false;
     // Zero reported bytes may still mean the asynchronous worker owns the line.
     bool tx_write_attempted_=false;
-    bool audition_supported_=false,audition_live_supported_=false,audition_queued_=false,audition_cancel_=false;
-    std::uint32_t audition_id_=0;std::string audition_path_,audition_error_;
+    bool audition_supported_=false,audition_live_supported_=false,audition_queued_=false,audition_waiting_=false;
+    std::uint32_t audition_id_=0,audition_cancel_id_=0,audition_sent_at_=0;std::string audition_path_,audition_error_;
     char tx_[BroTracker::kPathProtocolCapacity]{};
     unsigned int tx_size_ = 0, tx_offset_ = 0;
     char line_[BroTracker::kWaveformLineCapacity]{};

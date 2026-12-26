@@ -50,7 +50,7 @@ value-direction preference. For existing slots, changes apply to Teensy RAM duri
 the visit, including built-in slots. Converting to Sample exposes Load WAV; until
 a WAV is chosen the previous playable binding remains and confirmed return is
 blocked. MIDI and Synth use their development defaults. Enter/A only activates
-Load WAV; it does nothing on Type or slot. PgUp/PgDn, L1 value stepping, 1/2/3 and
+Load WAV; it does nothing on Type or slot. Alt+Up/Down, L1 value stepping, 1/2/3 and
 X do not edit Type.
 
 Ctrl+Down / Select+Down keeps the live source assignment and all applied Type/WAV
@@ -71,6 +71,35 @@ explicit Pattern action, never automatic. A rejected preparation/installation ke
 the old binding; Load can retry or Escape can restore. An unconfirmed outcome is
 reported separately and Escape restores the retained snapshot. Do not infer success
 from a locally displayed desired Type or path.
+
+In a retained BTT Tune, Load WAV can replace the resource of an existing
+Sample. BTX resolves the acknowledged runtime slot to its stable instrument
+ID and prepares a validated resource edit before submitting the request.
+Teensy prepares and installs the binding for subsequent triggers. Voices
+already playing retain their source. BTX applies the resource edit after
+the correlated application acknowledgement and requests fresh Sample identity
+and waveform data. Native and imported BTT files use this same path.
+
+Keep waits for visit-end acknowledgement before Save and checkpoint become
+available. Escape restores the original binding and resource reference.
+Rejected or unresolved changes cannot enter a Save or checkpoint. Type and
+parameter mutations remain gated for retained Tunes.
+
+Capable firmware pairs the visit number with a separate BTX process identity.
+The originating process can resume its visit on the same Teensy boot after a
+connection interruption. A new process uses the Pattern recovery menu to
+review and explicitly roll back an abandoned visit. Recovery restores only
+touched instrument bindings. Reconnect leaves the transport and Tune alone.
+See [session continuity](RECONNECT_CONTINUITY.md) for the ownership contract.
+
+When the device rejects a live EDIT or RESTORE before dispatch, it returns the
+request ID and a failure result. A rejected edit leaves the acknowledged Sample
+identity available for waveform selection when the draft returns to Sample.
+Escape ends an unchanged visit after the device acknowledges END. When a
+RESTORE is rejected while a change remains outstanding, the visit keeps the
+rollback snapshot and Escape can explicitly retry. Shutdown ends an unchanged
+visit before requesting checkpoint readiness and waits for acknowledgement.
+
 
 Outside the live slot Keep path, a changed reference requires STOP. Keeping an
 unchanged resolved entry slot preserves its raw assignment. There is no queued automatic assignment across safety barriers.
@@ -453,6 +482,11 @@ or opens a directory. Navigation and row selection are silent; directories and
 unsupported WAVs cannot audition. Pressing P/X again replaces active or queued
 audition and restarts at frame zero. Holding the control does not retrigger.
 
+Settled retained BTT Tunes use the same audition path for native and imported
+material. Load, storage recovery and bulk transfer keep their existing exclusion
+for PLAY. CANCEL remains available to stop audition and drain its own preparation.
+On the framed link it also cancels a covered PLAY waiting in the command slot.
+
 Audition uses the existing Teensy SD streaming engine with a separate ninth voice
 ring (4096 frames), the bounded immutable start (2048 frames) and bounded refill
 reads. It does not load an entire file or truncate playback to a preview duration.
@@ -470,9 +504,13 @@ Paused/Playing audition during an active Instrument visit. BTX sends
 `BTWAV1 PLAY 2 request encoded_resource` after BTPATH1 negotiation, or legacy
 PLAY 1; `BTWAV1 CANCEL 1 request` is unchanged. Resources use the bounded
 255-byte SD-relative path rules described in [path storage](SAMPLE_PATH_STORAGE.md). `BTWAV1 RESULT 1 request result` is
-correlated to the latest host request: 0 accepted/success, 1 invalid request,
+correlated to the latest host request. QUEUED reports admission. Result 0 confirms
+voice start, 1 means invalid request,
 3 transport/coordination unavailable, 4 preparation/playback setup failed,
-9 shared path storage exhausted.
+8 streaming underrun, 9 shared path storage exhausted, 10 preparation timeout.
+Queued device preparation expires after 12 seconds. BTX also cancels after
+12 seconds without a result. Cancelled work cannot start and retains SD ownership
+until its cleanup completes under the existing refill priority.
 Firmware checks transport, visit and coordination readiness independently of
 the host gate. Preparation runs outside the audio interrupt guard. The audio
 owner renders prepared streaming PCM. Automatic preview remains deferred.
@@ -642,8 +680,11 @@ discards matching work. After GET validates the same source generation and
 geometry, RESUME can grant the first credit at any frame-aligned byte
 offset. Later credits require the exact cursor. BTX starts a fresh GET to
 jump between disjoint ranges, keeping one credit outstanding. DATA carries
-raw PCM as hex. BTX validates request ID and expected byte offset and retains
-only newly covered PCM. The optional `BTWAVE1 RANGECAP 1` capability adds
+raw PCM as hex. A stopped waveform reply can exceed the 639-byte device command
+limit. BTX reassembles framed replies in a host buffer sized for a full waveform
+line. The Teensy command workspace and individual frame limits stay unchanged.
+BTX validates request ID and expected byte offset and retains only newly covered
+PCM. The optional `BTWAVE1 RANGECAP 1` capability adds
 `BTWAVE1 RANGE 1 <id> <offset> <bytes>` for refinement. It reads a frame-aligned
 slice within the validated source, with the requested size as a ceiling.
 Older firmware uses GET/RESUME at discontinuities. Its fixed-size replies can
@@ -653,9 +694,8 @@ times out after 12 active seconds. Intentional playback deferral freezes
 the deadline and still accepts an already outstanding response or error.
 
 Teensy uses the existing prepared file handle and a scoped SD read guard for
-one positional read per credit. No transfer data enters the main response
-queue. A response starts only in an idle output lane with room for the whole
-line. Playback refill, control, storage, audition, preparation and browser
+one positional read per credit. The production serial FIFO accepts the bounded
+reply when the output lane is idle and has room for the whole line. Playback refill, control, storage, audition, preparation and browser
 work take precedence. A read also requires no refill demand and sufficient
 audio headroom. The guard uses the existing reserve and accounts for the
 largest waveform read observed so far.

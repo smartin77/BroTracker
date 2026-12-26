@@ -334,6 +334,11 @@ public:
     BTT_FLASHMEM("edit_accept") bool AcceptEdits(const RealtimePattern& p) noexcept;
     BTT_FLASHMEM("edit_tempo") void AcceptTempo(uint32_t bpm) noexcept;
     uint32_t MusicalGeneration()const noexcept{return accepted_generation_;}
+    void AcceptInstrumentEdit() noexcept {
+        digest_generation_=0;
+        edit_dirty_=true;
+        if(accepted_generation_!=UINT32_MAX)++accepted_generation_;
+    }
     uint32_t AcceptedPattern()const noexcept{return accepted_pattern_;}
     uint32_t SessionGeneration()const noexcept{return session_generation_;}
     uint32_t BttGeneration()const noexcept{return btt_generation_;}

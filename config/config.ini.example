@@ -28,7 +28,7 @@ mode=debug
 preserve_last=5
 
 [editing]
-; normal/reversed; built-in normal. normal: PgUp increases, PgDn decreases;
+; normal/reversed; default normal: Alt+Up increases, Alt+Down decreases;
 ; reversed swaps value stepping only, not navigation or OFF timing.
 ; Deprecated alias note_step_direction: same values; supplying both rejects.
 value_step_direction=normal

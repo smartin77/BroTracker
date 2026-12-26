@@ -114,8 +114,8 @@ authoritative.
   Empty instrument fields initialize to raw ID 0 (displayed 01); numeric instruments cycle 99 -> -- -> 01 and 01 -> -- -> 99.
 - O enters NOTE_OFF in the Note field, defaulting to arrival-time `¯`. For OFF,
   the second field selects timing: `¯` stops at the current position's beginning,
-  `_` stops at its end, whose duration follows musical timing/BPM. Both PgUp and
-  PgDn toggle to the other mode; neither performs numeric instrument editing.
+  `_` stops at its end, whose duration follows musical timing/BPM. Both Alt+Up and
+  Alt+Down toggle to the other mode; neither performs numeric instrument editing.
   Delete in this timing field restores `¯`. For pitched/empty notes the second
   field remains an instrument, so instrument-only events remain representable.
   Timing uses core draft metadata; raw instrument IDs are preserved separately
@@ -134,11 +134,11 @@ authoritative.
   1000 ms held, 60 ms from 1000 ms and 40 ms from 2000 ms. At most one action
   occurs per service call, without catch-up. Modifier changes and opposing arrow
   directions cancel until release; releasing an older key preserves a newer hold.
-  Navigation and PgUp/PgDn share one stream. Navigation remains available during
+  Navigation and Alt+Up/Down share one stream. Navigation remains available during
   publication locking; value mutation remains blocked. Focus loss, disconnect
   and exit cancel holds without automatic recovery/rearming. The user confirmed shared navigation repeat on Windows and ArkOS on
   2026-10-15; this does not validate the later fixture/load-display changes.
-  PgUp/PgDn alone repeat under application
+  Alt+Up/Down alone repeat under application
   control: immediate action, first repeat at 400 ms, then every 100 ms, accelerating
   to 50 ms after 1000 ms held and 25 ms after 2000 ms. Each action changes one value
   or timing mode; stalled frames perform at most one repeat, without catch-up.
@@ -249,7 +249,7 @@ requests. Ordinary firmware is unchanged and receives no PAUSE/CONTINUE requests
 Windows Space sends START from Stopped, PAUSE from Playing, CONTINUE from Paused.
 Without capability, it retains diagnostic START/RESTART. ArkOS handheld transport
 now uses the temporary bindings documented below: Start invokes this same
-capability-gated toggle, B requests Stop/reset, and L1+Start uses clean STOP/exit.
+capability-gated toggle, B requests Stop/reset, and double Select+Start (within 400 ms, both released between activations) uses clean STOP/exit.
 
 Exact LF-terminated command/response lines:
 
@@ -494,7 +494,7 @@ presentation; internal indices remain zero-based. No runtime mode selector.
 
 Instrument numbers are one-based decimal: raw ID 0 displays as `01`, raw ID 1
 as `02`; `00` is never an editable/displayed instrument number. Empty remains
-`--` (raw 0xFF). PgUp/PgDn from an empty instrument selects `01`; editing is
+`--` (raw 0xFF). Alt+Up/Down from an empty instrument selects `01`; editing is
 limited to 01..99 with cyclic stepping through --. Received higher IDs are preserved;
 numeric stepping rejects them instead of clamping. The minimum two-digit format expands to three digits
 for 100..255 within the existing field width; there is no 100-instrument limit.
@@ -548,7 +548,7 @@ cancel staging without replacing the accepted snapshot. Existing 16x8 capacity,
 The sender reads the same immutable core pattern used to configure playback;
 formatting/transmission stay outside the audio callback with existing mux priority.
 
-The editor stores timing directly in the core draft. Both PgUp/PgDn toggle OFF
+The editor stores timing directly in the core draft. Both Alt+Up/Down toggle OFF
 modes; instrument-only empty-note editing remains normal. Dirty comparison and
 Restore include the actual received timing baseline, including EndOfPosition.
 The read-only device view also displays the received timing glyph. Host tests
@@ -826,7 +826,7 @@ firmware permits only stopped F5. Hardware validation and realtime cost remain o
 
 ### Pattern-derived pitched-note entry
 
-On the first PgUp or PgDn in an empty Note field, search backward from the
+On the first Alt+Up or Alt+Down in an empty Note field, search backward from the
 preceding row in the current draft channel. Insert the nearest pitched note
 unchanged, skipping empty, instrument-only and NOTE_OFF cells. With no preceding
 pitch, initialize C-3 (raw 60). Never search another channel or wrap across the pattern
@@ -2164,7 +2164,8 @@ observations, not new sample-accurate hardware measurements or proof that every
 timing case is resolved. No zero-latency claim is made.
 
 Further local-edit-to-applied optimization, especially near row boundaries, remains
-deferred. Classic scrolling and a centered edit cursor are undecided UI options.
+deferred. Classic scrolling and a centered edit cursor are superseded proposals; see the
+not-implemented fixed-page draft in [UI screen map](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented).
 Stopped-only editing is a possible future interaction policy, not an adopted
 restriction; current live editing remains supported. This confirmation supplies
 no new Enter, log-rotation or ArkOS validation. Existing regression coverage,
@@ -2176,7 +2177,7 @@ backpressure/reconnect, physical timing/performance and other pending checks rem
 Logical increase follows G-8 (127) -> OFF -> C-0 (24); decrease follows
 C-0 -> OFF -> G-8. Other pitched values step by one semitone. Instruments are
 preserved; entering or leaving OFF sets Arrival timing. O remains direct OFF
-entry, and both PgUp/PgDn in the OFF second field still toggle Arrival/EndOfPosition.
+entry, and both Alt+Up/Down in the OFF second field still toggle Arrival/EndOfPosition.
 Empty Note entry still inserts the nearest preceding pitched note in this draft
 channel, or C-3 (60) if none, unchanged on its first action and without an instrument.
 
@@ -2187,7 +2188,7 @@ Optional schema-1 config (normal is the built-in and safe-config default):
 value_step_direction=reversed
 ```
 
-Normal maps PgUp to increase and PgDn to decrease; reversed swaps Note and numeric Instrument
+Normal maps Alt+Up to increase and Alt+Down to decrease; reversed swaps Note and numeric Instrument
 requests once at the shared input interpretation boundary, including held repeat.
 OFF timing toggling, navigation, explicit note assignment and
 future letter-note entry are unaffected. Held editing keeps the existing endpoint
@@ -2908,3 +2909,17 @@ USB-bridge listening and the remaining acquisition/mixer edge cases are not infe
 The normal display is deliberately just `Vol n%`, for listening volume; detailed
 mixing belongs to the future main mixer. Default/cap remain 100%; no finer indicator
 or new 90-100% level policy is introduced.
+
+### Input binding update (2026-12-21)
+
+Current Windows Pattern value/OFF timing/header controls use Alt+Up/Down;
+unmodified PgUp/PgDn no longer edit or mute. Older dated PgUp/PgDn acceptance
+notes above describe historical bindings. Value direction, acceleration, endpoint
+pauses and physical-release barriers are retained; Instrument controls are unchanged.
+Handheld Exit uses two Select+Start activations within 400 ms measured between
+activations by the monotonic input clock. Either press order is accepted; both
+buttons must be released between activations. Holds/repeats cannot exit. Chord
+releases are consumed in either order; L1+Start is retired and consumed. One shared
+host detector runs before modal/editor routing, including blocked/disconnected
+states. Focus/device changes cancel the pair. Exit uses existing session-save
+coordination. See [controls](BTX_CONTROLS.md#handheld-exit-implemented).

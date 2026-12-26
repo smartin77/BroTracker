@@ -624,7 +624,7 @@ bash "/roms/ports/BroTracker Terminal.sh"
    interval, with one supervisor and at most one bridge. Reconnect; confirm
    fresh PCM names, handshake and audio configuration without automatic START.
    Press Start explicitly and verify live audio returns without restarting BTX.
-4. Repeat unplug/replug, then exit during a recovery backoff using L1+Start or
+4. Repeat unplug/replug, then exit during a recovery backoff using Select+Start twice within 400 ms or
    window close. Confirm cleanup messages, `pm_finish`, and no remaining bridge
    or supervisor (`ps -ef | grep -E 'BroTracker|audio_supervisor'`).
 
@@ -711,7 +711,7 @@ For **each** run:
 4. Press **Start** explicitly after ready, listen again and record whether audio
    recovered and whether distortion changed. Start while playing requests Pause;
    another Start requests current-row Continue. B requests STOP/reset and stays
-   in BTX; L1+Start requests clean exit. Do not power off until Ports returns.
+   in BTX; Select+Start twice within 400 ms requests clean exit. Do not power off until Ports returns.
 5. Record the observed result on paper/phone, with layout/run order and elapsed
    times, to match the unique run directory later. Diagnostic files cannot
    determine subjective distortion. If testing recovery-exit cleanup separately,
@@ -761,7 +761,7 @@ Short hardware collection procedure after separate review/transfer:
 2. Press B to STOP/reset and stay. Unplug/replug Teensy without closing BTX.
 3. Wait for CDC and audio bridge recovery, then explicitly Start and play again.
    This uses a fresh bridge instance and WAV; recovery never sends START.
-4. STOP/reset with B and EXIT with L1+Start. Wait for Ports to return, then
+4. STOP/reset with B and EXIT with Select+Start twice within 400 ms. Wait for Ports to return, then
    upload the **complete diagnostic run directory**, including all WAVs and
    `events.tsv`. Note which listening interval sounded distorted or clean.
 

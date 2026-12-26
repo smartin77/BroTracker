@@ -318,12 +318,12 @@ TEST_CASE(PatternSnapshot_DisplayActualDeviceCellsTempoAndDimensionGuard)
     live->device_pattern->pattern = pattern;
     live->device_pattern->tempo_hundredths = 12754;
     RenderMainScreen(fb, tune, preview, live);
-    CHECK(differs(513, 9, 36, 8)); // Hundredths are visible at the right-aligned BPM value.
+    CHECK(differs(477, 9, 36, 8)); // Hundredths are visible at the right-aligned BPM value.
     Framebuffer header(640,480);PatternRenderReference::Header(header,"new tune","127.54");
     CHECK(PatternRenderReference::SameRect(fb,header,0,0,640,26));
     live->device_pattern->tempo_hundredths = 12853;
     RenderMainScreen(fb, tune, preview, live);
-    CHECK(differs(513, 9, 36, 8));
+    CHECK(differs(477, 9, 36, 8));
     PatternRenderReference::Header(header,"new tune","128.53");
     CHECK(PatternRenderReference::SameRect(fb,header,0,0,640,26));
     live->position.rows = 4; CHECK(!ResolvePatternDisplay(live).device_pattern);

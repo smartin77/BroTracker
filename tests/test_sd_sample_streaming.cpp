@@ -1282,6 +1282,32 @@ TEST_CASE(BrowserV8AddsLibraryRatesWithoutChangingOldEligibility) {
     }
 }
 
+TEST_CASE(LiveInstrumentVisitProcessIdentityProtectsReusedVisitId) {
+    InstrumentDefinitions definitions;
+    const auto bindings=SelectDevelopmentFixture({}).bindings;
+    LiveInstrumentVisit visit;
+    const LiveInstrumentVisit::ProcessIdentity owner{1,2,3,4}, other{1,2,3,5};
+    CHECK(visit.Begin(1,definitions,bindings,owner));
+    visit.MarkEdited(0);
+    CHECK(!visit.Begin(1,definitions,bindings,other));
+    CHECK(!visit.End(1,other));
+    CHECK(!visit.End(1));
+    CHECK(visit.Edited(0));
+    CHECK(visit.Begin(1,definitions,bindings,owner));
+    CHECK(visit.OwnedBy(owner));
+    CHECK(visit.Edited(0));
+    auto active=bindings;
+    CHECK_EQ(visit.RecoverAbandoned(1,owner,definitions,active,
+                                   [](unsigned,const VariableRateSampleBinding*){return true;}),2u);
+    CHECK_EQ(visit.RecoverAbandoned(1,other,definitions,active,
+                                   [](unsigned,const VariableRateSampleBinding*){return false;}),5u);
+    CHECK(visit.OwnedBy(owner));CHECK(visit.Edited(0));
+    CHECK_EQ(visit.RecoverAbandoned(1,other,definitions,active,
+                                   [](unsigned,const VariableRateSampleBinding*){return true;}),0u);
+    CHECK(!visit.Active());
+    CHECK(visit.Begin(1,definitions,bindings,other));
+}
+
 TEST_CASE(LiveInstrumentVisitAllowsCleanTakeoverAndProtectsDirtyRollback) {
     InstrumentDefinitions definitions;
     auto bindings=SelectDevelopmentFixture({}).bindings;

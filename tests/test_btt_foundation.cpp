@@ -123,6 +123,44 @@ unsigned Tag(const std::vector<uint8_t>& b,unsigned tag) {
     for(unsigned at=0;at+8<=b.size();at+=8+fixture::Get(b.data()+at+4,4))if(fixture::Get(b.data()+at,2)==tag)return at;
     return unsigned(b.size());
 }
+TEST_CASE(foundation_sample_resource_edit_preserves_other_section_bytes) {
+    auto sections=Sections(3,60,2,false,false);
+    auto source=Fixture(sections,"sample-resource-source.btt");
+    Workspace work;
+    Document document;
+    CHECK_EQ(Validate(source,document,work),Result::Ok);
+
+    constexpr std::string_view path="Samples/alternate kick.wav";
+    const SampleResourceEdit replacement{7001,path};
+    Output output(root/"sample-resource-edited.btt");
+    CHECK_EQ(Rewrite(document,output,work,0,0,nullptr,&replacement),Result::Ok);
+    CHECK(output.close());
+
+    auto& instrument=sections[2].bytes;
+    const auto tag=Tag(instrument,2);
+    const auto old_length=fixture::Get(instrument.data()+tag+4,4);
+    instrument.erase(instrument.begin()+tag+9,instrument.begin()+tag+8+old_length);
+    instrument.insert(instrument.begin()+tag+9,path.begin(),path.end());
+    fixture::Patch(instrument,tag+4,unsigned(path.size()+1),4);
+    auto expected=Fixture(sections,"sample-resource-expected.btt");
+    auto edited=std::make_shared<File>(root/"sample-resource-edited.btt");
+    Document result;
+    CHECK_EQ(Validate(edited,result,work),Result::Ok);
+    CHECK_EQ(edited->size(),expected->size());
+    for(uint32_t offset=0;offset<edited->size();) {
+        std::array<uint8_t,512> actual{},wanted{};
+        const auto size=std::min<uint32_t>(actual.size(),edited->size()-offset);
+        CHECK_EQ(edited->read(offset,actual.data(),size),size);
+        CHECK_EQ(expected->read(offset,wanted.data(),size),size);
+        CHECK(actual==wanted);
+        offset+=size;
+    }
+
+    const SampleResourceEdit unknown{7002,path};
+    Output rejected(root/"sample-resource-rejected.btt");
+    CHECK_EQ(Rewrite(document,rejected,work,0,0,nullptr,&unknown),Result::Invalid);
+    CHECK_EQ(rejected.calls,0u);
+}
 void PatchTag(std::vector<uint8_t>& b,unsigned tag,uint32_t value,unsigned width) {fixture::Patch(b,Tag(b,tag)+8,value,width);}
 void Recrc(std::vector<uint8_t>& b) {
     auto c=fixture::CrcStep(0xffffffffu,b.data(),20);c=fixture::CrcStep(c,b.data()+24,unsigned(b.size()-24));fixture::Patch(b,20,c^0xffffffffu,4);

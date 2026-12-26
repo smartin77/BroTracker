@@ -46,7 +46,13 @@ inline BringUpSerial::FileAction MapWindowsFile(const SDL_Event&) {return BringU
 // Ignore OS repeat: at most one editor action per physical key press.
 inline EditorAction MapWindowsEditorAction(const SDL_Event& event) {
     if (event.type != SDL_KEYDOWN || event.key.repeat ||
-        (event.key.keysym.mod & (KMOD_CTRL | KMOD_ALT | KMOD_GUI))) return EditorAction::None;
+        (event.key.keysym.mod & (KMOD_CTRL | KMOD_GUI))) return EditorAction::None;
+    if(event.key.keysym.mod & KMOD_ALT) {
+        if(event.key.keysym.mod & KMOD_SHIFT) return EditorAction::None;
+        if(event.key.keysym.sym==SDLK_UP) return EditorAction::Increment;
+        if(event.key.keysym.sym==SDLK_DOWN) return EditorAction::Decrement;
+        return EditorAction::None;
+    }
     if (event.key.keysym.sym == SDLK_TAB)
         return event.key.keysym.mod & KMOD_SHIFT ? EditorAction::PreviousChannel : EditorAction::NextChannel;
     if (event.key.keysym.mod & KMOD_SHIFT) {
@@ -59,8 +65,8 @@ inline EditorAction MapWindowsEditorAction(const SDL_Event& event) {
     case SDLK_DOWN: return EditorAction::Down;
     case SDLK_LEFT: return EditorAction::Left;
     case SDLK_RIGHT: return EditorAction::Right;
-    case SDLK_PAGEUP: return EditorAction::Increment;
-    case SDLK_PAGEDOWN: return EditorAction::Decrement;
+    case SDLK_PAGEUP: return EditorAction::PreviousPage;
+    case SDLK_PAGEDOWN: return EditorAction::NextPage;
     case SDLK_o: return EditorAction::NoteOff;
     case SDLK_DELETE: return EditorAction::Clear;
     default: return EditorAction::None;
@@ -70,10 +76,11 @@ class WindowsEditorInput {
 public:
     explicit WindowsEditorInput(BroTracker::ValueStepDirection direction=BroTracker::ValueStepDirection::Normal) noexcept : repeat_(direction) {}
     void Cancel() noexcept {
-        repeat_.Cancel(); navigation_.Cancel(); active_=-1;
-        for(unsigned i=0;i<7;++i) if(pressed_[i]) blocked_[i]=true;
+        repeat_.Cancel(); navigation_.Cancel(); active_=-1; value_active_=false;
+        for(unsigned i=0;i<5;++i) if(pressed_[i]) blocked_[i]=true;
     }
     bool Handle(const SDL_Event& event, std::uint32_t now, LocalPatternEditor& editor) noexcept {
+        ObservePage(editor);
         if(!editor.Ready() || (editor.Locked() && !navigation_.Active()) || MapWindowsPublish(event)) Cancel();
         if(event.type==SDL_QUIT) { Cancel(); return false; }
         if(event.type==SDL_WINDOWEVENT) {
@@ -95,18 +102,20 @@ public:
         if(action==EditorAction::None) { Cancel(); return false; }
         if(!focused_ || !editor.Ready()) { Cancel(); return true; }
         if(index>=0) {
-            const int opposite=index<4 ? (index^1) : -1;
+            const bool value=action==EditorAction::Increment || action==EditorAction::Decrement;
+            const int opposite=index<4 && !value ? (index^1) : -1;
             if(opposite>=0 && pressed_[opposite]) { Cancel(); return true; }
             if(blocked_[index]) return true;
             Cancel(); blocked_[index]=false; active_=index;
             if(action==EditorAction::Increment || action==EditorAction::Decrement) {
                 if(editor.Locked()) { Cancel(); return true; }
-                repeat_.Begin(action,now,editor);
+                value_active_=true;repeat_.Begin(action,now,editor);
             } else navigation_.Begin(action,now,editor);
         } else { Cancel(); editor.Apply(action); }
         return true;
     }
     void Tick(std::uint32_t now, SDL_Keymod modifiers, LocalPatternEditor& editor) noexcept {
+        ObservePage(editor);
         const auto mods=std::uint16_t(modifiers & (KMOD_CTRL|KMOD_ALT|KMOD_GUI|KMOD_SHIFT));
         if(mods!=modifiers_) { Cancel(); modifiers_=mods; }
         if(!focused_ || !editor.Ready()) { Cancel(); return; }
@@ -115,17 +124,25 @@ public:
         else repeat_.Tick(now,true,editor);
     }
 private:
+    void ObservePage(const LocalPatternEditor& editor) noexcept {
+        if(page_revision_!=editor.PageRevision()) {
+            if(value_active_) Cancel();
+            page_revision_=editor.PageRevision();
+        }
+    }
+    std::uint32_t page_revision_=0;
+    bool value_active_=false;
     static int Index(SDL_Keycode key) noexcept {
         switch(key) {
         case SDLK_UP:return 0; case SDLK_DOWN:return 1;
         case SDLK_LEFT:return 2; case SDLK_RIGHT:return 3;
-        case SDLK_TAB:return 4; case SDLK_PAGEUP:return 5; case SDLK_PAGEDOWN:return 6;
+        case SDLK_TAB:return 4;
         default:return -1;
         }
     }
     EditorStepInput repeat_;
     NavigationRepeat navigation_;
-    bool pressed_[7]{},blocked_[7]{};
+    bool pressed_[5]{},blocked_[5]{};
     int active_=-1;
     std::uint16_t modifiers_=0;
     bool focused_=true;
@@ -177,17 +194,18 @@ class WindowsHeaderInput {
 public:
     int Handle(const SDL_Event& event,int x,int y,bool mapped,const LocalPatternEditor* editor=nullptr) noexcept {
         if(event.type==SDL_WINDOWEVENT) {
-            if(event.window.event==SDL_WINDOWEVENT_FOCUS_LOST) {focused_=false;for(auto& key:keys_)key=false;}
+            if(event.window.event==SDL_WINDOWEVENT_FOCUS_LOST) {focused_=false;}
             if(event.window.event==SDL_WINDOWEVENT_FOCUS_GAINED) focused_=true;
             return -1;
         }
         if(event.type==SDL_KEYDOWN || event.type==SDL_KEYUP) {
-            const int key=event.key.keysym.sym==SDLK_PAGEUP?0:event.key.keysym.sym==SDLK_PAGEDOWN?1:-1;
+            const int key=event.key.keysym.sym==SDLK_UP?0:event.key.keysym.sym==SDLK_DOWN?1:-1;
             if(key<0)return -1;
             if(event.type==SDL_KEYUP){keys_[key]=false;return -1;}
             const bool old=keys_[key];keys_[key]=true;
             if(old || event.key.repeat || !focused_ || !editor || !editor->Ready() || !editor->Cursor().header ||
-               (event.key.keysym.mod&(KMOD_CTRL|KMOD_SHIFT|KMOD_ALT|KMOD_GUI)))return -1;
+               !(event.key.keysym.mod&KMOD_ALT) ||
+               (event.key.keysym.mod&(KMOD_CTRL|KMOD_SHIFT|KMOD_GUI)))return -1;
             return static_cast<int>(editor->Cursor().channel);
         }
         if(event.type==SDL_MOUSEBUTTONUP && event.button.button==SDL_BUTTON_LEFT) held_=false;

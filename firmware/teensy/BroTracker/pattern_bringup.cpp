@@ -54,6 +54,7 @@ extern volatile uint8_t usb_configuration;
 #include "sd_wav_browse_job.h"
 #include "bringup/live_instrument_visit.h"
 #include "sd_wav_audition.h"
+#include "bringup/wav_audition_protocol.h"
 #endif
 #include "sd_pattern_storage.h"
 #include "bringup/working_session.h"
@@ -327,6 +328,10 @@ namespace
 #endif
 #if defined(BROTRACKER_PATTERN_VARIABLE_RATE) && defined(BROTRACKER_PATTERN_SD_PREPARE)
     LiveInstrumentVisit g_live_visit;SdWavBrowseJob g_live_browser;
+    LiveInstrumentVisit::ProcessIdentity g_live_process{},g_live_completed_process{};
+    std::uint32_t g_live_completed_visit=0;
+    std::uint32_t g_live_recovery_ticket=0,g_live_recovered_ticket=0;
+    LiveInstrumentVisit::ProcessIdentity g_live_recovery_process{};
     InstrumentAvailability g_visit_availability[99]{};
     InstrumentDefineRequest g_live_request{},g_last_live_request{};
     bool g_live_pending=false,g_live_preparing=false;unsigned g_last_live_result=1;
@@ -346,6 +351,7 @@ namespace
         bool CommandRoom()const override{return TxRoom(kDiscoveryReserve+1,kTxBatchBytes);}
         void Command(Bulk::Bytes)override;
         void Stop()override{SubmitTransport(PatternRequest::Stop);}
+        void CancelAudition(uint32_t id)override{g_audition.CancelThrough(id);}
         void Reply(const char* p)override{g_tx.Push(p);}
         bool Reject(Bulk::Bytes line,const char* reason)override {char reply[128];ProductionBulkLink::Rejection(line,reason,reply,sizeof(reply));return g_tx.Push(reply);}
         void Trace(const char* event,Bulk::Bytes line)override {
@@ -485,10 +491,16 @@ namespace
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
         if(advertise_snapshot) audio_cap="BTAUDIO1 CAP 2\n";
 #endif
-        char status_line[152];
-        std::snprintf(status_line,sizeof(status_line),"%s%sBTSESSION1 LINEAGE 1 %u %s\n%s",audio_cap,state,
+        char visit_status[64]{};
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_PATTERN_VARIABLE_RATE)
+        if(advertise_snapshot && g_live_visit.Active() && !g_live_visit.OwnedBy({}))
+            std::snprintf(visit_status,sizeof(visit_status),"BTINS1 VISIT ABANDONED 1 %lu\n",
+                (unsigned long)g_live_recovery_ticket);
+#endif
+        char status_line[216];
+        std::snprintf(status_line,sizeof(status_line),"%s%sBTSESSION1 LINEAGE 1 %u %s\n%s%s",audio_cap,state,
             unsigned(g_session.lineage_persisted),g_session.lineage[0]?g_session.lineage:"-",
-            advertise_snapshot?"BTCLOCK1 CAP 1\n":"");
+            advertise_snapshot?"BTCLOCK1 CAP 1\n":"",visit_status);
         (void)QueueLine(status_line);
 #else
         (void)QueueLine(state);
@@ -517,7 +529,11 @@ namespace
         if(advertise_snapshot) {
             (void)QueueLine("BTINS1 WAVSTEREOCAP 1\nBTINS1 WAVRATECAP 1\nBTINS1 WAVPCM8CAP 1\nBTINS1 WAVLQCAP 1\n");
         }
-        if(advertise_snapshot) {(void)QueueLine("BTMUTE1 CAP 1\n");(void)QueueLine("BTINS1 CAP 1\n");(void)QueueLine("BTINS1 CAP 2\n");(void)QueueLine("BTINS1 COLLECTIONCAP 1\n");(void)QueueLine("BTINS1 DEFINECAP 1\n");(void)QueueLine("BTINS1 WAVCAP 1\n");(void)QueueLine("BTINS1 WAVBROWSECAP 1\n");(void)QueueLine("BTINS1 WAVBROWSECAP 2\n");(void)QueueLine("BTINS1 RELINKCAP 1\n");(void)QueueLine("BTINS1 REPLACECAP 1\n");(void)QueueLine("BTINS1 LIVETYPECAP 1\n");(void)QueueLine("BTINS1 LIVEEDITCAP 1\nBTINS1 MIDICHANNELCAP 1\nBTINS1 TUNINGCAP 1\nBTINS1 TUNINGBUILD 1 " __DATE__ " " __TIME__ "\n");(void)QueueLine("BTWAV1 CAP 1\nBTWAV1 CAP 2\n"
+        if(advertise_snapshot) {(void)QueueLine("BTMUTE1 CAP 1\n");(void)QueueLine("BTINS1 CAP 1\n");(void)QueueLine("BTINS1 CAP 2\n");(void)QueueLine("BTINS1 COLLECTIONCAP 1\n");(void)QueueLine("BTINS1 DEFINECAP 1\n");(void)QueueLine("BTINS1 WAVCAP 1\n");(void)QueueLine("BTINS1 WAVBROWSECAP 1\n");(void)QueueLine("BTINS1 WAVBROWSECAP 2\n");(void)QueueLine("BTINS1 RELINKCAP 1\n");(void)QueueLine("BTINS1 REPLACECAP 1\n");(void)QueueLine("BTINS1 LIVETYPECAP 1\n");(void)QueueLine("BTINS1 LIVEEDITCAP 1\nBTINS1 MIDICHANNELCAP 1\nBTINS1 TUNINGCAP 1\nBTINS1 TUNINGBUILD 1 " __DATE__ " " __TIME__ "\n"
+#ifdef BTT_RAM_SESSION
+            "BTINS1 RETAINEDCAP 1\n"
+#endif
+            );(void)QueueLine("BTWAV1 CAP 1\nBTWAV1 CAP 2\n"
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
             "BTWAVE1 CAP 3\nBTWAVE1 RANGECAP 1\nBTWAVE1 FPCAP 1\n"
 #endif
@@ -939,12 +955,20 @@ namespace
         if(checkpoint || before!=g_btt_load.phase())BttReply();
     }
     BttSerialDisposition BttCommandPolicy(std::string_view line) {
+        uint32_t audition_id;
+        if(ParseWavAuditionCancel(line,audition_id))return BttSerialDisposition::Dispatch;
         if(g_btt_load.HandoffActive() && line!="BTTEST1 STOP" && line!="BTTEST1 STATUS" &&
            line.substr(0,15)!="BTBTT1 HANDOFF 1")return BttSerialDisposition::Reject;
         if(g_btt_load.NamedFacts().state==BttCommitState::Recovery && line=="BTBTT1 CLEANUP 1")return BttSerialDisposition::Dispatch;
         if(g_btt_load.TargetActive() && (line=="BTTEST1 STOP" || line=="BTBTT1 CLEANUP 1"))return BttSerialDisposition::Dispatch;
         if(g_btt_load.UploadCleanupPending() && line=="BTBTT1 CLEANUP 1")return BttSerialDisposition::Dispatch;
-        return BttSerialPolicy(line,g_btt_load.Busy(),g_btt_load.RetainsTune(),g_btt_load.SaveRecoveryPending(),BttIdle(),g_btt_load.ExportActive() || g_btt_load.UploadOwned(),g_btt_load.PlaybackBlocked(),g_btt_load.BinaryExportActive() || g_btt_load.UploadOwned(),g_btt_load.PrivateCleanupActive(),!g_audio_ready && g_btt_load.BootAudioSetupPending());
+        return BttSerialPolicy(line,g_btt_load.Busy(),g_btt_load.RetainsTune(),g_btt_load.SaveRecoveryPending(),BttIdle(),g_btt_load.ExportActive() || g_btt_load.UploadOwned(),g_btt_load.PlaybackBlocked(),g_btt_load.BinaryExportActive() || g_btt_load.UploadOwned(),g_btt_load.PrivateCleanupActive(),!g_audio_ready && g_btt_load.BootAudioSetupPending(),
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_PATTERN_VARIABLE_RATE)
+            g_live_process!=LiveInstrumentVisit::ProcessIdentity{} && g_live_visit.OwnedBy(g_live_process)
+#else
+            false
+#endif
+        );
     }
 #endif
     void ClockCommand(const char* line,std::size_t count,std::uint32_t now) {
@@ -1032,35 +1056,101 @@ namespace
         if(!result)g_live_visit.MarkEdited(request.expected,false);
         return result;
     }
-    bool AuditionCommand(const char* line) {
-        unsigned long id=0;char path[kSamplePathMaximum+1]{},extra=0;
-        if(std::sscanf(line,"BTWAV1 CANCEL 1 %lu %c",&id,&extra)==1 && id) {
+    bool AuditionCommand(const char* line,std::uint32_t now) {
+        std::uint32_t id=0;
+        if(ParseWavAuditionCancel(line,id)) {
             g_audition.CancelThrough(id);return true;
         }
         if(std::strncmp(line,"BTWAV1 PLAY ",12))return false;
-        unsigned result=1;const auto length=std::strlen(line);std::size_t split=length;
-        while(split && line[split-1]!=' ')--split;std::uint32_t f[2]{};
-        if(split && SnapshotFields(line,split-1,"BTWAV1 PLAY ",f,2) && (f[0]==1 || f[0]==2) && f[1] &&
-            DecodePathToken(std::string_view(line+split,length-split),path,sizeof(path),f[0]==2)) {
-            id=f[1];result=3;
+        unsigned result=1;
+        char path[kSamplePathMaximum+1]{};
+        if(ParseWavAuditionPlay(line,id,path)) {
+            result=3;
             const auto state=Snapshot();
             const bool allowed=state.transport==PatternTransportState::Stopped ? !StorageBlock() :
                 g_live_visit.Active() && (state.transport==PatternTransportState::Playing ||
                     state.transport==PatternTransportState::Paused);
             if(g_protocol_connected && g_audio_ready && !g_live_pending && !g_storage_restore_id &&
                 state.fault==PatternFault::None && allowed)
-                result=g_audition.Request(id,path)?0:1;
+                result=g_audition.Request(id,path,now)?0:1;
         }
-        char reply[80];std::snprintf(reply,sizeof(reply),"BTWAV1 RESULT 1 %lu %u\n",id,result);
+        char reply[80];
+        if(result)std::snprintf(reply,sizeof(reply),"BTWAV1 RESULT 1 %lu %u\n",(unsigned long)id,result);
+        else std::snprintf(reply,sizeof(reply),"BTWAV1 QUEUED 1 %lu\n",(unsigned long)id);
         (void)QueueLine(reply);
-        if(!result) {
-            std::snprintf(reply,sizeof(reply),"BTWAV1 QUEUED 1 %lu\n",id);
-            (void)QueueLine(reply);
-        }
         return true;
     }
     bool LiveCommand(const char* line,unsigned length) {
         std::uint32_t fields[3]{};char reply[96];
+        std::uint32_t owner[6]{};
+        const bool begin=SnapshotFields(line,length,"BTINS1 VISIT BEGIN ",owner,6);
+        const bool end=!begin && SnapshotFields(line,length,"BTINS1 VISIT END ",owner,6);
+        if(!begin && !end && SnapshotFields(line,length,"BTINS1 VISIT RECOVER ",owner,6) && owner[0]==2 && owner[1]) {
+            const LiveInstrumentVisit::ProcessIdentity process{owner[2],owner[3],owner[4],owner[5]};
+            unsigned result=2;
+            if(g_protocol_connected && !g_live_pending && g_live_process==LiveInstrumentVisit::ProcessIdentity{}) {
+                if(g_live_recovered_ticket==owner[1] && g_live_recovery_process==process)result=0;
+                else if(g_live_recovery_ticket==owner[1] && g_live_visit.Active()) {
+                    result=g_live_visit.RecoverAbandoned(g_live_visit.Identity(),process,g_instrument_definitions,g_selected_bindings,
+                        [&](unsigned slot,const VariableRateSampleBinding* binding) {
+                            InterruptGuard guard;
+                            auto& player=g_control.OutputPlayer().MidiPlayer();
+                            const bool restored=g_live_visit.TuningOnly(slot)?
+                                !binding || player.SetSampleTuning(slot,{binding->reference_note,binding->fine_tune_cents}):
+                                binding?player.ReplaceLiveInstrumentBinding(*binding):player.RemoveLiveInstrumentBinding(slot);
+                            if(restored)g_sample_availability[slot]=g_visit_availability[slot];
+                            return restored;
+                        });
+                    {
+                        InterruptGuard guard;
+                        g_midi.CancelChannels(g_control.OutputPlayer().MidiPlayer().TakeMidiCancelMask());
+                        g_streaming.Publish(g_control.OutputPlayer().MidiPlayer());
+                    }
+                    if(!result) {
+                        g_live_recovery_process=process;g_live_recovered_ticket=owner[1];
+                        g_streaming.UnpinRollback();
+                    }
+                }
+            }
+            std::snprintf(reply,sizeof(reply),"BTINS1 VISIT %s 1 %lu\n",result?"ABANDONED":"RECOVERED",(unsigned long)owner[1]);
+            (void)QueueLine(reply);return true;
+        }
+        if((begin || end) && owner[0]==2 && owner[1]) {
+            const LiveInstrumentVisit::ProcessIdentity process{owner[2],owner[3],owner[4],owner[5]};
+            bool ok=false;
+            if(g_protocol_connected && process!=LiveInstrumentVisit::ProcessIdentity{}) {
+                if(begin) {
+                    const bool fresh=!g_live_visit.Active();
+                    ok=(!fresh || g_live_recovery_ticket!=UINT32_MAX) &&
+                        (!g_live_pending || (g_live_visit.OwnedBy(process) && g_live_visit.Identity()==owner[1])) &&
+                        g_live_visit.Begin(owner[1],g_instrument_definitions,g_selected_bindings,process);
+                    if(ok) {
+                        g_live_process=process;
+                        if(fresh){++g_live_recovery_ticket;g_streaming.PinRollback(g_live_visit.OriginalBindings());std::copy_n(g_sample_availability,99,g_visit_availability);g_last_live_request={};}
+                    }
+                } else if(!g_live_pending) {
+                    bool changed=false;
+                    if(g_live_visit.OwnedBy(process) && g_live_visit.Identity()==owner[1])
+                        for(unsigned slot=0;slot<99;++slot)changed|=g_live_visit.Edited(slot);
+                    if(g_live_visit.End(owner[1],process)) {
+#if defined(BROTRACKER_BTT_STOPPED_LOAD) && defined(BTT_RAM_SESSION)
+                        if(changed && g_btt_load.RetainsTune()) {
+                            g_btt_load.AcceptInstrumentEdit();
+                            g_session.lineage_persisted=false;g_session_saved_valid=false;
+                        }
+#else
+                        (void)changed;
+#endif
+                        g_live_completed_process=process;g_live_completed_visit=owner[1];
+                        g_live_process={};g_streaming.UnpinRollback();
+                    }
+                    ok=g_live_completed_visit==owner[1] && g_live_completed_process==process;
+                }
+            }
+            std::snprintf(reply,sizeof(reply),"BTINS1 VISIT %s 1 %lu\n",
+                ok?(begin?"READY":"ENDED"):"BUSY",(unsigned long)owner[1]);
+            (void)QueueLine(reply);return true;
+        }
         if(SnapshotFields(line,length,"BTINS1 VISIT BEGIN ",fields,2) && fields[0]==1 && fields[1]) {
             const bool fresh=g_live_visit.Identity()!=fields[1];
             const bool ok=g_protocol_connected && !g_live_pending && g_live_visit.Begin(fields[1],g_instrument_definitions,g_selected_bindings);
@@ -1068,7 +1158,7 @@ namespace
             std::snprintf(reply,sizeof(reply),"BTINS1 VISIT %s 1 %lu\n",ok?"READY":"BUSY",(unsigned long)fields[1]);(void)QueueLine(reply);return true;
         }
         if(SnapshotFields(line,length,"BTINS1 VISIT END ",fields,2) && fields[0]==1 && fields[1]) {
-            const bool ok=!g_live_pending && (g_live_visit.Identity()==fields[1] || !g_live_visit.Active());
+            const bool ok=!g_live_pending && ((g_live_visit.Identity()==fields[1] && g_live_visit.OwnedBy({})) || !g_live_visit.Active());
             if(ok){
                 if(g_live_visit.PersistedParametersChanged(g_instrument_definitions))g_session_save.Changed();
                 (void)g_live_visit.End(fields[1]);g_streaming.UnpinRollback();
@@ -1076,12 +1166,17 @@ namespace
             std::snprintf(reply,sizeof(reply),"BTINS1 VISIT %s 1 %lu\n",ok?"ENDED":"BUSY",(unsigned long)fields[1]);(void)QueueLine(reply);return true;
         }
         if(SnapshotFields(line,length,"BTINS1 CANCEL ",fields,2) && fields[0]==1 && fields[1]) {
+            if(!g_live_visit.OwnedBy(g_live_process))return true;
             g_live_visit.Cancel(fields[1]);if(g_live_pending && g_live_visit.Cancelled(g_live_request.request)) {
                 if(g_live_preparing)g_streaming.CancelPreparation();
                 else {g_last_live_request=g_live_request;g_last_live_result=7;g_live_pending=false;LiveReply(g_live_request.request,7);}
             }return true;
         }
         if(SnapshotFields(line,length,"BTINS1 RESTORE ",fields,3) && fields[0]==1 && fields[1]) {
+            if(!g_live_visit.OwnedBy(g_live_process)){LiveReply(fields[1],2);return true;}
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+            if(g_btt_load.RetainsTune() && g_live_process==LiveInstrumentVisit::ProcessIdentity{}){LiveReply(fields[1],2);return true;}
+#endif
             if(g_live_pending){
                 g_live_visit.Cancel(g_live_request.request);
                 if(g_live_preparing)g_streaming.CancelPreparation();
@@ -1101,7 +1196,19 @@ namespace
         if(std::strncmp(line,"BTINS1 EDIT ",12))return false;
         InstrumentDefineRequest request;
         if(!ParseInstrumentEdit(line,length,request)){LiveReply(0,1);return true;}
-        if(!g_protocol_connected || !g_live_visit.Active() || !g_instrument_definitions.At(request.expected)){LiveReply(request.request,2);return true;}
+        if(!g_protocol_connected || !g_live_visit.OwnedBy(g_live_process) || !g_instrument_definitions.At(request.expected)){LiveReply(request.request,2);return true;}
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+        if(g_btt_load.RetainsTune()) {
+            const auto* original=g_live_visit.OriginalDefinitions().At(request.expected);
+#ifdef BTT_RAM_SESSION
+            if(g_live_process==LiveInstrumentVisit::ProcessIdentity{} || !original ||
+               original->type!=InstrumentType::Sample || request.type!=1 || request.tuning.Valid() ||
+               !g_btt_load.StableId(request.expected)){LiveReply(request.request,2);return true;}
+#else
+            (void)original;LiveReply(request.request,2);return true;
+#endif
+        }
+#endif
         if(g_live_visit.Cancelled(request.request)){LiveReply(request.request,7);return true;}
         if(request.request==g_last_live_request.request && request.expected==g_last_live_request.expected && request.type==g_last_live_request.type && request.midi_channel==g_last_live_request.midi_channel && request.tuning==g_last_live_request.tuning && !std::strcmp(request.resource,g_last_live_request.resource)) {
             LiveReply(request.request,g_last_live_result,request.expected);return true;
@@ -1223,6 +1330,7 @@ namespace
         }
     }
     void ServiceLiveJobs(bool refill_serviced) {
+        g_audition.CheckDeadline(millis());
         g_audition.CheckPlayback();
         ReportAuditionResult();
         if(g_streaming.RefillNeeded(kAuditionStreamChannel) ||
@@ -1502,6 +1610,7 @@ namespace
 #endif
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
                     g_audition.Cancel();
+                    g_live_process={};
                     {
                         InterruptGuard guard;
                         std::uint16_t discarded[8]{};
@@ -1541,7 +1650,7 @@ namespace
             else if (!std::strncmp(line,"BTWAVE1 ",8)) WaveformCommand(line,used);
 #endif
             else if (!std::strncmp(line,"BTINS1",6) || !std::strncmp(line,"BTWAV1",6)) {
-                if(!AuditionCommand(line) && !LiveCommand(line,used)) {
+                if(!AuditionCommand(line,now) && !LiveCommand(line,used)) {
                 unsigned id=0;
                 const bool relink=!std::strncmp(line,"BTINS1 RELINK ",14),replace=!std::strncmp(line,"BTINS1 REPLACE ",15);
                 const unsigned operation=replace?2:relink?1:0;
@@ -1892,9 +2001,11 @@ namespace
 #endif
             g_telemetry.Clear();
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
-            // Rejected/untouched visits own no changed bindings. Dirty or in-flight
-            // visits retain their existing rollback pins and require reconciliation.
-            if(!g_live_pending && !g_live_preparing && g_live_visit.RetireUnedited())g_streaming.UnpinRollback();
+            // Legacy untouched visits own no changed bindings. A process-scoped
+            // visit retains its snapshot until an owner END or explicit recovery.
+            g_live_process={};
+            if(!g_live_pending && !g_live_preparing && g_live_visit.OwnedBy({}) &&
+               g_live_visit.RetireUnedited())g_streaming.UnpinRollback();
 #endif
             g_pattern_transfer.Clear();
 #ifdef BROTRACKER_PATTERN_SD_PREPARE

@@ -3,6 +3,7 @@
 #include "btt_working_tune.h"
 #include "bulk/bulk.h"
 #include "bringup/btt_commit_protocol.h"
+#include "bringup/sample_waveform_protocol.h"
 #include "../../tools/btt/foundation.h"
 #include "../../tools/bulk_usb/host_transport.h"
 #include <string>
@@ -62,7 +63,7 @@ private:
     std::unique_ptr<SerialTransport> native_;
     BroTracker::BulkDiagnostic::HostDriver driver_;
     BroTracker::Bulk::Buffers buffers_;
-    BroTracker::Bulk::TextStorage text_;
+    std::array<uint8_t, BroTracker::kWaveformLineCapacity> text_{};
     BroTracker::Bulk::Pump pump_{BroTracker::Bulk::Role::Host,buffers_,text_};
     BroTracker::Bulk::Id nonce_{},boot_{};
     std::string received_,legacy_,entry_,expected_ready_,error_;

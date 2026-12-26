@@ -1,6 +1,8 @@
 #pragma once
 #include "bulk/bulk.h"
 #include "midi_note_delay_protocol.h"
+#include "instrument_identity.h"
+#include "wav_audition_protocol.h"
 #include <cstring>
 #include <cstdio>
 namespace BroTracker {
@@ -14,6 +16,7 @@ public:
         virtual bool CommandRoom()const=0;
         virtual void Command(Bulk::Bytes)=0;
         virtual void Stop()=0;
+        virtual void CancelAudition(uint32_t)=0;
         virtual void Reply(const char*)=0;
         // False means no bounded reply ownership: poison the link, never drop a command silently.
         virtual bool Reject(Bulk::Bytes line,const char* reason) {
@@ -28,7 +31,7 @@ private:
     Bulk::Endpoint* download_;
     Bulk::Endpoint* upload_;
     Bulk::Endpoint* active_=nullptr;
-    uint32_t generation_=0,entry_at_=0;
+    uint32_t generation_=0,entry_at_=0,audition_cancel_=0;
     uint16_t ready_size_=0,ready_at_=0,command_size_=0;
     bool connected_=false,command_=false,stop_=false,deferred_=false,rejection_failed_=false;
     std::array<uint8_t,640> command_bytes_{}; // One owned logical command, independent of codec scratch.
@@ -50,7 +53,7 @@ public:
     bool Observe(bool live,uint32_t generation) {
         bool reset=false;
         if(generation!=generation_||(!live&&connected_)){
-            reset=true;pump_.Reset(true,*this);ready_size_=ready_at_=command_size_=0;command_=stop_=deferred_=rejection_failed_=false;
+            reset=true;pump_.Reset(true,*this);ready_size_=ready_at_=command_size_=0;audition_cancel_=0;command_=stop_=deferred_=rejection_failed_=false;
         }
         connected_=live;generation_=generation;return reset;
     }
@@ -94,6 +97,10 @@ public:
         if(stop_){stop_=false;route_.Stop();} // Real command submission outside codec budget.
         if(pump_.LinkMode()==Bulk::Mode::Lost){command_=false;return;}
         if(rejection_failed_){pump_.Disconnect(*this);command_=false;return;}
+        if(audition_cancel_) {
+            route_.CancelAudition(audition_cancel_);
+            audition_cancel_=0;
+        }
         if(command_) {
             const Bulk::Bytes pending{command_bytes_.data(),command_size_};
             if(route_.CommandRoom()) {route_.Trace("dispatch",pending);command_=deferred_=false;route_.Command(pending);}
@@ -102,9 +109,13 @@ public:
     }
     static unsigned Rejection(Bulk::Bytes line,const char* reason,char* out,unsigned capacity) {
         const std::string_view text(reinterpret_cast<const char*>(line.data),line.size);
+        if(const auto size=FormatLiveInstrumentRejection(text,out,capacity))return size;
         MidiDelayRequest request;
         if(ParseMidiDelayRequest(text.data(),text.size(),request) && !request.set)
             return std::snprintf(out,capacity,"BTMIDIDELAY1 ERROR 1 %lu 3\n",(unsigned long)request.id);
+        uint32_t audition_id;char path[kSamplePathMaximum+1];
+        if(ParseWavAuditionPlay(text,audition_id,path))
+            return std::snprintf(out,capacity,"BTWAV1 RESULT 1 %lu 3\n",(unsigned long)audition_id);
         if(text=="BTTEST1 STATUS")return std::snprintf(out,capacity,"BTTEST1 STATUSREJECTED 1 %s\n",reason);
         for(const auto verb:{"START","CONTINUE","PAUSE"}) {
             const auto prefix=std::string_view("BTTEST1 ");
@@ -139,11 +150,25 @@ public:
     void Text(Bulk::Bytes b)override{
         if(!b.size)return; // STOP LF boundary is framing, not an empty application request.
         if(b.size>=command_bytes_.size()){route_.Trace("rejected-oversized",b);rejection_failed_|=!route_.Reject(b,"oversized");return;}
+        uint32_t cancel_id;
+        const std::string_view text(reinterpret_cast<const char*>(b.data),b.size);
+        if(ParseWavAuditionCancel(text,cancel_id)) {
+            // Reserve only the cancellation ID. An earlier deferred PLAY
+            // covered by it must never start when the reply lane frees up.
+            if(cancel_id>audition_cancel_)audition_cancel_=cancel_id;
+            uint32_t play_id;char path[kSamplePathMaximum+1];
+            const std::string_view pending(reinterpret_cast<const char*>(command_bytes_.data()),command_size_);
+            if(command_ && ParseWavAuditionPlay(pending,play_id,path) && play_id<=cancel_id) {
+                route_.Trace("cancelled-before-dispatch",{command_bytes_.data(),command_size_});
+                command_=deferred_=false;
+            }
+            return;
+        }
         if(command_){route_.Trace("rejected-full",b);rejection_failed_|=!route_.Reject(b,"busy");return;}
         std::memcpy(command_bytes_.data(),b.data,b.size);command_bytes_[b.size]=0;command_size_=b.size;command_=true;deferred_=false;
         route_.Trace("admitted",{command_bytes_.data(),command_size_});
     }
     void Finished(Bulk::Outcome result)override{if(active_)active_->Finished(result);}
-    void Abandoned()override{command_=false;stop_=false;if(active_)active_->Abandoned();}
+    void Abandoned()override{command_=false;stop_=false;audition_cancel_=0;if(active_)active_->Abandoned();}
 };
 }

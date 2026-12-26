@@ -291,6 +291,16 @@ local edits; `SnapshotRevision` records the last successful local snapshot and
 resets on adoption. Repeated snapshots do not advance the working revision.
 Neither revision is playback acceptance, SD-session durability or BTT Save success.
 
+Retained Sample replacement uses the same native working model for imported
+and native Tunes. The host prepares a resource edit against the current
+instrument baseline and commits it after the realtime application reply.
+The rewriter changes the SD-relative resource field of the existing stable
+instrument ID. It preserves Sample tuning, name and opaque fields, the
+runtime slot map, and other sections. Independently edited Pattern cells and
+tempo remain part of the composed snapshot. Direct Tune Save and the stopped
+session checkpoint share this composition and require the Instrument visit
+to have completed. Escape restores the original binding and resource field.
+
 Host RAM grows with complete input bytes, metadata and distinct edited patterns
 (one compact decoded pattern per edited definition, with vector capacity overhead).
 Snapshot composition additionally holds temporary complete RAM files and costs
@@ -1609,8 +1619,10 @@ A settled retained tune accepts a session-lineage CLAIM without writing SD;
 checkpoint promotion makes it durable. BTT Save-recovery holds retain their
 existing ephemeral-claim policy. Narrow pattern/BPM transfers are enabled by the
 2026-11-29 overlay above. Volume/mute/gain SET, other tune/instrument/pattern
-mutations, audition/visits and other legacy BTSTORE commands (including listing)
-remain blocked. Reconnect never starts playback.
+mutations and ordinary legacy BTSTORE storage writes remain blocked. The settled
+retained Tune allows explicit Sample Browser audition under the existing
+[Instrument audition guards](INSTRUMENT_FOUNDATION.md#manual-sample-browser-audition).
+Reconnect never starts playback.
 
 A successful BTT load clears the old saved lineage in RAM without touching SD
 sessions. Until explicit stopped session SAVE succeeds, reboot restores the

@@ -12,10 +12,11 @@ struct Wire final:Transport {std::vector<uint8_t> in,out;unsigned max=13;bool ze
  int Write(const uint8_t* p,unsigned n)override{if(fatal)return -1;if(oversized)return int(n+1);if(zero)return 0;n=std::min(n,max);out.insert(out.end(),p,p+n);return int(n);}
 };
 struct Time final:Clock{uint32_t Micros()override{return 0;}};
-struct Route final:ProductionBulkLink::Routing {bool room=true;unsigned stops=0;std::vector<std::string> commands,replies;
+struct Route final:ProductionBulkLink::Routing {bool room=true;unsigned stops=0;std::vector<uint32_t> audition_cancels;std::vector<std::string> commands,replies;
  bool CommandRoom()const override{return room;}
  void Command(Bytes b)override{CHECK_EQ(b.data[b.size],0u);commands.emplace_back(reinterpret_cast<const char*>(b.data));}
  void Stop()override{++stops;}
+ void CancelAudition(uint32_t id)override{audition_cancels.push_back(id);}
  void Reply(const char* p)override{replies.emplace_back(p);}
 };
 const char* boot="0123456789abcdef0123456789abcdef";
@@ -117,6 +118,10 @@ TEST_CASE(ProductionLinkOwnsDeferredPostStopGetAcrossScratchAndReplyPressure) {
 TEST_CASE(ProductionLinkFullSlotRejectsGetWithItsIdAndKeepsAdmittedCommand) {
  Setup s;s.Connect();s.route.room=false;s.Text("BTTEST1 STATUS\n");s.Step(10);
  s.Text("BTMIDIDELAY1 GET 1 87\n");s.Step(10);CHECK_EQ(s.route.replies.back(),"BTMIDIDELAY1 ERROR 1 87 3\n");
+ s.Text("BTINS1 EDIT 2 89 0 2 @2d\n");s.Step(10);
+ CHECK_EQ(s.route.replies.back(),"BTINS1 REPLACED 1 89 3 0\n");
+ s.Text("BTINS1 RESTORE 1 90 0\n");s.Step(10);
+ CHECK_EQ(s.route.replies.back(),"BTINS1 REPLACED 1 90 3 0\n");
  s.route.room=true;s.Step(5);CHECK_EQ(s.route.commands.size(),1u);CHECK_EQ(s.route.commands[0],"BTTEST1 STATUS");
 }
 TEST_CASE(ProductionLinkDisconnectAbandonsDeferredCommandWithoutReplayingOnFreshBoot) {
@@ -128,4 +133,20 @@ TEST_CASE(ProductionLinkDeferredShortCommandKeepsCStringTerminatorAfterLongReque
  Setup s;s.Connect();s.Text("BTBTT1 CURRENT 1 1 2 3 4\n");s.Step(8);s.route.room=false;
  s.Text("BTTEST1 STATUS\n");s.Step(8);s.route.room=true;s.Step(8);
  CHECK_EQ(s.route.commands.back(),"BTTEST1 STATUS");
+}
+
+TEST_CASE(ProductionLinkAuditionCancelFencesDeferredPlayAndPreservesOtherCommands) {
+ Setup s;s.Connect();s.route.room=false;
+ s.Text("BTWAV1 PLAY 1 4 Samples/a.wav\n");s.Step(4);
+ s.Text("BTWAV1 PLAY 1 5 Samples/b.wav\n");s.Step(4);
+ CHECK_EQ(s.route.replies.back(),"BTWAV1 RESULT 1 5 3\n");
+ s.Text("BTWAV1 CANCEL 1 3\n");s.Step(4);
+ s.Text("BTWAV1 CANCEL 1 4\n");s.Step(4);
+ CHECK((s.route.audition_cancels==std::vector<uint32_t>{3,4}));
+ s.route.room=true;s.Step(4);CHECK(s.route.commands.empty());
+ s.route.room=false;s.Text("BTTEST1 STATUS\n");s.Step(4);
+ s.Text("BTWAV1 CANCEL 1 6\n");s.Step(4);
+ s.route.room=true;s.Step(4);
+ CHECK_EQ(s.route.audition_cancels.back(),6u);
+ CHECK((s.route.commands==std::vector<std::string>{"BTTEST1 STATUS"}));
 }

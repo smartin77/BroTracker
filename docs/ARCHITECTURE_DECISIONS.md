@@ -268,7 +268,7 @@ the next action from OFF follows the selected logical direction.
 Optional schema-1 `[editing] value_step_direction=normal|reversed` controls Note
 and numeric Instrument input interpretation. The deprecated `note_step_direction`
 alias remains accepted; specifying both names rejects the complete configuration.
-Built-in/`--safe-config` default is normal: PgUp increases, PgDn decreases;
+Built-in/`--safe-config` default is normal: Alt+Up increases, Alt+Down decreases;
 reversed swaps these value requests once at the shared input boundary, including
 holds. Logical actions, explicit assignment, future letter-note entry, navigation
 and OFF timing-field toggling retain their meanings.
@@ -1867,23 +1867,67 @@ introduce LPB or change the timing model. External-format importers remain
 responsible for conversion per [D0031](#d0031---external-format-import); this
 decision does not adopt an external format's FX encoding or combination rules.
 
+### Approved navigation and playback intent
+
+The owner-approved [Pattern navigation/playback contract](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented)
+is the canonical UI specification: fixed 32-row pages, independent edit/playback
+positions, state-specific arrows and PgUp/PgDn, one pending Pattern target with
+selected-page entry and a four-row lock from actual transition, and display-only
+Tune POS browsing until the playing POS completes. Teensy remains authoritative
+for timing/transitions; BTX handles UI/preparation. No new protocol is specified.
+
+D0054 remains unchanged: Continue replays the beginning of the reported paused
+row with its loop index and exactly-once commands. Returning the display to the
+original paused playback Pattern/page is intended UI behavior consistent with
+D0054, not an implemented claim. Editor browsing never selects the resume point.
+Live mode and explicit Play Page remain separate deferred proposals; 16-row UI
+work is deferred without removing format support. Unspecified browsing order,
+lock/input and Pause interaction policies require owner review as listed in the
+canonical contract.
+
+### Approved playback modes and transitions
+
+PAT mode loops the playing Pattern. Changing the PAT identifier in this mode
+preserves POS.
+TUN starts at the selected POS and loops the Tune order continuously by default,
+wrapping from the final POS to POS 01. Configurable Stop At End is deferred.
+
+During Playing, apply a requested mode change at the actual end of the currently
+playing Pattern. An internal 32-row display-page boundary does not trigger a mode
+change. TUN to PAT finishes the playing POS and starts looping its Pattern.
+PAT to TUN finishes the playing Pattern and continues at the POS after the
+preserved playback POS, wrapping to POS 01 as needed.
+
+Use authoritative playback context for these transitions. Browsed PAT/POS
+display context does not determine the transition source or destination. Teensy
+owns realtime timing and transitions. BTX owns UI and preparation. Existing
+approved PAT/POS browsing, selected-page entry, and the four-row display lock on
+Pattern switching still apply. Continue follows D0054.
+
+Pending mode request behavior, interactions with Pause and overlapping
+transitions, and pending-mode indication require separate owner decisions. See
+the [mode controls and header](UI_SCREEN_MAP.md#playback-mode-controls-and-header).
+
 ### Pending decisions
 
 - FX names, codes and parameter representation.
 - Conflict resolution for multiple flow commands on one row.
 - Invalid destination handling.
-- End-of-sequence behavior and standalone pattern-loop semantics.
+- Configurable Stop At End behavior. Default Tune looping and POS wrap are approved.
 - Sounding audio/MIDI notes, instrument continuation and deferred EndOfPosition
   OFF handling at transitions. Interaction with paused current-row replay per
   [D0054](#d0054---paused-pattern-row-replay) must also be defined.
 - Live length changes, resizing/data retention and undo semantics.
-- Paging/scrolling for 64-row patterns on the current 32-row display.
+- Remaining navigation interactions listed in the approved contract; fixed pages
+  and the state-specific browsing lifecycle are decided, not scrolling.
 
 ### Implementation status
 
-The current 16-row realtime capacity and single-pattern looping remain unchanged.
-This decision records design only; it does not implement variable realtime pattern
-capacity, multiple-pattern sequencing or flow FX.
+The earlier 16-row capacity note is superseded by current bounded 64-row support
+and the 32-row default fixture/display. Single-pattern looping remains the runtime
+baseline. Single-Pattern paging and editing are implemented and physically accepted by
+the owner. Multi-Pattern transitions, Tune sequencing, playback mode selection
+and transitions, and flow FX remain future work.
 
 ## D0057 — Host Configuration and Safe Recovery
 
