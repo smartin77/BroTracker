@@ -150,8 +150,8 @@ because communication resumes.
 On ArkOS the normal launcher may supervise the independent ALSA bridge even when
 BTX selects PT8211. Bridge discovery/retry is not serial/session recovery, and a
 missing capture endpoint is not proof SD or the firmware pattern is unavailable.
-The current MIDI Connect helper routes only the named Teensy source to H4MIDI
-through ALSA; it does not own CDC or restore sessions. MIDI health/recovery remains
+The current MIDI Connect helper routes the named Teensy source to the configured
+H4MIDI or FM-1 destination through ALSA. MIDI health and route recovery remain
 separate from internal audio and device/session verification. Do not start a second
 serial owner to recover MIDI while BTX owns the device.
 

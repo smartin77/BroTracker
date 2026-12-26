@@ -548,7 +548,8 @@ class Checks(unittest.TestCase):
             add(2,'1-1.2',6);add(3,'1-1.4',7)
             raw='IO hw:2,0,0 H4MIDI-WC MIDI 1\n'
             def resolve(text=raw): return tool.identity(captured,'24:0',lambda:text,sysfs,dev)
-            self.assertNotIn('usb',resolve(raw+'IO hw:3,0,0 H4MIDI-WC MIDI 1\n'))
+            with self.assertRaisesRegex(tool.AmbiguousRawPort, 'Ambiguous raw MIDI port'):
+                resolve(raw+'IO hw:3,0,0 H4MIDI-WC MIDI 1\n')
             self.assertNotIn('usb',resolve(raw.replace('IO','I')))
             self.assertNotIn('usb',resolve(raw+'IO hw:9,0,0 H4MIDI-WC MIDI 1\n'))
             (sysfs/'class/sound/midiC2D0').unlink()
@@ -715,6 +716,92 @@ sys.stdin.read()
         return tool.Keeper(run=peer, identify=lambda listing, address: {'address': address},
                            errors=errors or tool.KernelErrors(lambda: '[ 1.0] baseline'),
                            emit=(events.append if events is not None else None))
+
+    def test_destination_config_defaults_and_rejects_bad_values(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'midi-connect.ini'
+            self.assertEqual(tool.configured_destination(path), 'h4midi')
+            for destination in ('h4midi', 'fm1'):
+                path.write_text('# MIDI Connect\n[midi_connect]\ndestination = ' + destination + '\n')
+                self.assertEqual(tool.configured_destination(path), destination)
+            for content in ('', '[DEFAULT]\ndestination=fm1\n[midi_connect]\n',
+                            '[midi_connect]\ndestination=other\n',
+                            '[midi_connect]\ndestination=fm1\ndestination=h4midi\n',
+                            '[midi_connect]\ndestination=fm1\nextra=1\n', 'x' * 4097):
+                with self.subTest(content=content[:80]), self.assertRaisesRegex(RuntimeError, 'Invalid MIDI Connect config'):
+                    path.write_text(content)
+                    tool.configured_destination(path)
+
+    def test_fm1_recovers_only_selected_route_and_preserves_other_subscriptions(self):
+        profile = tool.FM1_PROFILE
+        h4 = ("client 77: 'H4MIDI-WC' [type=kernel]\n"
+              "    2 'H4MIDI-WC MIDI 1'\n")
+        peer = Peer()
+        mode = ['found']
+        def run(*args):
+            output = peer(*args)
+            if not args[0].startswith('-'):
+                return output
+            fm1 = output.replace('H4MIDI-WC', profile['client_name'])
+            if mode[0] == 'missing':
+                fm1 = fm1.replace(profile['port_name'], 'Other port')
+            if mode[0] == 'duplicate':
+                fm1 += "client 99: 'M-VAVE FM-1' [type=kernel]\n    0 'M-VAVE FM-1 MIDI 1'\n"
+            return fm1 + h4
+        keeper = tool.Keeper(run=run, identify=lambda listing, address: {'address': address},
+                             errors=tool.KernelErrors(lambda: '[ 1.0] baseline'), destination='fm1')
+        mode[0] = 'missing'
+        self.assertEqual(keeper.step(0)['state'], 'missing')
+        mode[0] = 'duplicate'
+        self.assertEqual(keeper.step(2)['state'], 'ambiguous')
+        self.assertFalse(peer.route)
+        mode[0] = 'found'
+        self.assertEqual(keeper.step(4)['devices']['FM-1']['state'], 'found')
+        self.assertTrue(keeper.step(6)['subscription'])
+        peer.route = False
+        self.assertTrue(keeper.step(8)['subscription'])
+        peer.destination, peer.route = 71, False
+        self.assertTrue(keeper.step(10)['subscription'])
+        self.assertTrue(keeper.step(12)['subscription'])
+        self.assertEqual([call for call in peer.calls if not call[0].startswith('-')],
+                         [('28:0', '41:0'), ('28:0', '41:0'), ('28:0', '71:0')])
+
+    def test_fm1_fallback_maps_raw_card_and_rejects_wrong_usb_or_card_id(self):
+        captured = "client 20: 'M-VAVE FM-1' [type=kernel]\n    0 'M-VAVE FM-1 MIDI 1'\n"
+        with self.usb_fixture() as (sysfs, dev, add):
+            usb = add(2, '1-1.2', 6)
+            (usb/'idVendor').write_text('4d4a')
+            (usb/'idProduct').write_text('4155')
+            card_id = sysfs/'class/sound/card2/id'
+            card_id.write_text('FM1')
+            def identify(listing, address):
+                return tool.identity(listing, address, lambda: 'IO hw:2,0,0 M-VAVE FM-1 MIDI 1\n', sysfs, dev)
+            def observe():
+                return tool.observe_device(captured, captured, tool.FM1_PROFILE, identify)
+            observed = observe()
+            self.assertEqual(observed['state'], 'found')
+            self.assertEqual(observed['identity']['usb']['idProduct'], '4155')
+            card_id.write_text('Other')
+            self.assertIn('Raw MIDI card ID does not match', observe()['detail'])
+            (usb/'idProduct').write_text('2100')
+            self.assertIn('USB identity does not match', observe()['detail'])
+
+    def test_observed_stall_preserves_present_route_and_rearms_missing_route_once(self):
+        peer = Peer()
+        keeper = self.keeper(peer)
+        stall = dict(state='fault', reason=8, owner_pid=1, owner_start='123')
+        self.assertTrue(keeper.step(0, stall)['subscription'])
+        self.assertTrue(keeper.step(2, stall)['subscription'])
+        self.assertEqual(peer.calls.count(('28:0', '41:0')), 1)
+        peer.route, peer.fail = False, True
+        keeper.step(4, dict(state='healthy'))
+        for now in (6, 10, 18, 34):
+            keeper.step(now)
+        self.assertEqual(keeper.attempts, keeper.MAX_ATTEMPTS)
+        peer.fail = False
+        self.assertTrue(keeper.step(36, stall)['subscription'])
+        self.assertTrue(keeper.step(38, stall)['subscription'])
+        self.assertEqual(peer.calls.count(('28:0', '41:0')), 7)
 
     def test_arrival_in_either_order_only_routes_supported_pair(self):
         for first in (tool.SOURCE, tool.DESTINATION):
@@ -884,6 +971,9 @@ sys.stdin.read()
     def test_detached_single_keeper_repeated_launches_and_stale_status(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp); (root / 'bin').mkdir()
+            helper = root / 'midi-connect.py'
+            shutil.copyfile(HERE / 'midi-connect.py', helper)
+            (root / 'config').mkdir()
             for name, script in [('aconnect', '#!/bin/sh\nexit 0\n'),
                                  ('dmesg', '#!/bin/sh\necho "[ 1.0] fixture"\n')]:
                 path = root / 'bin' / name; path.write_text(script); path.chmod(0o755)
@@ -893,13 +983,14 @@ sys.stdin.read()
             (directory / 'brotracker-midi-connect.log').write_text('x' * 131100)
             pid = None
             try:
-                commands = [[sys.executable, '-B', str(HERE / 'midi-connect.py')]] * 2
+                commands = [[sys.executable, '-B', str(helper)]] * 2
                 children = [subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for cmd in commands]
                 for child in children:
                     out, err = child.communicate(timeout=8); self.assertEqual(child.returncode, 0, err)
                 directory = root / ('brotracker-' + str(os.getuid()))
                 value = json.loads((directory / 'midi-connect-status.json').read_text()); pid = value['pid']
                 self.assertEqual(value['teensy']['state'], 'unknown')
+                self.assertEqual(value['destination'], 'h4midi')
                 self.assertEqual(value['process_name'], tool.KEEPER_NAME)
                 self.assertEqual(Path('/proc/{}/comm'.format(pid)).read_text().strip(), tool.KEEPER_NAME)
                 self.assertTrue((directory / 'midi-connect-status.btx').read_text().startswith('BTMIDIROUTE 1 '))
@@ -910,6 +1001,11 @@ sys.stdin.read()
                 self.assertTrue((directory / 'brotracker-midi-connect.log').exists())
                 self.assertEqual((directory / 'brotracker-midi-connect(1).log').read_text(), 'x' * 131100)
                 self.assertFalse((root / 'BroTracker').exists())
+                (root / 'config/midi-connect.ini').write_text('[midi_connect]\ndestination=fm1\n')
+                switch = subprocess.run(commands[0], env=env, stderr=subprocess.PIPE, timeout=5)
+                self.assertEqual(switch.returncode, 1)
+                self.assertIn(b'is using h4midi', switch.stderr)
+                self.assertIsNone(tool.lock_keeper(directory))
                 os.kill(pid, signal.SIGTERM)
                 for unused in range(100):
                     lock = tool.lock_keeper(directory)
@@ -922,6 +1018,7 @@ sys.stdin.read()
                 subprocess.run(commands[0], env=env, stdout=subprocess.PIPE, check=True, timeout=5)
                 restarted = json.loads((directory / 'midi-connect-status.json').read_text())
                 self.assertNotEqual(restarted['pid'], pid)
+                self.assertEqual(restarted['destination'], 'fm1')
                 pid = restarted['pid']
                 self.assertNotIn('stale', tool.status(directory))
             finally:

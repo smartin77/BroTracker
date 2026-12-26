@@ -100,6 +100,11 @@ the example is template-only. Existing host log and diagnostic paths remain
 unchanged; see [Logging](LOGGING.md) and the
 [listening-evidence location](../tools/alsa_bridge/README.md#manual-listening-correlation-normal-ports-launch).
 
+The standalone handheld MIDI Connect helper reads
+`/roms/ports/brotracker/config/midi-connect.ini`. The ArkOS installer copies the
+keeper and Ports entry and preserves this user file on upgrade. The helper is
+delivered directly from the checkout. See the [destination setup](../tools/arkos/README.md#selecting-the-midi-connect-destination).
+
 A future Linux distribution may expose application files through `/opt/BroTracker`;
 that is an optional deployment mapping, not a current canonical path requirement.
 Application logic must resolve its own resources without treating the process

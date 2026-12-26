@@ -28,6 +28,9 @@ for file in BroTrackerTerminal BroTrackerAlsaBridge launch.sh config/config.ini.
 done
 (cd "$app" && sha256sum -c SHA256SUMS)
 [[ ! -e "$app/config/config.ini" ]]
+[[ ! -e "$app/config/midi-connect.ini" ]]
+printf '[midi_connect]\ndestination=fm1\n' > "$work/midi-config-original"
+cp "$work/midi-config-original" "$app/config/midi-connect.ini"
 cp "$work/config-original" "$app/config/config.ini"
 # Remove only fixture launchers so the upgrade backup assertions start as before.
 rm -- "$new_launcher" "$work/ports/BroTracker Diagnostics.sh" "$work/ports/BroTracker MIDI Connect.sh"
@@ -36,6 +39,7 @@ mv "$work/repo/tools/arkos/midi-connect.py" "$work/midi-helper.saved"
 if bash "$installer" > "$work/missing-midi" 2>&1; then echo 'Accepted missing MIDI helper' >&2; exit 1; fi
 grep -q 'MIDI helper is missing' "$work/missing-midi"
 cmp "$app/config/config.ini" "$work/config-original"
+cmp "$app/config/midi-connect.ini" "$work/midi-config-original"
 mv "$work/midi-helper.saved" "$work/repo/tools/arkos/midi-connect.py"
 # Missing config must fail preflight; the test must never repair the package.
 mv "$work/repo/deploy/arkos/config/config.ini.example" "$work/template.saved"
@@ -141,6 +145,7 @@ PATH="$work/advisory-bin:$PATH" SUDO_USER=root USER=root bash "$installer" > "$w
 grep -q 'runtime user is unknown' "$work/unknown-user"
 cmp "$work/repo/deploy/arkos/config/config.ini.example" "$app/config/config.ini.example"
 cmp "$app/config/config.ini" "$work/config-original"
+cmp "$app/config/midi-connect.ini" "$work/midi-config-original"
 # The new entry/helper receive the same unsafe-destination protection.
 for target in "$work/ports/BroTracker MIDI Connect.sh" "$app/midi-connect.py"; do
     mv "$target" "$work/midi-target.saved"

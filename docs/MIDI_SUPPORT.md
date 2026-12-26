@@ -114,10 +114,25 @@ Direct physical DIN MIDI circuitry on Teensy remains deferred.
 
 ## Standalone MIDI Connect route recovery
 
-The upcoming standalone MIDI Connect component on Windows and dArkOS must
-automatically recover the configured host route after transient connection
-loss, USB re-enumeration, or a MIDI transport stall. Automatic route recovery
-remains an implementation and qualification requirement on both platforms.
+Standalone dArkOS MIDI Connect maintains one configured ALSA route from
+Teensy to CME H4MIDI (default) or M-VAVE FM-1. See the [installed
+configuration and verification procedure](../tools/arkos/README.md#selecting-the-midi-connect-destination).
+The selection is fixed at startup and used throughout recovery. A destination
+change requires restarting BTX and MIDI Connect. Windows implementation
+remains deferred.
+
+On dArkOS the keeper polls for endpoint and subscription changes, retries
+missing routes with bounded backoff and revalidates routing after an observable
+stall. It uses existing BTX health observations when fresh. A healthy
+subscription remains in place. A silent transport stall with a present
+subscription can be invisible to the host. The earlier FM-1 fault 8 and long-term
+stability remain open. The qualification above covers the native ALSA path,
+and the keeper's configurable routing is covered by autonomous regression tests.
+In a dArkOS handheld trial, the owner confirmed audible FM-1 playback and
+the same keeper restored the route after FM-1 and Teensy re-enumerated.
+ALSA reused the numeric addresses in that trial. Changing ALSA addresses
+is covered by the autonomous tests. A fresh H4MIDI physical regression
+was deferred by the owner.
 
 - Rediscover the source and selected destination by their configured endpoint
   names. Verify USB VID/PID where available. Treat numeric endpoint identifiers

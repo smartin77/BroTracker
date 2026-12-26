@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Development ALSA route keeper. No CDC, MIDI messages or device resets."""
 import argparse
+import configparser
 import fcntl
 import json
 import logging
@@ -19,11 +20,42 @@ import shutil
 import ctypes
 
 SOURCE = 'BroTracker USB audio MIDI 1'
-# The only supported external destination; names select it, USB identity verifies it.
+# Names select the endpoint; USB identity verifies it when available.
 H4MIDI_PROFILE = dict(port_name='H4MIDI-WC MIDI 1', client_name='H4MIDI-WC',
                      usb_identity=('7104', '2100'))
 DESTINATION = H4MIDI_PROFILE['port_name']
+FM1_PROFILE = dict(port_name='M-VAVE FM-1 MIDI 1', client_name='M-VAVE FM-1',
+                   usb_identity=('4d4a', '4155'), card_id='FM1')
+DESTINATIONS = {'h4midi': ('H4MIDI', H4MIDI_PROFILE), 'fm1': ('FM-1', FM1_PROFILE)}
+SOURCE_PROFILE = dict(port_name=SOURCE, client_name='BroTracker USB audio', usb_identity=('16c0', '048a'))
+PORT_PROFILES = {profile['port_name']: profile
+                 for profile in (SOURCE_PROFILE, H4MIDI_PROFILE, FM1_PROFILE)}
+DEFAULT_DESTINATION = 'h4midi'
+CONFIG_PATH = Path(__file__).resolve().parent / 'config/midi-connect.ini'
 KEEPER_NAME = 'btx-midi-keep'
+
+
+def configured_destination(path=CONFIG_PATH):
+    parser = configparser.ConfigParser(interpolation=None, delimiters=('=',), default_section=None)
+    parser.optionxform = str
+    try:
+        with path.open('rb') as config:
+            data = config.read(4097)
+        if len(data) > 4096:
+            raise ValueError('file exceeds 4096 bytes')
+        parser.read_string(data.decode('utf-8'), source=str(path))
+        if parser.sections() != ['midi_connect'] or set(parser['midi_connect']) != {'destination'}:
+            raise ValueError('expected only [midi_connect] with one destination setting')
+        destination = parser['midi_connect']['destination']
+        if destination not in DESTINATIONS:
+            raise ValueError('destination must be h4midi or fm1')
+        return destination
+    except FileNotFoundError:
+        if not path.is_symlink():
+            return DEFAULT_DESTINATION
+        raise RuntimeError('MIDI Connect config target is missing: ' + str(path))
+    except (OSError, ValueError, configparser.Error) as error:
+        raise RuntimeError('Invalid MIDI Connect config {}: {}'.format(path, error)) from error
 
 
 def set_keeper_name(name=KEEPER_NAME):
@@ -198,7 +230,11 @@ def raw_listing():
     return result.stdout
 
 
-def raw_card(name, direction, text, sys=Path('/sys'), dev=Path('/dev/snd')):
+class AmbiguousRawPort(RuntimeError):
+    pass
+
+
+def raw_card(name, direction, text, sys=Path('/sys'), dev=Path('/dev/snd'), reject_ambiguous=False):
     """Exact ALSA raw-port identity, canonicalized through control-device sysfs.
 
     Numeric client/card equality and USB VID/PID are never selection criteria.
@@ -222,6 +258,8 @@ def raw_card(name, direction, text, sys=Path('/sys'), dev=Path('/dev/snd')):
         if control.parent != card or midi.parent != card:
             return None
         candidates.add((canonical[1], match[3], match[4]))
+    if len(candidates) > 1 and reject_ambiguous:
+        raise AmbiguousRawPort('Ambiguous raw MIDI port: ' + name)
     return next(iter(candidates))[0] if len(candidates) == 1 else None
 
 
@@ -233,15 +271,16 @@ def identity(listing, address, read_raw=raw_listing, sys=Path('/sys'), dev=Path(
     result = {'address': address, 'client': header[:200]}
     card = re.search(r'\bcard=(\d+)\b', header)
     try:
+        name = ports(listing).get(address)
+        profile = PORT_PROFILES.get(name)
         number = card.group(1) if card else None
         if card is None:
-            name = ports(listing).get(address)
-            if name not in (SOURCE, DESTINATION):
+            if profile is None:
                 return result
             # Same supported sequencer name must itself be unambiguous.
             if discover(listing, name) != address:
                 return result
-            number = raw_card(name, 'I' if name == SOURCE else 'O', read_raw(), sys, dev)
+            number = raw_card(name, 'I' if name == SOURCE else 'O', read_raw(), sys, dev, reject_ambiguous=True)
         if number is None:
             return result
         node = (sys / 'class/sound' / ('card' + number) / 'device').resolve(strict=True)
@@ -254,7 +293,8 @@ def identity(listing, address, read_raw=raw_listing, sys=Path('/sys'), dev=Path(
                     return result
                 if (sys / 'class/sound' / ('card' + number) / 'device').resolve(strict=True) != node:
                     return result
-                if card is None and raw_card(name, 'I' if name == SOURCE else 'O', read_raw(), sys, dev) != number:
+                if card is None and raw_card(name, 'I' if name == SOURCE else 'O', read_raw(), sys, dev,
+                                             reject_ambiguous=True) != number:
                     return result
                 if parent.stat().st_ino != usb['inode'] or (parent/'devnum').read_text().strip() != usb['devnum']:
                     return result
@@ -262,14 +302,19 @@ def identity(listing, address, read_raw=raw_listing, sys=Path('/sys'), dev=Path(
                 break
             except OSError:
                 pass
+        if profile and 'card_id' in profile:
+            result['card_id'] = (sys / 'class/sound' / ('card' + number) / 'id').read_text().strip()
+    except AmbiguousRawPort:
+        raise
     except (OSError, RuntimeError, subprocess.TimeoutExpired):
         pass  # Missing/ambiguous ancestry is reduced visibility, never a guess.
     return result
 
 
-def observe_device(directional, listing, port_name, client_name, identify):
+def observe_device(directional, listing, profile, identify):
     """Read-only independent supported-port observation; USB mapping supplements ALSA."""
     try:
+        port_name, client_name = profile['port_name'], profile['client_name']
         address = discover(directional, port_name)
         try:
             combined_address = discover(listing, port_name)
@@ -281,10 +326,12 @@ def observe_device(directional, listing, port_name, client_name, identify):
                          r"' \[type=kernel(?:,|\])", listing, re.M):
             raise RuntimeError('Supported port is not on its expected hardware ALSA client: ' + address)
         observed = identify(listing, address)
-        expected = ('16c0', '048a') if port_name == SOURCE else H4MIDI_PROFILE['usb_identity']
+        expected = profile['usb_identity']
         usb = observed.get('usb')
         if usb and (usb.get('idVendor'), usb.get('idProduct')) != expected:
-            raise RuntimeError('USB identity does not match supported device profile: ' + address)
+            raise RuntimeError('USB identity does not match supported device profile: ' + port_name + ' at ' + address)
+        if 'card_id' in observed and 'card_id' in profile and observed['card_id'] != profile['card_id']:
+            raise RuntimeError('Raw MIDI card ID does not match supported device profile: ' + port_name + ' at ' + address)
         return dict(state='found', identity=observed, detail='Supported hardware ALSA port verified: ' + address +
                     ('; USB incarnation mapped' if usb else '; USB mapping unavailable; reduced visibility'))
     except (OSError, RuntimeError) as error:
@@ -428,7 +475,7 @@ class KernelErrors:
 
 class Keeper:
     MAX_ATTEMPTS = 5
-    def __init__(self, run=aconnect, identify=identity, errors=None, emit=None):
+    def __init__(self, run=aconnect, identify=identity, errors=None, emit=None, destination=DEFAULT_DESTINATION):
         self.run, self.identify = run, identify
         self.errors = errors or KernelErrors()
         self.emit = emit or (lambda value: None)
@@ -436,27 +483,40 @@ class Keeper:
         self.was_connected = False
         self.last = None
         self.devices = {}
+        self.destination = destination
+        self.destination_label, self.destination_profile = DESTINATIONS[destination]
+        self.stall_owner = None
 
     def report(self, state, detail, identities=(), route=False, visibility='unknown', usb_error=''):
         value = dict(state=state, detail=str(detail)[:1000], identities=list(identities),
                      subscription=route, delivery='unverified', visibility=visibility,
-                     attempts=self.attempts, usb_error=usb_error, devices=dict(self.devices))
+                     attempts=self.attempts, usb_error=usb_error, devices=dict(self.devices),
+                     destination=self.destination)
         if value != self.last:
             self.emit(value)
             self.last = value
         return value
 
-    def step(self, now):
+    def step(self, now, health=None):
+        health = health or {}
+        stall = health.get('state') == 'fault' and health.get('reason') == 8
+        owner = (health.get('owner_pid'), health.get('owner_start'))
+        new_stall = stall and owner != self.stall_owner
+        if stall:
+            self.stall_owner = owner
+        elif health.get('state') in ('healthy', 'fault'):
+            self.stall_owner = None
+        destination_name = self.destination_profile['port_name']
         self.devices = {label: dict(state='unknown', detail='ALSA observation unavailable for this sample')
-                        for label in ('Teensy', 'H4MIDI')}
+                        for label in ('Teensy', self.destination_label)}
         ids = []
         visibility = 'reduced: USB/kernel observation unavailable for this sample'
         try:
             incoming, outgoing, listing = self.run('-i'), self.run('-o'), self.run('-l')
-            for label, directional, port_name, client_name in (
-                    ('Teensy', incoming, SOURCE, 'BroTracker USB audio'),
-                    ('H4MIDI', outgoing, DESTINATION, H4MIDI_PROFILE['client_name'])):
-                self.devices[label] = observe_device(directional, listing, port_name, client_name, self.identify)
+            for label, directional, profile in (
+                    ('Teensy', incoming, SOURCE_PROFILE),
+                    (self.destination_label, outgoing, self.destination_profile)):
+                self.devices[label] = observe_device(directional, listing, profile, self.identify)
             ids = [device['identity'] for device in self.devices.values() if device['state'] == 'found']
             unavailable = [device for device in self.devices.values() if device['state'] != 'found']
             if unavailable:
@@ -473,14 +533,11 @@ class Keeper:
             visibility, usb_error = self.errors.poll(ids)
             present = connected(listing, source, destination)
             if present:
-                # Even an existing route must still belong to the discovered names.
-                if discover(listing, SOURCE) != source or discover(listing, DESTINATION) != destination:
-                    raise RuntimeError('ALSA identities changed during observation')
                 self.was_connected = True
                 return self.report('unavailable' if usb_error else 'connected',
                     ('USB error: ' + usb_error + '; subscription remains present; not repaired') if usb_error else
                     'ALSA subscription verified; MIDI delivery is not verified', ids, True, visibility, usb_error)
-            if self.was_connected:
+            if self.was_connected or new_stall:
                 self.attempts, self.next_try, self.was_connected = 0, now, False
             if self.attempts >= self.MAX_ATTEMPTS or now < self.next_try:
                 return self.report('unavailable', 'Route absent; retry budget exhausted; waiting for device/port change' if
@@ -489,15 +546,15 @@ class Keeper:
             self.next_try = now + min(2 ** self.attempts, 16)
             self.report('connecting', 'Attempt {} of {}'.format(self.attempts, self.MAX_ATTEMPTS), ids, False, visibility)
             # Refresh both directions and identities immediately before mutation.
-            fresh = self.run('-l')
-            if (discover(self.run('-i'), SOURCE) != source or discover(self.run('-o'), DESTINATION) != destination or
-                    discover(fresh, SOURCE) != source or discover(fresh, DESTINATION) != destination or
+            incoming, outgoing, fresh = self.run('-i'), self.run('-o'), self.run('-l')
+            if (discover(incoming, SOURCE) != source or discover(outgoing, destination_name) != destination or
+                    discover(fresh, SOURCE) != source or discover(fresh, destination_name) != destination or
                     [self.identify(fresh, a) for a in (source, destination)] != ids):
                 raise RuntimeError('ALSA identity changed before connection; no route attempted')
             if not connected(fresh, source, destination):
                 self.run(source, destination)
             verified = self.run('-l')
-            if (discover(verified, SOURCE) != source or discover(verified, DESTINATION) != destination or
+            if (discover(verified, SOURCE) != source or discover(verified, destination_name) != destination or
                     [self.identify(verified, a) for a in (source, destination)] != ids or
                     not connected(verified, source, destination)):
                 raise RuntimeError('ALSA subscription could not be verified')
@@ -540,8 +597,9 @@ def status(directory):
     value = status_snapshot(directory)
     if isinstance(value, str):
         return value
-    return '{}: {}\nRoute USB: {}\nTeensy: {}\nVisibility: {}\nKeeper PID: {}'.format(
-            value['state'], value['detail'], value.get('usb_error') or 'no attributed error observed; delivery unverified',
+    return '{}: {}\nDestination: {}\nRoute USB: {}\nTeensy: {}\nVisibility: {}\nKeeper PID: {}'.format(
+            value['state'], value['detail'], DESTINATIONS[value.get('destination', DEFAULT_DESTINATION)][0],
+            value.get('usb_error') or 'no attributed error observed; delivery unverified',
             value.get('teensy', {}).get('detail', 'BTX health unavailable'), value['visibility'], value['pid'])
 
 
@@ -565,7 +623,8 @@ def screen(directory, color=False):
         row('Route', 'PRESENT' if value['subscription'] else state.upper(), value['subscription'])
         # New keepers publish independent observations. Older snapshots retain
         # conservative display behavior until that keeper is explicitly upgraded.
-        for label, name in (('Teensy', SOURCE), ('H4MIDI', DESTINATION)):
+        destination_label, profile = DESTINATIONS[value.get('destination', DEFAULT_DESTINATION)]
+        for label, name in (('Teensy', SOURCE), (destination_label, profile['port_name'])):
             device = value.get('devices', {}).get(label)
             if device is not None:
                 device_state = device['state']
@@ -730,7 +789,7 @@ def route_wire(value):
             '\nvisibility ' + text(value['visibility']) + '\n')
 
 
-def serve(directory, lock):
+def serve(directory, lock, destination=DEFAULT_DESTINATION):
     logger = logging.getLogger('midi-connect')
     logger.setLevel(logging.INFO)
     handler = RotatingFileHandler(str(directory / 'brotracker-midi-connect.log'), maxBytes=131072, backupCount=3)
@@ -753,8 +812,8 @@ def serve(directory, lock):
     boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
     start = Path('/proc/self/stat').read_text().split(') ', 1)[1].split()[19]
     last_health = [None]
+    health = {}
     def publish(value, changed=False):
-        health = btx_health(directory)
         health_key = {k: v for k, v in health.items() if k not in ('observed_ms', 'firmware_age_ms')}
         health_changed = health_key != last_health[0]
         last_health[0] = health_key
@@ -770,27 +829,36 @@ def serve(directory, lock):
             logger.info(json.dumps(value, sort_keys=True))
             handler.flush()
             os.fsync(handler.stream.fileno())
-    keeper = Keeper(emit=lambda value: publish(value, True))
-    logger.info('keeper started pid=%s boot=%s name=%s verified; ALSA only; no CDC or playback control', os.getpid(), boot, KEEPER_NAME)
+    keeper = Keeper(emit=lambda value: publish(value, True), destination=destination)
+    logger.info('keeper started pid=%s boot=%s name=%s destination=%s', os.getpid(), boot, KEEPER_NAME, destination)
     try:
         while True:
-            publish(keeper.step(time.monotonic()))
+            health = btx_health(directory)
+            publish(keeper.step(time.monotonic(), health))
             time.sleep(2)
     except Exception:
         logger.exception('keeper stopped unexpectedly; no route removed')
         handler.flush()
     finally:
         lock.close()
+        logger.removeHandler(handler)
+        handler.close()
 
 
 def ensure(directory):
+    destination = configured_destination()
     lock = lock_keeper(directory)
     if lock is None:
         # Another launch may still be initializing its named child. Reuse the
         # same bounded readiness wait; never spawn a competing keeper.
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
-            if keeper_identity_ready(status_snapshot(directory)):
+            value = status_snapshot(directory)
+            if keeper_identity_ready(value):
+                active = value.get('destination', DEFAULT_DESTINATION)
+                if active != destination:
+                    raise RuntimeError('Keeper PID {} is using {}; stop it and release the old route before relaunching with {}'.format(
+                        value['pid'], active, destination))
                 print(status(directory))
                 return
             time.sleep(.05)
@@ -858,7 +926,7 @@ def main():
             lock.close()
         return
     if args.keeper_fd is not None:
-        serve(directory, os.fdopen(args.keeper_fd, 'a'))
+        serve(directory, os.fdopen(args.keeper_fd, 'a'), configured_destination())
     else:
         ensure(directory)
 

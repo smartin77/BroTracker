@@ -67,6 +67,9 @@ matter. Missing config uses built-in defaults; `config.ini.example` is a templat
 only. Updates preserve existing user settings. Restart BTX to apply edits.
 See the [Windows](tools/windows/README.md#runtime-configuration) and
 [ArkOS](tools/arkos/README.md#installed-runtime-configuration-arkos-and-darkos) guides.
+The standalone handheld MIDI Connect keeper reads its own
+`config/midi-connect.ini`. It defaults to CME H4MIDI and can select M-VAVE
+FM-1. See the [MIDI Connect setup](tools/arkos/README.md#selecting-the-midi-connect-destination).
 
 ## Repository structure
 

@@ -350,8 +350,10 @@ Reason values: 0 none, 1 unavailable at enqueue, 2 release deadline, 3 capacity,
 8 completion stall. The **first** reason stays latched across cleanup failures and
 disconnect until successful explicit recovery. Busy/late/overflow/disconnect and
 transport counters remain available in the existing STATE/TIMING replies.
-ArkOS BTX now exchanges observations with the persistent H4MIDI route keeper through
+ArkOS BTX exchanges observations with the standalone MIDI Connect route keeper through
 [versioned local status files](../tools/arkos/README.md#btx-healthstatus-exchange).
+The dArkOS keeper can select H4MIDI or FM-1 through its own
+[destination configuration](../tools/arkos/README.md#selecting-the-midi-connect-destination).
 The keeper owns ALSA routing; BTX remains its only CDC participant. Route presence,
 USB-path errors and fresh firmware health are displayed separately, with dead-owner,
 restart and staleness checks. Windows uses the shared firmware-health/action text.
@@ -359,8 +361,9 @@ Recovery still requires the explicit stopped/cleanup/START boundary above; no
 automatic transport action, session mutation or new firmware recovery command is
 added. USB configured=0 telemetry is valid and must not be discarded as a zero ID.
 On ArkOS, USB attribution also supports `aconnect` headers without `card=` through
-exact raw-MIDI identity and verified sysfs ancestry. Ambiguous or missing mappings
-remain explicitly reduced visibility; historical ring contents are not new faults.
+exact raw-MIDI identity and verified sysfs ancestry. Proven ambiguous matches
+block routing. Missing mappings reduce USB visibility. Historical ring contents
+establish the baseline for new faults.
 This improves error reporting, not USB delivery: an earlier 2026-11-02 offline run had a
 present subscription and healthy Teensy telemetry while H4MIDI logged URB -32 and
 produced no observed LED/WASP output.
