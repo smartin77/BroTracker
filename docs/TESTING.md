@@ -116,34 +116,64 @@ separate checks. Use a fresh output directory to preserve each run's evidence.
 
 ## Planned reusable Windows UI suites
 
-**Planned, not implemented:** maintain four separate saved-script suites. Reuse
-[Windows session ownership/config/log helpers](../tools/session/check_windows.py),
-[startup checks](../tools/windows/check-startup-errors.py), and the captured
-[transport input helper](../_backyard/transport-after-upload/ui.py) plus
-[qualification evidence](../_backyard/pattern-load-completion/REPORT.md).
-Adapt older window discovery to owned PID/handle checks; an arbitrary SDL window
-is not sufficient. Reuse the existing production export diagnostic in `preserve`
-mode for complete-byte comparison; default diagnostic modes can change settings.
-Do not reinvent each run as an AI-directed sequence or substitute codec calls for
-actual UI actions. No framework implementation is included here.
+The four Windows UI suites below are planned as reusable saved scripts. The
+[scenario catalogue](TEST_SCENARIOS.md) records current functionality, existing
+test coverage and the remaining physical or UI checks. Use the same catalogue
+on ArkOS where the relevant controls exist. Keep scenario definitions there and
+execution, ownership and reporting requirements here.
 
-| Suite | Explicit checks and current expected failures |
+| Suite | Qualification scope |
 | --- | --- |
-| Transport and close | START/PAUSE/CONTINUE/Enter STOP/restart; matched direct Close while playing versus Enter - Close. Record input, STOP ACK, readiness, checkpoint ACK and process exit separately, with repeated-run elapsed results. Track [BTX-002](TODO_LIST.md#btx-002), and MIDI cleanup [BTX-005](TODO_LIST.md#btx-005) if triggered. Existing owner transport acceptance stands. |
-| Tune Save/Load/session | Name OK versus Save, root/nested Save As, replacement, title/filename separation, complete snapshot integrity, unsaved edits versus named bytes, cursor/view/mute/destination and fresh-session continuation. Expected failures: post-reload close [BTX-001](TODO_LIST.md#btx-001), intermittent startup [BTX-003](TODO_LIST.md#btx-003), possible [BTX-005](TODO_LIST.md#btx-005). |
-| Pattern export/import | Export - edit - import through confirmation, root/nested `.btp` and legacy `.btdev`, exact cells, destination BPM, stable slot mapping, unchanged surrounding Tune, invalid/undefined-slot rejection, cancellation, session continuation and unsaved named Tune. [BTX-008 is resolved](TODO_LIST.md#resolved-incidents-and-feature-gaps); do not expect the old policy rejection. Keep Tune persistence cases in their own suite. |
-| Instrument/sample | Visit during playback, silent navigation, explicit P audition, two-step replacement confirmation, waveform/assignment/application and Escape/close cancellation; verify original resources/settings afterward. Current expected failure [BTX-004](TODO_LIST.md#btx-004); unavailable mutation is not a successful replacement. |
+| Transport and close | START, PAUSE, CONTINUE, STOP, restart and matched direct Close versus Enter then Close while playing. Capture STOP, readiness, checkpoint and process exit separately. Keep [BTX-002](TODO_LIST.md#btx-002) and [BTX-005](TODO_LIST.md#btx-005) visible where applicable. |
+| Tune Save/Load/session | Name confirmation, root and nested Save As, replacement, title and filename separation, exact snapshot integrity, named files versus session, view/mute/destination and fresh-session continuation. Retain the issue criteria for [BTX-001](TODO_LIST.md#btx-001) and [BTX-003](TODO_LIST.md#btx-003). |
+| Pattern controls and file workflows | Run the [Pattern scenarios](TEST_SCENARIOS.md#pattern-screen). Confirm export/edit/import through BTX using root and nested `.btp` and legacy `.btdev` fixtures. Assert exact cells, destination BPM, slot mapping, surrounding Tune preservation, rejection, cancellation and session continuation. |
+| Instrument/sample | Exercise the [Instrument scenarios](TEST_SCENARIOS.md#instrument-screen) with acknowledged identity, waveform and audition evidence, then verify replacement, rollback, persistence and reconnect ownership. |
 
-Each suite must have explicit assertions, bounded condition waits and an overall
-run deadline; fixed sleeps alone cannot establish completion. Save timestamped
-input/request/ACK logs, results per case (pass/fail/blocked/expected failure),
-build/boot identity and before/after state in a fresh evidence directory. An
-expected failure remains visible; unexpected success requires review against its
-bug criterion. Never replay an uncertain mutation to manufacture success.
-Restore complete music, destination, selection/cursor/view/mute, instruments and
-config/effective audio/MIDI settings; distinguish unavoidable generation/lineage
-changes. Close owned BTX instances and diagnostic handles and record restoration
-and desktop release even after failure. Verify checkpoint ACK, not just process exit.
+### Autonomous execution contract
+
+- Run without an AI agent, model call or AI credits. Each runner documents its
+  setup, fixture inputs, invocation, evidence directory and result handling.
+  Support selecting one stable scenario ID and running the entire declared
+  suite. The suite publishes a result for each requested scenario.
+- Reuse the repository's CTest targets, fake-device fixtures and existing
+  diagnostics. For Windows UI reuse ownership, config and logging helpers
+  from [the session check](../tools/session/check_windows.py) and
+  [startup checks](../tools/windows/check-startup-errors.py) where applicable.
+  Check the owned PID and window handle. Reuse the [production download
+  diagnostic](../tools/bulk_usb/production_download.py) protocol helpers for
+  complete-byte comparison, subject to the same preservation rules. A codec
+  call cannot substitute for a UI action in a desktop test.
+- Declare required platform, capabilities, input data, authority, initial
+  state, success predicates and deadlines before execution. Use bounded
+  predicate waits per operation and an overall monotonic deadline. Check
+  correlated application or persistence acknowledgements when required.
+  Fixed sleeps and process exit alone are insufficient evidence. Record any
+  unresolved operation and leave its recovery protections in effect.
+- Emit exactly one outcome per selected scenario and test layer. Keep a
+  known-issue reference with the result, including unexpected passes. Manual
+  listening results are separate from transport, rendering and protocol results.
+
+| Outcome | Meaning |
+| --- | --- |
+| PASS | All required assertions and cleanup checks passed for the declared layer. |
+| FAIL | An assertion failed, an asserted deadline expired after admission, or owned-state restoration or cleanup failed. |
+| BLOCKED | A required prerequisite, permission or connection is unavailable, or an interruption prevents evaluating the assertions. Record the cause and any recovery needed. |
+| SKIPPED | The declared run intentionally omits the layer or variant, or a documented applicability rule excludes it. Record the reason. |
+
+- Record scenario ID, layer, case inputs, result and reason in a fresh evidence
+  directory. Include BTX build identity, platform, fixture hashes and config
+  profile. For device runs capture firmware build, board serial, boot identity
+  and capabilities, or record unavailable fields. Keep timestamped action,
+  request, ACK, relevant readback and before/after evidence as applicable.
+- Use isolated fixtures or named test copies. Preserve original Tune files
+  and user configuration. Before a state-changing run capture the restoration
+  baseline, including music, destination, selection/cursor/view, mute,
+  instrument bindings and effective audio/MIDI settings where affected.
+  Restore and verify it after success, failure or interruption. Use bounded
+  cleanup, release input and close owned processes and connections only.
+  Record checkpoint acknowledgements, any unavoidable generation or lineage
+  changes and any state requiring explicit recovery. Never replay an
+  uncertain mutation to obtain a pass.
 
 ### Desktop coordination and presentation
 
@@ -152,8 +182,7 @@ owner. Enumerate actual monitors and place the owned BTX on monitor 2 within its
 bounds (previous verified rectangle `(2200,150) to (2846,659)`, not a portable constant).
 Verify foreground ownership before each input. On focus loss, stop input, release
 held keys, record the interruption and close only owned BTX instances; reconcile
-and restore state before another attempt. Prefer the successful single-process,
-in-process capture approach documented in the Pattern report.
+and restore state before another attempt. Prefer capture in the owned process.
 
 Presentation scenarios are separate from persistence qualification: exclude
 Save/Load and all visible BroTracker branding, paths and filenames, including
