@@ -63,11 +63,10 @@ failure and preservation of prior work remain required.
 ### BTX-004
 
 * [ ] [GitHub #49](https://github.com/smartin77/BroTracker/issues/49): retained-Tune
-  Sample admission/cancellation conflict. Align audition/replacement availability
-  with supported policy; settle rejection/Cancel promptly while preserving original
-  resources/assignment and safe ownership. Do not bypass guards to claim a pass.
-  Supported retained-Tune mutation and browser OK/Cancel redesign remain separate.
-  [Evidence](../_backyard/transport-after-upload/ANALYSIS.md)
+  Sample admission, replacement and cancellation. Audition and existing-Sample
+  replacement have a supported retained-Tune path. Keep owner acceptance open
+  and qualify rejection, restoration and reconnect ownership using the
+  [Instrument scenarios](TEST_SCENARIOS.md#instrument-screen).
 
 ### BTX-005
 
@@ -199,9 +198,10 @@ Project/Module packaging and XM remain deferred. Reuse existing
 * [ ] Review cursor/edit/mute presentation and a dedicated disconnected-device UI.
 * [ ] Define mixer controls and gain/headroom policy, keeping instrument/track gain,
   master volume and tracker mute distinct. [Audio architecture](TEENSY_AUDIO_ARCHITECTURE.md)
-* [ ] Plan the [reusable Windows UI suites](TESTING.md#planned-reusable-windows-ui-suites)
-  for issue-specific and broad qualification, including nested-directory Tune reload
-  and wider navigation/listening beyond scoped saves; prior transport acceptance stands.
+* [ ] Implement the [planned reusable UI suites](TESTING.md#planned-reusable-windows-ui-suites)
+  using the [regression catalogue](TEST_SCENARIOS.md) and existing test infrastructure.
+  Add individual-scenario and complete-suite runs, including nested-directory
+  Tune reload and broader navigation and listening qualification.
 
 ## BTX ownership, storage and recovery
 
@@ -240,7 +240,7 @@ Project/Module packaging and XM remain deferred. Reuse existing
   deferred until PSRAM, then needs memory/source/handoff/continuity assessment.
 * [ ] Extend unavailable-reference display/relinking beyond current Sample support,
   preserving original paths/settings, unsupported values and distinct effective
-  fallbacks. Retained-Tune Sample mutation remains [BTX-004](#btx-004).
+  fallbacks. See [retained-Tune Sample qualification](#btx-004).
 * [ ] Deferred: specify `.btproj` representation and Project Load/Save/lineage,
   sample collection, project-relative paths and separate rebuildable project cache;
   update the browser's `.btx` filter when Project UI is scoped. BTM packaging stays
