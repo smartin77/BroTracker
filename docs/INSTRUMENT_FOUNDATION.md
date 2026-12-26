@@ -642,8 +642,11 @@ discards matching work. After GET validates the same source generation and
 geometry, RESUME can grant the first credit at any frame-aligned byte
 offset. Later credits require the exact cursor. BTX starts a fresh GET to
 jump between disjoint ranges, keeping one credit outstanding. DATA carries
-raw PCM as hex. BTX validates request ID and expected byte offset and retains
-only newly covered PCM. The optional `BTWAVE1 RANGECAP 1` capability adds
+raw PCM as hex. A stopped waveform reply can exceed the 639-byte device command
+limit. BTX reassembles framed replies in a host buffer sized for a full waveform
+line. The Teensy command workspace and individual frame limits stay unchanged.
+BTX validates request ID and expected byte offset and retains only newly covered
+PCM. The optional `BTWAVE1 RANGECAP 1` capability adds
 `BTWAVE1 RANGE 1 <id> <offset> <bytes>` for refinement. It reads a frame-aligned
 slice within the validated source, with the requested size as a ceiling.
 Older firmware uses GET/RESUME at discontinuities. Its fixed-size replies can
@@ -653,9 +656,8 @@ times out after 12 active seconds. Intentional playback deferral freezes
 the deadline and still accepts an already outstanding response or error.
 
 Teensy uses the existing prepared file handle and a scoped SD read guard for
-one positional read per credit. No transfer data enters the main response
-queue. A response starts only in an idle output lane with room for the whole
-line. Playback refill, control, storage, audition, preparation and browser
+one positional read per credit. The production serial FIFO accepts the bounded
+reply when the output lane is idle and has room for the whole line. Playback refill, control, storage, audition, preparation and browser
 work take precedence. A read also requires no refill demand and sufficient
 audio headroom. The guard uses the existing reserve and accounts for the
 largest waveform read observed so far.

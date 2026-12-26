@@ -143,7 +143,7 @@ BROTRACKER_BULK_FLASH bool ParseDescriptor(Bytes bytes,Descriptor& d) noexcept {
     candidate.base_present=Le(p+24,4);candidate.base_length=Le(p+28,4);candidate.base_crc=Le(p+32,4);
     candidate.path={p+40,uint16_t(n)};d=candidate;return true;
 }
-BROTRACKER_BULK_FLASH Pump::Pump(Role role,Buffers& buffers,TextStorage& text) noexcept:buffers_(&buffers),text_(&text),role_(role){}
+BROTRACKER_BULK_FLASH Pump::Pump(Role role,Buffers& buffers,TextStorage& text) noexcept:Pump(role,buffers,text.bytes){}
 BROTRACKER_BULK_FLASH bool Pump::Sender()const noexcept {return (role_==Role::Host)==(direction_==1);}
 BROTRACKER_BULK_FLASH void Pump::Progress(uint32_t now) noexcept {at_=progress_=now;}
 BROTRACKER_BULK_FLASH bool Pump::Queue(Kind kind,const Id& id,uint16_t direction,uint32_t offset,uint32_t value,Bytes body) {
@@ -234,13 +234,13 @@ BROTRACKER_BULK_FLASH void Pump::Text(Bytes bytes,Endpoint& endpoint,unsigned ba
         const auto b=bytes.data[i];
         if(flags_&kDiscard){if(b=='\n')flags_&=uint8_t(~kDiscard);continue;}
         if(b=='\n') {
-            if(text_used_ && text_->bytes[text_used_-1]=='\r')--text_used_;
-            text_->bytes[text_used_]=0;
-            if(std::strcmp(reinterpret_cast<const char*>(text_->bytes.data()),"BTTEST1 STOP"))endpoint.Text({text_->bytes.data(),text_used_});
+            if(text_used_ && text_[text_used_-1]=='\r')--text_used_;
+            text_[text_used_]=0;
+            if(std::strcmp(reinterpret_cast<const char*>(text_),"BTTEST1 STOP"))endpoint.Text({text_,text_used_});
             text_used_=0;
             if(endpoint.DeferredText()){text_pause_=1;if(i+1<bytes.size)text_resume_=uint16_t(base+i+2);return;}
-        } else if(!b || text_used_==639)DropText();
-        else text_->bytes[text_used_++]=b;
+        } else if(!b || text_used_==text_capacity_-1)DropText();
+        else text_[text_used_++]=b;
     }
 }
 BROTRACKER_BULK_FLASH void Pump::Dispatch(const Header& h,Bytes body,Endpoint& endpoint,uint32_t now) {

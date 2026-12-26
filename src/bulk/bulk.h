@@ -99,7 +99,9 @@ class Pump {
     struct Control {Header header{};std::array<uint8_t,80> body{};};
     static_assert(sizeof(Control)==128,"Two reviewed 128-byte control slots");
     std::array<Control,2> controls_{};
-    Buffers* buffers_;TextStorage* text_;
+    Buffers* buffers_;
+    uint8_t* text_;
+    uint16_t text_capacity_;
     Id link_{},boot_{},id_{};
     uint64_t revision_=0;
     Decoder decoder_{};
@@ -129,6 +131,12 @@ class Pump {
     void Progress(uint32_t) noexcept;
 public:
     Pump(Role,Buffers&,TextStorage&) noexcept;
+    // The caller owns the receive workspace, including space for a trailing NUL.
+    template<std::size_t N>
+    Pump(Role role, Buffers& buffers, std::array<uint8_t, N>& text) noexcept
+        : buffers_(&buffers), text_(text.data()), text_capacity_(N), role_(role) {
+        static_assert(N > 1 && N <= UINT16_MAX);
+    }
     Pump(const Pump&)=delete;
     Pump& operator=(const Pump&)=delete;
     // ASCII ENTER/READY parsing stays with the future legacy owner. These explicit

@@ -4299,6 +4299,57 @@ TEST_CASE(RetainedTunePauseDefersAutomaticCheckpointUntilStopWithoutFileMutation
     CHECK(!schedule.Pending());CHECK_EQ(DeviceSd::files["/Tunes/test.btt"].bytes,named);
 }
 
+TEST_CASE(ProductionFramedHostReceivesColdCacheWaveformBlocks) {
+    Fixture fixture;
+    CHECK(fixture.Begin()); fixture.Ready(); fixture.Commit(); DrainPrivate(fixture);
+    auto peer = std::make_unique<BtxLoadPeer>(fixture);
+    auto* wire = peer.get();
+    BttBulkTransport host(std::move(peer));
+    CHECK(host.Open(nullptr, nullptr));
+    CHECK(host.Negotiate(export_boot, 0));
+    uint32_t now = 0;
+    std::string received;
+    auto pump = [&] {
+        wire->now = ++now;
+        host.Poll(now);
+        char bytes[193];
+        const int count = host.Read(bytes, sizeof(bytes));
+        CHECK(count >= 0);
+        if (count > 0) received.append(bytes, count);
+    };
+    for (unsigned i = 0; i < 200 && !host.Framed(); ++i) pump();
+    CHECK(host.Framed());
+    for (unsigned i = 0; i < 20; ++i) pump();
+
+    // The two owner traces' exact mono PCM8 lengths and rates. A fresh transfer
+    // has no disk cache, and the device peer uses the real production framing.
+    const std::array<WaveformSource, 2> sources{{{8,3796,16000,1,8}, {12,1010,8363,1,8}}};
+    for (const auto& source : sources) {
+        SampleWaveformTransfer transfer;
+        transfer.Select(1, "Samples/diagnostic.wav", true);
+        char command[256];
+        CHECK(transfer.Command(command, sizeof(command), now) > 0);
+        transfer.Response("BTWAVE1 META 1 1 " + std::to_string(source.token) + " " +
+            std::to_string(source.frames) + " " + std::to_string(source.rate) + " 1 8");
+        for (unsigned offset = 0; offset < source.frames;) {
+            CHECK(transfer.Command(command, sizeof(command), ++now) > 0);
+            CHECK_EQ(std::string(command), "BTWAVE1 NEXT 1 1 " + std::to_string(offset) + "\n");
+            uint8_t pcm[kWaveformIdleBytes];
+            const unsigned size = WaveformReadBytes(source, offset, sizeof(pcm));
+            for (unsigned i = 0; i < size; ++i) pcm[i] = uint8_t(offset + i);
+            char line[kWaveformLineCapacity];
+            const auto length = FormatWaveformData(line, 1, offset, pcm, size);
+            received.clear();
+            wire->Reply(line);
+            for (unsigned i = 0; i < 200 && received.size() < length; ++i) pump();
+            CHECK_EQ(received, std::string(line, length));
+            if (received.size() != length) break;
+            transfer.Response(std::string_view(received).substr(0, length - 1));
+            offset += size;
+        }
+        CHECK_EQ(transfer.View().Status(), SampleWaveformCache::State::Ready);
+    }
+}
 TEST_CASE(ProductionHostPriorityStopBypassesOwnedTextWithoutReplacingItsBuffer) {
     Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);
     auto peer=std::make_unique<BtxLoadPeer>(f);auto* wire=peer.get();BttBulkTransport host(std::move(peer));CHECK(host.Open(nullptr,nullptr));
