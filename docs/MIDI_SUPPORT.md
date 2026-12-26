@@ -68,6 +68,28 @@ During initial hardware development, BroTracker will use USB connectivity.
 
 The primary external MIDI routing hardware is the CME H4MIDI.
 
+### M-VAVE FM-1 qualification
+
+On dArkOS, the owner heard FM-1 play USB MIDI sent from the host command line
+after a manual ALSA connection, with Wi-Fi active on the unpowered OTG hub.
+The FM-1 receiver was in Omni mode. The reported ALSA kernel client is
+`M-VAVE FM-1`, with bidirectional port `M-VAVE FM-1 MIDI 1` and raw card ID
+`FM1`. Its USB identity is `4d4a:4155` and it enumerates at Full Speed.
+A controlled dArkOS run also confirmed audible Teensy-to-FM-1 playback on
+MIDI channel 12 through a native ALSA subscription on the unpowered OTG hub
+with Wi-Fi removed. The source monitor recorded six Note On/Off pairs and
+BTX reported no MIDI fault. The earlier completion stall did not recur.
+Its cause and long-run stability remain open.
+
+Windows enumerated native WinMM input and output endpoints named
+`M-VAVE FM-1` and `BroTracker USB audio`. WinMM accepted a native route from
+the BroTracker input to the FM-1 output. The FM-1 output driver accepted
+direct Note On and Note Off messages. The owner confirmed audible native
+Teensy-to-FM-1 routing on channel 12. See the [WinMM diagnostic](../tools/midi/qualify-fm1-winmm.py)
+and [offline ALSA diagnostic](../tools/arkos/qualify-fm1.py).
+
+### H4MIDI routing
+
 H4MIDI is the current development routing hardware and should remain a supported
 external routing alternative alongside future BroTracker routing options. This is
 an interoperability direction, not a new built-in H4MIDI integration or implemented
