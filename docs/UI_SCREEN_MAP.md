@@ -2,10 +2,8 @@
 
 ## Status and sources
 
-This is a documentation-only proposal, not authorization to implement screens or
-change runtime behavior. Screen responsibilities below are proposed unless
-explicitly identified as implemented behavior or an established decision. A named
-screen, field or action is not evidence that its backend exists.
+This map records implemented behavior, approved future directions and open
+design proposals. Validation status is stated separately.
 
 Read together with [UI/UX Architecture](UI_UX_ARCHITECTURE.md),
 [Architecture Decisions](ARCHITECTURE_DECISIONS.md), [TODO List](TODO_LIST.md),
@@ -50,21 +48,23 @@ Closing BTX does not confirm assignment.
 
 ## Shared interaction and navigation
 
-- PAT remains the primary workspace. The agreed planned directions are Left to
-  one Load screen for opening a module, project or tune; Up directly to one Instrument; and Right to Project Settings.
-  Down to Master Mix is the current proposal, but that assignment remains open.
-  Left currently implements Pattern Load/Save for compatible .btdev files, not
-  general module/project/tune loading. Up implements the Instrument foundation via
-  Ctrl+Up / Select+D-pad Up; Right/Down remain future routes.
-- Retain Pattern's contextual right-side panel. Remove only its planned INS/MIX/OPT
-  quick-access menu; reuse the space freed within the panel for future content,
-  with both that content and its layout undecided.
-- Other screens may be contextual sub-screens or reached through menus. Their exact
-  placement, input bindings and user guide remain for later design.
-- Drill down from the selected object: PAT event to Event Detail; instrument
-  field to INS/Instrument Editor; sample resource to Browser/Editor. Back restores
-  the caller's cursor, selection, page and scroll context. Editors support abstract
-  Previous Item / Next Item actions within the relevant collection.
+Pattern is the primary workspace. Windows uses Ctrl+direction and handheld
+uses Select+D-pad direction for screen navigation.
+
+| From | Direction | Destination | Status |
+| --- | --- | --- | --- |
+| Pattern | Left | Load/Save | Implemented |
+| Pattern | Up | Instrument | Implemented |
+| Pattern | Right | Info | Approved future route |
+| Pattern | Down | Mixer | Approved future route |
+| Load/Save | Further Left | Project Settings | Approved future route |
+| Info | Further Right | System Settings | Approved future route |
+| Mixer | Further Down | Export | Approved future route |
+
+- Keep the Pattern contextual panel and its sections in the same workspace.
+  The former INS/MIX/OPT quick-access menu is superseded by directional navigation.
+- Contextual screens can retain their caller's cursor, selection, page and
+  scroll context. Sample Browser and Editor remain tied to sample resources.
 - Use abstract Navigate, Select, Edit, Confirm, Back, Preview and Import actions.
   Current Left/Right and implemented Up bindings are distinguished in
   [BTX Controls](BTX_CONTROLS.md#instrument). Other bindings remain
@@ -163,9 +163,23 @@ Primary workspace: eight visible channels with note/instrument columns, beat
 highlighting, distinct edit cursor and playback position. Preserve editing during
 playback, existing Start/Stop/Pause/Continue semantics and automatic volatile
 preview versus explicit publication. Navigation must not retarget queued edits.
-The contextual right-side panel remains part of the planned Pattern layout;
-removing the INS/MIX/OPT menu does not remove that panel. Its freed menu space is
-reserved for future content without deciding what it contains or how it is laid out.
+The approved workspace has three independently focusable sections on the same
+screen: the Pattern grid, [POS/PAT order list](#pospat-order-list-section)
+and [Effect Event](#effect-event-section). The existing grey frames remain
+visible. The active POS/PAT or Effect Event section has an orange editing frame
+inside its grey boundary. Future POS/PAT action controls use the established
+[teal OK/Cancel button focus style](#shared-text-entry-implemented-for-loadsave-name).
+Orange marks section editing focus. Playback highlighting remains independent.
+
+| Future focus shortcut | Windows | Handheld |
+| --- | --- | --- |
+| Pattern grid ↔ POS/PAT | Alt+Left | Select+L1 |
+| Pattern grid ↔ Effect Event | Alt+Right | Select+R1 |
+
+Return to the grid restores its independent edit cursor. Existing channel
+navigation, value editing, screen navigation and transport controls retain their
+roles. Select in a chord does not cycle playback mode. These focus bindings
+require practical qualification.
 
 Highlight each quarter-note start every four rows regardless of row-number mode.
 The shared renderer now extends this foreground treatment across all eight channels:
@@ -174,6 +188,53 @@ dimmed empty fields. Existing selection/playback/edit priorities remain intact;
 no new background bands. See [palette and priorities](UI_UX_ARCHITECTURE.md).
 Implemented 2026-10-22; actual Windows BTX changes visually approved by the user.
 Handheld visual approval remains pending.
+
+#### POS/PAT order-list section
+
+Initially display actual order positions and whole-Pattern references from the
+BTX working Tune, including MOD imports converted to BTT. Repeated references
+to one Pattern remain distinct POS entries. The PAT column uses whole-Pattern
+IDs without page suffixes. Keep displayed PAT/POS, playing PAT/POS, pending
+playback target, order contents and editing selection distinct. Browsing and
+playback target selection leave the order list intact.
+
+PAT changes preserve POS. An unreferenced Pattern does not create an order
+entry. TUN advances through actual POS entries. Use turquoise for authoritative
+playback context and orange for independent editing focus. Avoid highlighting
+duplicate entries solely on a shared Pattern ID or implying an order position
+for an unreferenced Pattern.
+
+The list stays visible and read-only during playback. Future direct order
+editing is Stopped-only, with operations, validation, focus navigation and
+mutation semantics deferred. Move PAT closer to POS and leave space to the
+right for future manipulation controls using the established teal OK/Cancel
+button focus style.
+Place a vertical scrollbar at the right edge of the list, with clickable up and
+down arrow buttons at its ends. Future mouse actions include arrow clicks,
+viewport scrolling and entry selection. Scrolling leaves playback unchanged.
+Keyboard and handheld interaction take priority. Final geometry and interaction
+require qualification.
+
+Default Tune looping returns to POS 01. Repeat Start and configurable repeat
+destinations are deferred. FastTracker serves as a conceptual workflow reference.
+Use BroTracker's visual design.
+
+#### Effect Event section
+
+The approved section follows the actual orange edit cursor. Its context is the
+selected Pattern identity, absolute row and channel. When automatic Pattern
+page following remaps the cursor's absolute row, the FX context follows the
+remapped cell. Playback ribbon movement alone leaves the context unchanged.
+Reserve three fixed rows for the independent FX lanes, with a three-character
+mnemonic and two
+hexadecimal parameter digits. An empty slot uses a fixed placeholder such as
+`--- --`. Row and control positions stay fixed as the selected cell changes.
+
+The first row is intended to become functional initially. The other rows may
+be inactive placeholders while preserving every existing lane's data, including
+unsupported data. See [Effect Event Architecture](EFFECT_EVENT_ARCHITECTURE.md)
+for the approved note-field indication, provisional colors and Layer 1 import
+mapping. Editing, encoding and effect execution remain future work.
 
 <a id="future-pattern-paging---owner-agreed-draft-not-implemented"></a>
 
@@ -204,13 +265,23 @@ no new protocol or host-driven playback clock.
 
 #### Mode table
 
-All rows below describe intended behavior, not current controls.
+The table describes the approved contract. See implementation notes below for current controls.
 
 | State / mode | Ribbon and row arrows | PgUp / PgDn and display return |
 |---|---|---|
-| Stopped or Paused - Pattern and Tune | No playback ribbon; edit frame shows editing position. Arrows cross the 32/33 boundary to the adjacent actual Pattern row. | Independent explicit page navigation. Paused browsing/editing leaves saved playback continuation unchanged. |
+| Stopped | No playback ribbon. The edit frame and arrows can cross the page boundary. | Previous/next page of the displayed Pattern. |
+| Paused | Same edit navigation as Stopped. | Independent page browsing preserves saved playback continuation. |
 | Playing - Pattern | Independent edit frame; ordinary row arrows wrap within the displayed page (32 -> 1), without changing pages. | Browse/select previous/next Patterns immediately; one replaceable pending target. Transition after the previous playing Pattern finishes; enter at the selected displayed page's beginning. Display lock is one beat/four rows from actual transition. |
 | Playing - Tune | Same page-local arrow wrapping and independent editing. | Browse previous/next POS entries, including repeated references to the same Pattern. Display-only browsing persists until the currently playing POS finishes; at actual next-POS transition, follow the now-playing POS/page. Key release and internal page boundaries do not end browsing. |
+
+While Playing, Shift+PgUp/PgDn selects the previous/next page of the browsed
+Pattern independently of PAT/POS selection. In PAT it selects the pending
+target's entry page. In TUN it changes the displayed page only. These gestures
+introduce no separate playback command or Play Page action.
+
+Approved future handheld direction: R2+D-pad Up/Down mirrors PgUp/PgDn.
+R2+D-pad Left/Right selects the browsed page independently. Physical R2
+availability and mapping remain unverified.
 
 #### Pause and Continue
 
@@ -224,10 +295,9 @@ Intended UI behavior consistent with D0054: Continue restores the display to the
 original paused playback Pattern/page, even after another page or screen was
 browsed or edited. The edit cursor's browsing position must not become the resume
 point. Playback continuation context and editor/view context are independent.
-Same-Pattern playback-page return is implemented as noted below; switching back
-from another screen/Pattern remains intended behavior. Additional cursor-restoration and
-pending-target policies are unspecified; obtain owner decisions before dependent
-implementation.
+Same-Pattern playback-page return is implemented. Returning from another
+screen or Pattern remains intended behavior. Further UI cursor restoration and
+pending-target feedback across that return remain open.
 
 #### Pattern playback browsing and switching
 
@@ -239,11 +309,13 @@ the beginning of the selected displayed page: for a 64-row target this can be
 absolute row 33, rather than always row 1. The ribbon appears in the now-playing
 displayed page.
 
-The agreed display lock lasts one beat/four rows **starting at actual playback
-transition**, not at initial browsing. Afterwards browsing can continue. Preserve
-normal automatic page following at page boundaries and loop wrap when no pending
-target replaces that flow. Entry at the selected page during Pattern switching
-is distinct from the separate deferred **Play Page** proposal.
+The display lock starts at the actual committed Pattern transition and lasts
+one beat (four rows). Additional Pattern-change requests during the lock are
+ignored with no queue or automatic application after expiry. Realtime editing
+and existing transport remain available. Normal automatic page following
+continues at page boundaries and loop wrap without a replacement. Held-input
+and release-barrier details require practical qualification. Entry at the
+selected page is distinct from deferred Play Page.
 
 #### Tune playback browsing
 
@@ -277,6 +349,13 @@ Implemented PAT header order and example:
 TUNE: Joes04.btt    BPM:140.00  PAT:01  POS:01  ► PAT
 ```
 
+Approved future header behavior: PAT identifies the displayed Pattern even
+during browsing. Use identifiers such as `01`, `02`, `03` for one-page
+Patterns and `01a`, `01b`, `02a`, `02b` for 64-row Patterns. Reserve fixed
+space for a lowercase suffix and sufficient numeric width so neighboring fields
+stay aligned. In TUN browsing POS identifies the displayed order entry and
+actual playback is indicated independently. PAT changes preserve POS context.
+
 The mode indicator is rightmost and always visible. This implementation displays
 only `► PAT`. The owner visually confirmed Playing inversion and
 Stopped/Paused presentation before the label was capitalized. The approved
@@ -299,15 +378,9 @@ transition rules apply at the actual playing Pattern end.
   qualification; ordinary Tune browsing does not provide it.
 - **Play Page:** separate deferred explicit action; its playback scope/controls
   need later design. It is not Pattern-switch entry at a selected page.
-- Decide the browsing order of 64-row pages versus Pattern selection before
-  implementing that interaction; this contract does not choose an order.
-- Decide any additional lock/input policies (including input received during the
-  four-row display lock) before dependent implementation; duration and actual
-  transition origin alone are agreed.
-- Decide additional cursor restoration or pending-target interactions with
-  Pause/Continue before dependent implementation; no such policy is implied.
-- Handheld R2+D-pad Up/Down remains a proposed binding only. Physical R36H R2
-  support/mapping needs verification.
+- Qualify held input and release barriers for the four-row lock.
+- Resolve cross-Pattern display restoration details beyond the approved paused
+  playback context. Qualify R2 availability and mapping on hardware.
 
 #### Current implementation differences
 
@@ -334,33 +407,13 @@ Beat steps stay within the page. Stopped/Paused and 16-row navigation retain
 their existing behavior. Cross-screen/Pattern Continue display return remains
 deferred.
 
-PgUp/PgDn Pattern target selection while Playing, selected-page transitions,
-four-row locks, Tune POS browsing/return, Live mode, Play Page and R2 handling
-remain unimplemented. The approved Tune view return remains only at the actual
-next-POS transition. Automated functional/rendering checks are separate from
-physical/listening acceptance. The owner confirmed physical acceptance of
-single-Pattern paging and editing. Multi-Pattern and Tune playback acceptance
-remain outside that scope. The PAT indicator and revised header order are
-implemented. Mode controls and transitions remain approved future work. See the
-[implementation report](../_backyard/pattern-paging/REPORT.md), prior
-[contract review](../_backyard/pattern-navigation-contract/REPORT.md) and
-[remaining TODO](TODO_LIST.md#pattern-paging-next-implementation).
-
-### 2. Event Detail
-
-Use the existing contextual right-side panel concept for common selected-event
-edits: note, instrument and supported volume, pan and event parameters. Plan three
-FX layers with descriptive effect names, values, valid ranges and contextual help,
-including absolute/relative meaning, scope and engine support. Three slots are an
-established design direction, not three implemented effect engines or a finalized
-event encoding. Preserve Layer 1 import-mapping conventions without restricting
-native Layer 1 to volume.
-
-Complex parameters may open expanded editors; ordinary cell edits must not require
-full-screen navigation. While editing during playback, retain explicit selected
-event context rather than silently editing the advancing playhead's event. Any
-optional playback-follow inspection needs a clearly identified target and a
-resolved focus policy; see the contradictions below.
+The [internal Pattern transition foundation](SCHEDULER.md#prepared-pattern-transitions)
+is implemented and covered by native regression tests. Production BTX/device
+delivery and feedback, Playing Pattern/page selection, the four-row lock, Tune
+POS browsing and sequencing, R2 bindings, LIVE and Play Page remain future work.
+The PAT indicator and revised header order are implemented. Mode cycling and
+the page suffix are approved future work. The owner physically accepted
+single-Pattern paging and editing. See the [remaining TODO](TODO_LIST.md#pattern-paging-next-implementation).
 
 ### 3. Instrument foundation
 
@@ -440,10 +493,10 @@ Destructive processing and slicing are later proposals requiring undo, shared
 sample/data ownership, copy behavior and durable-save design. Slices belong to
 the instrument layer, per Sample Format.
 
-### 7. Master Mix
+### 7. Mixer
 
-Down from Pattern to Master Mix is proposed, not a settled assignment or
-implemented route. Eight channel levels and master information remain its scope.
+Mixer is the approved future Down destination from Pattern. It supports
+adjustment during playback. Eight channel levels and master information remain its scope.
 First expose existing gain semantics
 through validated capability-aware controls/readback; add pan, meters or master
 gain only as supported. Report applied versus pending gain state accurately.
@@ -459,25 +512,17 @@ External audio meters require an actual audio measurement path. Meter snapshots
 must be bounded and optional, with stale/unavailable states; metering must not
 make UI host refresh or communication responsible for realtime audio timing.
 
-### 8. Song / Arrangement
+### 8. Arrangement
 
-Proposal pending sequencing and data-model decisions: an ordered sequence of whole
-patterns, showing pattern names, stored lengths, repetition and song position.
-Repeated entries may refer to the same pattern; order-entry identity differs from
-pattern identity. Repetition representation and editing semantics remain pending.
-Do not establish per-channel chain/phrase hierarchies or independent channel song
-advancement. Existing single-pattern looping remains the implemented baseline.
-
-D0056's future Break/Jump direction completes the current row before moving to
-order-entry targets. Conflicts, invalid targets, sequence end, note continuation,
-deferred OFF and paused replay interactions must be resolved before sequencing UI
-can promise those actions. Arrangement does not redefine stored pattern length.
+The Pattern workspace hosts the native Tune order list. Tune sequencing follows
+[D0056](ARCHITECTURE_DECISIONS.md#d0056--pattern-length-and-playback-flow).
+LIVE arrangement architecture and Break/Jump semantics remain separate future
+decisions.
 
 ### 9. Project Settings
 
-Established persistence scope: New Project means **New Tune**, replacing the one
-current session on Teensy SD. It must preserve complete working music and portable
-UI (screen, cursor, focus, selection, scroll/page, waveform zoom/range and return
+The existing working-session contract retains one current session on Teensy SD.
+Its persistence goals cover complete working music and portable UI (screen, cursor, focus, selection, scroll/page, waveform zoom/range and return
 context) independently of BTT Save. Current BTM has only one pattern/definition
 table and four view bytes; BTSC now retains complete accepted BTT music plus the
 same limited view through explicit stopped session SAVE and boot. Ordinary working
@@ -500,11 +545,12 @@ edits and successful SD session SAVE precede activation. Failed/uncertain replac
 preserves prior recoverable work. Project folders, sample collection/copies and
 project cache packaging remain deferred. See [ownership and proposals](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
 
-The planned Right destination from Pattern is Project Settings. Propose New /
-Load / Save / Save As, project name, BPM, description, pattern management and
-missing-resource recovery. Load opens the single shared Load screen for modules,
-projects or tunes, rather than a separate project loader. Follow the established
-responsibilities:
+Project Settings is the future Left destination from Load/Save. It holds
+Project/Tune details and additional project properties. Keep the existing
+inactive New Project action in Load/Save for future creation and saving of a new
+empty project. Project creation and session activation details remain deferred.
+[New Tune](BTX_CONTROLS.md#load--save) retains its implemented current-session
+replacement workflow. Existing format responsibilities apply:
 
 - BTT: lightweight tune/instrument definitions with external sample references;
   retain missing instrument definitions/parameters and mark samples **not located**.
@@ -532,21 +578,12 @@ and SD read/write exclusivity (D0046) are backend prerequisites; persistent sess
 undo is deferred. These are not implemented
 guarantees supplied by these screen names.
 
-### 10. OPT — Settings
+### 10. System Settings
 
-Keep Program/Interface settings separate from Project settings/operations.
-Project Settings is the planned Right destination from Pattern; access to program
-settings through a menu or contextual sub-screen remains undecided. Program
-settings include display notation, row
-numbering, controls, audio selection, MIDI/sync, logging and connection/capability
-status. Project-specific BPM, metadata and patterns belong to Project. A default
-for newly created patterns must not resize existing patterns.
-
-Preserve current validated INI semantics, precedence, built-ins, startup loading,
-safe-config recovery and logging behavior. Normal startup does not automatically
-rewrite configuration. Future settings UI must use the same validation and policy,
-with explicit apply/save and restart-required feedback where applicable, rather
-than inventing a competing settings system. Unsupported settings stay unavailable.
+System Settings is the approved future Right destination from Info. It provides
+BTX configuration controls using existing validation. Project properties remain
+in Project Settings. See [D0057](ARCHITECTURE_DECISIONS.md#d0057--host-configuration-and-safe-recovery)
+for precedence, local runtime override persistence and safe recovery.
 
 Preserve the mutually exclusive audio-module model. Current production
 `[audio] output=bridge/pt8211/audio_shield` selection requests the Teensy route, not a host
@@ -557,7 +594,7 @@ timing authority to the host or claiming all planned MIDI backends exist.
 
 ### 11. Export
 
-Future WAV mix export first; stems and portable BTM packaging later. No export or
+Export is the future Down destination from Mixer. Future WAV mix export first; stems and portable BTM packaging later. No export or
 offline rendering support is claimed. Define source snapshot, render range,
 tail handling, destination and external-MIDI limitations before exposing Export.
 MIDI events alone cannot render an external instrument's audio into a WAV.
@@ -567,13 +604,12 @@ output cleanup/recovery and no false success. Export requires a render/storage
 workflow that respects realtime operation and SD ownership; cancellation semantics
 must be designed before offering a Cancel control.
 
-### 12. Help / Status
+### 12. Info
 
-Contextual parameter/action help, versions, capabilities, connection and resource
-status. Explain supported ranges and unavailable actions near the selection.
-Normal music screens expose concise actionable status, not automated diagnostic
-control panels. Detailed diagnostics remain a separate offline workflow; this
-proposal neither changes the paused bridge-pop investigation nor its validation status.
+Info is the approved future Right destination from Pattern. It holds auxiliary
+connection details, synchronization status, MIDI routing and relevant resource
+and debug information. Essential actionable errors and unavailable-state
+warnings remain visible in the main workflow.
 
 ## Incremental implementation direction
 
@@ -589,20 +625,14 @@ actionable as their backend support is established.
 | 2. Sample browser and minimal sample instrument editor | Choose and audition usable sounds deliberately. | Implemented validated file browsing, explicit audition, WAV assignment and FIT display. Playback parameters remain future work. | Stage 1; bounded file inspection/loading, audition ownership, instrument-resource binding, memory/storage validation and supported parameter command/readback. Gain, tuning and ranges need backend support before controls. |
 | 3. Project persistence and missing-sample recovery | Save work durably and recover unresolved resources. | Versioned BTT/Project (`.btproj` reserved) subset, New/Load/Save/Save As, metadata, dirty visibility and validated relinking. | Stages 1–2 resource/identity model; serialization design (binary layout is not yet fixed), resource copying/path policy, atomic/recoverable writes, SD exclusivity and explicit working/published/saved semantics. |
 | 4. Mixer controls over existing gains, then additional supported functionality | Balance channels without confusing audio level and sequencing mute. | Eight supported gain controls with authoritative readback, master information and pending/error status. | Gain-capable player/protocol path and host coordination; capability gating and ownership/application semantics. Later pan/meters/master gain require their own DSP/telemetry support; tracker mute requires its separate event-suppression path. Coordinate persistence with stage 3. |
-| 5. Multiple patterns and song arrangement | Build complete songs from reusable patterns. | Pattern management and proposed whole-pattern order list with names, lengths, repeats and position. | Stage 3 project model extended to multiple patterns/order entries; stage 1 navigation/paging; D0056 transition, repeat/end, flow-FX conflict, continuation/OFF and undo decisions. Existing bounded capacity alone is insufficient. |
+| 5. Multiple patterns and song arrangement | Build complete songs from reusable patterns. | Pattern management and approved POS/PAT list of actual order entries. | Stage 3 project model extended to multiple patterns/order entries; stage 1 navigation/paging; Production transition delivery and Tune sequencing; flow-FX and editor decisions. Existing bounded capacity alone is insufficient. |
 | 6. FX detail, MIDI instrument and Native Synth editing | Shape events and author additional instrument types through one model. | Common contextual FX editing plus future MIDI route/program and Synth oscillator/envelope/filter parameters. Per-instrument MIDI Channel already works. | Stages 1–3 identity/persistence/capabilities; finalized event semantics, three-layer representation and engine mappings; MIDI scheduler/backend support; actual synth DSP and bounded parameter updates. Flow FX additionally depend on stage 5. Basic selected-event panel work may precede full FX support. |
 | 7. Advanced sample editing and export | Refine resources and produce shareable audio/projects. | Supported waveform regions/loops first, WAV mix export first; destructive editing, slicing, stems and BTM later. | Stages 2–3 resource ownership/persistence; undo and copy semantics, loop/DSP support, render snapshot/range/tail policy, storage scheduling, cancellation and failure recovery. Stage 5 is needed for whole-song rendering; external MIDI audio capture is separate. |
 
 ## Contradictions and remaining design questions
 
-- Older UI/UX Playback/Edit and effect-detail passages imply a stopped-only editor
-  and a playback-following panel. Current live editing and independent cursors
-  require an explicit focus/inspection policy. How should optional playback follow
-  coexist with a pinned selected-event editor without changing its target?
-- UI/UX Beat Highlighting uses LPB terminology; D0029/D0056 fix four rows per
-  quarter note. Treat that older example as fixed-grid illustration, not a setting.
-  Fixed pages and state-specific browsing now follow the approved, not-implemented
-  Pattern navigation/playback contract above; centered scrolling is superseded.
+- Qualify workspace focus, scrollbar geometry and held-input behavior
+  before final acceptance. The effect editor stays pinned to its selected cell.
 - Instrument entry and previous/next/return bindings are provisional owner-validation
   choices. Headers, NOTE_OFF timing fields and IDs outside 01-99
   remain unavailable; their future interpretation needs an owner decision.
@@ -613,17 +643,10 @@ actionable as their backend support is established.
   playback and bounded 64-row capacity. Consult [SD streaming](SD_SAMPLE_STREAMING.md)
   and [scheduler timing](SCHEDULER.md) for current behavior. Instrument parameter
   authoring and Pattern length workflow remain separate design work.
-- Resolve order repetition representation, transition/flow conflict rules, sequence
-  end and sounding-note/OFF behavior before arrangement implementation. Define
-  project dirty baselines, save/recovery transactions, sample sharing and undo
-  before persistence/destructive editors. Mute-time instrument changes
-  now preserve actual selection by suppressing pattern updates; see D0036 and
-  [session channel mute](CHANNEL_MUTE.md).
-- Decide whether Down from Pattern opens Master Mix, placement of other contextual
-  sub-screens and menu destinations, final parameter ranges and
-  display units, resource budgets, audio metering sources, export render scope and
-  settings write/apply behavior as their backends mature. These questions do not
-  reserve new input bindings or alter existing runtime behavior.
+- Resolve order editing and repetition, flow-FX conflicts, final parameter
+  ranges, resource budgets, audio metering sources and export render scope.
+  See [D0057](ARCHITECTURE_DECISIONS.md#d0057--host-configuration-and-safe-recovery)
+  for deferred runtime override details.
 
 ## Implemented native BTT LOAD addition (2026-12-01)
 

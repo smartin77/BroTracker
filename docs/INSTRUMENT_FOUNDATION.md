@@ -736,3 +736,24 @@ discontinuous reads. Paused and Stopped acquisition continues with their
 existing bounded credit size. No waveform aggregation runs in the audio callback.
 See [D0041](ARCHITECTURE_DECISIONS.md#d0041--host-responsibilities-and-realtime-authority).
 Hardware timing and underrun margins still require device measurements.
+
+### Deferred short-sample waveform fidelity
+
+The owner observed visually rough Instrument waveforms after importing JOES04.
+The cause remains unverified. Evaluate preferring complete PCM acquisition
+for eligible short samples, with sparse initial acquisition and progressive
+refinement retained for longer samples. Start the evaluation with samples
+around one to two seconds, especially those originating from 8-bit sources.
+
+Base eligibility on actual prepared PCM geometry, including frame count,
+channel count, bytes per frame and estimated transfer cost under the current
+transport limits. Duration and original source bit depth guide test selection.
+Measurements on Windows and dArkOS will determine the final thresholds.
+
+FIT displays the full sample duration even with partial PCM coverage. Complete
+coverage means BTX holds every prepared PCM frame and can evaluate accurate
+per-pixel extrema over each displayed interval. Evaluate sample-level drawing
+where future zoom resolution permits it. Reuse the existing BTX waveform
+acquisition, cache and renderer, and keep waveform processing on BTX.
+Preserve Teensy's realtime playback and refill priority, bounded SD access
+and transport-dependent acquisition limits.

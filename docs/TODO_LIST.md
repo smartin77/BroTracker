@@ -123,9 +123,27 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
   Pattern references, changing display only. Keep the browsing view after release
   and internal page boundaries; restore now-playing POS/page at actual next-POS
   transition. Further browsing updates view without changing playback.
-* [ ] Obtain owner decisions on 64-row page/Pattern browsing order, additional
-  lock/input and Pause cursor/pending-target interactions. Verify proposed
-  handheld R2 mapping before relying on it.
+* [ ] Implement Shift+PgUp/PgDn independent page browsing during Playing.
+  Qualify physical R2 and both approved handheld direction mappings.
+* [ ] Ignore Pattern-change requests during the four-row lock without queuing.
+  Qualify held input and release barriers while preserving editing and transport.
+* [ ] Implement the fixed-width displayed PAT field and lowercase page suffix,
+  with displayed POS separate from authoritative TUN playback context.
+
+### Pattern workspace and screen map
+
+* [ ] Add independent section focus and restore the grid cursor. Qualify
+  navigation shortcuts, focus appearance and scrollbar geometry.
+* [ ] Display the actual BTX working Tune order, including repeated POS entries,
+  playback context and independent edit focus. Add secondary mouse viewport controls.
+* [ ] Design detailed POS/PAT editor operations, validation and interactive
+  mutation for Stopped only. Keep Repeat Start and configurable repeats deferred.
+* [ ] Add Effect Event visualization and qualify final FX colors on hardware.
+  Implement the selected-cell section and FX editing and execution in separate work.
+* [ ] Implement the approved Info, Mixer, Export, Project Settings and System
+  Settings routes and screens. Keep actionable errors in the main workflow.
+* [ ] Design and implement validated BTX-local runtime overrides, including
+  persistence, startup/restart rules and safe-config recovery.
 
 ### Playback modes and seamless transitions
 
@@ -283,6 +301,10 @@ Project/Module packaging and XM remain deferred. Reuse existing
 * [ ] Define Sample start/end and transpose independently of Root Note/Fine Tune;
   decide loop handling, loop-tempo matching and optional original-tempo/musical-length
   metadata. [Sample format](SAMPLE_FORMAT.md)
+* [ ] Evaluate complete PCM acquisition for eligible short Sample waveforms and
+  verify the JOES04 observation. Measure prepared PCM and transfer costs on Windows
+  and dArkOS before setting thresholds. Retain progressive refinement for longer
+  sources. [Waveform fidelity](INSTRUMENT_FOUNDATION.md#deferred-short-sample-waveform-fidelity)
 * [ ] Add waveform zoom and precise visible source-frame editing; design persistent
   nondestructive slicing, Pattern slice selection and both playback modes. FIT and
   its display cache already work. [Waveform](INSTRUMENT_FOUNDATION.md#sample-waveform)

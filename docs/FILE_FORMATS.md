@@ -1741,7 +1741,10 @@ are not the BroTracker project workspace.
 
 Host runtime configuration is separate: `<executable-directory>/config/config.ini`,
 resolved independently of the process working directory on both hosts. Windows
-delivery is portable; its location is not a project-storage root. Existing host
+delivery is portable; its location is not a project-storage root. Future
+[BTX-local runtime overrides](ARCHITECTURE_DECISIONS.md#approved-future-btx-local-runtime-overrides)
+remain installation-local, outside Tune/project data and the Teensy SD session.
+Existing host
 logs and diagnostic evidence retain their documented paths; see
 [host path/deployment boundaries](PLATFORM_DEPLOYMENT.md#application-location).
 

@@ -2,7 +2,8 @@
 
 ## Status
 
-Draft
+The visual direction is approved for future implementation. RGB values are
+provisional. Effect semantics and execution remain under development.
 
 ## Purpose
 
@@ -104,90 +105,37 @@ This state-continuation model is fundamental to the BroTracker event architectur
 
 ## Independent Effect Events
 
-An effect event may exist without a note or instrument at the same pattern position.
-
-For example:
-
-    --- --
-
-may represent an otherwise empty pattern position.
-
-If effect events are present at that position, the same glyphs are displayed using the `bright` visual mode:
-
-    --- --
-
-The bright representation indicates that the position contains additional event data.
-
-The actual effect types and parameter values are displayed separately in the effect detail area.
+An Effect Event can exist without a note or instrument at the same Pattern
+position. The grid indicates FX presence, and the Effect Event section displays
+the selected cell's individual lanes and values.
 
 ## Pattern View Visual State
 
-The Pattern View does not display effect event types or parameter values directly.
+Approved future direction: an Effect Event in any of the three lanes gives
+the note foreground of that row/channel a yellow tint, including NOTE OFF.
+Instrument foreground and the other cells in the row retain their colors.
+Keep separate normal and beat brightness levels. An empty note with FX uses a
+dimmer yellow placeholder. Completely empty cells retain the existing colors.
+The playback ribbon and edit cursor retain their independent visual semantics.
 
-The visual state of a pattern position provides only a simple indication of whether additional event data is present.
+| Note state | Provisional RGB |
+| --- | --- |
+| Normal | 217, 203, 104 |
+| Beat | 255, 242, 140 |
+| Empty normal | 128, 118, 56 |
+| Empty beat | 160, 153, 80 |
 
-### Note and Instrument
+These values are provisional for owner evaluation on hardware. Tune final
+contrast so yellow identifies FX presence without overpowering musical events.
 
-A normal note and instrument without effect events may be displayed using the normal visual mode.
+## Effect Event Section
 
-For example:
-
-    C-5  01
-
-This case is expected to be relatively uncommon because effect events may be associated with the same position.
-
-### Empty Position
-
-A completely empty position is displayed using the normal visual mode:
-
-    --- --
-
-### Effect-Only Position
-
-If a position contains effect events but no note or instrument, the same empty glyphs are displayed using the `bright` visual mode:
-
-    --- --
-
-The bright state indicates that the position contains effect data.
-
-### Position with Effects
-
-If a position contains a note and/or instrument together with effect events, the position is displayed using the `bright` visual mode.
-
-For example:
-
-    C-5  01
-
-The Pattern View does not indicate which effects are present. The bright state only indicates that additional event data exists at that position.
-
-## Effect Detail Area
-
-The detailed information about effect events is displayed in a dedicated area on the right-hand side of the Pattern View.
-
-Only the effect events belonging to the currently selected or active pattern position are displayed.
-
-Conceptually:
-
-    Pattern View                         Effect Details
-    ---------------------------------------------------
-    C-5  01                              ...
-    D-5  01                              ...
-    --- --                              ...
-    E-5  01                              ...
-
-The exact layout and formatting of the effect details will be defined by the UI specification.
-
-The effect detail area is context-sensitive and changes when the current pattern position changes.
-
-## Playback
-
-During playback, the current pattern position changes continuously.
-
-The effect detail area therefore follows the playback position and displays the effect events belonging to the currently playing position.
-
-This allows the Pattern View to remain compact while still providing detailed information about the currently active position.
-
-The effect detail area is considered part of the Pattern View interaction model and is not a separate effect editor.
+The [Pattern workspace contract](UI_SCREEN_MAP.md#effect-event-section)
+defines the edit-cursor context, three fixed rows, native mnemonic/parameter
+notation and initial first-lane scope. The editor follows cursor remapping on
+automatic page changes. Playback ribbon movement alone leaves its target
+unchanged. Visualization, editing and execution have separate implementation
+scope.
 
 ## Effect Layers
 
@@ -342,7 +290,7 @@ Effect events are logical playback events and must not depend on their visual re
 
 The internal event representation must allow effect events to exist independently from note and instrument data at the same pattern position.
 
-The visual `bright` state is only a UI indication that additional event data exists.
+The note-field tint indicates FX presence in the UI.
 
 The exact internal data structure and encoding will be defined during implementation of the pattern and playback engine.
 

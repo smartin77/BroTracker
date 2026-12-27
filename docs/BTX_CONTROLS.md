@@ -105,21 +105,19 @@ end. The full rules and pending decisions are in
 
 ### Approved navigation contract and implemented foundation
 
-The [mode table and navigation/playback contract](UI_SCREEN_MAP.md#mode-table)
-define the intended controls. Stopped/Paused arrows cross between fixed pages and
-PgUp/PgDn explicitly selects pages. While Playing, ordinary row arrows wrap within
-the displayed page; PgUp/PgDn selects a pending Pattern target in Pattern playback,
-or browses distinct Tune POS entries without changing playback in Tune playback.
-Pattern switching enters the selected page after the previous Pattern finishes;
-the four-row display lock begins at actual transition. Tune browsing persists
-through key release/internal page boundaries until actual next-POS transition.
+The [Pattern navigation/playback contract](UI_SCREEN_MAP.md#mode-table) is
+canonical for approved future Playing PgUp/PgDn and Shift+PgUp/PgDn actions
+and the four-row Pattern-change lock. The
+[screen map](UI_SCREEN_MAP.md#shared-interaction-and-navigation) distinguishes
+implemented routes from future directions and
+[Pattern section focus shortcuts](UI_SCREEN_MAP.md#1-pat--pattern).
 
 Stopped/Paused has no ribbon. Continue retains D0054's reported paused-row
 beginning and loop index; intended UI return is to the original paused playback
 Pattern/page, independently of editor browsing. See the contract for deferred
-Play Page/Live mode and unresolved policies. Handheld R2+D-pad Up/Down is only a
-proposal pending physical R36H mapping verification. The controls table above
-describes implemented behavior.
+Play Page/LIVE and unresolved policies. The approved future handheld R2
+direction mappings require physical availability and mapping verification.
+The controls table above describes implemented behavior.
 The [same-Pattern foundation notes](UI_SCREEN_MAP.md#current-implementation-differences)
 identify completed paging/following, paused ribbon removal, same-Pattern Continue
 page return, held-value cancellation and Playing page-local arrows and headers.
@@ -535,7 +533,9 @@ continues to save that SD session before activation: confirmed IDLE needs no new
 STOP; otherwise require acknowledged STOP, followed by settled edits/readiness and
 successful SAVE. Failure/uncertainty retains the caller and prior recoverable work.
 Explicit BTT Save is independent, music-only on Teensy SD, without UI or undo.
-New Project means New Tune and replaces the one session; persistent undo is deferred.
+New Project is inactive. Future project creation, saving and session activation
+details remain deferred. The implemented New Tune action uses the current-session
+replacement workflow described above. Persistent undo is deferred.
 Failed-exit keep-open/retry versus explicit unsaved-exit UX remains proposed.
 See [ownership and transaction contract](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
 

@@ -1872,8 +1872,9 @@ decision does not adopt an external format's FX encoding or combination rules.
 The owner-approved [Pattern navigation/playback contract](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented)
 is the canonical UI specification: fixed 32-row pages, independent edit/playback
 positions, state-specific arrows and PgUp/PgDn, one pending Pattern target with
-selected-page entry and a four-row lock from actual transition, and display-only
-Tune POS browsing until the playing POS completes. Teensy remains authoritative
+independent page selection, a four-row lock from actual committed transition
+that ignores further Pattern-change requests, and display-only Tune POS
+browsing until the playing POS completes. Teensy remains authoritative
 for timing/transitions; BTX handles UI/preparation. No new protocol is specified.
 
 D0054 remains unchanged: Continue replays the beginning of the reported paused
@@ -1881,9 +1882,9 @@ row with its loop index and exactly-once commands. Returning the display to the
 original paused playback Pattern/page is intended UI behavior consistent with
 D0054, not an implemented claim. Editor browsing never selects the resume point.
 Live mode and explicit Play Page remain separate deferred proposals; 16-row UI
-work is deferred without removing format support. Unspecified browsing order,
-lock/input and Pause interaction policies require owner review as listed in the
-canonical contract.
+work is deferred. Existing format support remains. The canonical contract
+lists held-input, release-barrier and cross-Pattern Pause UI details still
+requiring qualification or decisions.
 
 ### Prepared Pattern transition foundation
 
@@ -1990,6 +1991,22 @@ failure must not block startup, transport or existing input controls. Configurab
 input mappings, profile identification and final handheld/keyboard bindings remain
 future work; this foundation reserves no controls.
 
+
+### Approved future BTX-local runtime overrides
+
+System Settings, reached through Info, will apply validated BTX-local runtime
+overrides above `config/config.ini`, which takes precedence over built-in
+defaults. Preserve the INI file unchanged. Save overrides alongside normal
+session persistence in a separate local BTX file. Restore them at subsequent
+startup of the same installation. This state belongs to that BTX installation
+and platform. It stays outside portable Tune and Teensy SD session data and
+does not synchronize automatically across platforms.
+
+Future controls remove individual overrides or reset all overrides to the
+underlying configuration. Keep existing validation and require safe
+initialization or restart for startup-only changes. `--safe-config` bypasses
+both the INI and runtime overrides. File name, schema, persistence timing,
+eligible settings and implementation remain deferred.
 
 ## D0058 - BTX Logging Modes and Startup Log Retention
 

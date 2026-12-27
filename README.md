@@ -2,8 +2,8 @@
 
 BroTracker is an open-source, hardware-oriented realtime music sequencer for
 live editing, jamming, sample playback and external MIDI instruments.
-Tracker-style Pattern editing is central to the instrument. The workflow is
-designed around playing and editing live on dedicated hardware.
+Tracker-style Pattern editing is central to the instrument. PAT and TUN both
+require realtime editing. LIVE arrangement is a separate future design.
 
 **Teensy-powered (HW). Human driven, AI-assisted (OpenAI).**
 
@@ -38,8 +38,10 @@ remain open. See [audio architecture](docs/TEENSY_AUDIO_ARCHITECTURE.md) and
 BroTracker is functional and in active development. Windows and ArkOS BTX
 support native Tune and Pattern file workflows, realtime Pattern editing, and
 fixed-page navigation for 32- and 64-row Patterns. Teensy provides sample
-playback, SD streaming and MIDI instrument foundations. Playback currently
-loops a selected Pattern. Complete Tune sequencing, seamless mode changes,
+playback, SD streaming and MIDI instrument foundations. Production playback
+loops a selected Pattern. The internal prepared Pattern transition foundation
+is implemented. Production multi-Pattern integration, complete Tune sequencing,
+seamless mode changes,
 sample slicing and additional instrument features remain future work.
 See [BTX controls](docs/BTX_CONTROLS.md), [native file formats](docs/FILE_FORMATS.md)
 and the [development checklist](docs/TODO_LIST.md).

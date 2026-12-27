@@ -418,28 +418,12 @@ A completely empty event is displayed as:
 --- --
 ```
 
-An empty note/instrument position that contains at least one effect is visually distinguished from a completely empty event.
-
-The intended visual distinction is:
-
-```text
---- --   normal empty event
---- --   bright empty event containing an effect
-```
-
-The final effect data model is not yet implemented. UI dummy data may therefore be used to demonstrate the intended appearance before the effect data model is implemented.
+The approved future [FX indication](EFFECT_EVENT_ARCHITECTURE.md#pattern-view-visual-state)
+tints only the note field, with a dimmer placeholder when the note is empty.
 
 ## Beat Highlighting
 
-**LPB (Lines Per Beat)** defines how many pattern rows correspond to one musical beat.
-
-For example, with:
-
-```text
-LPB = 4
-```
-
-one beat occupies four pattern rows:
+D0029 and D0056 fix four Pattern rows per quarter note:
 
 ```text
 01  C-4 01   <- beat start
@@ -461,7 +445,7 @@ bands, geometry, typography, row numbering or pattern data change. Implemented
 2026-10-22; user visually approved the actual Windows BTX changes. Handheld
 visual approval remains pending.
 
-Therefore, with `LPB = 4` and `d1`, the bright beat positions are:
+In `d1` numbering, the beat positions are:
 
 ```text
 01, 05, 09, 13, 17, 21, 25, 29...
@@ -471,24 +455,25 @@ This visual convention makes the musical grid immediately visible and supports c
 
 The bright row treatment is a visual aid only and does not alter the underlying pattern data.
 
-## Playback and Edit Modes
+## Playback and Editing
 
-BroTracker distinguishes between **playback mode** and **edit mode**.
+Realtime editing remains available during playback across PAT and TUN. LIVE
+arrangement remains a separate future design.
 
-### Playback Mode
+### Playback display
 
 During playback:
 
-- the pattern data remains visually static;
+- the grid updates for edits and other actual presentation changes;
 - the playback marker moves through the visible rows;
 - only changing UI elements need to be redrawn;
-- the right-side contextual information follows the playback position and selected channel;
+- the Effect Event section follows the independent edit cursor;
 - an oscilloscope area may be displayed;
 - the oscilloscope is a playback-only visual element.
 
 The playback marker may be rendered as a horizontal frame/highlight spanning the visible channels.
 
-### Edit Mode
+### Editing focus
 
 Editing and realtime jamming retain an independent edit frame while Playing.
 The approved
@@ -517,7 +502,7 @@ In edit mode, the currently edited channel/position may use a stronger visual tr
 
 The design intentionally avoids excessive simultaneous frames. A full-width row marker and a stronger local edit highlight should remain visually distinguishable.
 
-The filled position marker glyph `¦` is reserved for future navigation/channel-position use and is not currently defined as the LPB beat indicator.
+The filled position marker glyph `¦` is reserved for future navigation/channel-position use and is not currently defined as a beat indicator.
 
 The glyph `¨` is reserved for a possible future channel navigation indicator.
 
@@ -536,89 +521,16 @@ Possible layouts include keeping most rows visible and using a smaller oscillosc
 
 No final oscilloscope layout is defined here yet.
 
-## Contextual Right-Side Panel
+## Pattern Workspace and Screen Navigation
 
-The right side of the main screen is intended to reduce screen diving by providing contextual information for the selected or active event.
-
-The panel may include:
-
-- note;
-- instrument;
-- volume;
-- panning;
-- effect 1;
-- effect 2;
-- effect 3.
-
-In edit mode, the panel follows the currently edited position.
-
-During playback, it may follow the current playback row while allowing the user to change the selected channel.
-
-The exact controls and presentation remain subject to UI prototyping.
-
-## Planned Pattern navigation
-
-Pattern is the primary workspace. Current limited Left routing is distinguished
-from planned destinations below:
-
-| Direction from Pattern | Current / planned destination |
-| --- | --- |
-| Left | Implemented Pattern Load/Save for compatible .btdev files; general module/project/tune loading remains planned. |
-| Up | Implemented direct Instrument foundation: Ctrl+Up / Select+D-pad Up; no Inventory menu. |
-| Right | Project Settings. |
-| Down | Master Mix is the current proposal; this assignment remains open. |
-
-The planned INS/MIX/OPT quick-access menu is removed. Pattern's contextual
-right-side panel stays; its freed menu space will serve future content, with
-content and layout undecided. Other screens may be contextual sub-screens or
-reached through menus. Their exact placement, input bindings and user guide
-remain for later work except the explicit current/planned bindings in
-[BTX Controls](BTX_CONTROLS.md#instrument-entry). Instrument entry captures a
-specific cell target, reuses STOP/acknowledged IDLE and successful session snapshot,
-and confirms selection to the source cell on normal return, preserving its field
-without playback resume. Browsing alone and closing BTX never assign.
-Future MIX still allows playback. Previous/next and return chords are provisional
-owner-validation choices; actual editing remains deferred.
-
-### Program and Project Settings
-
-Options are divided into two logical areas:
-
-- **Program / Interface Options**
-- **Project Options**
-
-Program / Interface Options contain tracker-wide settings such as:
-
-- row numbering mode (`d0`, `d1`, `h0`, `h1`);
-- note notation and display conventions;
-- interface settings;
-- other tracker-wide configuration.
-
-Project Options contain project-specific operations and settings, including:
-
-- Create;
-- Save;
-- Load through the single shared Load screen;
-- project main settings;
-- project description.
-
-### Instrument
-
-Pattern opens the screen of one specific instrument directly. There is no Inventory
-screen or inventory menu. Identity and type are distinct: displayed instance 01-99,
-with device-owned Sample, MIDI or Sine Synth type. The text foundation reserves
-Type, Name, separate Load/Save screens and Fine Tune; unsupported controls remain
-unavailable. Type mutation, Transpose and all editing are deferred. Future Sample
-layout must fit waveform and parameters together; Synth can later use graphics.
-
-### Master Mix
-
-Master Mix is currently proposed below Pattern; the Down assignment remains open.
-The Mixer area is intended to provide master/channel mixing controls, including at minimum channel levels and related master mix information.
-
-Export to Windows PCM WAV primarily, later maybe to other other audio (compression formats).
-
-The exact mixer feature set remains under development.
+The [screen map](UI_SCREEN_MAP.md#shared-interaction-and-navigation) owns the
+directional layout, and the [Pattern workspace](UI_SCREEN_MAP.md#1-pat--pattern)
+specifies section focus and controls. Grey section boundaries, orange editing
+frames and turquoise playback context use the established visual language.
+The [Effect Event section](UI_SCREEN_MAP.md#effect-event-section) follows the
+actual edit cursor, including its absolute-row remapping on automatic page
+changes. Its FX-presence colors are specified in
+[Effect Event Architecture](EFFECT_EVENT_ARCHITECTURE.md#pattern-view-visual-state).
 
 ## CPU Load
 
