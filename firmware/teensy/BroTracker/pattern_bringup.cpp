@@ -296,8 +296,8 @@ namespace
     PatternTelemetrySender g_telemetry;
     PatternPublication g_publication, g_preview;
     std::uint32_t g_reported_tempo=0;
-    RealtimePattern g_snapshot_source; // Frozen per readback, never audio-owned.
-    PatternSnapshotSender g_pattern_transfer(g_snapshot_source, kTempoHundredths);
+    // Readback and preview staging are mutually exclusive in the foreground.
+    PatternSnapshotSender g_pattern_transfer(g_preview.SnapshotSource(), kTempoHundredths);
     PatternOutputMux g_output_mux(g_telemetry, g_pattern_transfer);
     bool g_protocol_connected = false;
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
@@ -821,8 +821,7 @@ namespace
                 auto result=PatternFileResult::Busy;uint32_t bpm=0;
                 if(g_protocol_connected && BulkSettled() && BttIdle() && !g_pattern_transfer.HasData()) {
                     result=g_pattern_files.LoadRelative(g_storage_backend,path,g_storage_pattern,bpm);
-                    if(result==PatternFileResult::Ok) {
-                        g_snapshot_source=g_storage_pattern;
+                    if(result==PatternFileResult::Ok && g_preview.StageSnapshot(g_storage_pattern,g_pattern_transfer)) {
                         g_pattern_transfer.SetWorkingNamespace(false);g_pattern_transfer.SetTempo(bpm);
                         if(g_pattern_transfer.Begin(id,millis(),2,false,16))return;
                         result=PatternFileResult::Busy;
@@ -1876,7 +1875,7 @@ namespace
                     (fields[1]==1 && g_working.pending_id!=latest.pending_preview_id) || (fields[1]==1 && !g_working.pending_id)) {
                     (void)QueueLine("BTPREVIEW1 READERR 1\n");
                 } else {
-                    g_snapshot_source=fields[1] ? g_working.pending : g_working.working;
+                    (void)g_preview.StageSnapshot(fields[1] ? g_working.pending : g_working.working,g_pattern_transfer);
                     (void)g_pattern_transfer.SetTempo(latest.tempo?latest.tempo:kTempoHundredths);
                     (void)g_pattern_transfer.SetWorkingNamespace(true);
                     (void)g_pattern_transfer.Begin(fields[0],now,2);
@@ -1925,8 +1924,7 @@ namespace
             {
                 std::uint32_t id = 0; unsigned version = 1;
                 const bool parsed=ParseSnapshotRequest(line, used, id, version);
-                if (parsed && !g_pattern_transfer.HasData() && !g_publication.Busy() && !g_preview.Busy()) {
-                    g_snapshot_source=g_active_pattern;
+                if (parsed && !g_publication.Busy() && g_preview.StageSnapshot(g_active_pattern,g_pattern_transfer)) {
                     (void)g_pattern_transfer.SetTempo(g_published_tempo);
                     (void)g_pattern_transfer.SetWorkingNamespace(false);
                 }

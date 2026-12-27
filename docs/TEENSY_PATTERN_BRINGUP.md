@@ -1221,11 +1221,17 @@ using cells. An outcome timeout after submission is uncertainty, never cancellat
 After reconnect, discover STATE/NEXT and read applied/pending contents to resolve it;
 no automatic START, baseline restore or resend occurs.
 
-Main loop owns two fixed transaction staging objects, applied/pending metadata and
-one frozen readback source. Only one transfer can freeze at a time. Audio exclusively
-validates/replaces the player; staging stays immutable until its acceptance/rejection
-ack is consumed. ACCEPTED releases transfer storage after copying pending metadata;
-APPLIED copies that accepted metadata to working readback. Successful stopped/paused
+The main loop owns separate publication and preview transactions and separate
+applied and pending Pattern readback. Preview staging also holds the frozen
+snapshot payload for published, working, pending and stored-Pattern reads.
+Existing busy checks exclude snapshot sending and preview staging in both
+directions, including between window grants and while a partial line drains.
+Disconnect clears the sender and cancels unsubmitted preview staging.
+Submitted staging stays immutable until the main loop consumes the audio
+acknowledgement. ACCEPTED copies the payload into pending readback before
+releasing preview staging for a new edit. APPLIED copies pending readback to
+working readback. Sparse edits can start from the independent accepted pending
+payload while the player awaits the application boundary. Successful stopped/paused
 publication updates published and working sources before its APPLIED response and
 supersedes pending preview. Playing publication remains rejected. Preview follows
 core Pause/Continue and Stop/Start semantics, without clock/sync changes or persistence.
@@ -1241,8 +1247,8 @@ No formatting, serial I/O, allocation or blocking occurs in audio processing.
 Portable tests cover strict identities/order/checksum/timing, timeout/cancellation,
 frozen ownership, actual boundary application, supersession, reconnect retention,
 Pause/Continue/Stop, publication exclusion/rejection and partial readback writes
-interleaved with telemetry. Teensy compilation/hardware behavior remains unvalidated;
-Windows sending/F4 restore/F5 promotion is implemented below, with hardware pending.
+interleaved with telemetry. The shared staging payload is covered by the native
+variable-rate bring-up suite and the production `teensy41_dev` build.
 
 
 ### Windows automatic volatile preview (host-tested; hardware pending)

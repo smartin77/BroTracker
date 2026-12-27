@@ -160,8 +160,10 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
 * [ ] Integrate prepared target delivery and transition feedback, coordinate
   foreground audio ownership, retain edited outgoing Patterns in the working Tune,
   and qualify timing and streaming on Teensy.
-* [ ] Audit and reduce redundant production Pattern buffers before increasing
-  channel capacity.
+* [x] Reuse preview staging for frozen snapshot readback. Verify the shared
+  lifetime in native tests and measure the linked RAM saving in `teensy41_dev`.
+* [ ] Evaluate further production Pattern buffer reuse before increasing channel
+  capacity, including the independent submitted and accepted-pending payloads.
 * [ ] Evaluate moving the 10,509-byte serialization scratch buffer from DTCM to
   RAM2, including storage, DMA/cache and timing constraints.
 * [ ] Measure edit reconstruction on physical Teensy hardware.

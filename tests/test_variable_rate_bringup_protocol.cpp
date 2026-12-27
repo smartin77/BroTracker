@@ -300,6 +300,45 @@ namespace {
         }
     }
 }
+TEST_CASE(VariableBringUp_SharedPreviewPayloadWaitsForSnapshotAndPreviewRelease) {
+    const auto source=Pattern();
+    PatternPublication preview;
+    PatternSnapshotSender snapshot(preview.SnapshotSource(),12753);
+    CHECK(preview.StageSnapshot(source,snapshot));
+    CHECK(snapshot.Begin(1,0,2,false,16));
+    std::size_t count=0;
+    snapshot.Data(count);
+    CHECK(count>1);
+    snapshot.Consume(1);
+    snapshot.Tick(kPatternSnapshotTimeoutMs);
+    CHECK(snapshot.HasData());
+    CHECK(!preview.StageSnapshot(RealtimePattern{},snapshot));
+    CHECK_EQ(PreviewFeed(preview,Transfer(source,1).front(),0,snapshot.HasData()),PublicationStatus::SnapshotBusy);
+    const SparsePreviewMessage begin{PublicationKind::Begin,{1,0,1}};
+    CHECK_EQ(preview.AcceptSparse(begin,0,source,0,snapshot.HasData()),PublicationStatus::SnapshotBusy);
+    Same(preview.SnapshotSource(),source);
+    snapshot.Consume(count-1);
+    CHECK(!snapshot.HasData());
+    CHECK_EQ(preview.AcceptSparse(begin,0,source,0,snapshot.HasData()),PublicationStatus::Receiving);
+    CHECK(!preview.StageSnapshot(RealtimePattern{},snapshot));
+    preview.NewSession();
+
+    PreviewStage(preview,source,2);
+    preview.NewSession();
+    CHECK(!preview.StageSnapshot(RealtimePattern{},snapshot));
+    Same(*preview.Frozen(),source);
+    PatternPreviewReadback readback;
+    CHECK(readback.Accepted(preview,2,true));
+    CHECK(preview.StageSnapshot(readback.pending,snapshot));
+    CHECK(snapshot.Begin(2,0,2));
+    CHECK(readback.Applied(2));
+    CHECK_EQ(readback.pending_id,0);
+    Same(preview.SnapshotSource(),source);
+    snapshot.Clear();
+    CHECK(preview.StageSnapshot(readback.working,snapshot));
+    Same(preview.SnapshotSource(),source);
+}
+
 TEST_CASE(VariableBringUp_PreviewTransferStrictValidationIdentityTimeoutAndFrozenSession) {
     const auto pattern=Pattern(); PatternPublication p; char discovery[96];
     CHECK(FormatPreviewDiscovery(p,discovery,sizeof(discovery))); CHECK_EQ(std::string(discovery),"BTPREVIEW1 NEXT 1 1\n");

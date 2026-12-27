@@ -100,6 +100,14 @@ namespace BroTracker
         }
         std::uint32_t Tempo() const noexcept { return tempo_; }
         const RealtimePattern* Frozen() const noexcept { return submitted_ ? &staging_ : nullptr; }
+        // A foreground snapshot sender may borrow this payload. Its HasData()
+        // must block Accept and AcceptSparse until the final byte is consumed.
+        const RealtimePattern& SnapshotSource() const noexcept { return staging_; }
+        bool StageSnapshot(const RealtimePattern& source, const PatternSnapshotSender& sender) noexcept {
+            if (Busy() || sender.HasData()) return false;
+            staging_ = source;
+            return true;
+        }
         void NewSession() noexcept { if (!submitted_) Cancel(); }
         bool Tick(std::uint32_t now) noexcept {
             if (!submitted_ && (receiving_ || ready_) && now - started_ >= kPatternPublicationTimeoutMs) {
