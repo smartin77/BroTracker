@@ -54,7 +54,7 @@ std::vector<uint8_t> Wav(){
     Put(b,24,44100,4);Put(b,28,88200,4);Put(b,32,2,2);Put(b,34,16,2);
     std::memcpy(b.data()+36,"data",4);Put(b,40,14000,4);return b;
 }
-std::vector<uint8_t> Tune(bool fx=false,bool missing=false,uint32_t bpm=14500,bool pattern_opaque=true) {
+std::vector<uint8_t> Tune(bool fx=false,bool missing=false,uint32_t bpm=14500,bool pattern_opaque=true,unsigned rows_a=0,unsigned rows_b=0) {
     std::vector<uint8_t> tune,order,p1,p2;
     f::Tlv(tune,1,4,std::vector<uint8_t>(16,1));f::Tlv(tune,2,5,{'T','u','n','e'});
     f::Scalar(tune,3,4,bpm);f::Scalar(tune,4,1,8);f::Scalar(tune,5,4,100);f::Scalar(tune,6,4,1000);
@@ -69,10 +69,10 @@ std::vector<uint8_t> Tune(bool fx=false,bool missing=false,uint32_t bpm=14500,bo
         if(id!=22)f::Scalar(inst,4,2,id==33?199:12,false);
         f::Tlv(inst,777,99,{0,254,42},false);sections.push_back({"INST",id,inst});
     }
-    f::Pattern pattern;pattern.Clear(2);f::Cell cell;cell.note=48;cell.instrument=22;pattern.Put(0,cell);
+    f::Pattern pattern;pattern.Clear(rows_a?rows_a:2);f::Cell cell;cell.note=48;cell.instrument=22;pattern.Put(0,cell);
     // All three FX are retained on an unselected pattern, even a zero value.
-    cell.fx={601,602,603};cell.values={0,42,255};pattern.Put(8,cell);CHECK(f::Encode(pattern,3,p1));
-    pattern.Clear(3);cell={};cell.note=60;cell.instrument=11;
+    if(!rows_a){cell.fx={601,602,603};cell.values={0,42,255};pattern.Put(8,cell);}CHECK(f::Encode(pattern,3,p1));
+    pattern.Clear(rows_b?rows_b:3);cell={};cell.note=60;cell.instrument=11;
     if(fx){cell.fx={601,602,603};cell.values={0,42,255};}pattern.Put(0,cell);
     cell={};cell.note=72;cell.instrument=22;pattern.Put(1,cell);CHECK(f::Encode(pattern,3,p2));
     f::Tlv(p1,888,99,{0,251,41},false);if(pattern_opaque)f::Tlv(p2,889,99,{0,250,40},false);
@@ -668,6 +668,7 @@ TEST_CASE(BttStoppedSave_rejects_even_valid_substitution_of_accepted_snapshot) {
 
 
 #include "ui/bringup_serial.h"
+#include "bringup/pattern_target_usb.h"
 #include "bringup/btt_serial_policy.h"
 #include "temporary_directory.h"
 #include "bringup/pattern_preview.h"
@@ -684,6 +685,26 @@ struct ExportPeer final:SerialTransport {
     bool editing=false,delay_ack=false,reject_edit=false,lose_preview_ack=false;
     PatternPublication preview;
     PatternPreviewReadback metadata;
+    UsbPatternTargetState* contextual=nullptr;
+    RealtimePattern target_storage;
+    std::string commit_notice;
+    void TargetReply(const char* phase,const UsbPatternTarget& target,uint32_t replacement=0) {
+        rx+="BTTARGET1 "+std::string(phase)+" 1 "+std::to_string(target.request)+" "+
+            std::to_string(target.context)+" "+std::to_string(target.pattern);
+        if(replacement) rx+=" "+std::to_string(replacement);
+        rx+='\n';
+    }
+    void WrapPreview(std::size_t offset,unsigned context) {
+        for(auto end=rx.find('\n',offset);end!=rx.npos;end=rx.find('\n',offset)) {
+            const bool frame=rx.compare(offset+11,6,"BEGIN ")==0 || rx.compare(offset+11,5,"CELL ")==0 ||
+                rx.compare(offset+11,4,"END ")==0;
+            if(rx.compare(offset,11,"BTPREVIEW1 ")==0 && !frame) {
+                const auto prefix="BTPREVIEW2 "+std::to_string(context)+" ";
+                rx.replace(offset,11,prefix);end+=prefix.size()-11;
+            }
+            offset=end+1;
+        }
+    }
     explicit ExportPeer(Fixture& f):fixture(f){}
     void EnableEditing() {editing=true;metadata.working=fixture.readback;metadata.published_id=fixture.control.Snapshot().published_id;}
     void Advance(unsigned frames=0) {
@@ -692,9 +713,25 @@ struct ExportPeer final:SerialTransport {
         PatternAppliedRequest ack;
         while(fixture.control.TakeApplied(ack)) {
             const auto id=std::to_string(ack.publication_id);
-            if(ack.request==PatternRequest::Preview) {
+            if(contextual && (ack.request==PatternRequest::Target || ack.request==PatternRequest::TargetCanceled ||
+               ack.request==PatternRequest::TransitionCommitted || ack.request==PatternRequest::PreviewOutgoing)) {
+                auto& usb=*contextual;
+                const auto outgoing_pattern=usb.active_pattern;
+                CHECK(usb.Complete(ack,fixture.publication,target_storage,metadata));
+                if(ack.request==PatternRequest::PreviewOutgoing)
+                    TargetReply("OUTGOING",{ack.publication_id,ack.context,outgoing_pattern});
+                else if(ack.request==PatternRequest::TransitionCommitted) {
+                    const auto from=rx.size();
+                    TargetReply("COMMITTED",usb.committed.target);
+                    rx.pop_back();
+                    rx+=" "+std::to_string(usb.committed_context)+" "+std::to_string(ack.transition.entry_row)+" "+
+                        std::to_string(ack.transition.absolute_tick)+" "+std::to_string(ack.transition.sample_position)+" "+
+                        std::to_string(usb.committed_outgoing_edit)+"\n";
+                    commit_notice=rx.substr(from);
+                } else TargetReply(usb.latest.WirePhase(),usb.latest.target,usb.latest.replacement_id);
+            } else if(ack.request==PatternRequest::Preview) {
                 const bool ok=ack.result==PatternPlayerStatus::Success;
-                if(ok)CHECK(fixture.load->AcceptEdits(*preview.Frozen()));
+                if(ok && (!contextual || !contextual->contextual_only))CHECK(fixture.load->AcceptEdits(*preview.Frozen()));
                 CHECK(metadata.Accepted(preview,ack.publication_id,ok));
                 if(!lose_preview_ack)rx+=std::string("BTPREVIEW1 ")+(ok?"ACCEPTED":"REJECTED")+" 1 "+id+(ok?"\n":" unsupported-pitch\n");
             } else if(ack.request==PatternRequest::PreviewApplied) {CHECK(metadata.Applied(ack.publication_id));if(!lose_preview_ack)rx+="BTPREVIEW1 APPLIED 1 "+id+"\n";}
@@ -729,8 +766,9 @@ struct ExportPeer final:SerialTransport {
             CHECK_EQ(fixture.control.SubmitTempo(fields[1],fields[0]),PatternRequestStatus::Accepted);
             rx+="BTTEMPO1 SUBMITTED 1 "+std::to_string(fields[0])+"\n";Advance();return true;
         }
-        if(line=="BTTEST1 START" || line=="BTTEST1 STOP") {
-            CHECK_EQ(fixture.control.Submit(line=="BTTEST1 START"?PatternRequest::Start:PatternRequest::Stop),PatternRequestStatus::Accepted);Advance();return true;
+        if(line=="BTTEST1 START" || line=="BTTEST1 STOP" || line=="BTTEST1 PAUSE" || line=="BTTEST1 CONTINUE") {
+            CHECK_EQ(fixture.control.Submit(line=="BTTEST1 START"?PatternRequest::Start:line=="BTTEST1 STOP"?PatternRequest::Stop:
+                line=="BTTEST1 PAUSE"?PatternRequest::Pause:PatternRequest::Continue),PatternRequestStatus::Accepted);Advance();return true;
         }
         SparsePreviewMessage sparse;PublicationMessage message;
         const bool delta=ParseSparsePreview(line.data(),line.size(),sparse);
@@ -743,9 +781,21 @@ struct ExportPeer final:SerialTransport {
         const auto prefix=is_preview?"BTPREVIEW1":"BTPUBLISH1";
         if(result==PublicationStatus::Ready) {
             CHECK(transfer.Freeze());
-            if(reject_edit || !fixture.load->CanEdit(*transfer.Frozen())){transfer.Finish();rx+=std::string(prefix)+" SUBMITTED 1 "+std::to_string(request)+"\n"+prefix+" REJECTED 1 "+std::to_string(request)+" unsupported-pitch\n";return true;}
-            CHECK_EQ(is_preview?fixture.control.SubmitPreview(*transfer.Frozen(),transfer.Identity()):fixture.control.SubmitPattern(*transfer.Frozen(),transfer.Identity(),transfer.Tempo()),PatternRequestStatus::Accepted);
-            rx+=std::string(prefix)+" SUBMITTED 1 "+std::to_string(request)+"\n";Advance();
+            if(reject_edit || ((!contextual || !contextual->contextual_only) && !fixture.load->CanEdit(*transfer.Frozen()))){transfer.Finish();rx+=std::string(prefix)+" SUBMITTED 1 "+std::to_string(request)+"\n"+prefix+" REJECTED 1 "+std::to_string(request)+" unsupported-pitch\n";return true;}
+            rx+=std::string(prefix)+" SUBMITTED 1 "+std::to_string(request)+"\n";
+            if(contextual && is_preview) {
+                const auto source=fixture.control.CapturePreparation();
+                const auto plan=VariableRatePatternPlayer::Prepare(source.playback,
+                    VariableRatePatternPlayer::PreparationKind::Working,*transfer.Frozen(),fixture.load->bindings(),
+                    &metadata.working,metadata.pending_id?&metadata.pending:nullptr,
+                    contextual->accepted.request?&target_storage:nullptr);
+                CHECK_EQ(fixture.control.SubmitPrepared(plan,transfer.Identity()),PatternRequestStatus::Accepted);
+                Advance();
+            } else {
+                CHECK_EQ(is_preview?fixture.control.SubmitPreview(*transfer.Frozen(),transfer.Identity()):
+                    fixture.control.SubmitPattern(*transfer.Frozen(),transfer.Identity(),transfer.Tempo()),PatternRequestStatus::Accepted);
+                Advance();
+            }
         } else if(result==PublicationStatus::Receiving && is_preview && kind==PublicationKind::Begin)rx+="BTPREVIEW1 RECEIVING 1 "+std::to_string(request)+"\n";
         else if(result!=PublicationStatus::Receiving)rx+=std::string(prefix)+" ERROR 1 "+std::to_string(request)+" "+std::to_string(unsigned(result))+"\n";
         return true;
@@ -1947,6 +1997,77 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     std::vector<std::string> browser_files;bool hold_browser_pages=false;std::string held_browser_page;
     unsigned map_busy=0,context_busy=0;
     Fixture& f;ExportPeer ascii;
+    UsbPatternTargetState contextual_targets;
+    bool contextual_cap=false, reject_target=false, drop_context_commit=false;
+    void TargetState() {
+        const auto& usb=contextual_targets;
+        const auto& p=ascii.metadata;
+        const auto& pending=usb.accepted;
+        ascii.rx+="BTTARGET1 STATE 1 "+std::to_string(usb.active_context)+" "+std::to_string(usb.active_pattern)+" "+
+            std::to_string(p.published_id)+" "+std::to_string(p.working_id)+" "+std::to_string(p.pending_id)+" "+
+            std::to_string(pending.request)+" "+std::to_string(pending.pattern)+" "+std::to_string(pending.entry)+" "+
+            std::to_string(f.publication.NextIdentity())+" "+std::to_string(unsigned(usb.contextual_only))+"\n";
+    }
+    bool ContextCommand(const std::string& line) {
+        if(!contextual_cap) return false;
+        if(line=="BTTARGET1 OPEN 1 "+reported_boot) {TargetState();return true;}
+        if(line=="BTTARGET1 GET 1") {TargetState();ascii.rx+=ascii.commit_notice;return true;}
+        uint32_t query=0;
+        if(SnapshotFields(line.data(),line.size(),"BTTARGET1 GET 1 ",&query,1)) {
+            UsbPatternTargetState::Receipt receipt;
+            const auto outcome=contextual_targets.QueryReceipt(query,receipt);
+            if(outcome==UsbPatternTargetState::Query::Committed) ascii.rx+=ascii.commit_notice;
+            else if(outcome==UsbPatternTargetState::Query::ReceiptOnly)
+                ascii.TargetReply(receipt.WirePhase(),receipt.target,receipt.replacement_id);
+            else ascii.TargetReply("UNKNOWN",{query});
+            return true;
+        }
+        UsbTargetMessage target;
+        if(ParseUsbTarget(line.data(),line.size(),target)) {
+            ascii.commands.push_back(line);
+            auto& usb=contextual_targets;
+            const auto part=target.publication.kind;
+            if(part==PublicationKind::Begin) usb.incoming=target.target;
+            const auto result=f.publication.Accept(target.publication,now);
+            if(part==PublicationKind::Begin && result==PublicationStatus::Receiving)
+                ascii.TargetReply("RECEIVING",usb.incoming);
+            if(result==PublicationStatus::Ready) {
+                CHECK(f.publication.Freeze());
+                const auto source=f.control.CapturePreparation();
+                auto plan=VariableRatePatternPlayer::Prepare(source.playback,VariableRatePatternPlayer::PreparationKind::Target,
+                    *f.publication.Frozen(),f.load->bindings(),&ascii.metadata.working,nullptr,
+                    usb.accepted.request?&ascii.target_storage:nullptr,usb.incoming.entry);
+                ascii.TargetReply("SUBMITTED",usb.incoming);
+                if(reject_target) {
+                    const PatternAppliedRequest rejected{PatternRequest::Target,PatternPlayerStatus::InvalidTransportState,
+                        usb.incoming.request};
+                    CHECK(usb.Complete(rejected,f.publication,ascii.target_storage,ascii.metadata));
+                    ascii.TargetReply(usb.latest.WirePhase(),usb.latest.target);
+                } else {
+                    CHECK_EQ(f.control.SubmitPrepared(plan,usb.incoming.request),PatternRequestStatus::Accepted);
+                    ascii.Advance();
+                }
+            }
+            return true;
+        }
+        if(line.rfind("BTPREVIEW2 ",0)==0) {
+            ascii.commands.push_back(line);
+            auto plain=line;auto length=plain.size();uint32_t context=0;
+            CHECK(UnwrapContextualPreview(plain.data(),length,context));
+            plain.resize(length);
+            CHECK_EQ(context,contextual_targets.active_context);
+            if(drop_context_commit && plain.rfind("BTPREVIEW1 COMMIT ",0)==0) return true;
+            const auto offset=ascii.rx.size();
+            CHECK(ascii.EditCommand(plain));
+            ascii.WrapPreview(offset,context);
+            return true;
+        }
+        return false;
+    }
+    void AdvanceContext(unsigned frames=0) {
+        const auto from=ascii.rx.size();const auto context=contextual_targets.active_context;
+        ascii.Advance(frames);ascii.WrapPreview(from,context);
+    }
     bulk::Buffers buffers;bulk::TextStorage text;btt::CurrentBttDownload endpoint{*this};
     struct UploadStorage final:btt::VerifiedBttUpload::Storage {
         BtxLoadPeer& p;
@@ -2083,6 +2204,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
 #endif
         }
         if(hello)ascii.rx+="BTMUTE1 CAP 1\nBTINS1 LIVEEDITCAP 1\n";
+        if(hello && contextual_cap)Reply("BTTARGET1 CAP 1\n");
         if(hello && digest_cap)Reply("BTBTT1 DIGESTCAP 1\n");
         if(hello && boot_cap)Reply("BTBTT1 BOOTCAP 1\n");
         if(hello && current_cap)Reply("BTBTT1 CURRENTCAP 1\n");
@@ -2104,6 +2226,13 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     }
     void MuteState(){const auto state=f.control.Snapshot();ascii.rx+="BTMUTE1 STATE 1 "+std::to_string(state.applied_mute_id)+" "+std::to_string(state.next_mute_id)+" "+std::to_string(state.mute_mask)+"\n";}
     void Dispatch(const std::string& line){
+        if(ContextCommand(line))return;
+        if(contextual_cap && (line=="BTTEST1 START" || line=="BTTEST1 CONTINUE" || line=="BTTEST1 PAUSE" || line=="BTTEST1 STOP")) {
+            force_playing=line=="BTTEST1 START" || line=="BTTEST1 CONTINUE";
+            force_paused=line=="BTTEST1 PAUSE";
+            ascii.Dispatch(line);
+            return;
+        }
         {uint32_t id;if(SnapshotFields(line.data(),line.size(),"BTBTT1 PREADCANCEL 1 ",&id,1)) {
             ascii.commands.push_back(line);import_sender.CancelWindow(id);return;
         }}
@@ -2235,7 +2364,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
             }
             return;
         }
-        if(owner.Entry(line.c_str(),export_boot,true,true,now))return;
+        if(owner.Entry(line.c_str(),contextual_cap?reported_boot.c_str():export_boot,true,true,now))return;
         uint32_t tempo_fields[2];if(reject_tempo && SnapshotFields(line.data(),line.size(),"BTTEMPO1 SET 1 ",tempo_fields,2)){ascii.rx+="BTTEMPO1 REJECTED 1 "+std::to_string(tempo_fields[0])+"\n";return;}
         if(line=="BTBTT1 STATUS"){
             ++private_queries;ascii.commands.push_back(line);
@@ -2433,9 +2562,17 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
 struct BtxApplication {
     Fixture device;BtxLoadPeer* peer;std::unique_ptr<BringUpSerial> serial;
     LocalPatternEditor editor;std::unique_ptr<BringUpControls> controls;uint32_t now=1;
-    explicit BtxApplication(bool production_context=false,bool digest=false,bool retained_sample=false){CHECK(device.Begin());device.Ready();device.Commit();DrainPrivate(device);
+    explicit BtxApplication(bool production_context=false,bool digest=false,bool retained_sample=false,
+                            unsigned rows_a=0,unsigned rows_b=0){
+        if(rows_a && rows_b) DeviceSd::files["/Tunes/test.btt"].bytes=Tune(false,false,14500,false,rows_a,rows_b);
+        CHECK(device.Begin());device.Ready();device.Commit();DrainPrivate(device);
         DeviceSd::files["/BroTracker/development/ordinary.btt"].bytes=Tune(false,false,15000);
         auto p=std::make_unique<BtxLoadPeer>(device);peer=p.get();peer->context_cap=production_context || digest;peer->digest_cap=digest;
+        if(rows_a && rows_b) {
+            peer->contextual_cap=true;
+            peer->contextual_targets.Baseline(device.control.Snapshot().pattern_context);
+            peer->ascii.contextual=&peer->contextual_targets;
+        }
 #ifdef BTT_RAM_SESSION
         peer->retained_sample_cap=retained_sample;
 #else
@@ -2456,6 +2593,231 @@ struct BtxApplication {
         return serial->PatternLoadResult()==BringUpSerial::PatternLoadState::Succeeded;}
 };
 }
+TEST_CASE(BtxTuneContextHandoffKeepsPatternEditsAndRestoresRealtimeOwnership) {
+    for(unsigned rows_a:{32u,64u}) for(unsigned rows_b:{32u,64u}) {
+        BtxApplication app(true,false,false,rows_a,rows_b);
+        auto& serial=*app.serial;
+        auto& peer=*app.peer;
+        auto& editor=app.editor;
+        if(!serial.WorkingTune().Ready()) {CHECK(serial.WorkingTune().Ready());continue;}
+        CHECK_EQ(serial.OwnedTunePattern(),303u);
+        CHECK_EQ(editor.Draft()->active_rows,rows_b);
+        CHECK(serial.Start());app.Pump(300);CHECK(serial.Playing());
+        editor.RestoreCursor({0,0});
+        CHECK(editor.Apply(EditorAction::SetValue,62));app.Pump(350);
+        for(unsigned i=0;i<180;++i) peer.AdvanceContext(64);
+        app.Pump(200);
+        CHECK_EQ(peer.ascii.metadata.working.cells[0][0].note,62u);
+        const auto expect_pattern=[&](uint32_t pattern,unsigned note) {
+            btt::Pattern stored;
+            CHECK_EQ(serial.WorkingTune().ReadPattern(pattern,stored),btt::Result::Ok);
+            CHECK_EQ(stored.At(0).note,note);
+        };
+        const auto entry=rows_a==64?32u:0u;
+        CHECK(serial.PrepareTunePatternTarget(101,entry,editor,app.now));
+        CHECK(!serial.PrepareTunePatternTarget(303,0,editor,app.now));
+        app.Pump(1200);
+        CHECK_EQ(serial.PatternTarget().Request().phase,TargetPhase::Accepted);
+        CHECK_EQ(serial.OwnedTunePattern(),303u);
+        CHECK_EQ(editor.Draft()->active_rows,rows_b);
+        CHECK(!editor.Locked());
+        CHECK(serial.Pause());app.Pump(200);CHECK(serial.Paused());
+        CHECK(peer.contextual_targets.accepted.request!=0u);
+        // A rejected replacement must leave the accepted target and editor alone.
+        peer.reject_target=true;
+        CHECK(serial.PrepareTunePatternTarget(303,0,editor,app.now));
+        app.Pump(1200);
+        CHECK_EQ(serial.PatternTarget().Request().phase,TargetPhase::Rejected);
+        CHECK_EQ(peer.contextual_targets.accepted.pattern,101u);
+        CHECK_EQ(serial.OwnedTunePattern(),303u);
+        peer.reject_target=false;
+        const auto replaced=peer.contextual_targets.accepted.request;
+        CHECK(serial.PrepareTunePatternTarget(101,entry,editor,app.now));app.Pump(1200);
+        const auto* receipt=peer.contextual_targets.Find(replaced);
+        CHECK(receipt && receipt->replacement_id==peer.contextual_targets.accepted.request);
+        CHECK(serial.Continue());app.Pump(200);CHECK(serial.Playing());
+        for(unsigned i=0;i<9000 && app.device.control.Snapshot().position.pattern_row+1<rows_b;++i)
+            peer.AdvanceContext(64);
+        CHECK_EQ(app.device.control.Snapshot().position.pattern_row+1,rows_b);
+        CHECK(editor.Apply(EditorAction::SetValue,64));app.Pump(350);
+        expect_pattern(303,64);
+        const auto edit=peer.ascii.metadata.pending_id;
+        CHECK(edit!=0u);
+        const auto origin=peer.contextual_targets.active_context;
+        for(unsigned i=0;i<9000 && peer.contextual_targets.active_context==origin;++i) peer.AdvanceContext(64);
+        CHECK_EQ(peer.contextual_targets.active_pattern,101u);
+        CHECK_EQ(peer.contextual_targets.committed_outgoing_edit,edit);
+        // An unsent local change after the device commit still belongs to the outgoing editor.
+        CHECK(editor.Apply(EditorAction::SetValue,65));
+        serial.Tick(app.now); // RT result can arrive before host-side readback completes.
+        CHECK(!serial.PrepareTunePatternTarget(303,0,editor,app.now));
+        app.Pump(1200);
+        CHECK_EQ(serial.OwnedTunePattern(),101u);
+        CHECK_EQ(editor.Draft()->active_rows,rows_a);
+        CHECK_EQ(serial.PatternTarget().Occurrence().entry,entry);
+        CHECK(!editor.Locked());CHECK(serial.Playing());
+        CHECK_EQ(serial.LastTuneOutgoingEdit().confirmed_edit,edit);
+        CHECK_EQ(serial.LastTuneOutgoingEdit().pattern,303u);
+        expect_pattern(303,65);expect_pattern(101,48);
+        editor.RestoreCursor({0,0});
+        const auto edited_row=editor.Cursor().row;
+        CHECK(editor.Apply(EditorAction::SetValue,50));app.Pump(350);
+        btt::Pattern edited;
+        CHECK_EQ(serial.WorkingTune().ReadPattern(101,edited),btt::Result::Ok);
+        CHECK_EQ(edited.At(edited_row*edited.channels).note,50u);
+        for(unsigned i=0;i<180;++i) peer.AdvanceContext(64);
+        app.Pump(300);
+        CHECK_EQ(peer.ascii.metadata.working.cells[edited_row][0].note,50u);
+        CHECK(serial.PrepareTunePatternTarget(303,0,editor,app.now));
+        app.Pump(1200);
+        CHECK_EQ(serial.PatternTarget().Request().phase,TargetPhase::Accepted);
+        // Disconnect while accepted, then let Teensy commit without BTX.
+        peer.ascii.healthy=false;app.Pump(1);
+        const auto middle=peer.contextual_targets.active_context;
+        for(unsigned i=0;i<9000 && peer.contextual_targets.active_context==middle;++i) peer.AdvanceContext(64);
+        peer.ascii.healthy=true;
+        app.Pump(2200);
+        CHECK_EQ(serial.OwnedTunePattern(),303u);
+        CHECK_EQ(editor.Draft()->active_rows,rows_b);
+        CHECK_EQ(editor.Draft()->cells[0][0].note,65u);
+        CHECK(!editor.Locked());CHECK(serial.Playing());
+        CHECK(serial.PrepareTunePatternTarget(303,0,editor,app.now));app.Pump(1200);
+        CHECK_EQ(serial.PatternTarget().Request().phase,TargetPhase::Accepted);
+        const auto pending=peer.contextual_targets.accepted.request;
+        const auto sent=peer.ascii.commands.size();
+        peer.ascii.healthy=false;app.Pump(1);peer.ascii.healthy=true;app.Pump(2000);
+        CHECK_EQ(serial.OwnedTunePattern(),303u);
+        CHECK_EQ(serial.PatternTarget().State()->pending,pending);
+        CHECK(!editor.Locked());
+        for(auto it=peer.ascii.commands.begin()+sent;it!=peer.ascii.commands.end();++it)
+            CHECK(it->find("BTTARGET1 BEGIN ")!=0 && *it!="BTTEST1 START" && *it!="BTTEST1 CONTINUE");
+        CHECK(serial.Stop());app.Pump(700);
+        CHECK(serial.Stopped());
+        CHECK_EQ(serial.PatternTarget().Request().phase,TargetPhase::Canceled);
+        CHECK_EQ(serial.OwnedTunePattern(),303u);
+        expect_pattern(303,65);
+        CHECK_EQ(serial.WorkingTune().ReadPattern(101,edited),btt::Result::Ok);
+        CHECK_EQ(edited.At(edited_row*edited.channels).note,50u);
+    }
+}
+TEST_CASE(BtxTuneContextRepeatActivationReconcilesNewerHostRevisionOrHoldsUncertainty) {
+    for(unsigned outcome=0;outcome<4;++outcome) {
+        BtxApplication app(true,false,false,32,32);
+        auto& serial=*app.serial;
+        auto& peer=*app.peer;
+        if(!serial.WorkingTune().Ready() || !app.editor.Ready()) {CHECK(false);return;}
+        CHECK(serial.Start());app.Pump(300);
+        const auto transition=[&](bool service_host=true) {
+            const auto before=peer.contextual_targets.active_context;
+            for(unsigned i=0;i<9000 && peer.contextual_targets.active_context==before;++i) peer.AdvanceContext(64);
+            CHECK_EQ(peer.contextual_targets.active_context,before+1);
+            if(service_host) app.Pump(1200);
+        };
+        CHECK(serial.PrepareTunePatternTarget(303,0,app.editor,app.now));app.Pump(1200);
+        transition();
+        CHECK_EQ(serial.OwnedTunePattern(),303u);
+        CHECK(!app.editor.Locked());
+
+        CHECK(serial.PrepareTunePatternTarget(303,0,app.editor,app.now));app.Pump(1200);
+        const auto target_revision=serial.WorkingTune().PatternRevision(303);
+        app.editor.RestoreCursor({0,0});
+        peer.ascii.lose_preview_ack=true;
+        CHECK(app.editor.Apply(EditorAction::SetValue,69));app.Pump(350);
+        const auto edit=peer.ascii.metadata.pending_id;
+        CHECK(edit!=0u);
+        CHECK(serial.WorkingTune().PatternRevision(303)>target_revision);
+        const auto pending_start=peer.ascii.commands.size();
+        peer.drop_context_commit=outcome==2;
+        if(outcome==3) {
+            const auto old=peer.contextual_targets.active_context;
+            for(unsigned i=0;i<9000 && peer.contextual_targets.active_context==old;++i) peer.AdvanceContext(64);
+            peer.ascii.metadata.working_id=77;
+            peer.ascii.metadata.working.cells[0][0].note=67;
+            app.Pump(1200);
+        } else if(outcome==1) {
+            transition(false);
+            CHECK(serial.Stop());
+            app.Pump(1200);
+            CHECK(serial.Stopped());
+        } else transition();
+        CHECK_EQ(serial.LastTuneOutgoingEdit().uncertain_edit,edit);
+        if(outcome!=1) CHECK(app.editor.Locked());
+        CHECK_EQ(serial.Playing(),outcome!=1);
+        CHECK_EQ(app.editor.Draft()->cells[0][0].note,69u);
+        btt::Pattern retained;
+        CHECK_EQ(serial.WorkingTune().ReadPattern(303,retained),btt::Result::Ok);
+        CHECK_EQ(retained.At(0).note,69u);
+        CHECK_EQ(peer.ascii.metadata.working.cells[0][0].note,outcome==3?67u:outcome==1?69u:60u);
+        if(outcome!=1) CHECK(!serial.PrepareTunePatternTarget(101,0,app.editor,app.now));
+        auto count_edits=[&] {
+            unsigned count=0;
+            bool stop_seen=false;
+            for(auto it=peer.ascii.commands.begin()+pending_start;it!=peer.ascii.commands.end();++it) {
+                if(*it=="BTTEST1 STOP") stop_seen=true;
+                unsigned context=0,request=0;
+                if(std::sscanf(it->c_str(),"BTPREVIEW2 %u BEGIN 1 %u",&context,&request)==2) {
+                    ++count;
+                    CHECK_EQ(context,peer.contextual_targets.active_context);
+                    CHECK(request>edit);
+                    if(outcome==1) CHECK(stop_seen);
+                }
+            }
+            return count;
+        };
+        CHECK_EQ(count_edits(),outcome==3?0u:1u);
+        if(outcome==0) {
+            for(unsigned i=0;i<180;++i) peer.AdvanceContext(64);
+        } else if(outcome==2) {
+            peer.ascii.healthy=false;app.Pump(1);peer.drop_context_commit=false;peer.ascii.healthy=true;
+        } else if(outcome==3) {
+            CHECK(serial.Stop());app.Pump(500);CHECK(serial.Stopped());
+        }
+        app.Pump(4200);
+        CHECK_EQ(count_edits(),outcome==3?0u:1u);
+        CHECK_EQ(app.editor.Locked(),outcome>=2);
+        CHECK_EQ(peer.ascii.metadata.working.cells[0][0].note,outcome==3?67u:outcome==2?60u:69u);
+        if(outcome==0) CHECK(serial.Playing());
+    }
+}
+
+TEST_CASE(BtxTuneContextVerifiedSameBoardRebootRecoversRetainedSinglePatternDraft) {
+    BtxApplication app(true,false,false,32,32);
+    auto& serial=*app.serial;
+    auto& peer=*app.peer;
+    if(!serial.WorkingTune().Ready() || !app.editor.Ready()) {CHECK(false);return;}
+    CHECK_EQ(serial.OwnedTunePattern(),303u);
+    const auto baseline=*app.editor.Baseline();
+    const auto adopted_revision=serial.WorkingTune().Revision();
+    peer.write_stall=true;
+    app.editor.RestoreCursor({0,0});
+    CHECK(app.editor.Apply(EditorAction::SetValue,69)); app.Pump(1);
+    CHECK(serial.WorkingTune().Revision()>adopted_revision);
+    peer.ascii.healthy=false;app.Pump(1);
+    const auto mark=peer.ascii.commands.size();
+    peer.reported_boot="0234567890abcdef1234567890abcdef";
+    peer.ascii.metadata.Published(baseline.pattern,0);
+    peer.ascii.preview={};
+    peer.contextual_targets={};
+    peer.write_stall=false;peer.ascii.healthy=true;
+    app.Pump(7000);
+    CHECK_EQ(serial.OwnedTunePattern(),303u);
+    CHECK(!serial.ReconnectRecoveryPending());
+    CHECK(!app.editor.Locked());
+    CHECK(app.editor.Dirty());
+    CHECK(SamePattern(app.editor.Baseline()->pattern,baseline.pattern));
+    CHECK_EQ(app.editor.Draft()->cells[0][0].note,69u);
+    CHECK_EQ(peer.ascii.metadata.working.cells[0][0].note,69u);
+    CHECK(serial.WorkingTune().Revision()>adopted_revision);
+    CHECK(serial.BttModelDirty());
+    unsigned edits=0;
+    for(auto it=peer.ascii.commands.begin()+mark;it!=peer.ascii.commands.end();++it) {
+        CHECK(it->find("BTPUBLISH1 BEGIN")!=0 && it->find("BTBTT1 LOAD ")!=0);
+        CHECK(*it!="BTTEST1 START" && *it!="BTTEST1 CONTINUE");
+        if(it->find("BTPREVIEW2 0 BEGIN 1 ")==0) ++edits;
+    }
+    CHECK_EQ(edits,1u);
+}
+
 #ifdef BTT_WORKING_FILES
 TEST_CASE(BttFixed_real_host_native_work_load_clears_save_destination) {
     BtxApplication app;CHECK(app.Load());app.Pump(200);

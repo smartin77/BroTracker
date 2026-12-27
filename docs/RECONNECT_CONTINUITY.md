@@ -613,12 +613,31 @@ new boot on the same board. The matching published baseline, zero working
 revisions, verified readback and IDLE checks above still apply. BTX authorizes
 one automatic recovery attempt per verified boot while retaining that draft.
 A same-boot reconnect reads back the result and keeps a differing draft on hold.
+For an adopted Tune before any transition, BTX also verifies the retained Tune
+identity, selected stable Pattern and instrument-slot map through the existing
+read-only Tune recovery workflow. The live host Tune is preserved during this
+check. Once verified, the same stopped retained-draft recovery checks apply.
 
 The internal activation key combines the boot nonce and Teensy's context ID.
 BTX validates that key for target preparation, edits and working readback.
 A newly observed activation invalidates the old preview transaction and view.
 The contextual READ label and unique snapshot transfer ID identify the frozen
 working or pending data. Delayed frames from a previous read cannot update the
-current activation. The single-Pattern editor remains held after a transition
-until a future Tune integration binds it to the active Pattern. Internal
-contextual readback and editing are available independently of that editor.
+current activation. A surviving BTX can rebind the working Tune on the same
+boot by matching the original activation or a retained full occurrence for a
+submitted target, plus verified contextual readback. The outgoing editor draft
+is recorded under its stable Pattern ID before rebinding. Acknowledged outgoing
+edits and uncertain preview identities remain distinct from the latest local
+draft. After a transition, a different boot or missing occurrence leaves the
+host Tune and editor on hold.
+
+When a retained occurrence proves the incoming activation and its verified
+working image still has revision zero, a newer local Pattern revision can be
+submitted once as a full contextual preview. It uses a fresh edit identity
+in the incoming context. This works while playing and after STOP. BTX releases
+handoff protection after the device reports that edit as working and complete
+readback matches the retained local revision. If delivery or application is
+uncertain, reconnect checks device state and readback. A differing or ambiguous
+result keeps protection in place without retransmission. Current firmware
+protects legacy persistence after transition. BTX keeps the working Tune dirty
+in RAM and issues no boundary write.

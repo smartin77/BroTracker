@@ -268,6 +268,12 @@ public:
     BroTracker::SampleTuning InstrumentCommitTuning() const {return define_success_ && define_edit_?define_applied_tuning_:BroTracker::SampleTuning{};}
     const std::string& InstrumentCommitError() const {return define_error_;}
     const BroTracker::HostPatternTarget& PatternTarget() const { return pattern_target_; }
+    bool PrepareTunePatternTarget(std::uint32_t pattern,unsigned entry,const LocalPatternEditor& editor,std::uint32_t now);
+    std::uint32_t OwnedTunePattern() const { return tune_activation_.pattern; }
+    struct TuneOutgoingEdit {
+        std::uint32_t pattern=0, context=0, confirmed_edit=0, uncertain_edit=0;
+    };
+    const TuneOutgoingEdit& LastTuneOutgoingEdit() const { return tune_outgoing_; }
     bool QueryPatternTarget(std::uint32_t request) { return pattern_target_.Query(request); }
     bool PreparePatternTarget(const BroTracker::PatternActivation& activation,std::uint32_t pattern,unsigned entry,
                               const BroTracker::RealtimePattern& draft,std::uint32_t now);
@@ -583,7 +589,7 @@ public:
         // storage, restoration, connection and synchronization guard still wins.
         const bool checkpoint=wait_for_session_checkpoint && btt_save_session_ && BttSaveInProgress();
         return ContextEditorHeld() || ((!checkpoint) && (BttSaveInProgress() || bulk_->UploadActive())) || target_client_.Active() || btt_restore_pending_ || btt_restore_hold_ || btt_mismatch_ || BttLoading() || export_receiver_.Active() || !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
-            (!startup_selection_enabled_ && !initial_sync_ready_) || !pattern_assembler_.Snapshot() || continuity_pending_;
+            (!startup_selection_enabled_ && !initial_sync_ready_) || (!pattern_assembler_.Snapshot() && !HasOwnedContext()) || continuity_pending_;
     }
     bool StopAvailable() const {return connected_ && SdStatus()!=SdAvailability::Unavailable;}
     bool LivePatternEditingAvailable() const {
@@ -846,9 +852,42 @@ private:
     std::uint32_t sent_at_ = 0;
     bool attempted_ = false;
     BroTracker::HostPatternPublication publication_;
+    struct TuneActivation {
+        BroTracker::PatternActivation activation;
+        std::uint32_t pattern=0;
+        bool protected_preview=false;
+    };
+    struct TuneTarget {
+        std::uint32_t request=0, pattern=0;
+        std::uint64_t revision=0;
+    };
+    TuneActivation tune_activation_;
+    TuneTarget tune_target_, tune_pending_;
+    TuneOutgoingEdit tune_outgoing_;
+    struct TuneReconciliation {
+        BroTracker::PatternActivation activation;
+        std::uint64_t revision=0;
+        std::uint32_t target=0, edit=0;
+        bool armed=false;
+    };
+    TuneReconciliation tune_reconciliation_;
+    enum class TuneBootProof { None, Checking, Verified, Failed };
+    TuneBootProof tune_boot_proof_=TuneBootProof::None;
+    bool tune_reconnect_=false;
+    bool StartPatternTarget(const BroTracker::PatternActivation&,std::uint32_t,unsigned,
+                            const BroTracker::RealtimePattern&,std::uint32_t);
+    bool SyncTuneActivation(LocalPatternEditor&,std::uint32_t now);
+    bool VerifyTuneReboot(const BroTracker::PatternActivation&,std::uint32_t now);
+    void RetainTuneOutgoing(std::uint32_t edit);
+    bool HasOwnedContext() const {
+        return tune_activation_.protected_preview && tune_activation_.pattern &&
+            pattern_target_.Matches(tune_activation_.activation);
+    }
     bool ContextEditorHeld() const {
         const auto* state=pattern_target_.State();
-        return pattern_target_.supported && (!state || state->protected_preview || explicit_context_edit_);
+        return pattern_target_.supported && (!state || explicit_context_edit_ ||
+            (state->protected_preview && (!tune_activation_.pattern ||
+                !pattern_target_.Matches(tune_activation_.activation))));
     }
     BroTracker::HostPatternTarget pattern_target_;
     BroTracker::HostPatternPreview preview_;

@@ -101,6 +101,13 @@ public:
         return verified_ && (!pending_id_ || pending_verified_) && !Recovering() ?
             (pending_id_ ? &pending_ : &applied_) : nullptr;
     }
+    std::uint32_t UnsettledEdit() const noexcept {
+        return (phase_==HostPreviewPhase::Waiting || phase_==HostPreviewPhase::Recovering) &&
+            commit_possible_ && current_!=working_id_ ? current_ : pending_id_;
+    }
+    const DevicePatternSnapshot* WorkingReadback() const noexcept {
+        return VerifiedWorking() && !pending_id_ ? readback_.Snapshot() : nullptr;
+    }
     bool BootWorkingState() const noexcept {
         return VerifiedWorking() && !published_id_ && !working_id_ && !pending_id_;
     }
@@ -113,7 +120,8 @@ public:
         }
     }
 
-    // One explicit host recovery attempt, only after verified stopped readback.
+    std::uint32_t RequestIdentity() const noexcept { return current_; }
+    // One full preview against verified working data, with admission owned by the caller.
     // Use a full transfer so APPLIED is followed by complete checksum readback.
     bool RecoverRetained(const RealtimePattern& draft,std::uint32_t now) noexcept {
         if(!VerifiedWorking() || TransferBusy() || draft.active_rows!=rows_ || draft.active_channels!=channels_) return false;

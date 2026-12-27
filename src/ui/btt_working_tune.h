@@ -51,10 +51,13 @@ public:
     uint64_t SnapshotRevision() const noexcept {return snapshot_revision_;}
     btt::Result Settings(BttTuneSettings&) const;
     uint32_t Bpm() const noexcept;
+    bool SameTuneIdentity(const btt::Document&) const;
     std::vector<uint32_t> PatternIds() const;
     std::vector<uint32_t> InstrumentIds() const;
     std::vector<uint32_t> Order() const;
     btt::Result ReadPattern(uint32_t stable_id,btt::Pattern&) const;
+    uint64_t PatternRevision(uint32_t stable_id) const noexcept;
+    bool TransitionPattern(uint32_t stable_id,const uint32_t* slots,unsigned count,RealtimePattern&) const;
     btt::Result ReadInstrument(uint32_t stable_id,btt::SavedInstrument&) const;
     // Validate and allocate before requesting device application. Commit is
     // allocation-free and refuses a candidate from another instrument baseline.

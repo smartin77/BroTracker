@@ -1907,8 +1907,15 @@ The realtime foundation, production handoff and capability-gated USB target
 delivery are implemented. The production controller validates foreground
 snapshots and preserves the originating playback context in ordered edit and
 transition feedback. A new activation creates a new context even when it
-targets the same Pattern. BTX navigation, Tune sequencing and multi-Pattern
-edit persistence remain deferred.
+targets the same Pattern. BTX binds confirmed activations to stable Pattern
+IDs in the working Tune, with separate target request and Pattern revision
+records. It preserves outgoing edits under their original Pattern ID and
+binds the editor to the incoming Pattern after matching contextual readback.
+When the confirmed incoming activation still carries the committed target
+revision and the local Pattern has a newer revision, BTX may send that revision
+once as a fresh contextual edit. Verified application releases the handoff.
+Ambiguity retains the draft and protection. Navigation and Tune sequencing
+remain deferred.
 
 The realtime player finishes the stored Pattern independently of the visible
 page. It holds one prepared target. A newer accepted request replaces it and a

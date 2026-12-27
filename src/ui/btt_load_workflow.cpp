@@ -182,6 +182,7 @@ void BringUpSerial::BttReadbackFailed(uint32_t now){
     Log("BTT pattern readback incomplete; fresh-ID read-only retry in 1000 ms; LOAD is not replayed");
 }
 void BringUpSerial::FailBttLoad(const char* why,bool mismatch){
+    if(tune_boot_proof_==TuneBootProof::Checking) tune_boot_proof_=TuneBootProof::Failed;
     if(btt_load_==BttLoad::PatternImport){
         if(pattern_import_phase_==PatternImport::Read)pattern_import_cancel_=pattern_import_id_;
         bulk_->ReleaseUpload();pattern_import_snapshot_={};pattern_import_read_.Clear();
@@ -228,7 +229,7 @@ void BringUpSerial::StartBttRestore(uint32_t now){
     BroTracker::HostLogf(log_,BroTracker::HostLogLevel::Debug,"Recovery attempt","operation=btt-restore trigger=accepted-device-context connection_attempt=%u elapsed_ms=%u deadline_ms=%u decision=read-only-discovery",connection_attempt_,btt_restore_elapsed_,kBttRestoreTimeoutMs);
     btt_restoring_=true;btt_restore_verified_=false;btt_restore_retries_=0;
     btt_boot_matched_=false;btt_boot_request_={};btt_current_check_=false;btt_current_state_={};
-    if(btt_boot_cap_ || btt_current_cap_) {
+    if(tune_boot_proof_!=TuneBootProof::Checking && (btt_boot_cap_ || btt_current_cap_)) {
         std::copy_n(device_facts_.boot,btt_restore_boot_.size(),btt_restore_boot_.begin());
         try {
             std::random_device random;
@@ -296,8 +297,12 @@ bool BringUpSerial::BttLine(uint32_t now){
             btt_received_.reset();btt_restore_snapshot_.Clear();
             Log("Current BTT changed during restoration; bounded retry");
         }
+        if(tune_boot_proof_==TuneBootProof::Checking && pattern!=tune_activation_.pattern) {
+            FailBttLoad("Reboot selected a different Tune Pattern; prior host draft retained",true);return true;
+        }
         btt_generation_=revision;btt_pattern_=pattern;btt_context_path_=path;
-        btt_map_.fill(0);btt_map_offset_=0;btt_load_=BttLoad::Map;
+        if(tune_boot_proof_!=TuneBootProof::Checking) btt_map_.fill(0);
+        btt_map_offset_=0;btt_load_=BttLoad::Map;
         return true;
     }
     if(line==BroTracker::kBttCurrentCapability){btt_current_cap_=connected_;return true;}
@@ -370,7 +375,10 @@ bool BringUpSerial::BttLine(uint32_t now){
             FailBttLoad("BTT stable identity/generation mismatch",true);return true;
         }
         const auto count=std::min(8u,99u-offset);bool end=false;
-        for(unsigned i=0;i<count;++i){uint32_t id;if(!(input>>id)){FailBttLoad("Incomplete BTT stable map",true);return true;}btt_map_[offset+i]=id;end|=!id;}
+        for(unsigned i=0;i<count;++i){uint32_t id;if(!(input>>id)){FailBttLoad("Incomplete BTT stable map",true);return true;}if(tune_boot_proof_==TuneBootProof::Checking && btt_map_[offset+i]!=id) {
+                FailBttLoad("Reboot Tune instrument map differs; prior host draft retained",true);return true;
+            }
+            btt_map_[offset+i]=id;end|=!id;}
         std::string extra;if(input>>extra){FailBttLoad("Malformed BTT stable map",true);return true;}
         btt_generation_=generation;btt_map_offset_+=count;btt_status_pending_=false;
         if(end || btt_map_offset_==99){
@@ -612,12 +620,24 @@ void BringUpSerial::VerifyBttDigest(uint32_t value,bool boot){
     }
 }
 void BringUpSerial::AdoptBtt(const btt::Document& document){
+    if(tune_boot_proof_==TuneBootProof::Checking) {
+        if(!btt_working_.SameTuneIdentity(document)) {
+            FailBttLoad("Reboot Tune identity differs; prior host draft retained",true);
+            return;
+        }
+        tune_boot_proof_=TuneBootProof::Verified;
+        btt_received_.reset();btt_load_=BttLoad::Idle;
+        btt_restore_pending_=btt_restoring_=btt_restore_hold_=false;
+        return;
+    }
     if(btt_working_.AdoptCandidate(btt_received_)!=btt::Result::Ok){FailBttLoad("Host BTT adoption failed; prior host draft retained",true);return;}
     const auto bytes=document.saved_bytes,crc=document.whole_crc;
     const bool restored=btt_restoring_;
     // A successful host replacement establishes a new document lifetime, even
     // when the tune ID or pathname matches. Failed loads never reach this point.
     if(!++btt_document_lifetime_)++btt_document_lifetime_;
+    tune_activation_={};tune_target_={};tune_pending_={};tune_outgoing_={};tune_reconnect_=false;
+    tune_reconciliation_={};tune_boot_proof_=TuneBootProof::None;
     btt_named_save_={};
     if(!restored && !btt_new_tune_ && BroTracker::ValidBttTarget(btt_pending_path_))
         btt_named_save_={true,btt_pending_path_,btt_working_.Revision(),bytes,bulk_->VerifiedRawCrc(),crc};
@@ -645,7 +665,7 @@ bool BringUpSerial::ModelEdits(const LocalPatternEditor& editor){
     if(!editor_seen_ || !BroTracker::SamePattern(*draft,observed_editor_))for(unsigned r=0;r<draft->active_rows;++r)for(unsigned c=0;c<draft->active_channels;++c){
         if(editor_seen_ && draft->cells[r][c].note==observed_editor_.cells[r][c].note && draft->cells[r][c].instrument==observed_editor_.cells[r][c].instrument && draft->note_off_timing[r][c]==observed_editor_.note_off_timing[r][c])continue;
         const auto cell=draft->cells[r][c];const uint32_t stable=cell.instrument==BroTracker::kNoInstrumentUpdate?0:cell.instrument<99?btt_map_[cell.instrument]:0;
-        if((cell.instrument!=BroTracker::kNoInstrumentUpdate && !stable) || btt_working_.EditCell(btt_pattern_,r,c,cell.note,stable,uint8_t(draft->note_off_timing[r][c]))!=btt::Result::Ok){
+        if((cell.instrument!=BroTracker::kNoInstrumentUpdate && !stable) || btt_working_.EditCell(tune_activation_.pattern?tune_activation_.pattern:btt_pattern_,r,c,cell.note,stable,uint8_t(draft->note_off_timing[r][c]))!=btt::Result::Ok){
             std::strcpy(file_status_,"Host BTT edit rejected/allocation failed; playback publication blocked");btt_mismatch_=true;return false;
         }
     }

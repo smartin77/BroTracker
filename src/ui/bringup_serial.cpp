@@ -155,6 +155,11 @@ bool BringUpSerial::RequestFile(FileAction action,std::uint32_t now,bool wait_fo
         trace.Detail("action=%u path_mode=%u target=%.*s wait_storage=%u",unsigned(action),unsigned(path),int(pattern_destination.size()),pattern_destination.empty()?"":pattern_destination.data(),unsigned(wait_for_storage));
         const bool trace_result=[&]() -> bool {
     diagnostic_now_=now;
+    if(const auto* state=pattern_target_.State(); state && state->protected_preview &&
+       (action==FileAction::Save || action==FileAction::PatternSave || action==FileAction::Session)) {
+        std::strcpy(file_status_,"Contextual Pattern active; device storage is protected");
+        return false;
+    }
     if(btt_mismatch_ || (btt_working_.Ready() && (action==FileAction::PatternSave || action==FileAction::Save))){std::strcpy(file_status_,"Host BTT retained/unsaved; upload/Save or mismatch reconciliation unavailable");return false;}
     if(SdStatus()==SdAvailability::Unavailable)return false;
     const bool early_test=action==FileAction::Test && !attempted_;
@@ -457,6 +462,12 @@ void BringUpSerial::Disconnect(const char* reason)
     if(BroTracker::HostDebugLogging()){BroTracker::HostLogf(log_,BroTracker::HostLogLevel::Debug,"Trace protocol","disconnect active_tx=%llu reason=%s",(unsigned long long)dev_tx_id_,reason);dev_tx_id_=dev_tx_completed_id_=0;for(auto& id:dev_intents_)id=0;}
     channel_meters_.Clear();
     if(BttLoading())FailBttLoad("Disconnected during BTT LOAD; prior host draft retained",btt_submitted_);
+    tune_boot_proof_=TuneBootProof::None;
+    tune_reconciliation_.armed=false;
+    if(connected_) {
+        tune_reconnect_=tune_activation_.pattern && !btt_mismatch_ && !BttLoading() && !BttSaveInProgress();
+        RetainTuneOutgoing(0);
+    }
     if(btt_working_.Ready())btt_mismatch_=true;
     btt_restore_survived_=editor_seen_ || btt_working_.Ready();
     direct_cap_=false;
@@ -478,8 +489,13 @@ void BringUpSerial::Disconnect(const char* reason)
             continuity_frozen_=false;
             continuity_contextual_=pattern_target_.supported;
             continuity_device_={};
-            if(continuity_contextual_ && pattern_target_.Settled() && !ContextEditorHeld() && device_facts_valid_)
-                continuity_device_=device_facts_;
+            const auto* target=pattern_target_.State();
+            const bool tune_target_unclear=tune_activation_.pattern && target &&
+                (target->pending || pattern_target_.Busy() ||
+                    (tune_target_.request && (pattern_target_.Request().phase==BroTracker::TargetPhase::Unknown ||
+                     pattern_target_.Request().phase==BroTracker::TargetPhase::Accepted)));
+            if(continuity_contextual_ && pattern_target_.Settled() && !ContextEditorHeld() &&
+               !tune_target_unclear && device_facts_valid_) continuity_device_=device_facts_;
         }
         continuity_pending_=true; continuity_ready_=false;continuity_auto_=false;file_status_[0]=0;
     }
@@ -567,7 +583,7 @@ void BringUpSerial::SyncEditor(LocalPatternEditor& editor, std::uint32_t now)
 {
     diagnostic_now_=now;
     if(!connected_ && btt_restore_survived_ && editor.Ready() && editor.Dirty())btt_restore_dirty_=true;
-    if(btt_restore_pending_ && btt_restore_survived_ &&
+    if(btt_restore_pending_ && tune_boot_proof_!=TuneBootProof::Checking && btt_restore_survived_ &&
        (BttModelDirty() || (editor.Ready() && editor.Dirty()))) {
         btt_restore_pending_=false;btt_restore_hold_=btt_mismatch_=true;
         std::strcpy(file_status_,"Current BTT differs or host draft is dirty; host work retained for explicit reconciliation");
@@ -580,6 +596,7 @@ void BringUpSerial::SyncEditor(LocalPatternEditor& editor, std::uint32_t now)
             btt_restore_install_=false;
         }
     }
+    if(!SyncTuneActivation(editor,now)) { editor.SetLocked(true); return; }
     if(ContextEditorHeld() || (continuity_pending_ && pattern_target_.supported && !pattern_target_.Settled())) {
         editor.SetLocked(true); return;
     }
@@ -723,7 +740,7 @@ void BringUpSerial::SyncEditor(LocalPatternEditor& editor, std::uint32_t now)
             } else {startup_failed_=true;Log("Startup fallback unavailable; current device data retained");}
         }
     }
-    if(!startup_selection_enabled_ && connected_ && editor.Ready() && pattern_assembler_.Snapshot() &&
+    if(!startup_selection_enabled_ && connected_ && editor.Ready() && (pattern_assembler_.Snapshot() || HasOwnedContext()) &&
         (!preview_.Supported() || preview_.VerifiedWorking())) initial_sync_ready_=true;
     if(StartupPatternReady() && !publish_queued_ && !publication_.Blocking()) preview_.Suspend(exit_requested_ && (exit_phase_==ExitPhase::Stopping || exit_phase_==ExitPhase::Readiness));
     if(editor.Ready()) {
@@ -756,6 +773,8 @@ void BringUpSerial::SyncEditor(LocalPatternEditor& editor, std::uint32_t now)
 }
 
 const char* BringUpSerial::PublicationUnavailable(const LocalPatternEditor& editor) const {
+    if(const auto* target=pattern_target_.State(); target && target->protected_preview)
+        return "Contextual Pattern active; legacy publication unavailable";
     if(btt_mismatch_ || BttLoading())return "BTT device/host mismatch or LOAD active; prior draft publication blocked";
     if(!StartupPatternReady()) return snapshot_failed_ ?
         "Device/session readback unconfirmed; available host work retained" : "Wait for device/session synchronization";
@@ -804,6 +823,7 @@ bool BringUpSerial::Publish(LocalPatternEditor& editor, std::uint32_t now)
 {
         BroTracker::DevTraceRequest trace(log_,"Publish");
         const bool trace_result=[&]() -> bool {
+    if(const auto* state=pattern_target_.State(); state && state->protected_preview) return false;
     if(btt_mismatch_ || BttLoading())return false;
     if(SdStatus()==SdAvailability::Unavailable)return false;
     // Explicit recovery may resolve an uncertain outcome with GET, never resend publication.
@@ -1060,7 +1080,11 @@ std::optional<LivePlaybackView> BringUpSerial::PlaybackView(std::uint32_t now) c
     view.device_playing = Playing();
     view.channel_meter_levels=channel_meters_.Levels(now);
     if(now-performance_at_>=kCallbackPerformanceStaleMs) view.callback_performance.reset();
-    if (const auto* snapshot = pattern_assembler_.Snapshot()) view.device_pattern = *snapshot;
+    if(tune_activation_.protected_preview) {
+        if(pattern_target_.Matches(tune_activation_.activation)) {
+            if(const auto* snapshot=preview_.WorkingReadback()) view.device_pattern=*snapshot;
+        }
+    } else if (const auto* snapshot = pattern_assembler_.Snapshot()) view.device_pattern = *snapshot;
     view.preview_supported=preview_.Supported();
     if(tempo_.Supported() && tempo_.Phase()!=BroTracker::HostTempoPhase::Unavailable) {
         view.tempo_hundredths=tempo_.State().tempo; view.desired_tempo=tempo_.Desired();
@@ -1582,6 +1606,11 @@ void BringUpSerial::OnLine(std::uint32_t now)
         if(!was_ready) pattern_target_.Refresh(); // OPEN supplies state. GET also supplies retained outcomes.
         const bool changed=!preview_.Contextual() || preview_.Context()!=state->context;
         if(changed) {
+            if(was_ready) {
+                ClearPosition();
+                const auto& occurrence=pattern_target_.Occurrence();
+                RetainTuneOutgoing(occurrence.context==state->context ? occurrence.outgoing_edit : 0);
+            }
             const bool initial_baseline=!preview_.Contextual() && !state->protected_preview;
             preview_.BindContext(state->context,initial_baseline);
             contextual_full_=false;
@@ -2299,6 +2328,11 @@ bool BringUpSerial::RequestBttTarget(const char* path,uint32_t now) {
 
 bool BringUpSerial::PreparePatternTarget(const BroTracker::PatternActivation& activation,std::uint32_t pattern,unsigned entry,
                                          const BroTracker::RealtimePattern& draft,std::uint32_t now) {
+    return !btt_working_.Ready() && StartPatternTarget(activation,pattern,entry,draft,now);
+}
+
+bool BringUpSerial::StartPatternTarget(const BroTracker::PatternActivation& activation,std::uint32_t pattern,unsigned entry,
+                                      const BroTracker::RealtimePattern& draft,std::uint32_t now) {
     const auto* state=pattern_target_.State();
     if(!pattern_target_.Matches(activation) || (!Playing() && !Paused()) || TransportPending() ||
        PublicationBusy() || FilePending() || BttLoading() || BttSaveInProgress() || exit_requested_) return false;
@@ -2317,7 +2351,7 @@ const BroTracker::RealtimePattern* BringUpSerial::ReadPatternContext(const BroTr
 bool BringUpSerial::EditPatternContext(const BroTracker::PatternActivation& activation,const BroTracker::RealtimePattern& draft,
                                       std::uint32_t now,bool full) {
     const auto* working=ReadPatternContext(activation);
-    if(!working || working->active_rows!=draft.active_rows || working->active_channels!=draft.active_channels ||
+    if(btt_working_.Ready() || !working || working->active_rows!=draft.active_rows || working->active_channels!=draft.active_channels ||
        PublicationBusy() || FilePending() || BttLoading() || BttSaveInProgress() ||
        TransportPending() || exit_requested_) return false;
     explicit_context_edit_=true;
@@ -2342,7 +2376,16 @@ bool BringUpSerial::QueuePatternPreview(std::uint32_t now,bool explicit_context)
         contextual_baseline.version=2;
         const auto* baseline=explicit_context ? &contextual_baseline : pattern_assembler_.Snapshot();
         if(explicit_context) {
-            preview_.Suspend(!explicit_context_edit_ || exit_requested_);
+            const auto* state=pattern_target_.State();
+            if(tune_reconciliation_.armed && (!state || state->working || state->pending_edit || state->pending ||
+                SdStatus()==SdAvailability::Unavailable)) tune_reconciliation_.armed=false;
+            const bool reconcile=tune_reconciliation_.target &&
+                pattern_target_.Matches(tune_reconciliation_.activation) &&
+                (tune_reconciliation_.armed || preview_.Sending());
+            const bool held=ContextEditorHeld() || btt_mismatch_ || continuity_pending_;
+            if(!explicit_context_edit_ && held && !reconcile) return false;
+            preview_.Suspend(exit_requested_ || publish_queued_);
+            if(exit_requested_ || publish_queued_) return false;
         } else {
             if(!StartupPatternReady() && !continuity_auto_) return false;
             if(!preview_.Sending() && ((continuity_pending_ && (!continuity_auto_ || Playing() || Paused())) ||
@@ -2351,11 +2394,191 @@ bool BringUpSerial::QueuePatternPreview(std::uint32_t now,bool explicit_context)
         if(!preview_.Sending()) {
             if(!baseline || !preview_.TryBegin(*baseline,now,contextual_full_)) return false;
             contextual_full_=false;
+            if(explicit_context && tune_reconciliation_.armed &&
+               pattern_target_.Matches(tune_reconciliation_.activation)) {
+                tune_reconciliation_.edit=preview_.RequestIdentity();
+                tune_reconciliation_.armed=false;
+            }
         }
         if(!preview_.FormatLine(tx_,sizeof(tx_),length) || !preview_.FormatContext(tx_,sizeof(tx_),length))
             return false;
         tx_preview_=true;
     }
     tx_size_=static_cast<unsigned>(length); tx_offset_=0;
+    return true;
+}
+
+void BringUpSerial::RetainTuneOutgoing(std::uint32_t edit) {
+    if(!tune_activation_.pattern) return;
+    if(tune_outgoing_.pattern!=tune_activation_.pattern ||
+       tune_outgoing_.context!=tune_activation_.activation.context) {
+        tune_outgoing_={tune_activation_.pattern,tune_activation_.activation.context};
+    }
+    const auto pending=preview_.Contextual() && preview_.Context()==tune_activation_.activation.context ?
+        preview_.UnsettledEdit() : 0;
+    if(pending && pending!=edit) tune_outgoing_.uncertain_edit=pending;
+    if(edit) {
+        tune_outgoing_.confirmed_edit=edit;
+        if(tune_outgoing_.uncertain_edit==edit) tune_outgoing_.uncertain_edit=0;
+    }
+}
+
+bool BringUpSerial::SyncTuneActivation(LocalPatternEditor& editor,std::uint32_t now) {
+    if(!btt_working_.Ready() || !pattern_target_.supported) return true;
+    const auto* state=pattern_target_.State();
+    const auto activation=pattern_target_.Activation();
+    if(!state || !activation) return false;
+
+    if(state->pending && state->pending==tune_target_.request &&
+       state->pending_pattern==tune_target_.pattern) tune_pending_=tune_target_;
+
+    if(!tune_activation_.pattern) {
+        if(state->protected_preview) return false;
+        if(!btt_mismatch_ && !BttLoading() && editor.Ready() && ReadPatternContext(*activation))
+            tune_activation_={*activation,btt_pattern_,false};
+        return true;
+    }
+
+    const bool same_boot=activation->boot==tune_activation_.activation.boot;
+    const bool same_activation=same_boot && activation->context==tune_activation_.activation.context;
+    if(same_activation && state->protected_preview && state->pattern!=tune_activation_.pattern) {
+        std::strcpy(file_status_,"Tune Pattern identity differs from active context; local edits retained");
+        return false;
+    }
+    if(same_activation && !tune_reconnect_) return true;
+    if(!same_boot && !state->protected_preview && !tune_activation_.protected_preview &&
+       VerifyTuneReboot(*activation,now)) return true;
+    if(!same_boot || (btt_mismatch_ && !tune_reconnect_)) {
+        if(tune_boot_proof_!=TuneBootProof::None) return false;
+        std::strcpy(file_status_,"Tune Pattern ownership unresolved; local edits retained");
+        return false;
+    }
+
+    if(!state->protected_preview && !tune_activation_.protected_preview && !tune_reconnect_) {
+        // An ordinary publication can establish a fresh single-Pattern context.
+        tune_activation_={*activation,btt_pattern_,false};
+        return true;
+    }
+
+    // Consume every last local cell under the old stable ID before changing the
+    // editor, even if a notification arrived in the same service burst.
+    if(!ModelEdits(editor)) { tune_reconnect_=false; return false; }
+    if(editor.Ready()) { observed_editor_=*editor.Draft(); editor_seen_=true; }
+    const auto& occurrence=pattern_target_.Occurrence();
+    const auto next_pattern=same_activation?tune_activation_.pattern:state->pattern;
+    const TuneTarget* submitted=nullptr;
+    if(!same_activation) {
+        const auto request=occurrence.target.request;
+        submitted=request && tune_target_.request==request?&tune_target_:
+            request && tune_pending_.request==request?&tune_pending_:nullptr;
+        if(!state->protected_preview || !submitted || submitted->pattern!=next_pattern ||
+           occurrence.target.pattern!=next_pattern || occurrence.target.context!=tune_activation_.activation.context ||
+           occurrence.context!=activation->context) {
+            std::strcpy(file_status_,"Waiting for authoritative Tune Pattern transition; local edits retained");
+            return false;
+        }
+        RetainTuneOutgoing(occurrence.outgoing_edit);
+    }
+
+    const auto* working=ReadPatternContext(*activation);
+    if(!working) return false;
+    BroTracker::RealtimePattern current;
+    if(same_activation && editor.Ready()) {
+        current=*editor.Draft();
+    } else if(!btt_working_.TransitionPattern(next_pattern,btt_map_.data(),unsigned(btt_map_.size()),current)) {
+        return false;
+    }
+    if(!BroTracker::SamePattern(current,*working)) {
+        const auto revision=btt_working_.PatternRevision(next_pattern);
+        const bool newer=submitted && revision>submitted->revision;
+        // Working revision zero is the committed target image, before any incoming edit.
+        if(newer && !tune_reconciliation_.target && !state->working && !state->pending_edit &&
+           !state->pending && !TransportPending() && !PublicationBusy() && !FilePending() &&
+           !BttLoading() && !BttSaveInProgress() && !exit_requested_ &&
+           SdStatus()!=SdAvailability::Unavailable && preview_.WorkingReadback() &&
+           preview_.RecoverRetained(current,now)) {
+            tune_reconciliation_={*activation,revision,occurrence.target.request,0,true};
+        }
+        const bool reconciling=newer && tune_reconciliation_.target==occurrence.target.request &&
+            preview_.Phase()!=BroTracker::HostPreviewPhase::Rejected;
+        std::strcpy(file_status_,reconciling?"Synchronizing newer Tune Pattern revision":
+            "Tune Pattern readback differs from retained edits; ownership unresolved");
+        return false;
+    }
+
+    if(!same_activation) {
+        const auto* verified=preview_.WorkingReadback();
+        if(!verified || state->pending_edit) return false;
+        if(tune_reconciliation_.target &&
+           (tune_reconciliation_.target!=occurrence.target.request || !tune_reconciliation_.edit ||
+            tune_reconciliation_.edit!=state->working || tune_reconciliation_.revision!=btt_working_.PatternRevision(next_pattern)))
+            return false;
+        auto view=live_;
+        view.device_playing=Playing();
+        view.device_pattern=*verified;
+        if(!position_received_ || view.position.rows!=working->active_rows ||
+           view.position.channels!=working->active_channels) view.position.valid=false;
+        view.telemetry_available=true;
+        view.position.rows=working->active_rows;
+        view.position.channels=working->active_channels;
+        editor.ResetContext(true);
+        editor.Sync(view);
+        if(!editor.Ready()) return false;
+        observed_editor_=*editor.Draft(); editor_seen_=true;
+        if(tune_target_.request==occurrence.target.request) tune_target_={};
+        if(tune_pending_.request==occurrence.target.request) tune_pending_={};
+        tune_reconciliation_={};
+    }
+    tune_activation_={*activation,next_pattern,state->protected_preview!=0};
+    tune_reconnect_=false;
+    btt_mismatch_=btt_restore_hold_=false;
+    continuity_pending_=continuity_ready_=continuity_auto_=false;
+    preview_.ConfirmMatchingWorking();
+    file_status_[0]=0;
+    return true;
+}
+
+bool BringUpSerial::PrepareTunePatternTarget(std::uint32_t pattern,unsigned entry,const LocalPatternEditor& editor,
+                                             std::uint32_t now) {
+    if(!tune_activation_.pattern || !pattern_target_.Matches(tune_activation_.activation) ||
+       tune_reconnect_ || UserActionsBlocked() || editor.Locked() || !editor.Ready() ||
+       !BroTracker::SamePattern(observed_editor_,*editor.Draft())) return false;
+    const auto* state=pattern_target_.State();
+    const auto& prior=pattern_target_.Request();
+    using Phase=BroTracker::TargetPhase;
+    // Allow a replacement only after the prior acceptance is reconciled with
+    // the live pending record. During handoff or uncertainty, ignore the input.
+    if(tune_target_.request && (prior.phase==Phase::Sending || prior.phase==Phase::Receiving ||
+       prior.phase==Phase::Submitted || prior.phase==Phase::Unknown ||
+       (prior.phase==Phase::Accepted && state->pending!=tune_target_.request))) return false;
+    BroTracker::RealtimePattern draft;
+    if(!btt_working_.TransitionPattern(pattern,btt_map_.data(),unsigned(btt_map_.size()),draft) ||
+       !StartPatternTarget(tune_activation_.activation,pattern,entry,draft,now)) return false;
+    if(state->pending && state->pending==tune_target_.request) tune_pending_=tune_target_;
+    tune_target_={pattern_target_.Request().request,pattern,btt_working_.PatternRevision(pattern)};
+    return true;
+}
+
+bool BringUpSerial::VerifyTuneReboot(const BroTracker::PatternActivation& activation,std::uint32_t now) {
+    if(!tune_reconnect_ || !continuity_pending_ || !continuity_contextual_ || !device_facts_valid_ ||
+       BroTracker::CompareDeviceBoot(continuity_device_,device_facts_)!=BroTracker::BootComparison::NewBoot ||
+       !MidiRecoveryStopped() || PublicationBusy() || TransportPending() || exit_requested_) return false;
+
+    if(tune_boot_proof_==TuneBootProof::None && !BttLoading() && btt_context_cap_ && download_cap_) {
+        // Use the ordinary read-only retained-Tune validation, with adoption
+        // disabled so the host model, stable slots and editor draft survive.
+        tune_boot_proof_=TuneBootProof::Checking;
+        btt_restore_pending_=btt_restore_offered_=true;
+        btt_restore_readiness_=false;btt_status_pending_=false;
+        btt_restore_elapsed_=0;btt_restore_tick_=now;btt_poll_=now-1000;
+    }
+    if(tune_boot_proof_!=TuneBootProof::Verified) return false;
+
+    tune_activation_={activation,tune_activation_.pattern,false};
+    tune_target_={};tune_pending_={};
+    tune_reconnect_=false;
+    btt_mismatch_=btt_restore_hold_=false;
+    // The existing continuity path still checks the exact baseline, zero
+    // working revisions, complete contextual readback, tempo and IDLE.
     return true;
 }

@@ -165,8 +165,14 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
   controller paths in native tests and the `teensy41_dev` build.
 * [x] Integrate prepared target delivery, contextual preview/readback and
   reconnect reconciliation in the BTX communication layer.
-* [ ] Bind the working Tune and Pattern navigation to the internal BTX activation
-  interface and retain outgoing edits in the working Tune.
+* [x] Bind the working Tune and editor to confirmed BTX activations and retain
+  outgoing edits in the working Tune RAM.
+* [x] Verify adopted single-Pattern Tune recovery after a same-board reboot and
+  reconcile unambiguous newer revisions with one fresh contextual preview.
+  Native recovery and transition regressions and both BTX builds passed.
+* [ ] Connect Pattern navigation and PAT/POS display to the Tune activation interface.
+* [ ] Define a supported device persistence path for a working Tune after contextual
+  transitions. Current firmware protects legacy writes in that state.
 * [ ] Qualify the BTX/Teensy transition path, timing and streaming on hardware.
 * [x] Reuse preview staging for frozen snapshot readback. Verify the shared
   lifetime in native tests and measure the linked RAM saving in `teensy41_dev`.

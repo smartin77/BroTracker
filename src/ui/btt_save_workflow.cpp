@@ -69,6 +69,7 @@ bool BringUpSerial::BttSaveLine(uint32_t now) {
 }
 
 bool BringUpSerial::BttSaveSettled()const {
+    if(const auto* state=pattern_target_.State(); state && state->protected_preview) return false;
     return connected_ && device_facts_valid_ && MidiRecoveryStopped() &&
         !TransportPending() && !PublicationBusy() && FileIdle() && (!FilePending() || btt_save_session_) &&
         !PatternListBusy() && !InstrumentVisitActive() && !AbandonedInstrumentVisit() && !InstrumentCommitPending() && !audition_queued_ &&

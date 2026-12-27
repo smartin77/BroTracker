@@ -5,6 +5,30 @@
 #include <stdexcept>
 
 namespace BroTracker {
+bool BttWorkingTune::TransitionPattern(uint32_t id,const uint32_t* slots,unsigned count,RealtimePattern& out) const {
+    btt::Pattern pattern;
+    if(ReadPattern(id,pattern)!=btt::Result::Ok ||
+       (pattern.rows!=32 && pattern.rows!=64) || !pattern.channels ||
+       pattern.channels>kRealtimePatternChannelCapacity) return false;
+    out={};
+    out.active_rows=pattern.rows;
+    out.active_channels=pattern.channels;
+    for(unsigned row=0;row<pattern.rows;++row) for(unsigned channel=0;channel<pattern.channels;++channel) {
+        const auto cell=pattern.At(row*pattern.channels+channel);
+        for(unsigned lane=0;lane<cell.fx.size();++lane)
+            if(cell.fx[lane] || cell.values[lane]) return false;
+        unsigned slot=kNoInstrumentUpdate;
+        if(cell.instrument) {
+            const auto* found=std::find(slots,slots+count,cell.instrument);
+            if(found==slots+count) return false;
+            slot=static_cast<unsigned>(found-slots);
+        }
+        out.cells[row][channel]={cell.note,static_cast<std::uint8_t>(slot)};
+        out.note_off_timing[row][channel]=static_cast<NoteOffTiming>(cell.timing);
+    }
+    return ValidStoredPattern(out,Bpm());
+}
+
 namespace {
 constexpr uint32_t kMaxBytes=1048576;
 uint32_t Le(const uint8_t* p,unsigned n) {
@@ -70,7 +94,7 @@ struct BttWorkingTune::State {
     btt::Document instrument_document;
     BttTuneSettings settings;
     std::vector<uint32_t> patterns,instruments,order;
-    struct Edited {uint32_t id; btt::Pattern pattern;};
+    struct Edited {uint32_t id; btt::Pattern pattern; uint64_t revision;};
     std::vector<Edited> edits;
 };
 BttWorkingTune::BttWorkingTune()=default;
@@ -112,6 +136,18 @@ btt::Result BttWorkingTune::AdoptCandidate(const btt::ReaderOwner& source) {
     } catch(const std::bad_alloc&) {return btt::Result::Capacity;}
       catch(const std::length_error&) {return btt::Result::Capacity;}
 }
+bool BttWorkingTune::SameTuneIdentity(const btt::Document& document) const {
+    if(!state_) return false;
+    try {
+        std::vector<uint8_t> bytes;
+        size_t offset=0,size=0;
+        return Section(document,"TUNE",0,bytes)==btt::Result::Ok &&
+            Field(bytes,1,offset,size) && size==state_->settings.identity.size() &&
+            std::equal(state_->settings.identity.begin(),state_->settings.identity.end(),bytes.begin()+offset);
+    } catch(const std::bad_alloc&) {
+        return false;
+    }
+}
 uint32_t BttWorkingTune::Bpm() const noexcept {return state_?state_->settings.bpm:0;}
 btt::Result BttWorkingTune::Settings(BttTuneSettings& out) const {
     if(!state_)return btt::Result::Backing;
@@ -120,6 +156,10 @@ btt::Result BttWorkingTune::Settings(BttTuneSettings& out) const {
 std::vector<uint32_t> BttWorkingTune::PatternIds() const {return state_?state_->patterns:std::vector<uint32_t>{};}
 std::vector<uint32_t> BttWorkingTune::InstrumentIds() const {return state_?state_->instruments:std::vector<uint32_t>{};}
 std::vector<uint32_t> BttWorkingTune::Order() const {return state_?state_->order:std::vector<uint32_t>{};}
+uint64_t BttWorkingTune::PatternRevision(uint32_t id) const noexcept {
+    if(state_) for(const auto& edit:state_->edits) if(edit.id==id) return edit.revision;
+    return 0; // Original definition in this adopted document.
+}
 btt::Result BttWorkingTune::ReadPattern(uint32_t id,btt::Pattern& out) const {
     if(!state_)return btt::Result::Backing;
     for(const auto& edit:state_->edits)if(edit.id==id){out=edit.pattern;return btt::Result::Ok;}
@@ -177,8 +217,8 @@ btt::Result BttWorkingTune::EditCell(uint32_t id,unsigned row,unsigned channel,u
     if(cell.note==note && cell.instrument==instrument && cell.timing==timing)return btt::Result::Ok;
     if(revision_==UINT64_MAX)return btt::Result::Capacity;
     cell.note=note;cell.instrument=instrument;cell.timing=timing;pattern.Put(at,cell);
-    for(auto& edit:state_->edits)if(edit.id==id){edit.pattern=pattern;++revision_;return btt::Result::Ok;}
-    try {state_->edits.push_back({id,pattern});++revision_;return btt::Result::Ok;}
+    for(auto& edit:state_->edits)if(edit.id==id){edit.pattern=pattern;edit.revision=++revision_;return btt::Result::Ok;}
+    try {state_->edits.push_back({id,pattern,revision_+1});++revision_;return btt::Result::Ok;}
     catch(const std::bad_alloc&) {return btt::Result::Capacity;}
 }
 btt::Result BttWorkingTune::EditBpm(uint32_t bpm) {
@@ -204,8 +244,8 @@ btt::Result BttWorkingTune::ImportPattern(uint32_t id,const RealtimePattern& sou
         pattern.Put(r*pattern.channels+c,cell);
     }
     try {
-        for(auto& edit:state_->edits)if(edit.id==id){edit.pattern=pattern;++revision_;return btt::Result::Ok;}
-        state_->edits.push_back({id,pattern});++revision_;return btt::Result::Ok;
+        for(auto& edit:state_->edits)if(edit.id==id){edit.pattern=pattern;edit.revision=++revision_;return btt::Result::Ok;}
+        state_->edits.push_back({id,pattern,revision_+1});++revision_;return btt::Result::Ok;
     }catch(const std::bad_alloc&){return btt::Result::Capacity;}
 }
 btt::Result BttWorkingTune::Snapshot(BttWorkingSnapshot& out,uint32_t max_bytes) {

@@ -1348,6 +1348,18 @@ single-Pattern behavior uses BTPREVIEW1 on older firmware. See the
 [reconnect contract](RECONNECT_CONTINUITY.md#btx-contextual-pattern-recovery)
 for readback and recovery rules.
 
+For an adopted Tune, BTX prepares target cells from the stable Pattern ID and
+the existing instrument-slot map. Preparation captures the Pattern revision and
+respects the 32- and 64-row entry rules. The text transfer carries note,
+instrument and OFF timing. Targets containing FX are held for the future FX
+path. An accepted target leaves ordinary editing on the outgoing activation
+available. During an unresolved handoff, additional Pattern-change requests
+are ignored. The editor follows a verified activation only after the incoming
+readback agrees with the current working Tune. An unambiguous newer Tune
+revision can synchronize through one fresh contextual preview during playback
+or after STOP. BTX verifies application and readback before releasing the
+editor. An uncertain result keeps the host draft and the editor on hold.
+
 ### Windows automatic volatile preview (host-tested; hardware pending)
 
 Shared `HostPatternPreview` coordinates complete drafts with BTPREVIEW1 CAP/NEXT,
