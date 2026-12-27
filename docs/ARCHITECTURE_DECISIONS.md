@@ -1872,10 +1872,25 @@ decision does not adopt an external format's FX encoding or combination rules.
 The owner-approved [Pattern navigation/playback contract](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented)
 is the canonical UI specification: fixed 32-row pages, independent edit/playback
 positions, state-specific arrows and PgUp/PgDn, one pending Pattern target with
-independent page selection, a four-row lock from actual committed transition
-that ignores further Pattern-change requests, and display-only Tune POS
-browsing until the playing POS completes. Teensy remains authoritative
-for timing/transitions; BTX handles UI/preparation. No new protocol is specified.
+independent page selection, and display-only Tune POS browsing until the
+playing POS completes. Teensy remains authoritative for committed transitions.
+BTX handles UI and preparation.
+
+Use state-based transition protection to prevent inconsistent playback and UI
+state during accelerated Pattern browsing. Keep displayed, playing and pending
+Pattern contexts distinct. Maintain one accepted pending target that a newer
+accepted request can replace. During unresolved playback-context handover,
+ignore additional Pattern-change requests without queuing them. Release
+protection when the new playback context is consistent and confirmed.
+Realtime playback and ordinary editing continue. Apply the same protection
+in either navigation direction, at any Pattern distance and for either entry
+page.
+
+Retire the fixed four-row lock as the preferred design, subject to successful
+qualification of state-based protection during production integration.
+Production integration will define the handshake and protocol and qualify
+accelerated browsing. If state-based protection proves insufficient, consult
+the owner before adopting another lock policy.
 
 D0054 remains unchanged: Continue replays the beginning of the reported paused
 row with its loop index and exactly-once commands. Returning the display to the
@@ -1927,8 +1942,8 @@ preserved playback POS, wrapping to POS 01 as needed.
 Use authoritative playback context for these transitions. Browsed PAT/POS
 display context does not determine the transition source or destination. Teensy
 owns realtime timing and transitions. BTX owns UI and preparation. Existing
-approved PAT/POS browsing, selected-page entry, and the four-row display lock on
-Pattern switching still apply. Continue follows D0054.
+approved PAT/POS browsing and selected-page entry still apply. Pattern switching
+uses the state-based protection above. Continue follows D0054.
 
 Pending mode request behavior, interactions with Pause and overlapping
 transitions, and pending-mode indication require separate owner decisions. See

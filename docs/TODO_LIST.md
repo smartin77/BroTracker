@@ -117,16 +117,20 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
   separately. Multi-Pattern and Tune playback acceptance remain open.
 * [ ] Pattern playback: PgUp/PgDn immediately displays previous/next Pattern,
   replacing the one pending target. Finish the previous Pattern, switch seamlessly
-  to the selected page's beginning, and lock display for one beat/four rows from
-  actual transition. Retain normal automatic page following without a replacement.
+  to the selected page's beginning and retain normal automatic page following
+  without a replacement.
 * [ ] Tune playback: PgUp/PgDn browses distinct POS entries, including duplicate
   Pattern references, changing display only. Keep the browsing view after release
   and internal page boundaries; restore now-playing POS/page at actual next-POS
   transition. Further browsing updates view without changing playback.
 * [ ] Implement Shift+PgUp/PgDn independent page browsing during Playing.
   Qualify physical R2 and both approved handheld direction mappings.
-* [ ] Ignore Pattern-change requests during the four-row lock without queuing.
-  Qualify held input and release barriers while preserving editing and transport.
+* [ ] Define the production handover handshake and protocol for state-based
+  Pattern transition protection. Qualify accelerated browsing in both directions
+  across different Pattern distances and entry pages. Verify that ignored requests
+  never execute later and that playback and editing continue. Consult the owner
+  before adopting another lock policy if qualification shows this protection is
+  insufficient. [D0056](ARCHITECTURE_DECISIONS.md#approved-navigation-and-playback-intent)
 * [ ] Implement the fixed-width displayed PAT field and lowercase page suffix,
   with displayed POS separate from authoritative TUN playback context.
 

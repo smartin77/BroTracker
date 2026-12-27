@@ -107,7 +107,9 @@ end. The full rules and pending decisions are in
 
 The [Pattern navigation/playback contract](UI_SCREEN_MAP.md#mode-table) is
 canonical for approved future Playing PgUp/PgDn and Shift+PgUp/PgDn actions
-and the four-row Pattern-change lock. The
+and state-based protection during unresolved Pattern handover. Further
+Pattern-change requests during handover are ignored. Browsing can resume
+when the new playback context is confirmed. The
 [screen map](UI_SCREEN_MAP.md#shared-interaction-and-navigation) distinguishes
 implemented routes from future directions and
 [Pattern section focus shortcuts](UI_SCREEN_MAP.md#1-pat--pattern).

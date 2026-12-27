@@ -271,7 +271,7 @@ The table describes the approved contract. See implementation notes below for cu
 |---|---|---|
 | Stopped | No playback ribbon. The edit frame and arrows can cross the page boundary. | Previous/next page of the displayed Pattern. |
 | Paused | Same edit navigation as Stopped. | Independent page browsing preserves saved playback continuation. |
-| Playing - Pattern | Independent edit frame; ordinary row arrows wrap within the displayed page (32 -> 1), without changing pages. | Browse/select previous/next Patterns immediately; one replaceable pending target. Transition after the previous playing Pattern finishes; enter at the selected displayed page's beginning. Display lock is one beat/four rows from actual transition. |
+| Playing - Pattern | Independent edit frame; ordinary row arrows wrap within the displayed page (32 -> 1), without changing pages. | Browse/select previous/next Patterns immediately; one replaceable pending target. Transition after the previous playing Pattern finishes; enter at the selected displayed page's beginning. Pattern changes are protected during unresolved playback-context handover. |
 | Playing - Tune | Same page-local arrow wrapping and independent editing. | Browse previous/next POS entries, including repeated references to the same Pattern. Display-only browsing persists until the currently playing POS finishes; at actual next-POS transition, follow the now-playing POS/page. Key release and internal page boundaries do not end browsing. |
 
 While Playing, Shift+PgUp/PgDn selects the previous/next page of the browsed
@@ -309,13 +309,15 @@ the beginning of the selected displayed page: for a 64-row target this can be
 absolute row 33, rather than always row 1. The ribbon appears in the now-playing
 displayed page.
 
-The display lock starts at the actual committed Pattern transition and lasts
-one beat (four rows). Additional Pattern-change requests during the lock are
-ignored with no queue or automatic application after expiry. Realtime editing
-and existing transport remain available. Normal automatic page following
-continues at page boundaries and loop wrap without a replacement. Held-input
-and release-barrier details require practical qualification. Entry at the
-selected page is distinct from deferred Play Page.
+The [D0056 protection policy](ARCHITECTURE_DECISIONS.md#approved-navigation-and-playback-intent)
+keeps the displayed, playing and pending contexts distinct during accelerated
+browsing. Teensy confirms actual committed transitions. While playback-context
+handover is unresolved, ignore further Pattern-change requests without queuing
+them for later execution. Release protection once the new playback context is
+consistent and confirmed. Direction, Pattern distance and entry page use
+the same policy. Editing and playback continue, with normal automatic page
+following when no pending target replaces that flow. Entry at the selected
+page is distinct from deferred Play Page.
 
 #### Tune playback browsing
 
@@ -378,7 +380,9 @@ transition rules apply at the actual playing Pattern end.
   qualification; ordinary Tune browsing does not provide it.
 - **Play Page:** separate deferred explicit action; its playback scope/controls
   need later design. It is not Pattern-switch entry at a selected page.
-- Qualify held input and release barriers for the four-row lock.
+- Define the handover handshake and protocol and qualify accelerated browsing,
+  including held input, during production integration. Consult the owner before
+  adopting another lock policy if state-based protection proves insufficient.
 - Resolve cross-Pattern display restoration details beyond the approved paused
   playback context. Qualify R2 availability and mapping on hardware.
 
@@ -409,7 +413,7 @@ deferred.
 
 The [internal Pattern transition foundation](SCHEDULER.md#prepared-pattern-transitions)
 is implemented and covered by native regression tests. Production BTX/device
-delivery and feedback, Playing Pattern/page selection, the four-row lock, Tune
+delivery and feedback, Playing Pattern/page selection, handover protection, Tune
 POS browsing and sequencing, R2 bindings, LIVE and Play Page remain future work.
 The PAT indicator and revised header order are implemented. Mode cycling and
 the page suffix are approved future work. The owner physically accepted
