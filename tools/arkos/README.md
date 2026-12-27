@@ -112,7 +112,9 @@ replace an already-running keeper; stop that keeper explicitly before upgrading.
 
 ### Selecting the MIDI Connect destination
 
-Create `/roms/ports/brotracker/config/midi-connect.ini` for FM-1.
+Add or update this section in the shared BTX file
+`/roms/ports/brotracker/config/config.ini` for FM-1. If there is no runtime
+file yet, start with the installed `config.ini.example`.
 
 ```ini
 [midi_connect]
@@ -121,19 +123,18 @@ destination=fm1
 
 | Value | External device | Expected ALSA client and port | USB VID/PID |
 | --- | --- | --- | --- |
-| `h4midi` (default when file is absent) | CME H4MIDI | `H4MIDI-WC` / `H4MIDI-WC MIDI 1` | `7104:2100` |
+| `h4midi` (default when absent) | CME H4MIDI | `H4MIDI-WC` / `H4MIDI-WC MIDI 1` | `7104:2100` |
 | `fm1` | M-VAVE FM-1 | `M-VAVE FM-1` / `M-VAVE FM-1 MIDI 1` | `4d4a:4155` |
 
 When mapped, the FM-1 ALSA raw card ID must be `FM1`. The ALSA subscription
 passes events on all channels. Set the instrument's channel or Omni mode as
 appropriate. Channel 12 was used in the FM-1 qualification fixture.
 
-The keeper reads the file at startup beside its installed helper, independently
-of BTX's `config.ini` and the launch working directory. The choice is fixed for
-the keeper lifetime, including all automatic recovery during the BTX session.
-Use one section and
-one `destination` key, with optional whole-line `#` or `;` comments. Invalid
-configuration fails launch with a diagnostic. An absent, ambiguous or unsupported
+The keeper reads the shared file beside its installed helper at startup. The
+choice stays fixed for the keeper lifetime, including recovery. Use one
+`[midi_connect]` section and at most one `destination` key, with optional
+whole-line `#` or `;` comments. Invalid MIDI Connect settings fail launch
+with a diagnostic. An absent, ambiguous or unsupported
 endpoint leaves the configured route unavailable until rediscovery.
 
 To switch destinations, stop playback and exit BTX. Get the current keeper PID with
@@ -143,8 +144,10 @@ subscription before launching again, or disconnect that specific pair using
 fresh addresses from `aconnect -l`. Edit the INI, relaunch **BroTracker MIDI
 Connect**, then restart BTX. Reopening MIDI Connect while the previous keeper
 is active reports the mismatch.
-The installer copies the helper directly from the checkout and preserves the
-user INI. A keeper-only update needs no BTX or audio bridge rebuild.
+To migrate, copy the destination from the old `config/midi-connect.ini` into
+`[midi_connect]` in the shared file, keeping all other BTX settings. The old
+file is ignored and can be kept as a backup. The installer preserves both
+user files and copies the helper directly from the checkout.
 
 For offline playback and recovery verification, use the [delayed handheld
 procedure](MIDI_CONNECT_VERIFICATION.md).

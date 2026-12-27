@@ -1946,14 +1946,17 @@ SDL_GetBasePath, independent of launch working directory (location corrected
 delivery uses `deploy/windows/config/config.ini`. There is no preference-directory,
 XDG, HOME or example fallback. The absolute path and load/error status are logged.
 No actual config is created, rewritten or deleted automatically; installers preserve
-it byte-for-byte. Diagnostic evidence and Windows logs retain their independent
+it byte-for-byte. Standalone MIDI Connect reads the same startup file. The
+optional `[midi_connect]` destination defaults to H4MIDI and stays fixed until
+restart. BTX recognizes the section while the standalone helper owns routing.
+Diagnostic evidence and Windows logs retain their independent
 per-user locations, so existing evidence does not move with configuration.
 
 Schema 1 requires one `[btx]` section and exactly one each of `schema_version=1`
 and `new_pattern_length=16`, `32` or `64`. Keys/section names are case-sensitive.
 ASCII spaces/tabs/CR around fields and whole-line `;`/`#` comments are accepted;
 inline comments, unknown settings, duplicate settings/sections, malformed unsigned
-decimals and unsupported versions are rejected. File size is bounded to 4096 bytes;
+decimals and unsupported versions are rejected. File size is bounded to 8192 bytes;
 validation is transactional. Missing files normally use built-ins; unreadable,
 oversized or invalid files use built-ins with an actionable startup log diagnostic.
 Loading occurs only at host startup, outside realtime processing.

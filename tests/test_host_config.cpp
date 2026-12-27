@@ -326,3 +326,20 @@ TEST_CASE(WaveformCacheConfigUsesDecimalMBAndRejectsInvalidValues) {
     CHECK_EQ(ParseHostConfig(std::string(base)+"waveform_cache_mb=0\nwaveform_cache_mb=1\n",config),
              HostConfigStatus::Invalid);
 }
+
+TEST_CASE(HostConfigAcceptsStandaloneMidiConnectSettings) {
+    const std::string base = "[btx]\nschema_version=1\nnew_pattern_length=64\n[audio]\noutput=pt8211\n";
+    HostConfig config;
+    CHECK(ParseHostConfig(base + "[midi_connect]\n", config) == HostConfigStatus::Loaded);
+    CHECK(config.midi_connect_destination == MidiConnectDestination::H4Midi);
+    CHECK(!config.midi_connect_destination_invalid);
+    CHECK(ParseHostConfig(base + "[midi_connect]\ndestination=fm1", config) == HostConfigStatus::Loaded);
+    CHECK(config.midi_connect_destination == MidiConnectDestination::Fm1);
+    CHECK(config.audio_output == AudioOutputChoice::Pt8211);
+    CHECK_EQ(config.new_pattern_length, 64u);
+    CHECK(ParseHostConfig(base + "[midi_connect]\ndestination=invalid", config) == HostConfigStatus::Loaded);
+    CHECK(config.midi_connect_destination_invalid);
+    CHECK(config.audio_output == AudioOutputChoice::Pt8211);
+    CHECK(ParseHostConfig(base + "[midi_connect]\ndestination=fm1\ndestination=h4midi", config)
+          == HostConfigStatus::Invalid);
+}

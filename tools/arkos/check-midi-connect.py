@@ -97,7 +97,7 @@ class KeeperNameTests(unittest.TestCase):
             lock = tool.lock_keeper(directory); child = None
             try:
                 env = dict(os.environ, HOME=temp, TMPDIR=temp, PATH=str(root / 'bin') + ':' + os.environ['PATH'])
-                child = subprocess.Popen([sys.executable, '-B', str(HERE / 'midi-connect.py'), '--keeper-fd', str(lock.fileno())],
+                child = subprocess.Popen([sys.executable, '-B', str(HERE / 'midi-connect.py'), '--keeper-fd', str(lock.fileno()), '--keeper-destination', 'h4midi'],
                                          env=env, pass_fds=(lock.fileno(),), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 lock.close()
                 deadline = time.monotonic() + 5
@@ -719,17 +719,24 @@ sys.stdin.read()
 
     def test_destination_config_defaults_and_rejects_bad_values(self):
         with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / 'midi-connect.ini'
+            path = Path(temp) / 'config.ini'
+            base = '[btx]\nschema_version=1\nnew_pattern_length=64\n[logging]\nmode=debug\n'
+            path.with_name('midi-connect.ini').write_text('[midi_connect]\ndestination=fm1\n')
             self.assertEqual(tool.configured_destination(path), 'h4midi')
+            for fields in ('', '[midi_connect]\n'):
+                path.write_text(base + fields)
+                self.assertEqual(tool.configured_destination(path), 'h4midi')
             for destination in ('h4midi', 'fm1'):
-                path.write_text('# MIDI Connect\n[midi_connect]\ndestination = ' + destination + '\n')
+                content = base + '[midi_connect]\ndestination = ' + destination + '\n[audio]\noutput=pt8211\n'
+                path.write_bytes(content.encode())
                 self.assertEqual(tool.configured_destination(path), destination)
-            for content in ('', '[DEFAULT]\ndestination=fm1\n[midi_connect]\n',
-                            '[midi_connect]\ndestination=other\n',
-                            '[midi_connect]\ndestination=fm1\ndestination=h4midi\n',
-                            '[midi_connect]\ndestination=fm1\nextra=1\n', 'x' * 4097):
+                self.assertEqual(path.read_bytes(), content.encode())
+            for content in ('destination=\n', 'destination=other\n',
+                            'destination=fm1\ndestination=h4midi\n',
+                            'destination=fm1\n[midi_connect]\n',
+                            'destination=fm1\nextra=1\n', 'x' * 8193):
                 with self.subTest(content=content[:80]), self.assertRaisesRegex(RuntimeError, 'Invalid MIDI Connect config'):
-                    path.write_text(content)
+                    path.write_text(base + '[midi_connect]\n' + content)
                     tool.configured_destination(path)
 
     def test_fm1_recovers_only_selected_route_and_preserves_other_subscriptions(self):
@@ -1001,7 +1008,7 @@ sys.stdin.read()
                 self.assertTrue((directory / 'brotracker-midi-connect.log').exists())
                 self.assertEqual((directory / 'brotracker-midi-connect(1).log').read_text(), 'x' * 131100)
                 self.assertFalse((root / 'BroTracker').exists())
-                (root / 'config/midi-connect.ini').write_text('[midi_connect]\ndestination=fm1\n')
+                (root / 'config/config.ini').write_text('[btx]\nschema_version=1\nnew_pattern_length=32\n[midi_connect]\ndestination=fm1\n')
                 switch = subprocess.run(commands[0], env=env, stderr=subprocess.PIPE, timeout=5)
                 self.assertEqual(switch.returncode, 1)
                 self.assertIn(b'is using h4midi', switch.stderr)

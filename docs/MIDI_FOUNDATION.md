@@ -767,8 +767,14 @@ For the confirmed PC/CME/DIN route above, connect Teensy and the CME's USB
 Configure a host MIDI routing application (for example a user-chosen MIDI-OX route) from Teensy MIDI input to the appropriate
 CME MIDI output, then connect that CME DIN OUT to synth DIN IN. Confirm the
 CME's saved routing/filtering, output port, synth receive channel and patch.
-Neither Windows USB attachment nor BroTracker config creates that route. No
-Windows router is implemented or automatically configured here.
+Use [standalone Windows MIDI Connect](../tools/windows/README.md#standalone-midi-connect)
+to establish and maintain the native WinMM route. Start it separately from BTX.
+MIDI Connect reads `[midi_connect]` from the shared BTX `config/config.ini` on
+Windows and dArkOS. FM-1 is the current primary test device, and H4MIDI remains
+the default. Direct BTX integration is planned. Its architecture and UI are
+deferred. The standalone keeper provides host route recovery. The explicit Teensy MIDI
+recovery procedure, historical completion fault 8 and long-term stability
+limitations still apply.
 
 The [CME H4MIDI WC manual](https://www.cme-pro.com/wp-content/uploads/2025/02/H4MIDI-WC-user-manual_English_v05b.pdf)
 describes a USB-A **host** port able to host class-compliant USB MIDI devices,

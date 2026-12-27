@@ -17,7 +17,7 @@ Keep a single keeper on the normal runtime path so it can observe BTX health.
 
 The following commands run on the handheld. Set `helper` to the installed
 helper or an isolated staged copy with its own adjacent
-`config/midi-connect.ini`. Confirm that file selects `fm1`.
+`config/config.ini`. Confirm that `[midi_connect]` selects `fm1`.
 
 ```sh
 helper=/roms/ports/brotracker/midi-connect.py

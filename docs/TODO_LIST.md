@@ -83,6 +83,13 @@ renumber them. Remaining Undo/Redo, Sample mutation and arrangement gaps are bel
 
 ## Next development steps
 
+### MIDI Connect
+
+* [ ] Integrate standalone MIDI Connect directly into BTX after the
+  architecture and UI are designed. The Windows and dArkOS keepers currently
+  read the shared BTX configuration. FM-1 is the primary test device, and
+  H4MIDI remains supported and the default.
+
 ### Pattern paging: next implementation
 
 Follow the [approved navigation/playback contract and mode table](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented).

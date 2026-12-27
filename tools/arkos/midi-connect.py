@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Development ALSA route keeper. No CDC, MIDI messages or device resets."""
 import argparse
-import configparser
 import fcntl
 import json
 import logging
@@ -31,30 +30,44 @@ SOURCE_PROFILE = dict(port_name=SOURCE, client_name='BroTracker USB audio', usb_
 PORT_PROFILES = {profile['port_name']: profile
                  for profile in (SOURCE_PROFILE, H4MIDI_PROFILE, FM1_PROFILE)}
 DEFAULT_DESTINATION = 'h4midi'
-CONFIG_PATH = Path(__file__).resolve().parent / 'config/midi-connect.ini'
+CONFIG_PATH = Path(__file__).resolve().parent / 'config/config.ini'
 KEEPER_NAME = 'btx-midi-keep'
 
 
 def configured_destination(path=CONFIG_PATH):
-    parser = configparser.ConfigParser(interpolation=None, delimiters=('=',), default_section=None)
-    parser.optionxform = str
+    # Match the BTX file size and line syntax. The keeper validates its own section.
     try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise ValueError('expected a regular file')
         with path.open('rb') as config:
-            data = config.read(4097)
-        if len(data) > 4096:
-            raise ValueError('file exceeds 4096 bytes')
-        parser.read_string(data.decode('utf-8'), source=str(path))
-        if parser.sections() != ['midi_connect'] or set(parser['midi_connect']) != {'destination'}:
-            raise ValueError('expected only [midi_connect] with one destination setting')
-        destination = parser['midi_connect']['destination']
-        if destination not in DESTINATIONS:
-            raise ValueError('destination must be h4midi or fm1')
-        return destination
+            data = config.read(8193)
+        if len(data) > 8192:
+            raise ValueError('file exceeds 8192 bytes')
+        in_section = seen_section = False
+        destination = None
+        for line in data.decode('utf-8').split('\n'):
+            line = line.strip(' \t\r')
+            if not line or line.startswith(('#', ';')):
+                continue
+            if line == '[midi_connect]':
+                if seen_section:
+                    raise ValueError('duplicate [midi_connect] section')
+                in_section = seen_section = True
+            elif line.startswith('[') and line.endswith(']'):
+                in_section = False
+            elif in_section:
+                key, equals, value = line.partition('=')
+                if not equals or key.strip(' \t\r') != 'destination' or destination is not None:
+                    raise ValueError('expected at most one destination in [midi_connect]')
+                destination = value.strip(' \t\r')
+                if destination not in DESTINATIONS:
+                    raise ValueError('destination must be h4midi or fm1')
+        return destination if destination is not None else DEFAULT_DESTINATION
     except FileNotFoundError:
         if not path.is_symlink():
             return DEFAULT_DESTINATION
         raise RuntimeError('MIDI Connect config target is missing: ' + str(path))
-    except (OSError, ValueError, configparser.Error) as error:
+    except (OSError, ValueError) as error:
         raise RuntimeError('Invalid MIDI Connect config {}: {}'.format(path, error)) from error
 
 
@@ -866,7 +879,7 @@ def ensure(directory):
     try:
         migrate_legacy(directory)
         child = subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()),
-                                  '--keeper-fd', str(lock.fileno())], pass_fds=(lock.fileno(),),
+                                  '--keeper-fd', str(lock.fileno()), '--keeper-destination', destination], pass_fds=(lock.fileno(),),
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, start_new_session=True)
         deadline = time.monotonic() + 2
@@ -898,7 +911,10 @@ def main():
     parser.add_argument('--wait-buttons', action='store_true')
     parser.add_argument('--migrate-legacy', action='store_true', help='Preserve inactive legacy runtime files without starting routing')
     parser.add_argument('--keeper-fd', type=int, help=argparse.SUPPRESS)
+    parser.add_argument('--keeper-destination', choices=DESTINATIONS, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if (args.keeper_fd is None) != (args.keeper_destination is None):
+        parser.error('keeper descriptor and destination must be supplied together')
     os.umask(0o077)
     directory = runtime_directory()
     if directory.exists() or directory.is_symlink():
@@ -926,7 +942,7 @@ def main():
             lock.close()
         return
     if args.keeper_fd is not None:
-        serve(directory, os.fdopen(args.keeper_fd, 'a'), configured_destination())
+        serve(directory, os.fdopen(args.keeper_fd, 'a'), args.keeper_destination)
     else:
         ensure(directory)
 

@@ -114,12 +114,25 @@ Direct physical DIN MIDI circuitry on Teensy remains deferred.
 
 ## Standalone MIDI Connect route recovery
 
+Both keepers read the shared BTX `config/config.ini` at startup. Use
+`[midi_connect]` with `destination=fm1` for M-VAVE FM-1, the current primary
+test device. H4MIDI remains supported and is the built-in default when the
+setting is absent. MIDI Connect is a temporary standalone component. Direct
+BTX integration is planned, with architecture and UI to be designed later.
+
 Standalone dArkOS MIDI Connect maintains one configured ALSA route from
 Teensy to CME H4MIDI (default) or M-VAVE FM-1. See the [installed
 configuration and verification procedure](../tools/arkos/README.md#selecting-the-midi-connect-destination).
 The selection is fixed at startup and used throughout recovery. A destination
-change requires restarting BTX and MIDI Connect. Windows implementation
-remains deferred.
+change requires restarting BTX and MIDI Connect.
+
+Standalone [Windows MIDI Connect](../tools/windows/README.md#standalone-midi-connect)
+uses the same destination contract and maintains an owned WinMM route. It uses
+exact WinMM names and checks USB identity when available. It revalidates after
+endpoint changes, PnP removal and WinMM MIDI input errors. The Windows route
+ends with the keeper process. Windows BTX health is available in BTX itself.
+WinMM route establishment leaves delivery unverified, and silent transport
+stalls can remain invisible.
 
 On dArkOS the keeper polls for endpoint and subscription changes, retries
 missing routes with bounded backoff and revalidates routing after an observable
