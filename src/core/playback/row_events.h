@@ -62,16 +62,13 @@ namespace BroTracker
     // an empty batch for non-row-start ticks or completely empty active cells.
     // At most eight cells and eight events; no truncation, allocation, I/O or callbacks.
     [[nodiscard]] inline RowEventStatus GenerateRowEvents(const MusicalTick& tick,
-        const RealtimePattern& pattern, RowEventBatch& batch) noexcept
+        const RealtimePattern& pattern, const PatternPosition& position, RowEventBatch& batch) noexcept
     {
         if (pattern.active_rows == 0 || pattern.active_rows > kRealtimePatternRowCapacity ||
             pattern.active_channels == 0 || pattern.active_channels > kRealtimePatternChannelCapacity)
             return RowEventStatus::InvalidDimensions;
 
-        PatternPosition position;
-        // Active row count was validated above, so mapping cannot fail.
-        const auto status = TickToPatternPosition(tick.tick_index, pattern.active_rows, position);
-        if (status != PatternPositionStatus::Success) return RowEventStatus::InvalidDimensions;
+        if (position.pattern_row >= pattern.active_rows) return RowEventStatus::InvalidDimensions;
         RowEventBatch result;
         if (position.IsRowStart())
         {
@@ -91,4 +88,13 @@ namespace BroTracker
         batch = result;
         return RowEventStatus::Success;
     }
+    [[nodiscard]] inline RowEventStatus GenerateRowEvents(const MusicalTick& tick,
+        const RealtimePattern& pattern, RowEventBatch& batch) noexcept
+    {
+        PatternPosition position;
+        if (TickToPatternPosition(tick.tick_index, pattern.active_rows, position) != PatternPositionStatus::Success)
+            return RowEventStatus::InvalidDimensions;
+        return GenerateRowEvents(tick, pattern, position, batch);
+    }
+
 }

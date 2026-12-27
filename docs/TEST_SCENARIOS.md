@@ -95,9 +95,22 @@ scenarios; physical or desktop runs require their own evidence.
 | INS-13 Verified reboot in a surviving BTX | Simulated or physical device, J64/T32 with acknowledged unsaved work and an unresolved visit | Reboot the same board while BTX stays alive. Wait for valid facts with a new boot ID. Retire the obsolete visit, return to Pattern, retain host work and report rollback unconfirmed. Guard saves for explicit reconciliation and verify zero automatic edit replay, STOP, restart or Tune Load. | Same board and different boot IDs, retained revision/data, status, command trace and absence of checkpoint. Production RAM session reboot regression exists; physical repetition requires coordination. |
 | INS-14 Unknown device identity | Simulated device, J64/T32 with unresolved visit and surviving BTX | Reconnect with unavailable or invalid boot facts, or a different board. Inject stale READY/ENDED replies. The visit remains unresolved; stale acknowledgements cannot establish readiness or release ownership. Supply valid facts and exercise INS-11 or INS-13 as applicable. | Facts, command/reply IDs, active/ready flags and retained work. Production RAM session regression covers unavailable boot and stale replies; extend variants as needed. |
 
+## Prepared Pattern transition regression
+
+The native `BroTrackerTests` suite covers 16-, 32- and 64-row lengths, both
+64-row entries, consecutive transitions and local looping. It checks pending
+replacement and rejection, preview overlap, STOP, Pause and exactly-once
+replay, and stereo retry after a failed boundary render. Audio is compared with
+equivalent uninterrupted Sample/Synth playback using aligned and unaligned
+render blocks. Exported MIDI commands check continuation, inherited
+selections and OFF-before-trigger ordering. Tests also cover gain, pending
+tempo, changes to mute while a target is pending, and rejection of an invalid
+inherited note that first becomes reachable in the second full loop after
+page-two entry.
+
 ## Future playback scope
 
-Multi-Pattern playback, Tune sequencing/POS selection, mode selection and
-transitions, Play Page and Live mode remain separate from this implemented
-same-Pattern baseline. Nominating tests for those features requires their
-approved implementation contract. See [D0056](ARCHITECTURE_DECISIONS.md#d0056--pattern-length-and-playback-flow).
+Production multi-Pattern delivery, Tune sequencing/POS selection, mode
+transitions, Play Page and LIVE remain integration work. Physical audio/MIDI
+timing, callback headroom and streaming during concurrent preparation require
+hardware qualification. See [D0056](ARCHITECTURE_DECISIONS.md#d0056--pattern-length-and-playback-flow).

@@ -54,6 +54,15 @@ This prints a `[RUN]` / `[ OK ]` / `[FAIL]` line for every `TEST_CASE`, followed
 
 > Tests that load files (e.g. `assets/dummy_my_tune.json`) assume the working directory is the repository root. `ctest` is configured with `WORKING_DIRECTORY` set to the repo root, so running through `ctest` or the VS Code task always resolves relative asset paths correctly. Running `BroTrackerTests.exe` directly only works correctly if your terminal's current directory is the repository root.
 
+## Prepared Pattern transitions
+
+Run `ctest --test-dir build -R "^BroTrackerTests$" --output-on-failure` for the
+native player regressions, including the prepared Pattern cases in
+`tests/test_variable_rate_pattern_player.cpp`. See the
+[transition regression scenarios](TEST_SCENARIOS.md#prepared-pattern-transition-regression).
+Use `pio run -e teensy41_dev` for the production compile and link check.
+Hardware timing and sustained streaming require separate runs.
+
 ## Adding New Tests
 
 1. Add a new `tests/test_<area>.cpp` file, or add cases to an existing one.

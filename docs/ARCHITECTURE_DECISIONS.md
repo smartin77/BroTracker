@@ -1885,6 +1885,31 @@ work is deferred without removing format support. Unspecified browsing order,
 lock/input and Pause interaction policies require owner review as listed in the
 canonical contract.
 
+### Prepared Pattern transition foundation
+
+The internal realtime foundation is implemented. Production prepared Pattern
+delivery, BTX navigation feedback, Tune sequencing and multi-Pattern working
+edit coordination remain deferred.
+
+The realtime player finishes the stored Pattern independently of the visible
+page. It holds one prepared target. A newer accepted request replaces it and a
+rejected request preserves it. Entry is at internal row 0 or, for a 64-row
+Pattern, row 32. Skipped rows contribute neither commands nor logical instrument
+selections. Local loop index starts at zero on either page. The first natural
+wrap starts at row zero with loop index one.
+
+The global timeline continues across the boundary. Due outgoing EndOfPosition
+OFF commands precede incoming row commands. Sounding Sample, Synth and MIDI
+voices, logical instrument selections, mute and gain carry forward under the
+existing musical command rules. Pending tempo follows the existing row-boundary
+order. Pause retains the target and Continue follows D0054. STOP cancels the
+target and resets playback of the active Pattern.
+
+Successful render commit makes the transition actual and publishes an internal
+occurrence. See [Scheduler](SCHEDULER.md#prepared-pattern-transitions) for
+ownership and temporary editing limits. PAT and TUN both require realtime
+editing. LIVE arrangement remains a separate mode proposal.
+
 ### Approved playback modes and transitions
 
 PAT mode loops the playing Pattern. Changing the PAT identifier in this mode
@@ -1914,9 +1939,6 @@ the [mode controls and header](UI_SCREEN_MAP.md#playback-mode-controls-and-heade
 - Conflict resolution for multiple flow commands on one row.
 - Invalid destination handling.
 - Configurable Stop At End behavior. Default Tune looping and POS wrap are approved.
-- Sounding audio/MIDI notes, instrument continuation and deferred EndOfPosition
-  OFF handling at transitions. Interaction with paused current-row replay per
-  [D0054](#d0054---paused-pattern-row-replay) must also be defined.
 - Live length changes, resizing/data retention and undo semantics.
 - Remaining navigation interactions listed in the approved contract; fixed pages
   and the state-specific browsing lifecycle are decided, not scrolling.

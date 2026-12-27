@@ -3139,6 +3139,12 @@ individual-note delivery. Tune/Project/Module Load/Save remain stopped-only;
 confirmed device IDLE/no pending transport remains sufficient for the stopped
 precondition, with Sample/instrument exceptions as documented.
 
+The [realtime transition foundation](SCHEDULER.md#prepared-pattern-transitions)
+owns two metadata slots and accepts a prepared next Pattern through an internal
+API. A working preview and a next Pattern use the inactive slot exclusively.
+PCM and streaming resources retain existing ownership. BTX delivery, FX lanes
+and prefetch policy remain integration work.
+
 A transition requires a complete validated target and prepared playable sources;
 preloading an instrument definition alone does not meet that condition. Unknown
 FX are retained without execution. Future jumps can invalidate sequential

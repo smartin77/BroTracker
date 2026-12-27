@@ -215,3 +215,39 @@ Audible alignment at the combined hardware output is the primary objective and
 requires repeated simultaneous two-channel audio measurements. A successful
 transport test is insufficient. Compensation is a separately reviewed follow-up
 only after evidence for the chosen audio route and MIDI topology.
+
+## Prepared Pattern transitions
+
+The existing musical tick cursor owns the global timeline, with four rows per
+quarter note and 96 ticks per row. The variable-rate player derives local row
+and loop from the absolute activation row and the selected entry row. Row
+interpretation uses the local position with the cursor's original tick and sample.
+Pause retains the mapping and target. Continue replays the reported row start.
+Replaying an already consumed wrap preserves the pending transition.
+
+Foreground requests validate metadata and project selections through the
+outgoing remainder using a temporary copy of the existing preparer. The
+incoming Pattern is checked over two full passes, preceded by the entry suffix
+for nonzero entry. The second full pass checks inherited selections
+established by rows skipped at entry. Preparation uses the request-time mute
+mask. Rendering uses actual inherited selections and the current mute mask.
+Unmuting can expose a previously suppressed invalid instrument reference,
+which follows the existing render error and rollback rules. Bound PCM and stream descriptors retain their existing lifetimes.
+Requests use single-owner access. Live binding changes are rejected while a
+prepared target is pending.
+
+The player owns two bounded Pattern slots. A transition and a working preview
+use the inactive slot exclusively. The foundation temporarily rejects working
+or paused replacement while a transition is pending or after a transition
+commits, until a transport reset. This protects inherited logical state from
+preview reconstruction.
+
+At the actual end, render flushes due OFFs, applies pending tempo under the
+existing rules and interprets the selected entry row. Render commits the
+tentative slot and position alongside its existing transactional state, then
+exposes the latest committed occurrence for internal consumption. A failed
+render retains the target and produces no occurrence. The boundary requires no
+Pattern copy or validation scan. Sample streaming uses its existing service path.
+
+Production BTX/USB delivery, Tune order execution, multi-Pattern editing
+coordination and hardware timing and resource qualification remain open.

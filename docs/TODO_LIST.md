@@ -129,6 +129,11 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
 
 ### Playback modes and seamless transitions
 
+* [x] Implement and exercise the internal prepared Pattern transition foundation
+  at actual Pattern end, including page entry, Pause/Continue and render rollback.
+* [ ] Integrate prepared target delivery and transition feedback, coordinate
+  multi-Pattern edits, and qualify timing and streaming on Teensy.
+
 * [ ] Implement approved Home/End and standalone Select release mode cycling,
   preserving Select chords, double Select+Start Exit and current transport bindings.
   A single left click anywhere on the mode indicator cycles forward under the
