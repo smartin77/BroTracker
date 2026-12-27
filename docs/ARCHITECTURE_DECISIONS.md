@@ -1841,9 +1841,11 @@ playback implementation or changes to the native-rate baseline.
 
 ## D0056 — Pattern Length and Playback Flow
 
-Each pattern has its own stored length: 16, 32 or 64 rows. The tune provides a
-default length of 32 rows for newly created patterns; changing that default does not resize
-existing patterns. Stored length is distinct from playback flow and from the
+The current engine and file formats support stored lengths of 16, 32 or 64
+rows per Pattern, including mixed-length Tunes. The BTX host default for
+blank Pattern creation is 32 rows and leaves existing Patterns intact.
+[D0062](#d0062---uniform-pattern-length-within-a-tune) defines the future
+native Tune authoring rule. Stored length is distinct from playback flow and from the
 number of rows visible in the UI. Row numbering remains a presentation choice
 per [D0016](#d0016---pattern-row-numbering), with zero-based internal indices.
 
@@ -1859,7 +1861,7 @@ order entry and destination row; exact combination rules remain pending.
 These FX do not resize patterns or delete skipped events. For example, a stored
 64-row pattern with a break on displayed row 16 (decimal one-based) plays its first
 16 rows before continuing elsewhere, retaining all 64 stored rows. Break also
-permits shorter played sections, such as 12 rows within a stored 16-row pattern.
+permits shorter played sections, such as 12 rows within a stored 32-row Pattern.
 
 Keep four rows per quarter note per
 [D0029](#d0029---timing-model-and-microtiming). Variable pattern length does not
@@ -1991,9 +1993,9 @@ manual `[audio] output=bridge/pt8211/audio_shield` extension requests the Teensy
 route through serial negotiation; it is not a host playback-device selector.
 See `TEENSY_AUDIO_ARCHITECTURE.md` for precedence and restart requirements.
 Built-in defaults are always available: schema version 1 and new-pattern length
-32 rows per D0056. Supported lengths are 16, 32 and 64. This exposes a default for
-future creation; it does not resize existing patterns, change the 16-row device
-fixture/realtime capacity or implement project creation.
+32 rows. The current host creation preference accepts 16, 32 and 64 rows and
+leaves existing Patterns intact. Future Tune-wide length configuration belongs
+to Project/Tune settings under [D0062](#d0062---uniform-pattern-length-within-a-tune).
 
 Windows and ArkOS resolve `config/config.ini` beside the loaded executable using
 SDL_GetBasePath, independent of launch working directory (location corrected
@@ -2166,3 +2168,28 @@ requires half the SD streaming payload bandwidth of stereo.
 Agree on final mixing gain options, clipping and phase handling, destination
 naming, and instrument reassignment before implementation. This decision
 records design only.
+
+## D0062 - Uniform Pattern length within a Tune
+
+A future native Tune will have one configured Pattern length in Project/Tune
+settings. All its Patterns will use that length. Users will choose 32 or 64
+rows for the Tune as a whole. A 16-row Tune setting remains deferred.
+
+Future length conversion follows these rules.
+
+- **64 to 32 rows.** Split each Pattern into two consecutive 32-row Patterns.
+  Replace each corresponding Order List reference with the ordered pair,
+  including every repeated occurrence.
+- **32 to 64 rows.** Keep each Pattern's original 32 rows and leave rows
+  33–64 empty. Neighboring Patterns remain separate.
+
+Future Pattern Break provides shorter effective playback within the common
+stored length, as described in [D0056](#d0056--pattern-length-and-playback-flow).
+Detailed conversion rules, stable identity handling, 16-row conversion, FX
+references and data-protection workflows belong to the future Project/Tune
+settings design. Import normalization and migration of mixed-length Tunes
+require separate decisions.
+
+The current engine, file formats, import behavior, runtime validation and
+navigation retain their mixed-length capabilities and regression coverage.
+Playback scheduling remains as implemented.

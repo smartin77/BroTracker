@@ -304,6 +304,9 @@ browsing a pending PAT target. Cross-screen return remains future work.
 
 PgUp/PgDn traverses the working Tune Pattern list as a continuous page sequence.
 Each 32-row Pattern contributes one page, and each 64-row Pattern contributes two.
+The current navigation supports mixed lengths. Future native Tune authoring
+will use one length selected in Project/Tune settings.
+[D0062](ARCHITECTURE_DECISIONS.md#d0062---uniform-pattern-length-within-a-tune)
 Moving forward across a Pattern boundary enters its first page. Moving backward
 enters its last page. Both ends clamp. PAT navigation leaves POS unchanged.
 
@@ -565,8 +568,14 @@ preserves prior recoverable work. Project folders, sample collection/copies and
 project cache packaging remain deferred. See [ownership and proposals](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
 
 Project Settings is the future Left destination from Load/Save. It holds
-Project/Tune details and additional project properties. Keep the existing
-inactive New Project action in Load/Save for future creation and saving of a new
+Project/Tune details and additional project properties, including one common
+32- or 64-row Pattern length for the native Tune. The 16-row setting remains
+deferred. Changing length will follow the approved split or empty-row
+extension policy. Conversion details and data protection remain part of the
+future settings design.
+[D0062](ARCHITECTURE_DECISIONS.md#d0062---uniform-pattern-length-within-a-tune)
+
+Keep the existing inactive New Project action in Load/Save for future creation and saving of a new
 empty project. Project creation and session activation details remain deferred.
 [New Tune](BTX_CONTROLS.md#load--save) retains its implemented current-session
 replacement workflow. Existing format responsibilities apply:

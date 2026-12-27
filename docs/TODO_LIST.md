@@ -252,9 +252,14 @@ Project/Module packaging and XM remain deferred. Reuse existing
   ordering, sounding audio/MIDI and deferred OFF handling, optional Stop At End behavior and
   temporary playback ranges. Resolve FX conflict/invalid-target and undo rules.
   [D0056](ARCHITECTURE_DECISIONS.md) [Scheduler](SCHEDULER.md)
-* [ ] Specify Pattern creation/resize/data retention and apply the configured
-  default only to new Patterns. Keep four rows per quarter note and existing
-  384 PPQ; LPB remains a deferred design discussion.
+* [x] Record the future native Tune policy of one configured 32- or 64-row
+  Pattern length and the approved length conversion direction.
+  [D0062](ARCHITECTURE_DECISIONS.md#d0062---uniform-pattern-length-within-a-tune)
+* [ ] Design Project/Tune length settings and conversion details, including
+  stable identities, FX references and data protection. Defer 16-row conversion.
+  Preserve four rows per quarter note and 384 PPQ. LPB remains deferred.
+* [ ] Decide future import normalization and migration of mixed-length Tunes
+  separately. Preserve current mixed-length behavior and regression coverage.
 
 ### Controls and UI
 

@@ -1886,6 +1886,13 @@ occur exactly once with the stated encoding and required flag.
 | `PATT` | 1: row count (2); 2: cell payload (6), sized by its codec; 3: pattern codec selector (2) |
 | `INST` | 1: instrument type (2), 1 Sample / 2 MIDI / 3 Sine Synth |
 
+The current BTT format stores the row count in each `PATT` section and
+supports Tunes with mixed Pattern lengths. The future native Tune authoring
+policy uses one common configured 32- or 64-row length. Current file layout,
+validation and imports continue to use per-Pattern row counts. Import
+normalization and migration remain separate design decisions.
+[D0062](ARCHITECTURE_DECISIONS.md#d0062---uniform-pattern-length-within-a-tune)
+
 Each logical row-major cell starts with uint8 note, uint8 NOTE OFF timing and
 uint32 stable instrument ID, followed by **all three FX slots**. The earlier
 six-byte-cell-only proposal is replaced by the layouts below. FX-only cells are
