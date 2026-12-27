@@ -157,9 +157,15 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
   no pending target, with native coverage of local looping and voice continuation.
 * [x] Coordinate concurrent active edits and prepared targets in the internal
   player, including incompatible-target cancellation and coincident application.
-* [ ] Integrate prepared target delivery and transition feedback, coordinate
-  foreground audio ownership, retain edited outgoing Patterns in the working Tune,
-  and qualify timing and streaming on Teensy.
+* [x] Prepare production working edits and internal transition requests in the
+  foreground. Verify bounded acceptance, stale rejection and context-tagged
+  disposition in native tests and build `teensy41_dev`.
+* [ ] Integrate USB target delivery and transition feedback with BTX, retain
+  edited outgoing Patterns in the working Tune, and qualify timing and
+  streaming on Teensy.
+* [ ] Review stale-preview retry and feedback during USB/BTX integration.
+  BTX currently verifies device state after `handoff-error`, keeps an unapplied
+  local draft, and does not automatically resubmit the same attempt.
 * [x] Reuse preview staging for frozen snapshot readback. Verify the shared
   lifetime in native tests and measure the linked RAM saving in `teensy41_dev`.
 * [ ] Evaluate further production Pattern buffer reuse before increasing channel

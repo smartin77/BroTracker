@@ -1033,16 +1033,22 @@ bool StoppedLoad::Project() noexcept {
     return true;
 }
 bool StoppedLoad::Submit(SelectedPatternBringUpControl& control,PatternPublication& publication,uint32_t now) noexcept {
-    if(phase_!=LoadPhase::Ready || !control.StorageReady() || publication.Busy())return false;
+    return control.StorageReady() && StageSubmission(publication,now) && EnqueueSubmission(control,publication);
+}
+bool StoppedLoad::StageSubmission(PatternPublication& publication,uint32_t now) noexcept {
+    if(phase_!=LoadPhase::Ready || publication.Busy())return false;
     if(handoff_phase_==2 && (handoff_.generation!=accepted_generation_ || active_<0 ||
        maps_[active_].count!=maps_[staging_].count ||
        std::memcmp(maps_[active_].ids,maps_[staging_].ids,sizeof(maps_[active_].ids)))) {
         Fail("saved-context-instrument-map-changed");return false;
     }
     if(!StageStoredPattern(publication,projection_,tempo_,now)){Fail("publication-capacity-or-identity");return false;}
+    return true;
+}
+bool StoppedLoad::EnqueueSubmission(SelectedPatternBringUpControl& control,PatternPublication& publication) noexcept {
     // Native BTT has no mute settings. Explicit Tune replacement starts unmuted;
     // an internal Save/Pattern-import handoff retains the same document's mask.
-    if(control.SubmitStoppedTune(*publication.Frozen(),bindings_,publication.Identity(),tempo_,!SameDocumentHandoff())!=PatternRequestStatus::Accepted){
+    if(control.SubmitStoppedTune(*publication.Frozen(),bindings_,publication.Identity(),tempo_,!SameDocumentHandoff(),true)!=PatternRequestStatus::Accepted){
         publication.Finish();Fail("publication-rejected");return false;
     }
     publication_=publication.Identity();phase_=LoadPhase::Submitted;return true;

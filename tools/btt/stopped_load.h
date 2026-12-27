@@ -377,6 +377,8 @@ public:
     // Caller excludes audio. Uses the ordinary publication identity/frozen
     // pattern owner and FIFO; no separate publication-ID domain.
     BTT_FLASHMEM("load_submit") bool Submit(SelectedPatternBringUpControl& control,PatternPublication& publication,uint32_t now) noexcept;
+    bool StageSubmission(PatternPublication& publication,uint32_t now) noexcept;
+    bool EnqueueSubmission(SelectedPatternBringUpControl& control,PatternPublication& publication) noexcept;
     // Exactly this transaction's ACK, before ordinary readback synchronization.
     BTT_FLASHMEM("load_complete") bool Complete(const PatternAppliedRequest&,InstrumentDefinitions&,VariableRateSampleBindings&,
                   InstrumentAvailability*) noexcept;

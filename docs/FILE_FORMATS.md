@@ -3144,8 +3144,9 @@ precondition, with Sample/instrument exceptions as documented.
 
 The [realtime Pattern player](SCHEDULER.md#prepared-pattern-transitions) owns
 three fixed DTCM metadata slots for active playback, a staged working edit
-and a prepared transition target. The internal foreground API can prepare
-either candidate while the other is pending. A valid edit keeps a compatible
+and a prepared transition target. The internal production interface prepares
+either candidate against a versioned snapshot while the other is pending.
+Acceptance uses the audio-owner queue. A valid edit keeps a compatible
 target and cancels an incompatible one. When edit application and activation
 coincide, the edit belongs to the outgoing Pattern and the target inherits the
 actual playback state. The submitter retains the accepted edit payload for

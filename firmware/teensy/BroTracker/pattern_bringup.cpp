@@ -132,6 +132,9 @@ namespace
     std::uint32_t g_boot_tempo=kTempoHundredths,g_published_tempo=kTempoHundredths;
     unsigned g_boot_mute=0;
     bool g_audio_ready = false; // Published under InterruptGuard after AudioMemory.
+#ifdef BROTRACKER_PATTERN_VARIABLE_RATE
+    PatternPlayerStatus g_boot_player_status = PatternPlayerStatus::NotConfigured;
+#endif
 
     // Save/restore PRIMASK, including callers with interrupts already disabled.
     // Memory clobbers prevent compiler reordering across the handoff. Main-loop
@@ -210,9 +213,11 @@ namespace
 #endif
             if (!initialized_)
             {
-                (void)g_control.InitializeAudio(g_boot_tempo,44100,g_working.working,g_selected_bindings,g_published_tempo);
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
+                g_control.FinishAudioInitialization(44100,g_boot_player_status,g_published_tempo);
                 if(g_boot_mute)(void)g_control.SubmitMute(g_boot_mute,1);
+#else
+                (void)g_control.InitializeAudio(g_boot_tempo,44100,g_working.working,g_selected_bindings,g_published_tempo);
 #endif
                 initialized_ = true;
             }
@@ -295,6 +300,9 @@ namespace
     bool TxRoom(unsigned messages,unsigned bytes=640){return g_tx.Room(messages,bytes);}
     PatternTelemetrySender g_telemetry;
     PatternPublication g_publication, g_preview;
+#ifdef BROTRACKER_PATTERN_VARIABLE_RATE
+    VariableRatePatternPlayer::PreparedPattern g_pattern_plan;
+#endif
     std::uint32_t g_reported_tempo=0;
     // Readback and preview staging are mutually exclusive in the foreground.
     PatternSnapshotSender g_pattern_transfer(g_preview.SnapshotSource(), kTempoHundredths);
@@ -583,6 +591,36 @@ namespace
         std::snprintf(error,sizeof(error),"%s ERROR 1 %" PRIu32 " %u\n", preview ? "BTPREVIEW1" : "BTPUBLISH1", id, unsigned(reason));
         (void)QueueLine(error);
     }
+    PatternRequestStatus SubmitPatternTransfer(const PatternPublication& transfer, bool preview)
+    {
+#ifdef BROTRACKER_PATTERN_VARIABLE_RATE
+        using Player = VariableRatePatternPlayer;
+        SelectedPatternBringUpControl::PreparationSource source;
+        {
+            InterruptGuard guard;
+            if (g_control.PreparationBusy()) return PatternRequestStatus::Full;
+            source = g_control.CapturePreparation();
+        }
+        // The serial facade has one working document and no target command.
+        // An internal target submitter supplies its own immutable context.
+        const auto* pending = source.pending && source.pending == g_working.pending_id
+            ? &g_working.pending : nullptr;
+        const RealtimePattern* active = nullptr;
+        if (source.published == g_working.published_id) {
+            if (source.working == g_working.working_id) active = &g_working.working;
+            else if (source.working && source.working == g_working.pending_id) active = &g_working.pending;
+        }
+        const auto kind = preview ? Player::PreparationKind::Working : Player::PreparationKind::Publication;
+        g_pattern_plan = Player::Prepare(source.playback, kind, *transfer.Frozen(),
+            g_selected_bindings, active, pending, nullptr);
+        InterruptGuard guard;
+        return g_control.SubmitPrepared(g_pattern_plan,transfer.Identity(),preview ? 0 : transfer.Tempo());
+#else
+        InterruptGuard guard;
+        return preview ? g_control.SubmitPreview(*transfer.Frozen(),transfer.Identity())
+            : g_control.SubmitPattern(*transfer.Frozen(),transfer.Identity(),transfer.Tempo());
+#endif
+    }
     const char* ReplacementRejection(PatternPlayerStatus status)
     {
         switch (status) {
@@ -591,6 +629,7 @@ namespace
         case PatternPlayerStatus::MissingInstrument: return "missing-instrument";
         case PatternPlayerStatus::UnknownInstrument: return "unknown-instrument";
         case PatternPlayerStatus::UnsupportedPitch: return "unsupported-pitch";
+        case PatternPlayerStatus::StalePreparation: return "handoff-error";
         default: return "invalid-pattern";
         }
     }
@@ -946,8 +985,12 @@ namespace
         {char reply[kPathProtocolCapacity];if(g_btt_load.NamedReply(reply,sizeof(reply)))(void)QueueLine(reply);}
         {char reply[kPathProtocolCapacity];if(g_btt_load.TargetReply(reply,sizeof(reply)))(void)QueueLine(reply);}
         if(g_btt_load.phase()==btt::production::LoadPhase::Ready) {
-            InterruptGuard guard;
-            (void)g_btt_load.Submit(g_control,g_publication,millis());
+            bool ready;
+            { InterruptGuard guard; ready=g_control.StorageReady(); }
+            if (ready && g_btt_load.StageSubmission(g_publication,millis())) {
+                InterruptGuard guard;
+                (void)g_btt_load.EnqueueSubmission(g_control,g_publication);
+            }
         }
         const bool checkpoint=g_btt_load.NewSessionPending() && !g_btt_load.Busy();
         if(checkpoint) {
@@ -1511,8 +1554,7 @@ namespace
                 if(StorageControlBlock() || !StageStoredPattern(g_publication,g_storage_pattern,tempo,now)) {
                     StorageReply(operation,"busy-or-identity-exhausted");return;
                 }
-                PatternRequestStatus accepted;
-                { InterruptGuard guard; accepted=g_control.SubmitPattern(*g_publication.Frozen(),g_publication.Identity(),tempo); }
+                const auto accepted=SubmitPatternTransfer(g_publication,false);
                 if(accepted!=PatternRequestStatus::Accepted) {
                     g_publication.Finish();StorageReply(operation,"queue-full");return;
                 }
@@ -1855,13 +1897,13 @@ namespace
                     const auto result=g_preview.AcceptSparse(message,now,base,base_id,
                         g_pattern_transfer.HasData() || g_publication.Busy());
                     if(result==PublicationStatus::Ready) {
-                        (void)g_preview.Freeze(); PatternRequestStatus accepted;
+                        (void)g_preview.Freeze();
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
                         if(g_btt_load.RetainsTune() && !g_btt_load.CanEdit(*g_preview.Frozen())) {
                             g_preview.Finish();PublicationError(message.fields[0],PublicationStatus::Dimensions,true);break;
                         }
 #endif
-                        { InterruptGuard guard; accepted=g_control.SubmitPreview(*g_preview.Frozen(),g_preview.Identity()); }
+                        const auto accepted=SubmitPatternTransfer(g_preview,true);
                         if(accepted!=PatternRequestStatus::Accepted) {g_preview.Finish();PublicationError(message.fields[0],PublicationStatus::QueueFull,true);}
                         else {char response[64];std::snprintf(response,sizeof(response),"BTPREVIEW1 SUBMITTED 1 %" PRIu32 "\n",message.fields[0]);(void)QueueLine(response);}
                     } else if(result!=PublicationStatus::Receiving) PublicationError(message.fields[0],result,true);
@@ -1906,8 +1948,7 @@ namespace
                             transfer.Finish();PublicationError(message.fields[0],PublicationStatus::Dimensions,preview);break;
                         }
 #endif
-                        PatternRequestStatus accepted;
-                        { InterruptGuard guard; accepted = preview ? g_control.SubmitPreview(*transfer.Frozen(),transfer.Identity()) : g_control.SubmitPattern(*transfer.Frozen(),transfer.Identity(),transfer.Tempo()); }
+                        const auto accepted=SubmitPatternTransfer(transfer,preview);
                         if (accepted != PatternRequestStatus::Accepted) {
                             transfer.Finish(); PublicationError(message.fields[0],PublicationStatus::QueueFull,preview);
                         } else {
@@ -2427,6 +2468,14 @@ namespace
             g_session_recovery_blocked=!g_session_files.PreserveInvalid(g_storage_backend);
 #endif
         g_session_tempo=g_boot_tempo;
+#endif
+#ifdef BROTRACKER_PATTERN_VARIABLE_RATE
+        // The final boot Pattern and bindings are known and the callback is
+        // still gated. Publish status at audio activation as before.
+        auto& boot_player=g_control.OutputPlayer();
+        g_boot_player_status=boot_player.Configure(g_boot_tempo,44100,g_working.working,g_selected_bindings);
+        if(g_boot_player_status==PatternPlayerStatus::Success && g_boot_mute)
+            (void)boot_player.SetMuteMask(g_boot_mute);
 #endif
         // Start the bounded identity deadline AFTER blocking SD/session boot work.
         g_identity.Initialize();

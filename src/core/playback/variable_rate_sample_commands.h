@@ -98,6 +98,11 @@ namespace BroTracker
 
         // Explicit reset retains configuration/bindings. No reset at loop/row zero.
         void Reset() noexcept { state_.Reset(); }
+        // Foreground projection from the already admitted binding mirror.
+        void UseValidatedBindings(std::uint32_t rate, const VariableRateSampleBindings& bindings) noexcept {
+            sample_rate_hz_ = rate;
+            bindings_ = bindings;
+        }
         ChannelPlaybackState GetLogicalState() const noexcept { return state_; }
         void SetLogicalState(const ChannelPlaybackState& state) noexcept { state_ = state; }
         void PreserveLogicalChannels(const ChannelPlaybackState& state, unsigned mask) noexcept { state_.PreserveChannels(state,mask); }

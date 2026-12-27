@@ -7,6 +7,23 @@
 #include <cstring>
 
 using namespace BroTracker;
+namespace BroTracker {
+struct PatternControlAckTestAccess {
+    template<class Control>
+    static void Fill(Control& control) {
+        CHECK_EQ(control.applied_count_,0u);
+        CHECK_EQ(control.notification_count_,0u);
+        // Request admission reserves ACK slots while a target is pending.
+        // Seed older ACKs to exercise the exact full-FIFO boundary.
+        for (std::uint32_t id=1; id<=kPatternRequestCapacity; ++id)
+            control.Notify(PatternRequest::Gains,id);
+        CHECK_EQ(control.applied_count_,kPatternRequestCapacity);
+    }
+
+    template<class Control>
+    static std::size_t Deferred(const Control& control) { return control.notification_count_; }
+};
+}
 namespace {
     const std::int16_t pcm[] = {10,20,30,40,50,60,70,80};
     SelectedPatternBindings Bindings() {
@@ -575,4 +592,357 @@ TEST_CASE(VariableBringUp_PublicationAcceptsNumberedUndefinedSlotWithoutFallback
     CHECK(publication.Complete(ack.publication_id,true,active)); Same(active,candidate);
     CHECK_EQ(control.Submit(PatternRequest::Start),PatternRequestStatus::Accepted);
     control.AudioBlock(out,1,true); CHECK_EQ(out[0],0); CHECK(control.TakeApplied(ack)); CHECK_EQ(ack.result,PatternPlayerStatus::Success);
+}
+
+namespace {
+    using PreparedPlayer = VariableRatePatternPlayer;
+    using PreparedControl = BasicPatternBringUpControl<SelectedPatternPlayer, SelectedPatternBindings, true>;
+    using PreparationKind = PreparedPlayer::PreparationKind;
+
+    PreparedPlayer::PreparedPattern PrepareFor(PreparedControl& control,
+        PreparationKind kind, const RealtimePattern& candidate, const SelectedPatternBindings& bindings,
+        const RealtimePattern& active, const RealtimePattern* pending = nullptr,
+        const RealtimePattern* target = nullptr, std::uint8_t entry = 0) {
+        const auto source = control.CapturePreparation();
+        CHECK_EQ(source.pending != 0, pending != nullptr);
+        CHECK_EQ(source.target != 0, target != nullptr);
+        return PreparedPlayer::Prepare(source.playback,kind,candidate,bindings,&active,pending,target,entry);
+    }
+
+    PatternAppliedRequest HandoffEvent(PreparedControl& control, PatternRequest kind,
+        std::uint32_t id, PatternPlayerStatus status = PatternPlayerStatus::Success) {
+        PatternAppliedRequest event;
+        CHECK(control.TakeApplied(event));
+        CHECK_EQ(event.request,kind);
+        CHECK_EQ(event.publication_id,id);
+        CHECK_EQ(event.result,status);
+        return event;
+    }
+
+    void RenderTo(PreparedControl& control, std::uint64_t sample) {
+        std::int16_t out[128]{};
+        while (control.Snapshot().next_sample < sample) {
+            const auto before=control.Snapshot().next_sample;
+            control.AudioBlock(out,static_cast<std::size_t>(std::min<std::uint64_t>(128,sample-before)),true);
+            const auto after=control.Snapshot().next_sample;
+            CHECK(after > before);
+            if (after <= before) break;
+        }
+    }
+
+    std::uint64_t HandoffRowSample(unsigned row, unsigned rate) {
+        MusicalTickCursor cursor;
+        CHECK_EQ(cursor.Configure(12000,rate),TickCursorStatus::Success);
+        std::uint64_t sample=0;
+        CHECK_EQ(cursor.SampleAtTick(row*kTicksPerRow,sample),TickCursorStatus::Success);
+        return sample;
+    }
+}
+
+TEST_CASE(VariableBringUp_PreparedHandoffFIFOStalenessAndPausedRetry) {
+    auto active=Pattern();
+    auto edit=active;
+    edit.note_off_timing[1][0]=NoteOffTiming::Arrival;
+    const auto bindings=Bindings();
+    PreparedControl control;
+    CHECK_EQ(control.InitializeAudio(12000,100,active,bindings),PatternPlayerStatus::Success);
+    CHECK_EQ(control.Submit(PatternRequest::Start),PatternRequestStatus::Accepted);
+    RenderTo(control,1);
+    HandoffEvent(control,PatternRequest::Start,0);
+
+    auto plan=PrepareFor(control,PreparationKind::Working,edit,bindings,active);
+    CHECK_EQ(plan.result,VariableRatePatternPlayerStatus::Success);
+    CHECK_EQ(control.Snapshot().pending_preview_id,0u);
+    CHECK_EQ(control.Submit(PatternRequest::Pause),PatternRequestStatus::Accepted);
+    CHECK_EQ(control.SubmitPrepared(plan,1),PatternRequestStatus::Accepted);
+    std::int16_t out{};
+    control.AudioBlock(&out,0,true);
+    HandoffEvent(control,PatternRequest::Pause,0);
+    HandoffEvent(control,PatternRequest::Preview,1,PatternPlayerStatus::StalePreparation);
+    CHECK_EQ(control.Snapshot().transport,PatternTransportState::Paused);
+    CHECK_EQ(control.Snapshot().fault,PatternFault::None);
+
+    PatternPublication preview;
+    PreviewStage(preview,edit,2);
+    plan=PrepareFor(control,PreparationKind::Working,*preview.Frozen(),bindings,active);
+    CHECK_EQ(control.SubmitPrepared(plan,2),PatternRequestStatus::Accepted);
+    preview.NewSession();
+    CHECK(preview.Submitted());
+    control.AudioBlock(&out,0,true);
+    HandoffEvent(control,PatternRequest::Preview,2);
+    PatternPreviewReadback readback;
+    readback.Published(active,0);
+    CHECK(readback.Accepted(preview,2,true));
+    CHECK_EQ(readback.working_id,0u);
+    Same(readback.pending,edit);
+    HandoffEvent(control,PatternRequest::PreviewApplied,2);
+    CHECK(readback.Applied(2));
+    Same(readback.working,edit);
+    CHECK_EQ(control.Submit(PatternRequest::Continue),PatternRequestStatus::Accepted);
+    control.AudioBlock(&out,1,true);
+    HandoffEvent(control,PatternRequest::Continue,0);
+    CHECK_EQ(control.Snapshot().position.pattern_row,0u);
+
+    plan=PrepareFor(control,PreparationKind::Working,active,bindings,edit);
+    CHECK_EQ(control.Submit(PatternRequest::Stop),PatternRequestStatus::Accepted);
+    CHECK_EQ(control.SubmitPrepared(plan,3),PatternRequestStatus::Accepted);
+    control.AudioBlock(&out,0,true);
+    HandoffEvent(control,PatternRequest::Stop,0);
+    HandoffEvent(control,PatternRequest::Preview,3,PatternPlayerStatus::StalePreparation);
+    CHECK_EQ(control.Snapshot().working_id,2u);
+}
+
+TEST_CASE(VariableBringUp_PreparedPublicationUsesExistingFrozenReadbackBoundary) {
+    auto active=Pattern();
+    auto next=active;
+    next.cells[1][0]={60,7};
+    const auto bindings=Bindings();
+    PreparedControl control;
+    CHECK_EQ(control.InitializeAudio(12000,100,active,bindings),PatternPlayerStatus::Success);
+    CHECK_EQ(control.SubmitPattern(next,1),PatternRequestStatus::InvalidRequest);
+    PatternPublication publication;
+    Stage(publication,next,1);
+    const auto plan=PrepareFor(control,PreparationKind::Publication,*publication.Frozen(),bindings,active);
+    CHECK_EQ(control.SubmitPrepared(plan,1),PatternRequestStatus::Accepted);
+    CHECK_EQ(control.Snapshot().published_id,0u);
+    publication.NewSession();
+    CHECK(publication.Submitted());
+    std::int16_t out{};
+    control.AudioBlock(&out,0,true);
+    CHECK_EQ(HandoffEvent(control,PatternRequest::Replace,1).context,0u);
+    CHECK(publication.Complete(1,true,active));
+    Same(active,next);
+    CHECK_EQ(control.Snapshot().published_id,1u);
+    CHECK_EQ(control.Snapshot().pattern_context,1u);
+}
+
+TEST_CASE(VariableBringUp_PreparedTargetsAndEditsSupersedeAndCancelIndependently) {
+    RealtimePattern active,target;
+    active.active_rows=16;
+    active.cells[0][0]={NOTE_EMPTY,7};
+    target.active_rows=16;
+    target.cells[0][0]={60,kNoInstrumentUpdate};
+    auto compatible=active;
+    compatible.cells[3][0]={60,7};
+    auto incompatible=compatible;
+    incompatible.cells[4][0]={NOTE_EMPTY,200};
+    auto invalid=target;
+    invalid.cells[0][0]={60,200};
+    const auto bindings=Bindings();
+    PreparedControl control;
+    CHECK_EQ(control.InitializeAudio(12000,100,active,bindings),PatternPlayerStatus::Success);
+    CHECK_EQ(control.Submit(PatternRequest::Start),PatternRequestStatus::Accepted);
+    RenderTo(control,1);
+    HandoffEvent(control,PatternRequest::Start,0);
+
+    std::int16_t out{};
+    auto plan=PrepareFor(control,PreparationKind::Target,target,bindings,active);
+    CHECK_EQ(control.SubmitPrepared(plan,10),PatternRequestStatus::Accepted);
+    control.AudioBlock(&out,0,true);
+    HandoffEvent(control,PatternRequest::Target,10);
+    CHECK_EQ(control.Snapshot().pending_target_id,10u);
+
+    plan=PrepareFor(control,PreparationKind::Target,invalid,bindings,active,nullptr,&target);
+    CHECK_EQ(plan.result,VariableRatePatternPlayerStatus::UnknownInstrument);
+    CHECK_EQ(control.SubmitPrepared(plan,11),PatternRequestStatus::Accepted);
+    control.AudioBlock(&out,0,true);
+    HandoffEvent(control,PatternRequest::Target,11,PatternPlayerStatus::UnknownInstrument);
+    CHECK_EQ(control.Snapshot().pending_target_id,10u);
+
+    plan=PrepareFor(control,PreparationKind::Target,target,bindings,active,nullptr,&target);
+    CHECK_EQ(control.SubmitPrepared(plan,12),PatternRequestStatus::Accepted);
+    control.AudioBlock(&out,0,true);
+    HandoffEvent(control,PatternRequest::TargetCanceled,10);
+    HandoffEvent(control,PatternRequest::Target,12);
+    CHECK_EQ(control.Snapshot().pending_target_id,12u);
+
+    plan=PrepareFor(control,PreparationKind::Working,compatible,bindings,active,nullptr,&target);
+    CHECK_EQ(control.SubmitPrepared(plan,1),PatternRequestStatus::Accepted);
+    control.AudioBlock(&out,0,true);
+    HandoffEvent(control,PatternRequest::Preview,1);
+    CHECK_EQ(control.Snapshot().pending_preview_id,1u);
+    CHECK_EQ(control.Snapshot().working_id,0u);
+
+    plan=PrepareFor(control,PreparationKind::Working,incompatible,bindings,active,&compatible,&target);
+    CHECK(plan.cancel_target);
+    CHECK_EQ(control.SubmitPrepared(plan,2),PatternRequestStatus::Accepted);
+    control.AudioBlock(&out,0,true);
+    HandoffEvent(control,PatternRequest::PreviewSuperseded,1);
+    HandoffEvent(control,PatternRequest::Preview,2);
+    HandoffEvent(control,PatternRequest::TargetCanceled,12);
+    CHECK_EQ(control.Snapshot().pending_target_id,0u);
+    CHECK_EQ(control.Snapshot().pending_preview_id,2u);
+    CHECK_EQ(control.Submit(PatternRequest::Stop),PatternRequestStatus::Accepted);
+    control.AudioBlock(&out,0,true);
+    HandoffEvent(control,PatternRequest::Stop,0);
+    HandoffEvent(control,PatternRequest::PreviewApplied,2);
+}
+
+TEST_CASE(VariableBringUp_PreparedCoincidenceAndRenderFailStopKeepOriginalContext) {
+    constexpr unsigned rate=44100;
+    const std::int16_t stereo[]={11,-12,13,-14};
+    auto bindings=Bindings();
+    bindings.bindings[0].sample=Pcm16MonoView{pcm,8,rate};
+    bindings.count=2;
+    bindings.bindings[1]={8,60,Pcm16MixedSampleView{Pcm16StereoView{stereo,2,rate}}};
+    for (const std::uint8_t entry : {0,32}) for (const bool fail : {false,true})
+        for (const bool backpressure : {false,true}) {
+        RealtimePattern active,target;
+        active.active_rows=16;
+        active.cells[0][0]={NOTE_EMPTY,8};
+        target.active_rows=64;
+        target.cells[entry][0]={60,kNoInstrumentUpdate};
+        auto edit=active;
+        edit.cells[0][0]={60,7};
+        PreparedControl control;
+        CHECK_EQ(control.InitializeAudio(12000,rate,active,bindings),PatternPlayerStatus::Success);
+        CHECK_EQ(control.Submit(PatternRequest::Start),PatternRequestStatus::Accepted);
+        const auto boundary=HandoffRowSample(16,rate);
+        RenderTo(control,boundary);
+        HandoffEvent(control,PatternRequest::Start,0);
+
+        auto plan=PrepareFor(control,PreparationKind::Target,target,bindings,active,nullptr,nullptr,entry);
+        CHECK_EQ(control.SubmitPrepared(plan,10),PatternRequestStatus::Accepted);
+        std::int16_t left{}, right{};
+        control.AudioBlock(&left,0,true);
+        HandoffEvent(control,PatternRequest::Target,10);
+        plan=PrepareFor(control,PreparationKind::Working,edit,bindings,active,nullptr,&target);
+        CHECK_EQ(control.SubmitPrepared(plan,1),PatternRequestStatus::Accepted);
+        control.AudioBlock(&left,0,true);
+        HandoffEvent(control,PatternRequest::Preview,1);
+        CHECK_EQ(control.Snapshot().pending_preview_id,1u);
+        CHECK_EQ(control.Snapshot().pattern_context,0u);
+        if (backpressure) PatternControlAckTestAccess::Fill(control);
+        control.AudioBlock(&left,1,true,fail ? nullptr : &right);
+        if (backpressure) {
+            CHECK_EQ(PatternControlAckTestAccess::Deferred(control),2u);
+            if (!fail) {
+                CHECK_EQ(control.SubmitVolume(80,1),PatternRequestStatus::Accepted);
+                // Mono output faults while the committed stereo voice is live.
+                // Neither deferred notice has been consumed yet.
+                control.AudioBlock(&left,1,true);
+                CHECK_EQ(control.Snapshot().transport,PatternTransportState::Stopped);
+                CHECK_EQ(control.Snapshot().fault,PatternFault::Render);
+                CHECK_EQ(control.Snapshot().volume_percent,100u);
+                CHECK_EQ(PatternControlAckTestAccess::Deferred(control),2u);
+            }
+            for (std::uint32_t id=1; id<=kPatternRequestCapacity; ++id)
+                CHECK_EQ(HandoffEvent(control,PatternRequest::Gains,id).context,0u);
+        }
+        if (fail) {
+            CHECK_EQ(HandoffEvent(control,PatternRequest::TargetCanceled,10).context,0u);
+            CHECK_EQ(HandoffEvent(control,PatternRequest::PreviewApplied,1).context,0u);
+            CHECK_EQ(control.Snapshot().transport,PatternTransportState::Stopped);
+            CHECK_EQ(control.Snapshot().fault,PatternFault::Render);
+            CHECK_EQ(control.Snapshot().pattern_context,0u);
+            CHECK_EQ(left,0);
+        } else {
+            CHECK_EQ(HandoffEvent(control,PatternRequest::PreviewOutgoing,1).context,0u);
+            const auto transition=HandoffEvent(control,PatternRequest::TransitionCommitted,10);
+            CHECK_EQ(transition.context,0u);
+            CHECK_EQ(transition.transition.entry_row,entry);
+            CHECK_EQ(transition.transition.sample_position,boundary);
+            CHECK_EQ(control.Snapshot().pattern_context,1u);
+            CHECK_EQ(control.Snapshot().working_id,0u);
+            if (backpressure) CHECK_EQ(left,0);
+            else {
+                CHECK_EQ(control.Snapshot().position.pattern_row,entry);
+                CHECK_EQ(left,11);
+            }
+            CHECK_EQ(right,-12);
+        }
+        PatternAppliedRequest extra;
+        CHECK(!control.TakeApplied(extra));
+        if (backpressure && !fail) {
+            control.AudioBlock(&left,0,true);
+            CHECK_EQ(HandoffEvent(control,PatternRequest::MasterVolume,1).context,1u);
+            CHECK(!control.TakeApplied(extra));
+        }
+    }
+}
+
+TEST_CASE(VariableBringUp_RenderFaultAppendsCancellationBehindDeferredEditApplication) {
+    constexpr unsigned rate=44100;
+    const std::int16_t stereo[]={11,-12,13,-14};
+    auto bindings=Bindings();
+    bindings.bindings[0].sample=Pcm16MonoView{pcm,8,rate};
+    bindings.count=2;
+    bindings.bindings[1]={8,60,Pcm16MixedSampleView{Pcm16StereoView{stereo,2,rate}}};
+    RealtimePattern active,target;
+    active.active_rows=16;
+    target.active_rows=16;
+    auto edit=active;
+    edit.cells[1][0]={60,8};
+    PreparedControl control;
+    CHECK_EQ(control.InitializeAudio(12000,rate,active,bindings),PatternPlayerStatus::Success);
+    CHECK_EQ(control.Submit(PatternRequest::Start),PatternRequestStatus::Accepted);
+    std::int16_t out{};
+    control.AudioBlock(&out,0,true);
+    HandoffEvent(control,PatternRequest::Start,0);
+    auto plan=PrepareFor(control,PreparationKind::Target,target,bindings,active);
+    CHECK_EQ(control.SubmitPrepared(plan,10),PatternRequestStatus::Accepted);
+    control.AudioBlock(&out,0,true);
+    HandoffEvent(control,PatternRequest::Target,10);
+    plan=PrepareFor(control,PreparationKind::Working,edit,bindings,active,nullptr,&target);
+    CHECK_EQ(control.SubmitPrepared(plan,1),PatternRequestStatus::Accepted);
+    control.AudioBlock(&out,0,true);
+    HandoffEvent(control,PatternRequest::Preview,1);
+
+    PatternControlAckTestAccess::Fill(control);
+    RenderTo(control,HandoffRowSample(1,rate));
+    CHECK_EQ(PatternControlAckTestAccess::Deferred(control),1u);
+    CHECK_EQ(control.Snapshot().working_id,1u);
+    CHECK_EQ(control.Snapshot().pending_target_id,10u);
+    control.AudioBlock(&out,1,true);
+    CHECK_EQ(control.Snapshot().fault,PatternFault::Render);
+    CHECK_EQ(control.Snapshot().transport,PatternTransportState::Stopped);
+    CHECK_EQ(control.Snapshot().pending_target_id,0u);
+    CHECK_EQ(PatternControlAckTestAccess::Deferred(control),2u);
+    for (std::uint32_t id=1; id<=kPatternRequestCapacity; ++id)
+        CHECK_EQ(HandoffEvent(control,PatternRequest::Gains,id).context,0u);
+    CHECK_EQ(HandoffEvent(control,PatternRequest::PreviewApplied,1).context,0u);
+    CHECK_EQ(HandoffEvent(control,PatternRequest::TargetCanceled,10).context,0u);
+    PatternAppliedRequest extra;
+    CHECK(!control.TakeApplied(extra));
+}
+
+TEST_CASE(VariableBringUp_TargetPreparationRejectsChangedRowsAndBindingsWithoutStopping) {
+    RealtimePattern active,target;
+    active.active_rows=16;
+    target.active_rows=16;
+    const auto bindings=Bindings();
+    PreparedControl control;
+    CHECK_EQ(control.InitializeAudio(12000,100,active,bindings),PatternPlayerStatus::Success);
+    CHECK_EQ(control.Submit(PatternRequest::Start),PatternRequestStatus::Accepted);
+    RenderTo(control,1);
+    HandoffEvent(control,PatternRequest::Start,0);
+    auto plan=PrepareFor(control,PreparationKind::Target,target,bindings,active);
+    RenderTo(control,HandoffRowSample(1,100)+1);
+    CHECK_EQ(control.SubmitPrepared(plan,1),PatternRequestStatus::Accepted);
+    std::int16_t out{};
+    control.AudioBlock(&out,0,true);
+    HandoffEvent(control,PatternRequest::Target,1,PatternPlayerStatus::StalePreparation);
+
+    plan=PrepareFor(control,PreparationKind::Target,target,bindings,active);
+    CHECK(control.OutputPlayer().MidiPlayer().SetSampleTuning(7,SampleTuning{61,0}));
+    CHECK_EQ(control.SubmitPrepared(plan,2),PatternRequestStatus::Accepted);
+    control.AudioBlock(&out,0,true);
+    HandoffEvent(control,PatternRequest::Target,2,PatternPlayerStatus::StalePreparation);
+    CHECK_EQ(control.Snapshot().transport,PatternTransportState::Playing);
+    CHECK_EQ(control.Snapshot().fault,PatternFault::None);
+
+    auto updated=bindings;
+    updated.bindings[0].reference_note=61;
+    plan=PrepareFor(control,PreparationKind::Target,target,updated,active);
+    CHECK_EQ(control.SubmitPrepared(plan,3),PatternRequestStatus::Accepted);
+    control.AudioBlock(&out,0,true);
+    HandoffEvent(control,PatternRequest::Target,3);
+    CHECK_EQ(control.Submit(PatternRequest::Pause),PatternRequestStatus::Accepted);
+    control.AudioBlock(&out,0,true);
+    HandoffEvent(control,PatternRequest::Pause,0);
+    CHECK_EQ(control.Snapshot().pending_target_id,3u);
+    CHECK_EQ(control.Submit(PatternRequest::Stop),PatternRequestStatus::Accepted);
+    control.AudioBlock(&out,0,true);
+    HandoffEvent(control,PatternRequest::Stop,0);
+    CHECK_EQ(HandoffEvent(control,PatternRequest::TargetCanceled,3).context,0u);
 }

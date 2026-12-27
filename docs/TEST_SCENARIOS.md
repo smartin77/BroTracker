@@ -124,6 +124,22 @@ due OFF ordering and the outgoing edit disposition. An uninterrupted audio
 reference also covers a coincident edit with sounding Sample, Synth and MIDI
 voices.
 
+The production controller suite captures and prepares plans without USB. It
+checks stale rejection after transport, row and binding changes, with a new
+preparation after Pause. It exercises rapid preview and target supersession,
+rejected target retention and incompatible-target cancellation. At entry rows
+0 and 32 it checks the accepted preview, outgoing edit and committed transition
+as distinct events in order. A failed boundary render must emit no transition,
+stop playback and report the remaining edit and target dispositions.
+
+The final handoff regressions seed a full ACK FIFO at the boundary to verify
+that older ACKs precede deferred edit and transition events. They cover a
+failed boundary render and a render fault with notices already deferred,
+including cancellation queued behind an earlier edit application. Host
+serial tests cover `handoff-error` recovery for full and sparse previews.
+Readback retains the draft and keeps playback running without issuing a
+transport command or replaying the rejected attempt.
+
 ## Future playback scope
 
 Production multi-Pattern delivery, Tune sequencing/POS selection, mode

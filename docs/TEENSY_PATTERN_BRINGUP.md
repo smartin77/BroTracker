@@ -1227,7 +1227,12 @@ snapshot payload for published, working, pending and stored-Pattern reads.
 Existing busy checks exclude snapshot sending and preview staging in both
 directions, including between window grants and while a partial line drains.
 Disconnect clears the sender and cancels unsubmitted preview staging.
-Submitted staging stays immutable until the main loop consumes the audio
+With the audio owner excluded, the foreground captures the player's validation
+version and logical playback state. It then validates the frozen candidate with
+the foreground binding and Pattern mirrors outside interrupt exclusion. The
+audio request accepts a matching plan with a bounded version check and slot
+copy. A stale plan produces a rejection through the existing handoff-error
+reply. Submitted staging stays immutable until the main loop consumes the audio
 acknowledgement. ACCEPTED copies the payload into pending readback before
 releasing preview staging for a new edit. APPLIED copies pending readback to
 working readback. Sparse edits can start from the independent accepted pending
@@ -1240,8 +1245,9 @@ RX is bounded to 128 bytes/one complete line per main-loop service; TX to 64 byt
 16 fixed lines, and unchanged complete-line arbitration with ACK priority and
 alternating telemetry/readback. Discovery now reserves 12 lines (including preview CAP/NEXT/STATE
 and gain CAP/STATE). Formatting buffers cover uint32 extrema. The audio ACK FIFO retains
-ordered lifecycle events; requests wait for sufficient space, and one completion
-notification slot prevents loss if rendering finishes under ACK backpressure.
+ordered lifecycle events. Requests wait for sufficient space, and fixed overflow
+slots retain edit and transition dispositions if rendering finishes under ACK
+backpressure. Internal target delivery uses the same queue and has no USB command.
 No formatting, serial I/O, allocation or blocking occurs in audio processing.
 
 Portable tests cover strict identities/order/checksum/timing, timeout/cancellation,

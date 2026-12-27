@@ -238,9 +238,13 @@ prepared target is pending.
 
 The player owns three fixed DTCM Pattern slots in production, with separate
 roles for active playback, the working preview and the transition target.
-The internal single-owner foreground APIs can prepare or replace either
-candidate while the other is pending. Production preview admission retains
-its existing audio-block API and does not run combined validation.
+Production captures a compact validation snapshot under audio-owner exclusion.
+The foreground checks its Pattern and binding sources against the captured
+context and revisions, then validates with the audio owner free to run.
+The queue submits a frozen candidate and its prepared decision. The audio
+owner checks the version, and for projections of a target boundary also
+checks the relevant next and consumed rows. Stale work receives a rejection
+without changing transport or disturbing an already accepted candidate.
 A playing edit applies at the next unconsumed row start. A paused edit applies
 immediately and Continue replays the reported local row and loop under D0054.
 
@@ -297,5 +301,15 @@ STOP, START or Configure and before submitting a replacement. A late read
 can recover latched flags, but cannot date them or associate them with a
 new request, a reused slot or the currently active Pattern.
 
-Production BTX/USB delivery, Tune order execution, multi-Pattern editing
-coordination and hardware timing and resource qualification remain open.
+The production controller drains those flags and the committed occurrence
+at the source after each request and successful render. It queues separate
+target acceptance, cancellation and transition notices. At a coincident boundary
+it emits the outgoing edit disposition and then the committed transition, tagged
+with their originating context and request IDs. The target submitter retains
+accepted target data through its disposition and supplies the current immutable
+Pattern sources for subsequent preparation. Render faults preserve the core
+rollback, then the production controller stops and reports the resulting target
+cancellation and pending working edit disposition.
+
+BTX/USB target delivery, Tune order execution, outgoing-edit persistence in a
+multi-Pattern Tune, and physical timing and resource qualification remain open.

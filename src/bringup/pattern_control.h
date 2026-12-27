@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/playback/native_rate_pattern_player.h"
+#include "core/playback/variable_rate_pattern_player.h"
 #include "pattern_performance.h"
 #include "core/audio/master_volume.h"
 #include <type_traits>
@@ -14,8 +15,10 @@ namespace BroTracker
 
     template<class T,class=void> struct SupportsChannelMute : std::false_type {};
     template<class T> struct SupportsChannelMute<T,std::void_t<decltype(std::declval<T&>().SetMuteMask(0u))>> : std::true_type {};
+    template<class P, class=void> struct SupportsPreparedPattern : std::false_type {};
+    template<class P> struct SupportsPreparedPattern<P,std::void_t<typename P::PreparedPattern>> : std::true_type {};
     constexpr std::size_t kPatternRequestCapacity = 8;
-    enum class PatternRequest { Start, Stop, Pause, Continue, Replace, Preview, PreviewApplied, PreviewSuperseded, Gains, Tempo, MasterVolume };
+    enum class PatternRequest { Start, Stop, Pause, Continue, Replace, Preview, PreviewApplied, PreviewSuperseded, Gains, Tempo, MasterVolume, Target, TargetCanceled, TransitionCommitted, PreviewOutgoing };
     enum class PatternRequestStatus { Accepted, Full, InvalidRequest, InvalidGain, Identity, InvalidTempo };
     enum class PatternFault { None, Configuration, Render, Allocation };
     struct PatternAppliedRequest
@@ -24,6 +27,8 @@ namespace BroTracker
         PatternPlayerStatus result = PatternPlayerStatus::Success;
         std::uint32_t publication_id = 0;
         std::uint32_t tempo = 0;
+        std::uint32_t context = 0;
+        VariableRatePatternTransition transition;
     };
     struct PatternBringUpStatus
     {
@@ -46,6 +51,7 @@ namespace BroTracker
         std::uint32_t failures = 0;
         std::uint32_t allocation_failures = 0;
         std::uint32_t published_id = 0, working_id = 0, pending_preview_id = 0;
+        std::uint32_t pattern_context = 0, pending_target_id = 0;
     };
 
     // Portable bring-up policy, not the final transport/protocol. No locks inside:
@@ -56,7 +62,7 @@ namespace BroTracker
     // Fixed request AND acknowledgement FIFOs preserve accepted order. If the
     // acknowledgement FIFO is full, leave requests pending rather than losing
     // acknowledgements. Full request FIFO explicitly rejects without overwriting.
-    template<class Player, class Bindings>
+    template<class Player, class Bindings, bool RequirePrepared = false>
     class BasicPatternBringUpControl
     {
     public:
@@ -85,6 +91,12 @@ namespace BroTracker
         // returns this ID. One outstanding replacement; FIFO order with transport.
         [[nodiscard]] PatternRequestStatus SubmitPattern(const RealtimePattern& pattern,
             std::uint32_t id, std::uint32_t tempo=0) noexcept {
+            if constexpr (RequirePrepared) return PatternRequestStatus::InvalidRequest;
+            return EnqueueReplacement(pattern,id,tempo);
+        }
+    private:
+        PatternRequestStatus EnqueueReplacement(const RealtimePattern& pattern,
+            std::uint32_t id, std::uint32_t tempo) noexcept {
             if(tempo && !ValidInteractiveTempo(tempo)) return PatternRequestStatus::InvalidTempo;
             if (!id) return PatternRequestStatus::InvalidRequest;
             if (publication_pending_ || request_count_ == kPatternRequestCapacity) return PatternRequestStatus::Full;
@@ -93,25 +105,61 @@ namespace BroTracker
             ++request_count_; publication_pending_ = true;
             return PatternRequestStatus::Accepted;
         }
+    public:
         // Frozen bindings share the pattern's ACK lifetime. Only an already
         // stopped, settled owner may enqueue a complete tune configuration.
         [[nodiscard]] PatternRequestStatus SubmitStoppedTune(const RealtimePattern& pattern,
-            const Bindings& bindings,std::uint32_t id,std::uint32_t tempo,bool reset_mute=false) noexcept {
-            if(!StorageReady())return PatternRequestStatus::InvalidRequest;
-            const auto result=SubmitPattern(pattern,id,tempo);
+            const Bindings& bindings,std::uint32_t id,std::uint32_t tempo,bool reset_mute=false,
+            bool admitted=false) noexcept {
+            if(!StorageReady() || (RequirePrepared && !admitted))return PatternRequestStatus::InvalidRequest;
+            const auto result=EnqueueReplacement(pattern,id,tempo);
             if(result==PatternRequestStatus::Accepted) {
                 auto& entry=requests_[(request_head_+request_count_-1)%kPatternRequestCapacity];
-                entry.bindings=&bindings;entry.reset_mute=reset_mute;
+                entry.bindings=&bindings;entry.reset_mute=reset_mute;entry.admitted=admitted;
             }
             return result;
         }
         // Same frozen ownership as publication, but replacement may stage while Playing.
         [[nodiscard]] PatternRequestStatus SubmitPreview(const RealtimePattern& pattern,
             std::uint32_t id) noexcept {
+            if constexpr (RequirePrepared) return PatternRequestStatus::InvalidRequest;
             if (!id) return PatternRequestStatus::InvalidRequest;
             if (publication_pending_ || request_count_ == kPatternRequestCapacity) return PatternRequestStatus::Full;
             requests_[(request_head_ + request_count_) % kPatternRequestCapacity] = {PatternRequest::Preview, &pattern, id};
             ++request_count_; publication_pending_ = true;
+            return PatternRequestStatus::Accepted;
+        }
+        struct PreparationSource {
+            VariableRatePatternPlayer::ValidationSnapshot playback;
+            std::uint32_t published, working, pending, target, context;
+        };
+        // Foreground under owner exclusion. Match these IDs to the caller's
+        // immutable sources before preparing outside the critical section.
+        PreparationSource CapturePreparation() const noexcept {
+            return {player_.CaptureValidation(), status_.published_id, status_.working_id,
+                status_.pending_preview_id, status_.pending_target_id, status_.pattern_context};
+        }
+        bool PreparationBusy() const noexcept { return publication_pending_; }
+        // Keep the plan and candidate frozen through the request acknowledgement.
+        // Transition submitters retain accepted payloads by context/ID through
+        // their terminal notice, including supersession and STOP cancellation.
+        PatternRequestStatus SubmitPrepared(const VariableRatePatternPlayer::PreparedPattern& plan,
+            std::uint32_t id, std::uint32_t tempo = 0) noexcept {
+            if constexpr (!SupportsPreparedPattern<Player>::value) return PatternRequestStatus::InvalidRequest;
+            using Kind = VariableRatePatternPlayer::PreparationKind;
+            if (!id || !plan.pattern) return PatternRequestStatus::InvalidRequest;
+            if (tempo && !ValidInteractiveTempo(tempo)) return PatternRequestStatus::InvalidTempo;
+            if (publication_pending_ || request_count_ == kPatternRequestCapacity) return PatternRequestStatus::Full;
+            const auto request = plan.kind == Kind::Target ? PatternRequest::Target :
+                plan.kind == Kind::Working ? PatternRequest::Preview : PatternRequest::Replace;
+            if (request == PatternRequest::Target && id <= highest_target_id_) return PatternRequestStatus::Identity;
+            auto& entry = requests_[(request_head_ + request_count_) % kPatternRequestCapacity];
+            entry = {request, plan.pattern, id};
+            entry.plan = &plan;
+            entry.tempo = tempo;
+            ++request_count_;
+            publication_pending_ = true;
+            if (request == PatternRequest::Target) highest_target_id_ = id;
             return PatternRequestStatus::Accepted;
         }
         [[nodiscard]] PatternRequestStatus SubmitVolume(unsigned percent,std::uint32_t id) noexcept {
@@ -145,13 +193,17 @@ namespace BroTracker
         bool TakeApplied(PatternAppliedRequest& output) noexcept
         {
             if (applied_count_ == 0) {
-                if (!deferred_notification_) return false;
-                output = notification_; deferred_notification_ = false; return true;
+                if (!notification_count_) return false;
+                output = notifications_[0];
+                for (std::size_t i = 1; i < notification_count_; ++i) notifications_[i-1] = notifications_[i];
+                --notification_count_;
+                return true;
             }
             output = applied_[applied_head_];
             applied_head_ = (applied_head_ + 1) % kPatternRequestCapacity;
             --applied_count_;
-            if (output.request == PatternRequest::Replace || output.request == PatternRequest::Preview) publication_pending_ = false;
+            if (output.request == PatternRequest::Replace || output.request == PatternRequest::Preview ||
+                output.request == PatternRequest::Target) publication_pending_ = false;
             return true;
         }
         PatternBringUpStatus Snapshot() const noexcept {
@@ -165,7 +217,7 @@ namespace BroTracker
         }
         // Main context under the same interrupt exclusion as Snapshot.
         bool ForegroundControlPending() const noexcept {
-            return request_count_ || applied_count_ || deferred_notification_ || pending_mute_id_;
+            return request_count_ || applied_count_ || notification_count_ || pending_mute_id_;
         }
         // Main context under the same interrupt exclusion as Snapshot. A stopped
         // status alone is insufficient while queued requests/ACKs can still mutate
@@ -173,8 +225,9 @@ namespace BroTracker
         bool StorageReady(bool allow_paused=false) const noexcept {
             return status_.tempo && (status_.transport==PatternTransportState::Stopped || (allow_paused && status_.transport==PatternTransportState::Paused)) &&
                 status_.fault==PatternFault::None && !request_count_ && !applied_count_ &&
-                !deferred_notification_ && !publication_pending_ && !pending_mute_id_ &&
-                (!status_.pending_preview_id || (allow_paused && status_.transport==PatternTransportState::Paused)) && !status_.pending_tempo_id;
+                !notification_count_ && !publication_pending_ && !pending_mute_id_ &&
+                (!status_.pending_preview_id || (allow_paused && status_.transport==PatternTransportState::Paused)) &&
+                !status_.pending_target_id && !status_.pending_tempo_id;
         }
 
         // Audio owner only, called once before accepting the first audio block.
@@ -183,19 +236,24 @@ namespace BroTracker
             std::uint32_t rate, const RealtimePattern& pattern,
             const Bindings& bindings,std::uint32_t published_tempo=0) noexcept
         {
-            volume_.Configure(rate);
             const auto result = player_.Configure(tempo_hundredths, rate, pattern, bindings);
+            FinishAudioInitialization(rate, result, published_tempo);
+            return result;
+        }
+        // Publish an already configured boot player on first audio activation.
+        void FinishAudioInitialization(std::uint32_t rate, PatternPlayerStatus result,
+            std::uint32_t published_tempo) noexcept {
+            volume_.Configure(rate);
             if (result != PatternPlayerStatus::Success) Fail(PatternFault::Configuration, result);
             status_.boot_configured=result==PatternPlayerStatus::Success;
-            if(status_.boot_configured) {status_.applied_gain_id=0; status_.published_tempo=published_tempo?published_tempo:tempo_hundredths;}
+            if(status_.boot_configured) {status_.applied_gain_id=0; status_.published_tempo=published_tempo?published_tempo:player_.GetTempo();}
             Publish();
-            return result;
         }
 
         // Audio owner only. Apply at most eight requests at the block boundary,
-        // then render exactly once. Each replacement adds <=63 logical rows of
-        // validation/reconstruction, <=8 events and <=16 binding comparisons per
-        // event; a playing preview application adds <=31 rows during Render.
+        // then render once. Production prepared admission only checks the plan
+        // and installs the candidate. Existing working-edit reconstruction
+        // still runs at the actual playing application boundary.
         // Caller supplies <=128 frames and valid writable
         // output when storage_available. PCM lifetime/non-overlap follow the player.
         // Rejection zeros the entire available span, Stops and latches an error;
@@ -217,10 +275,11 @@ namespace BroTracker
                 pending_mute_id_=0;
             }
             for (std::size_t budget = 0; budget < kPatternRequestCapacity &&
-                request_count_ != 0 && !deferred_notification_ && applied_count_ < kPatternRequestCapacity; ++budget)
+                request_count_ != 0 && !notification_count_ && applied_count_ < kPatternRequestCapacity; ++budget)
             {
                 const auto entry = requests_[request_head_];
-                const std::size_t needed = entry.request == PatternRequest::Preview || entry.request == PatternRequest::Replace
+                const std::size_t needed = status_.pending_target_id ? 4 :
+                    entry.request == PatternRequest::Preview || entry.request == PatternRequest::Replace
                     ? 3 : status_.pending_preview_id ? 2 : 1;
                 if (kPatternRequestCapacity - applied_count_ < needed) break;
                 const auto request = entry.request;
@@ -243,8 +302,20 @@ namespace BroTracker
                     result=player_.SetChannelGains(entry.gains);
                     if(result==PatternPlayerStatus::Success) status_.applied_gain_id=entry.id;
                 }
+                else if (request == PatternRequest::Target) {
+                    if constexpr (SupportsPreparedPattern<Player>::value) {
+                        result = player_.AcceptPrepared(*entry.plan);
+                        if (result == PatternPlayerStatus::Success) {
+                            CancelTarget();
+                            status_.pending_target_id = entry.id;
+                        }
+                    }
+                }
                 else if (request == PatternRequest::Preview) {
-                    result = player_.ReplaceWorkingPattern(*entry.pattern);
+                    if constexpr (RequirePrepared) result = player_.AcceptPrepared(*entry.plan);
+                    else if constexpr (SupportsPreparedPattern<Player>::value)
+                        result = entry.plan ? player_.AcceptPrepared(*entry.plan) : player_.ReplaceWorkingPattern(*entry.pattern);
+                    else result = player_.ReplaceWorkingPattern(*entry.pattern);
                     if (result == PatternPlayerStatus::Success) {
                         SupersedePreview();
                         status_.pending_preview_id = entry.id;
@@ -256,7 +327,12 @@ namespace BroTracker
                             result=PatternPlayerStatus::InvalidTransportState;
                         else {
                             const auto gains=player_.GetChannelGains();
-                            result=player_.Configure(entry.tempo,44100,*entry.pattern,*entry.bindings);
+                            if constexpr (RequirePrepared)
+                                result=player_.ConfigureAdmitted(entry.tempo,44100,*entry.pattern,*entry.bindings);
+                            else if constexpr (SupportsPreparedPattern<Player>::value) {
+                                result=entry.admitted ? player_.ConfigureAdmitted(entry.tempo,44100,*entry.pattern,*entry.bindings)
+                                    : player_.Configure(entry.tempo,44100,*entry.pattern,*entry.bindings);
+                            } else result=player_.Configure(entry.tempo,44100,*entry.pattern,*entry.bindings);
                             if(result==PatternPlayerStatus::Success) {
                                 (void)player_.SetChannelGains(gains);
                                 if constexpr(SupportsChannelMute<Player>::value) {
@@ -266,8 +342,13 @@ namespace BroTracker
                                 }
                             }
                         }
+                    } else if constexpr (RequirePrepared) result = player_.AcceptPrepared(*entry.plan);
+                    else if constexpr (SupportsPreparedPattern<Player>::value) {
+                        if (entry.plan) result = player_.AcceptPrepared(*entry.plan);
+                        else result = player_.GetTransportState() == PatternTransportState::Paused
+                            ? player_.ReplacePausedPattern(*entry.pattern) : player_.ReplacePattern(*entry.pattern);
                     } else result = player_.GetTransportState() == PatternTransportState::Paused
-                        ? player_.ReplacePausedPattern(*entry.pattern) : player_.ReplacePattern(*entry.pattern);
+                            ? player_.ReplacePausedPattern(*entry.pattern) : player_.ReplacePattern(*entry.pattern);
                     if (result == PatternPlayerStatus::Success) {
                         if(entry.tempo) (void)player_.RequestTempo(entry.tempo);
                         status_.published_tempo=player_.GetTempo();
@@ -292,8 +373,12 @@ namespace BroTracker
                 else if (status_.fault != PatternFault::None) result = PatternPlayerStatus::InvalidTransportState;
                 else if (request == PatternRequest::Pause) result = player_.Pause();
                 else result = player_.Continue();
-                applied_[(applied_head_ + applied_count_) % kPatternRequestCapacity] = {request,result,entry.id,player_.GetTempo()};
+                applied_[(applied_head_ + applied_count_) % kPatternRequestCapacity] =
+                    {request,result,entry.id,player_.GetTempo(),status_.pattern_context,{}};
                 ++applied_count_;
+                DrainPatternNotices();
+                if (request == PatternRequest::Replace && result == PatternPlayerStatus::Success)
+                    ++status_.pattern_context;
                 CompletePreview();
             }
             if (!storage_available)
@@ -311,7 +396,7 @@ namespace BroTracker
                 {
                     Fail(PatternFault::Render, result);
                     Zero(output, count);
-                }
+                } else DrainPatternNotices();
             }
             else Zero(output, count);
             if(right && status_.fault!=PatternFault::None) Zero(right,count);
@@ -328,19 +413,47 @@ namespace BroTracker
             Publish();
         }
     private:
+#ifndef __IMXRT1062__
+        friend struct PatternControlAckTestAccess;
+#endif
         void CompleteTempo() noexcept {
             if(status_.pending_tempo_id && !player_.HasPendingTempo()) {
                 status_.settled_tempo_id=status_.applied_tempo_id=status_.pending_tempo_id;
                 status_.pending_tempo_id=0;
             }
         }
-        // One completion debt slot covers application when the ACK FIFO fills.
-        // While owed, no new requests are applied; rendering/transport timeline continues.
-        void Notify(PatternRequest kind, std::uint32_t id) noexcept {
-            PatternAppliedRequest event{kind,PatternPlayerStatus::Success,id};
-            if (applied_count_ < kPatternRequestCapacity) {
-                applied_[(applied_head_+applied_count_)%kPatternRequestCapacity] = event; ++applied_count_;
-            } else { notification_=event; deferred_notification_=true; }
+        // Boundary notices can arrive after the FIFO fills. A single target
+        // can produce at most two render notices, plus a pending edit or target
+        // disposition on a subsequent fail-stop. Drain in FIFO order.
+        void Notify(PatternRequest kind, std::uint32_t id,
+            VariableRatePatternTransition occurrence = {}) noexcept {
+            const PatternAppliedRequest event{kind, PatternPlayerStatus::Success, id, 0,
+                status_.pattern_context, occurrence};
+            if (!notification_count_ && applied_count_ < kPatternRequestCapacity) {
+                applied_[(applied_head_+applied_count_)%kPatternRequestCapacity] = event;
+                ++applied_count_;
+            } else notifications_[notification_count_++] = event;
+        }
+        void CancelTarget() noexcept {
+            if (status_.pending_target_id) Notify(PatternRequest::TargetCanceled, status_.pending_target_id);
+            status_.pending_target_id = 0;
+        }
+        void DrainPatternNotices() noexcept {
+            if constexpr (SupportsPreparedPattern<Player>::value) {
+                const auto coordination = player_.TakePatternCoordination();
+                VariableRatePatternTransition occurrence;
+                if (player_.TakePatternTransition(occurrence)) {
+                    if (coordination.edit_retained_on_outgoing && status_.pending_preview_id) {
+                        Notify(PatternRequest::PreviewOutgoing, status_.pending_preview_id);
+                        status_.pending_preview_id = 0;
+                    } else CompletePreview();
+                    Notify(PatternRequest::TransitionCommitted, status_.pending_target_id, occurrence);
+                    status_.pending_target_id = 0;
+                    status_.working_id = 0;
+                    ++status_.pattern_context;
+                } else if (coordination.target_canceled_by_edit || !player_.HasPendingPatternTransition())
+                    CancelTarget();
+            }
         }
         void SupersedePreview() noexcept {
             if (status_.pending_preview_id) Notify(PatternRequest::PreviewSuperseded,status_.pending_preview_id);
@@ -359,6 +472,8 @@ namespace BroTracker
         void Fail(PatternFault fault, PatternPlayerStatus error) noexcept
         {
             player_.Stop();
+            DrainPatternNotices();
+            CompletePreview();
             if(status_.pending_tempo_id) status_.settled_tempo_id=status_.pending_tempo_id;
             status_.pending_tempo_id=0;
             status_.fault = fault;
@@ -383,12 +498,13 @@ namespace BroTracker
         MasterVolume volume_;std::uint32_t highest_volume_id_=0;
         Player player_;
         PatternBringUpStatus status_;
-        struct RequestEntry { PatternRequest request = PatternRequest::Stop; const RealtimePattern* pattern = nullptr; std::uint32_t id = 0; Pcm16ChannelGains gains; std::uint32_t tempo=0; const Bindings* bindings=nullptr; bool reset_mute=false; };
+        struct RequestEntry { PatternRequest request = PatternRequest::Stop; const RealtimePattern* pattern = nullptr; std::uint32_t id = 0; Pcm16ChannelGains gains; std::uint32_t tempo=0; const Bindings* bindings=nullptr; bool reset_mute=false, admitted=false; const VariableRatePatternPlayer::PreparedPattern* plan=nullptr; };
         RequestEntry requests_[kPatternRequestCapacity]{};
         std::uint32_t highest_gain_id_ = 0, highest_tempo_id_=0, tempo_cancel_through_=0;
+        std::uint32_t highest_target_id_ = 0;
         bool publication_pending_ = false;
-        bool deferred_notification_ = false;
-        PatternAppliedRequest notification_;
+        std::uint8_t notification_count_ = 0;
+        PatternAppliedRequest notifications_[3];
         PatternAppliedRequest applied_[kPatternRequestCapacity]{};
         std::size_t request_head_ = 0, request_count_ = 0;
         std::size_t applied_head_ = 0, applied_count_ = 0;

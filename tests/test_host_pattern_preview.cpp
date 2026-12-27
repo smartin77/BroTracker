@@ -77,9 +77,22 @@ struct PreviewPort : SerialTransport {
     PatternPreviewReadback metadata; DevicePatternSnapshot baseline=PreviewBaseline();
     std::int16_t pcm[64]{}; bool online=true, capability=true; unsigned limit=3;
     std::string input, output, partial; std::vector<std::int16_t> audio; unsigned writes=0;
-    bool asynchronous=false,ownership_violation=false,hold_snapshot=false;
+    bool asynchronous=false,ownership_violation=false,hold_snapshot=false,reject_stale_preview=false;
     std::string delayed_snapshot;
     std::string owned_write; unsigned completed_write=0;
+    void SubmitPreview() {
+        CHECK(preview.Freeze());
+        const auto id=preview.Identity();
+        input+="BTPREVIEW1 SUBMITTED 1 "+std::to_string(id)+"\n";
+        if (reject_stale_preview) {
+            reject_stale_preview=false;
+            CHECK(metadata.Accepted(preview,id,false));
+            input+="BTPREVIEW1 REJECTED 1 "+std::to_string(id)+" handoff-error\n";
+            return;
+        }
+        CHECK_EQ(control.SubmitPreview(*preview.Frozen(),id),PatternRequestStatus::Accepted);
+        Advance(0);
+    }
     void CompleteWrite(unsigned count=96) {
         CHECK(!owned_write.empty()); CHECK(!completed_write);
         completed_write=std::min<unsigned>(count,static_cast<unsigned>(owned_write.size()));
@@ -172,8 +185,7 @@ struct PreviewPort : SerialTransport {
             const auto base=metadata.pending_id?metadata.pending_id:metadata.working_id;
             const auto result=preview.AcceptSparse(delta,0,metadata.pending_id?metadata.pending:metadata.working,base,publication.Busy());
             if(result==PublicationStatus::Ready) {
-                CHECK(preview.Freeze()); CHECK_EQ(control.SubmitPreview(*preview.Frozen(),preview.Identity()),PatternRequestStatus::Accepted);
-                input+="BTPREVIEW1 SUBMITTED 1 "+std::to_string(delta.fields[0])+"\n"; Advance(0);
+                SubmitPreview();
             } else if(result==PublicationStatus::Receiving && delta.kind==PublicationKind::Begin)
                 input+="BTPREVIEW1 RECEIVING 1 "+std::to_string(delta.fields[0])+"\n";
             else if(result!=PublicationStatus::Receiving)
@@ -184,9 +196,10 @@ struct PreviewPort : SerialTransport {
         if(!ParsePublication(line.data(),line.size(),m,is_preview)) { CHECK(false); return; }
         auto& transfer=is_preview?preview:publication; const auto result=transfer.Accept(m,0,(is_preview?publication:preview).Busy());
         const auto prefix=is_preview?"BTPREVIEW1":"BTPUBLISH1";
-        if(result==PublicationStatus::Ready) {
+        if(result==PublicationStatus::Ready && is_preview) SubmitPreview();
+        else if(result==PublicationStatus::Ready) {
             CHECK(transfer.Freeze());
-            CHECK_EQ(is_preview?control.SubmitPreview(*transfer.Frozen(),transfer.Identity()):control.SubmitPattern(*transfer.Frozen(),transfer.Identity(),transfer.Tempo()),PatternRequestStatus::Accepted);
+            CHECK_EQ(control.SubmitPattern(*transfer.Frozen(),transfer.Identity(),transfer.Tempo()),PatternRequestStatus::Accepted);
             input+=std::string(prefix)+" SUBMITTED 1 "+std::to_string(m.fields[0])+"\n"; Advance(0);
         } else if(result==PublicationStatus::Receiving && is_preview && m.kind==PublicationKind::Begin)
             input+="BTPREVIEW1 RECEIVING 1 "+std::to_string(m.fields[0])+"\n";
@@ -602,6 +615,49 @@ TEST_CASE(HostPreviewUnknownInstrumentStaysExplicitAndDoesNotBecomeApplied) {
     Discover(p,2); CHECK(!p.TryBegin(baseline,1000));
     CHECK_EQ(draft.cells[0][0].instrument,99); CHECK_EQ(draft.cells[0][0].note,60);
     CHECK_EQ(baseline.pattern.cells[0][0].instrument,7);
+}
+
+TEST_CASE(HostSerialStalePreviewReadsBackWithoutReplayingDraftOrInterruptingPlayback) {
+    for (const bool sparse : {false,true}) {
+        PreviewSession s;
+        s.port->sparse_capability=sparse;
+        s.Pump();
+        CHECK(s.editor.Ready());
+        CHECK(s.serial.Start());
+        s.Pump(30);
+        CHECK(s.serial.Playing());
+        s.port->Advance(4);
+        const auto sample=s.port->control.Snapshot().next_sample;
+        const auto baseline=*s.editor.Baseline();
+        const auto mark=s.port->output.size();
+        s.port->reject_stale_preview=true;
+        CHECK(s.editor.Apply(EditorAction::Down));
+        s.Note(60);
+        const auto draft=*s.editor.Draft();
+        s.Pump(500);
+        CHECK(!s.port->reject_stale_preview);
+        const auto wire=s.port->output.substr(mark);
+        const auto begin=wire.find(sparse ? "BTPREVIEW1 DBEGIN " : "BTPREVIEW1 BEGIN ");
+        CHECK(begin!=std::string::npos);
+        const auto commit=wire.find(sparse ? "BTPREVIEW1 DCOMMIT " : "BTPREVIEW1 COMMIT ",begin);
+        CHECK(commit!=std::string::npos);
+        CHECK(wire.find("BTPREVIEW1 GET 1 ",commit)!=std::string::npos);
+        CHECK(wire.find("BTPREVIEW1 BEGIN ",commit)==std::string::npos);
+        CHECK(wire.find("BTPREVIEW1 DBEGIN ",commit)==std::string::npos);
+        CHECK(wire.find("BTPUBLISH1 BEGIN")==std::string::npos);
+        for (const auto* command : {"START","STOP","PAUSE","CONTINUE"})
+            CHECK(wire.find(std::string("BTTEST1 ")+command)==std::string::npos);
+        CHECK(s.editor.Dirty());
+        CHECK(!s.editor.Locked());
+        CHECK(SamePattern(*s.editor.Draft(),draft));
+        CHECK(SamePattern(s.port->metadata.working,baseline.pattern));
+        CHECK(s.serial.Playing());
+        CHECK_EQ(s.port->control.Snapshot().transport,PatternTransportState::Playing);
+        CHECK_EQ(s.port->control.Snapshot().fault,PatternFault::None);
+        CHECK_EQ(s.port->control.Snapshot().next_sample,sample);
+        s.port->Advance(4);
+        CHECK_EQ(s.port->control.Snapshot().next_sample,sample+4);
+    }
 }
 
 TEST_CASE(SparseSerialAsyncCrossChannelLatestStopAndReconnect) {
