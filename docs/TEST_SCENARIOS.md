@@ -108,6 +108,14 @@ tempo, changes to mute while a target is pending, and rejection of an invalid
 inherited note that first becomes reachable in the second full loop after
 page-two entry.
 
+Working-edit cases cover 32-to-32, 32-to-64, 64-to-32 and 64-to-64 activation,
+including row-32 entry, edits on both sides of the first local wrap and after
+consecutive activations. They check inherited instrument selections, rejected
+edits, pending-target exclusion, and paused replay at the same local row and
+loop. An uninterrupted reference checks Sample/Synth audio across an edit.
+Exported commands check MIDI continuation and the exact sample of the edited
+row's trigger.
+
 ## Future playback scope
 
 Production multi-Pattern delivery, Tune sequencing/POS selection, mode

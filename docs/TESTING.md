@@ -57,7 +57,7 @@ This prints a `[RUN]` / `[ OK ]` / `[FAIL]` line for every `TEST_CASE`, followed
 ## Prepared Pattern transitions
 
 Run `ctest --test-dir build -R "^BroTrackerTests$" --output-on-failure` for the
-native player regressions, including the prepared Pattern cases in
+native player regressions, including prepared transitions and edits after activation in
 `tests/test_variable_rate_pattern_player.cpp`. See the
 [transition regression scenarios](TEST_SCENARIOS.md#prepared-pattern-transition-regression).
 Use `pio run -e teensy41_dev` for the production compile and link check.

@@ -1923,7 +1923,7 @@ target and resets playback of the active Pattern.
 
 Successful render commit makes the transition actual and publishes an internal
 occurrence. See [Scheduler](SCHEDULER.md#prepared-pattern-transitions) for
-ownership and temporary editing limits. PAT and TUN both require realtime
+ownership and editing behavior. PAT and TUN both require realtime
 editing. LIVE arrangement remains a separate mode proposal.
 
 ### Approved playback modes and transitions
@@ -1964,8 +1964,11 @@ the [mode controls and header](UI_SCREEN_MAP.md#playback-mode-controls-and-heade
 The earlier 16-row capacity note is superseded by current bounded 64-row support
 and the 32-row default fixture/display. Single-pattern looping remains the runtime
 baseline. Single-Pattern paging and editing are implemented and physically accepted by
-the owner. Multi-Pattern transitions, Tune sequencing, playback mode selection
-and transitions, and flow FX remain future work.
+the owner. The internal prepared transition player supports working and paused
+editing of the active Pattern after row-0 or row-32 entry when no target is pending.
+Native regressions cover this continuation. Production multi-Pattern delivery,
+Tune sequencing, playback mode selection and transitions, and flow FX remain
+future work.
 
 ## D0057 — Host Configuration and Safe Recovery
 

@@ -153,6 +153,8 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
 
 * [x] Implement and exercise the internal prepared Pattern transition foundation
   at actual Pattern end, including page entry, Pause/Continue and render rollback.
+* [x] Restore working and paused edits after prepared Pattern activation with
+  no pending target, with native coverage of local looping and voice continuation.
 * [ ] Integrate prepared target delivery and transition feedback, coordinate
   multi-Pattern edits, and qualify timing and streaming on Teensy.
 

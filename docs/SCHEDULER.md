@@ -237,10 +237,20 @@ Requests use single-owner access. Live binding changes are rejected while a
 prepared target is pending.
 
 The player owns two bounded Pattern slots. A transition and a working preview
-use the inactive slot exclusively. The foundation temporarily rejects working
-or paused replacement while a transition is pending or after a transition
-commits, until a transport reset. This protects inherited logical state from
-preview reconstruction.
+use the inactive slot exclusively. Working and paused replacements are rejected
+while a transition is pending. After activation, a working replacement with
+unchanged dimensions can apply at the next unconsumed row start. A paused
+replacement applies immediately and Continue replays the reported local row and
+loop under D0054. The activation mapping and global cursor remain in use.
+
+Replacement validation starts with the captured outgoing logical channel state
+and checks the entry suffix (for row 32) and two full passes, with the existing
+unmasked edit validation. Reconstruction starts from the same inherited state
+and interprets only the portion of the edited Pattern already reached before
+the application or replay row. For row-32 entry it uses the reached entry suffix,
+then at most one complete pass and the current prefix as playback wraps. Existing
+mute-history preservation still applies. This bounded logical scan emits no
+audio commands. Due OFFs and sounding voices follow the existing preview rules.
 
 At the actual end, render flushes due OFFs, applies pending tempo under the
 existing rules and interprets the selected entry row. Render commits the
