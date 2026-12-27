@@ -59,6 +59,9 @@ struct HostPanelInformation
     const BroTracker::SampleWaveformCache* sample_waveform = nullptr;
     bool waveform_deferred = false;
     uint32_t btt_pattern_id=0;
+    unsigned btt_pattern_digits=2;
+    const BroTracker::DevicePatternSnapshot* browsed_pattern=nullptr;
+    unsigned browsed_page=0;
     uint32_t btt_tempo_hundredths=0;
     std::string_view project_name{},btt_destination{};
 };

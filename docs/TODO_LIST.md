@@ -110,29 +110,36 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
 * [x] Wrap Playing Up/Down within the displayed 32-row page. Previous Beat
   enters its header from the first visible row; Down or Next Beat returns to
   the current page. Beat steps remain page-local.
-* [ ] Add cross-screen/Pattern Continue display return under the approved contract;
-  agree additional cursor-restoration/pending-target interactions before implementation.
+* [x] Return to the active PAT display on Pause and Continue, preserving the
+  pending target during Pause. Cross-screen return remains a separate task.
 * [x] Record owner-confirmed physical acceptance of single-Pattern paging and editing.
 * [ ] Qualify platform-specific held-edit release barriers and JOES04 listening
   separately. Multi-Pattern and Tune playback acceptance remain open.
-* [ ] Pattern playback: PgUp/PgDn immediately displays previous/next Pattern,
-  replacing the one pending target. Finish the previous Pattern, switch seamlessly
-  to the selected page's beginning and retain normal automatic page following
-  without a replacement.
+* [x] Route fresh keyboard and mapped R2 presses through the continuous PAT
+  page sequence and the contextual target and ownership workflow.
+* [x] Implement held PAT listing, release and pending-target display
+  behavior across rejection and Pause/Continue.
+* [x] Publish contextual firmware POS and validate the incoming activation in
+  BTX for post-handoff ribbon and page following.
+* [x] Run native PAT navigation, Tune ownership, position telemetry and serial
+  regressions. Build Windows and dArkOS BTX and the production
+  `teensy41_dev` firmware.
 * [ ] Tune playback: PgUp/PgDn browses distinct POS entries, including duplicate
   Pattern references, changing display only. Keep the browsing view after release
   and internal page boundaries; restore now-playing POS/page at actual next-POS
   transition. Further browsing updates view without changing playback.
-* [ ] Implement Shift+PgUp/PgDn independent page browsing during Playing.
-  Qualify physical R2 and both approved handheld direction mappings.
-* [ ] Define the production handover handshake and protocol for state-based
-  Pattern transition protection. Qualify accelerated browsing in both directions
-  across different Pattern distances and entry pages. Verify that ignored requests
-  never execute later and that playback and editing continue. Consult the owner
-  before adopting another lock policy if qualification shows this protection is
-  insufficient. [D0056](ARCHITECTURE_DECISIONS.md#approved-navigation-and-playback-intent)
-* [ ] Implement the fixed-width displayed PAT field and lowercase page suffix,
-  with displayed POS separate from authoritative TUN playback context.
+* [x] Route Shift+PgUp/PgDn and mapped R2 Left/Right to the browsed target's
+  entry page, or temporarily browse the active Pattern's pages when no target
+  is pending. Restore playback page following on temporary browse release.
+* [ ] Qualify physical R2 and both approved handheld direction mappings.
+* [ ] Physically qualify accelerated browsing, entry pages, and continued
+  playback and editing under the implemented state-based handoff protection.
+  [D0056](ARCHITECTURE_DECISIONS.md#approved-navigation-and-playback-intent)
+* [x] Reserve the displayed PAT field's numeric and lowercase page suffix
+  space. PAT changes leave the existing POS field in place.
+* [x] Display the one-based Tune Pattern list ordinal for sparse stable IDs.
+* [ ] Qualify displayed POS separate from authoritative TUN playback context
+  when TUN playback is implemented.
 
 ### Pattern workspace and screen map
 
@@ -170,7 +177,9 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
 * [x] Verify adopted single-Pattern Tune recovery after a same-board reboot and
   reconcile unambiguous newer revisions with one fresh contextual preview.
   Native recovery and transition regressions and both BTX builds passed.
-* [ ] Connect Pattern navigation and PAT/POS display to the Tune activation interface.
+* [x] Connect PAT navigation and the displayed PAT identity to the Tune
+  activation interface. Preserve POS during PAT playback.
+* [ ] Connect the displayed POS to Tune playback when TUN is implemented.
 * [ ] Define a supported device persistence path for a working Tune after contextual
   transitions. Current firmware protects legacy writes in that state.
 * [ ] Qualify the BTX/Teensy transition path, timing and streaming on hardware.

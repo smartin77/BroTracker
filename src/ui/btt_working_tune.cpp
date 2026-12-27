@@ -153,7 +153,11 @@ btt::Result BttWorkingTune::Settings(BttTuneSettings& out) const {
     if(!state_)return btt::Result::Backing;
     out=state_->settings;return btt::Result::Ok;
 }
-std::vector<uint32_t> BttWorkingTune::PatternIds() const {return state_?state_->patterns:std::vector<uint32_t>{};}
+std::vector<uint32_t> BttWorkingTune::PatternIds() const {return PatternList();}
+const std::vector<uint32_t>& BttWorkingTune::PatternList() const noexcept {
+    static const std::vector<uint32_t> empty;
+    return state_?state_->patterns:empty;
+}
 std::vector<uint32_t> BttWorkingTune::InstrumentIds() const {return state_?state_->instruments:std::vector<uint32_t>{};}
 std::vector<uint32_t> BttWorkingTune::Order() const {return state_?state_->order:std::vector<uint32_t>{};}
 uint64_t BttWorkingTune::PatternRevision(uint32_t id) const noexcept {

@@ -276,12 +276,14 @@ The table describes the approved contract. See implementation notes below for cu
 
 While Playing, Shift+PgUp/PgDn selects the previous/next page of the browsed
 Pattern independently of PAT/POS selection. In PAT it selects the pending
-target's entry page. In TUN it changes the displayed page only. These gestures
-introduce no separate playback command or Play Page action.
+target's entry page and retains the selection on release. With no pending
+target it temporarily browses the active Pattern's pages. Release returns to
+the current playback page, preserving the editing cursor's page-relative
+row, channel and field. In TUN it changes the displayed page only.
+These gestures introduce no separate playback command or Play Page action.
 
-Approved future handheld direction: R2+D-pad Up/Down mirrors PgUp/PgDn.
-R2+D-pad Left/Right selects the browsed page independently. Physical R2
-availability and mapping remain unverified.
+Mapped R2+D-pad Up/Down mirrors PgUp/PgDn. R2+D-pad Left/Right selects the
+browsed page independently. Physical R2 availability and mapping remain unverified.
 
 #### Pause and Continue
 
@@ -295,15 +297,24 @@ Intended UI behavior consistent with D0054: Continue restores the display to the
 original paused playback Pattern/page, even after another page or screen was
 browsed or edited. The edit cursor's browsing position must not become the resume
 point. Playback continuation context and editor/view context are independent.
-Same-Pattern playback-page return is implemented. Returning from another
-screen or Pattern remains intended behavior. Further UI cursor restoration and
-pending-target feedback across that return remain open.
+Playback-page return is implemented in the Pattern screen, including after
+browsing a pending PAT target. Cross-screen return remains future work.
 
 #### Pattern playback browsing and switching
 
-PgUp/PgDn immediately displays the selected previous/next Pattern while the
-previous Pattern continues playing. There is one pending target; subsequent
-selections replace it, rather than append a queue. The previous playing Pattern
+PgUp/PgDn traverses the working Tune Pattern list as a continuous page sequence.
+Each 32-row Pattern contributes one page, and each 64-row Pattern contributes two.
+Moving forward across a Pattern boundary enters its first page. Moving backward
+enters its last page. Both ends clamp. PAT navigation leaves POS unchanged.
+
+Across a Pattern boundary, the selected page is displayed while the
+previous Pattern continues playing. Held navigation uses the existing
+navigation repeat timing. Each admitted boundary step submits one target.
+Ordinary PgUp/PgDn browsing keeps the last page selected on release. There is
+one pending target and subsequent admitted selections replace it. A browsed target is read-only
+until confirmed and synchronized. Rejection returns to the still-accepted
+target if present, or to the playing Pattern. STOP and Pause/Continue show
+the active Pattern. Pause retains the pending target. The previous playing Pattern
 finishes before the seamless transition. At actual transition playback starts at
 the beginning of the selected displayed page: for a 64-row target this can be
 absolute row 33, rather than always row 1. The ribbon appears in the now-playing
@@ -351,9 +362,10 @@ Implemented PAT header order and example:
 TUNE: Joes04.btt    BPM:140.00  PAT:01  POS:01  ► PAT
 ```
 
-Approved future header behavior: PAT identifies the displayed Pattern even
-during browsing. Use identifiers such as `01`, `02`, `03` for one-page
-Patterns and `01a`, `01b`, `02a`, `02b` for 64-row Patterns. Reserve fixed
+PAT identifies the displayed Pattern even during browsing. The header uses
+one-based Pattern list positions such as `01`, `02`, `03` for one-page
+Patterns and `01a`, `01b`, `02a`, `02b` for 64-row Patterns. The
+stable Pattern ID remains the ownership and protocol identity. Reserve fixed
 space for a lowercase suffix and sufficient numeric width so neighboring fields
 stay aligned. In TUN browsing POS identifies the displayed order entry and
 actual playback is indicated independently. PAT changes preserve POS context.
@@ -380,11 +392,9 @@ transition rules apply at the actual playing Pattern end.
   qualification; ordinary Tune browsing does not provide it.
 - **Play Page:** separate deferred explicit action; its playback scope/controls
   need later design. It is not Pattern-switch entry at a selected page.
-- Define the handover handshake and protocol and qualify accelerated browsing,
-  including held input, during production integration. Consult the owner before
-  adopting another lock policy if state-based protection proves insufficient.
-- Resolve cross-Pattern display restoration details beyond the approved paused
-  playback context. Qualify R2 availability and mapping on hardware.
+- Qualify accelerated PAT browsing, cross-Pattern display return and mapped R2
+  on hardware. Consult the owner before adopting another lock policy if
+  state-based protection proves insufficient.
 
 #### Current implementation differences
 
@@ -403,6 +413,13 @@ D0054 unchanged and returns the viewport to the reported playback page after
 same-Pattern paused browsing. No viewport change sends a playback command.
 Existing 16-row support remains; its UI is not redesigned.
 
+BTX implements the PAT path above with keyboard and mapped R2 input, held
+navigation, read-only target browsing and the confirmed ownership handoff.
+Teensy's existing POS frames carry the absolute tick and local row and loop.
+For a contextual activation these coordinates use the committed origin and
+entry page. BTX rejects outgoing positions against that origin once known,
+and uses received telemetry to place the ribbon and follow the active page.
+
 While Playing a 32- or 64-row Pattern, Up/Down wraps on the displayed page
 and preserves channel and field. Previous Beat from the first visible row
 enters the channel header. Down or Next Beat returns to the first row of the
@@ -412,11 +429,9 @@ their existing behavior. Cross-screen/Pattern Continue display return remains
 deferred.
 
 The [internal Pattern transition foundation](SCHEDULER.md#prepared-pattern-transitions)
-is implemented and covered by native regression tests. Production BTX/device
-delivery and feedback, Playing Pattern/page selection, handover protection, Tune
-POS browsing and sequencing, R2 bindings, LIVE and Play Page remain future work.
-The PAT indicator and revised header order are implemented. Mode cycling and
-the page suffix are approved future work. The owner physically accepted
+supports PAT delivery, handover protection, Playing Pattern/page selection, and
+the PAT header and page suffix. Tune POS browsing and sequencing, playback mode
+cycling, LIVE and Play Page remain future work. The owner physically accepted
 single-Pattern paging and editing. See the [remaining TODO](TODO_LIST.md#pattern-paging-next-implementation).
 
 ### 3. Instrument foundation

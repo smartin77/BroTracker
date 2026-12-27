@@ -462,10 +462,17 @@ namespace
     { InterruptGuard guard; return g_control.Snapshot(); }
     void OfferPosition(const PatternBringUpStatus& status)
     {
+        bool contextual=false;
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+        // Wait until foreground ownership has crossed the audio transition.
+        // COMMITTED then precedes the new activation's first unsent POS.
+        if(status.pattern_context!=g_usb_targets.active_context) return;
+        contextual=g_usb_targets.contextual_only;
+#endif
         const auto& p = status.position;
         g_telemetry.Offer({status.running, p.valid, p.absolute_tick, p.pattern_row,
             p.loop_index, status.active_rows, status.active_channels,
-            status.transport == PatternTransportState::Paused, 2});
+            status.transport == PatternTransportState::Paused, 2, contextual});
     }
     void QueueVolume() {
         const auto s=Snapshot();char line[96];
@@ -2371,6 +2378,7 @@ namespace
                     g_preview.Cancel(); // Any unsubmitted edit belongs to the prior context.
                     g_pending_contextual=false;
                     if(g_usb_context_open)TargetCommitReply();
+                    if(g_protocol_connected)OfferPosition(Snapshot());
                 } else if (applied.request==PatternRequest::PreviewOutgoing) {
                     if(g_usb_context_open)
                         TargetReply("OUTGOING",{applied.publication_id,applied.context,g_usb_targets.active_pattern});

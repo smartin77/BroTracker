@@ -112,6 +112,8 @@ int main(int argc, char* argv[]) try {
     LocalPatternEditor editor;
     WindowsScreenInput screen_input;
     WindowsEditorInput editor_input(host_config.config.value_step_direction);
+    SDL_Keycode held_pattern_key=SDLK_UNKNOWN;
+    unsigned held_pattern_modifiers=0;
     FileBrowserInput browser_input;
     TextEntryController text_controller(browser_input);
     BringUpControls controls(serial, log_file);
@@ -131,7 +133,8 @@ int main(int argc, char* argv[]) try {
             WindowsDiagnostic(log_file,"Diagnostic channel gains",accepted ? "One complete request accepted; no automatic retry/reconnect replay" : "Request not accepted; no retry");
         }
         if (audio) audio->PollDiagnostics();
-        if(serial.UserActionsBlocked() || controls.PatternInputBlocked()) {editor_input.Cancel();tempo_input.Cancel();}
+        if(serial.UserActionsBlocked() || controls.PatternInputBlocked() || controls.PatternCellsBlocked()) editor_input.Cancel();
+        if(serial.UserActionsBlocked() || controls.PatternInputBlocked()) tempo_input.Cancel();
         SDL_Event event;
         while (!controls.Quit() && SDL_PollEvent(&event)) {
             if(event.type==SDL_WINDOWEVENT && event.window.windowID==SDL_GetWindowID(display.Window()) &&
@@ -139,6 +142,10 @@ int main(int argc, char* argv[]) try {
                 event.window.event==SDL_WINDOWEVENT_RESTORED))placement.Observe(display.Window());
             DevInputEvent input_event(dev_input_trace,log_file,event,controls);
             text_controller.Observe(event);
+            if(EndsWindowsPatternNavigation(event,held_pattern_key,held_pattern_modifiers)) {
+                held_pattern_key=SDLK_UNKNOWN;
+                controls.EndPatternNavigation();
+            }
             if(event.type==SDL_KEYUP && event.key.keysym.sym==SDLK_LEFT)
                 controls.ReleaseInstrumentFineTune(BringUpAction::InstrumentDecrease);
             if(event.type==SDL_KEYUP && event.key.keysym.sym==SDLK_RIGHT)
@@ -187,10 +194,24 @@ int main(int argc, char* argv[]) try {
                     controls.Request(action,"warning input",SDL_GetTicks());
                 continue;
             }
+            if(event.type==SDL_KEYDOWN && serial.Playing()) {
+                const auto pattern_action=MapWindowsPatternNavigation(event.key.keysym.sym,
+                    static_cast<SDL_Keymod>(event.key.keysym.mod));
+                if(pattern_action!=PatternNavigation::None) {
+                    if(!event.key.repeat && held_pattern_key!=event.key.keysym.sym) {
+                        held_pattern_key=event.key.keysym.sym;
+                        held_pattern_modifiers=event.key.keysym.mod&kWindowsPatternModifiers;
+                        editor_input.Cancel();
+                        controls.BeginPatternNavigation(pattern_action,SDL_GetTicks());
+                    }
+                    input_event.Decision("PAT navigation");continue;
+                }
+            }
             int mouse_x=0,mouse_y=0;
             const bool mouse=event.type==SDL_MOUSEBUTTONDOWN || event.type==SDL_MOUSEBUTTONUP;
             const bool mapped=mouse && display.MouseEventToFramebuffer(event.button.x,event.button.y,mouse_x,mouse_y);
-            const int header=header_input.Handle(event,mouse_x,mouse_y,mapped,&editor);
+            const int header=header_input.Handle(event,mouse_x,mouse_y,mapped && !controls.PatternCellsBlocked(),
+                controls.PatternCellsBlocked()?nullptr:&editor);
             if(header>=0) {
                 // Share physical arrow tracking so releasing Alt cannot rearm navigation.
                 if(event.type==SDL_KEYDOWN) {(void)editor_input.Handle(event,SDL_GetTicks(),editor);editor_input.Cancel();}
@@ -207,7 +228,10 @@ int main(int argc, char* argv[]) try {
                 serial.SyncEditor(editor,SDL_GetTicks());controls.ObserveEditor(editor);
                 input_event.Decision("screen navigation");controls.Request(screen_action,"Ctrl+Left/Right",SDL_GetTicks());continue;
             }
-            if (editor_input.Handle(event, SDL_GetTicks(), editor)) {input_event.Decision("editor");continue;}
+            if(controls.PatternCellsBlocked()) {
+                LocalPatternEditor read_only;
+                (void)editor_input.Handle(event,SDL_GetTicks(),read_only);
+            } else if (editor_input.Handle(event, SDL_GetTicks(), editor)) {input_event.Decision("editor");continue;}
             const auto action = mapped_screen_action;
             if (action != BringUpAction::None) {
                 const char* source = event.type == SDL_QUIT ? "window close" :
@@ -222,14 +246,14 @@ int main(int argc, char* argv[]) try {
         warning_presentation.ObserveConnection(serial.Connected());
         serial.SyncEditor(editor,SDL_GetTicks());controls.ObserveEditor(editor);
         if(const auto step=tempo_input.Tick(SDL_GetTicks(),serial.TempoAvailable() && !controls.PatternInputBlocked())) (void)serial.StepTempo(step);
-        if(!serial.UserActionsBlocked() && !controls.PatternInputBlocked())editor_input.Tick(SDL_GetTicks(), SDL_GetModState(), editor);
+        if(!serial.UserActionsBlocked() && !controls.PatternInputBlocked() && !controls.PatternCellsBlocked())editor_input.Tick(SDL_GetTicks(), SDL_GetModState(), editor);
         else editor_input.Cancel();
         HostPanelInformation panel{serial.Status(), controls.StopPending() ?
             (controls.Exiting() ? "Saving session, then EXIT" : "STOP pending; please wait") :
             serial.SupportsPatternTransport() ? "Space: START/PAUSE/CONTINUE | Enter: STOP | Ctrl+X: EXIT | KP +/-: BPM | Ctrl+Left: Load/Save" :
             "Space: START/RESTART | Enter: STOP | Ctrl+X: EXIT | KP +/-: BPM | Ctrl+Left: Load/Save", serial.PublicationStatus(), diagnostic_gains.Status(), serial.MidiStatus()};
         if(controls.Exiting())panel.publication_status=controls.ExitStatus();
-        if(serial.WorkingTune().Ready()) {panel.btt_pattern_id=serial.BttPatternId();panel.btt_tempo_hundredths=serial.WorkingTune().Bpm();}
+        controls.DescribePattern(panel);
         panel.btt_destination=serial.BttDestination();
         panel.midi_status+=std::string(" | ")+serial.MidiDelayStatus();
         panel.text=warning_text;

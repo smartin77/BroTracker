@@ -268,7 +268,14 @@ public:
     BroTracker::SampleTuning InstrumentCommitTuning() const {return define_success_ && define_edit_?define_applied_tuning_:BroTracker::SampleTuning{};}
     const std::string& InstrumentCommitError() const {return define_error_;}
     const BroTracker::HostPatternTarget& PatternTarget() const { return pattern_target_; }
-    bool PrepareTunePatternTarget(std::uint32_t pattern,unsigned entry,const LocalPatternEditor& editor,std::uint32_t now);
+    bool PrepareTunePatternTarget(std::uint32_t pattern,unsigned entry,const LocalPatternEditor& editor,
+                                  std::uint32_t now,BroTracker::RealtimePattern* selected=nullptr);
+    bool ReadTuneTarget(std::uint32_t pattern,BroTracker::RealtimePattern& snapshot) const {
+        return btt_working_.TransitionPattern(pattern,btt_map_.data(),unsigned(btt_map_.size()),snapshot);
+    }
+    bool TuneEditorOwnsActivation() const {
+        return tune_activation_.pattern && pattern_target_.Matches(tune_activation_.activation) && !tune_reconnect_;
+    }
     std::uint32_t OwnedTunePattern() const { return tune_activation_.pattern; }
     struct TuneOutgoingEdit {
         std::uint32_t pattern=0, context=0, confirmed_edit=0, uncertain_edit=0;
@@ -811,6 +818,9 @@ private:
     HostChannelMeters channel_meters_;
     bool position_received_ = false;
     std::uint32_t position_at_ = 0;
+    std::uint64_t position_tick_floor_=0;
+    unsigned position_entry_=0;
+    bool position_needs_activation_=false;
     std::uint32_t performance_at_ = 0;
     std::unique_ptr<SerialTransport> transport_;
     bool opened_ = false;

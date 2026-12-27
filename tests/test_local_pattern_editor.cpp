@@ -121,8 +121,8 @@ TEST_CASE(BpmPendingIndicationChangesOnlyNumberColorAndClearsWithExistingState) 
     RenderMainScreen(fb, tune, preview, live);
     const Framebuffer white = fb;
     Framebuffer expected = white;
-    // BPM label at453; its reserved six-cell value starts477. Only the value changes color.
-    DrawFixedText(expected, 477, 9, "125.05", Color{255, 160, 64});
+    // BPM label at 447; its reserved six-cell value starts at 471. Only the value changes color.
+    DrawFixedText(expected, 471, 9, "125.05", Color{255, 160, 64});
     CHECK(std::memcmp(white.PixelData(), expected.PixelData(), 640 * 26 * sizeof(Color)) != 0);
 
     for (int indication = 0; indication < 2; ++indication) {

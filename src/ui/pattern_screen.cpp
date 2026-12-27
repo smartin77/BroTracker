@@ -144,10 +144,12 @@ namespace
                 : !display.device_mode && pattern.number ? pattern.number : 1;
             const std::string tempo_label = "BPM:";
             const std::string position_text = FormatHeaderNumber(position);
-            const std::string pattern_text = FormatHeaderNumber(pattern_id);
+            std::string pattern_text = FormatHeaderNumber(pattern_id);
+            const auto digits=std::max<std::size_t>(host.btt_pattern_digits,pattern_text.size());
+            if(display.rows==64) pattern_text+=display.first_row==0?'a':'b';
             const int mode_x = width - 1 - mode_width;
             const int pos_x = mode_x - cell_width - text_width("POS:") - text_width(position_text);
-            const int pat_x = pos_x - cell_width - text_width("PAT:") - text_width(pattern_text);
+            const int pat_x = pos_x - cell_width - text_width("PAT:") - static_cast<int>(digits+1)*cell_width;
             const int tempo_value_width = std::max(6 * cell_width, text_width(tempo));
             const int tempo_x = pat_x - cell_width - text_width(tempo_label) - tempo_value_width;
             DrawText(framebuffer, 7, y, "TUNE:", header_name);
@@ -971,6 +973,12 @@ static void RenderPatternScreen(
         editor->Draft()->active_rows != display.rows ||
         editor->Draft()->active_channels != display.channels)) editor = nullptr;
     if(editor) display = ResolvePatternDisplay(live, !live, editor->PageStart());
+    if(const auto* browsed=host.browsed_pattern) {
+        const auto rows=browsed->pattern.active_rows;
+        const auto page=rows==64 && host.browsed_page==32 ? 32u : 0u;
+        display={true,false,0,rows,browsed->pattern.active_channels,browsed,page};
+        editor=nullptr;
+    }
 
     DrawMainHeader(
         framebuffer,

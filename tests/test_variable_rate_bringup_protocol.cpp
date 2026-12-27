@@ -1130,6 +1130,51 @@ TEST_CASE(VariableBringUp_UsbTargetReplacesInOrderAndKeepsContextAcrossRepeatedA
     CHECK(f.usb.AllowsLegacyPreview(3));
 }
 
+TEST_CASE(VariableBringUp_ContextualPositionSenderKeepsAbsoluteTicksAndLocalRows) {
+    UsbTargetFixture f;
+    auto target=f.working.working;
+    target.active_rows=32;
+    f.Deliver(target,1,0,10,0);
+    f.Process();
+    f.Complete(PatternRequest::Target,1);
+    RenderTo(f.control,HandoffRowSample(64,UsbTargetFixture::rate)+1);
+    f.Complete(PatternRequest::TransitionCommitted,1);
+    const auto verify_position=[&](unsigned row,unsigned loop) {
+        const auto status=f.control.Snapshot();
+        const auto& position=status.position;
+        const PatternTelemetry telemetry{status.running,position.valid,position.absolute_tick,
+            position.pattern_row,position.loop_index,status.active_rows,status.active_channels,
+            status.transport==PatternTransportState::Paused,2,f.usb.contextual_only};
+        PatternTelemetrySender sender;sender.Offer(telemetry);
+        CHECK(sender.HasData());
+        std::size_t length=0;
+        const auto* line=sender.Data(length);
+        CHECK(length>0);
+        if(!length) return;
+        PatternTelemetry decoded;
+        CHECK(ParsePatternTelemetry(line,length-1,decoded,true));
+        CHECK(!ParsePatternTelemetry(line,length-1,decoded));
+        CHECK_EQ(decoded.tick,position.absolute_tick);
+        CHECK_EQ(decoded.row,row);CHECK_EQ(decoded.loop,loop);
+        CHECK(MatchesPatternActivation(decoded,f.usb.occurrence.absolute_tick,f.usb.occurrence.entry_row));
+    };
+    verify_position(0,0);
+    target.active_rows=64;
+    f.Deliver(target,2,1,11,32);
+    f.Process();
+    f.Complete(PatternRequest::Target,2);
+    RenderTo(f.control,HandoffRowSample(96,UsbTargetFixture::rate)+1);
+    f.Complete(PatternRequest::TransitionCommitted,2);
+    verify_position(32,0);
+    CHECK_EQ(f.control.Submit(PatternRequest::Pause),PatternRequestStatus::Accepted);
+    f.Process();HandoffEvent(f.control,PatternRequest::Pause,0);
+    verify_position(32,0);
+    CHECK_EQ(f.control.Submit(PatternRequest::Continue),PatternRequestStatus::Accepted);
+    f.Process();HandoffEvent(f.control,PatternRequest::Continue,0);
+    RenderTo(f.control,HandoffRowSample(128,UsbTargetFixture::rate)+1);
+    verify_position(0,1);
+}
+
 TEST_CASE(VariableBringUp_UsbPendingTargetQuerySurvivesReceiptEviction) {
     UsbTargetFixture f;
     auto target=f.working.working;

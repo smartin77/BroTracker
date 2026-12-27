@@ -571,6 +571,8 @@ void BringUpSerial::Disconnect(const char* reason)
     overflow_ = false;
     live_ = {};
     position_received_ = false;
+    position_tick_floor_=0;
+    position_needs_activation_=false;
     pattern_assembler_.Clear();
     snapshot_version_ = 1;
     snapshot_supported_ = snapshot_requested_ = snapshot_failed_ = false;
@@ -1058,6 +1060,8 @@ void BringUpSerial::Send(Command command, std::uint32_t now)
 
 void BringUpSerial::ClearPosition()
 {
+    position_tick_floor_=0;
+    position_needs_activation_=false;
     position_received_ = false;
     live_.fresh = false;
     live_.position.running = live_.position.valid = live_.position.paused = false;
@@ -1080,8 +1084,9 @@ std::optional<LivePlaybackView> BringUpSerial::PlaybackView(std::uint32_t now) c
     view.device_playing = Playing();
     view.channel_meter_levels=channel_meters_.Levels(now);
     if(now-performance_at_>=kCallbackPerformanceStaleMs) view.callback_performance.reset();
-    if(tune_activation_.protected_preview) {
-        if(pattern_target_.Matches(tune_activation_.activation)) {
+    const auto* active=pattern_target_.State();
+    if(tune_activation_.protected_preview || (active && active->protected_preview)) {
+        if(HasOwnedContext()) {
             if(const auto* snapshot=preview_.WorkingReadback()) view.device_pattern=*snapshot;
         }
     } else if (const auto* snapshot = pattern_assembler_.Snapshot()) view.device_pattern = *snapshot;
@@ -1609,12 +1614,27 @@ void BringUpSerial::OnLine(std::uint32_t now)
             if(was_ready) {
                 ClearPosition();
                 const auto& occurrence=pattern_target_.Occurrence();
+                if(state->protected_preview && (Playing() || Paused())) {
+                    position_needs_activation_=occurrence.context!=state->context;
+                    if(!position_needs_activation_) {
+                        position_tick_floor_=occurrence.tick;
+                        position_entry_=occurrence.entry;
+                    }
+                }
                 RetainTuneOutgoing(occurrence.context==state->context ? occurrence.outgoing_edit : 0);
             }
             const bool initial_baseline=!preview_.Contextual() && !state->protected_preview;
             preview_.BindContext(state->context,initial_baseline);
             contextual_full_=false;
             explicit_context_edit_=false;
+        }
+        // STATE can announce the activation before GET drains COMMITTED.
+        if(position_needs_activation_ && !std::strncmp(line_,"BTTARGET1 COMMITTED ",20) &&
+           pattern_target_.Occurrence().context==state->context) {
+            const auto& occurrence=pattern_target_.Occurrence();
+            position_tick_floor_=occurrence.tick;
+            position_entry_=occurrence.entry;
+            position_needs_activation_=false;
         }
         if(changed || !std::strncmp(line_,"BTTARGET1 STATE ",16))
             preview_.ContextState(state->published,state->working,state->pending_edit,now);
@@ -1700,12 +1720,16 @@ void BringUpSerial::OnLine(std::uint32_t now)
     else if (std::strncmp(line_, "BTPATTERN1 POS", 14) == 0)
     {
         BroTracker::PatternTelemetry value;
+        const auto* context=pattern_target_.State();
+        const bool contextual=context && context->protected_preview;
         // Telemetry cannot acknowledge a command or revive an error. Ignore
         // positions in flight during START/restart/STOP, until their applied ACK.
         if (connected_ && !TransportPending() &&
             std::strcmp(state_, "ERROR") && std::strcmp(state_, "DONE") &&
-            BroTracker::ParsePatternTelemetry(line_, used_, value) &&
-            value.running == Playing() && value.paused == Paused())
+            BroTracker::ParsePatternTelemetry(line_, used_, value,contextual) &&
+            value.running == Playing() && value.paused == Paused() &&
+            (!value.valid || (!position_needs_activation_ &&
+               (!position_tick_floor_ || BroTracker::MatchesPatternActivation(value,position_tick_floor_,position_entry_)))))
         {
             live_.telemetry_available = live_.fresh = true;
             live_.position = value;
@@ -2521,9 +2545,13 @@ bool BringUpSerial::SyncTuneActivation(LocalPatternEditor& editor,std::uint32_t 
         view.telemetry_available=true;
         view.position.rows=working->active_rows;
         view.position.channels=working->active_channels;
+        const auto display=ResolvePatternDisplay(view);
+        const auto page=display.playback_highlight?display.first_row:occurrence.entry;
+        const auto cursor=editor.Cursor();
         editor.ResetContext(true);
         editor.Sync(view);
         if(!editor.Ready()) return false;
+        editor.RestorePageCursor(cursor,page);
         observed_editor_=*editor.Draft(); editor_seen_=true;
         if(tune_target_.request==occurrence.target.request) tune_target_={};
         if(tune_pending_.request==occurrence.target.request) tune_pending_={};
@@ -2539,9 +2567,8 @@ bool BringUpSerial::SyncTuneActivation(LocalPatternEditor& editor,std::uint32_t 
 }
 
 bool BringUpSerial::PrepareTunePatternTarget(std::uint32_t pattern,unsigned entry,const LocalPatternEditor& editor,
-                                             std::uint32_t now) {
-    if(!tune_activation_.pattern || !pattern_target_.Matches(tune_activation_.activation) ||
-       tune_reconnect_ || UserActionsBlocked() || editor.Locked() || !editor.Ready() ||
+                                             std::uint32_t now,BroTracker::RealtimePattern* selected) {
+    if(!TuneEditorOwnsActivation() || UserActionsBlocked() || editor.Locked() || !editor.Ready() ||
        !BroTracker::SamePattern(observed_editor_,*editor.Draft())) return false;
     const auto* state=pattern_target_.State();
     const auto& prior=pattern_target_.Request();
@@ -2552,10 +2579,11 @@ bool BringUpSerial::PrepareTunePatternTarget(std::uint32_t pattern,unsigned entr
        prior.phase==Phase::Submitted || prior.phase==Phase::Unknown ||
        (prior.phase==Phase::Accepted && state->pending!=tune_target_.request))) return false;
     BroTracker::RealtimePattern draft;
-    if(!btt_working_.TransitionPattern(pattern,btt_map_.data(),unsigned(btt_map_.size()),draft) ||
+    if(!ReadTuneTarget(pattern,draft) ||
        !StartPatternTarget(tune_activation_.activation,pattern,entry,draft,now)) return false;
     if(state->pending && state->pending==tune_target_.request) tune_pending_=tune_target_;
     tune_target_={pattern_target_.Request().request,pattern,btt_working_.PatternRevision(pattern)};
+    if(selected) *selected=draft;
     return true;
 }
 

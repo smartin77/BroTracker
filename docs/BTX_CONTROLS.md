@@ -48,7 +48,9 @@ size against the current usable bounds.
 | Visible action | Windows | Handheld |
 |---|---|---|
 | Move between rows (Stopped/Paused crosses pages; Playing wraps on the displayed page for 32/64 rows) | Up / Down | D-pad Up / Down |
-| Previous / next page within this Pattern (Stopped/Paused only) | PgUp / PgDn | No binding in this slice |
+| Previous / next page within this Pattern while Stopped/Paused | PgUp / PgDn | R2+D-pad Up / Down |
+| Previous / next PAT page while Playing a contextual Tune | PgUp / PgDn | R2+D-pad Up / Down |
+| Change the pending PAT target's entry page while Playing | Shift+PgUp / Shift+PgDn | R2+D-pad Left / Right |
 | Move between Note and Instrument fields | Left / Right | D-pad Left / Right |
 | Previous / next channel | Shift+Tab / Tab | L1+D-pad Left / Right |
 | Previous / next beat | Shift+Up / Down | R1+D-pad Up / Down |
@@ -71,10 +73,14 @@ size against the current usable bounds.
 Up/Down and field/channel/beat navigation repeat when held. Note, Instrument and
 BPM value controls also repeat. The Pattern value-direction preference affects
 Alt+Up/Down and L1+Up/Down, not Instrument editor Left/Right, OFF timing or BPM.
-Unmodified PgUp/PgDn selects fixed pages only while Stopped/Paused, bounded
-within the current Pattern, preserving channel, field and relative screen row.
-It has no Pattern value, OFF timing or mute action and no Playing target-selection
-action. Beat steps stay within the current page. Outside Playing 32/64 rows,
+While Stopped or Paused, page navigation is bounded within the current Pattern
+and preserves the relative cursor row, field and channel. While Playing a
+contextual Tune, each fresh Pattern navigation press steps through the working
+Tune's fixed pages. Moving forward across a Pattern boundary selects its first
+page; moving backward selects its last page. A boundary selection prepares a
+target and leaves playback on Teensy. Cell input follows the verified editor
+owner. A browsing view of a different target is read-only. Beat steps stay
+within the current page. Outside Playing 32/64 rows,
 Up or Previous Beat from absolute row 1 enters the header, and Down or Next Beat
 returns to absolute row 1. Alt+arrows do not fall through to ordinary arrow navigation.
 No Undo/Redo or direct typed note/slot shortcut is currently mapped.
@@ -106,10 +112,16 @@ end. The full rules and pending decisions are in
 ### Approved navigation contract and implemented foundation
 
 The [Pattern navigation/playback contract](UI_SCREEN_MAP.md#mode-table) is
-canonical for approved future Playing PgUp/PgDn and Shift+PgUp/PgDn actions
-and state-based protection during unresolved Pattern handover. Further
+canonical for Playing PgUp/PgDn, independent target-entry page selection, and
+state-based protection during unresolved Pattern handover. Held navigation uses
+the existing repeat timing. Ordinary PAT browsing and a pending target's
+entry-page selection survive release. With no pending target, the entry-page
+chords temporarily browse the active Pattern's pages. Release restores
+automatic following of the current playback page and preserves the editing
+cursor's page-relative row, channel and field. SDL's mapped R2 routes the handheld
+chords. Physical mapping and listening qualification remain open. Further
 Pattern-change requests during handover are ignored. Browsing can resume
-when the new playback context is confirmed. The
+after verified context synchronization. The
 [screen map](UI_SCREEN_MAP.md#shared-interaction-and-navigation) distinguishes
 implemented routes from future directions and
 [Pattern section focus shortcuts](UI_SCREEN_MAP.md#1-pat--pattern).

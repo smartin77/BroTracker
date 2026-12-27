@@ -980,3 +980,42 @@ TEST_CASE(ArkOSPlaybackPageChangeBlocksHeldValueUntilPhysicalRelease) {
     f.Edge(SDL_CONTROLLER_BUTTON_DPAD_UP,false);f.now=801;f.Edge(SDL_CONTROLLER_BUTTON_DPAD_UP);
     CHECK_EQ(f.editor.Draft()->cells[47][0].note,70);
 }
+
+TEST_CASE(ArkOSPATTriggerDirectionsMatchKeyboardNavigation) {
+    CHECK_EQ(MapArkOSPatternNavigation(SDL_CONTROLLER_BUTTON_DPAD_UP,true),PatternNavigation::PreviousPattern);
+    CHECK_EQ(MapArkOSPatternNavigation(SDL_CONTROLLER_BUTTON_DPAD_DOWN,true),PatternNavigation::NextPattern);
+    CHECK_EQ(MapArkOSPatternNavigation(SDL_CONTROLLER_BUTTON_DPAD_LEFT,true),PatternNavigation::PreviousPage);
+    CHECK_EQ(MapArkOSPatternNavigation(SDL_CONTROLLER_BUTTON_DPAD_RIGHT,true),PatternNavigation::NextPage);
+    CHECK_EQ(MapArkOSPatternNavigation(SDL_CONTROLLER_BUTTON_DPAD_UP,false),PatternNavigation::None);
+}
+
+TEST_CASE(ArkOSR2DirectionalEdgesDoNotFallThroughToCellEditing) {
+    InputFixture f;
+    f.editor.RestoreCursor({4,0,EditField::Note});
+    f.input.SetPatternTrigger(true);
+    CHECK_EQ(f.Edge(SDL_CONTROLLER_BUTTON_DPAD_DOWN).pattern,PatternNavigation::NextPattern);
+    CHECK_EQ(f.editor.Cursor().row,4u);
+    f.input.SetPatternTrigger(false);
+    f.input.Tick(500,true,f.editor);
+    CHECK_EQ(f.editor.Cursor().row,4u);
+    f.Edge(SDL_CONTROLLER_BUTTON_DPAD_DOWN,false);
+    f.Tap(SDL_CONTROLLER_BUTTON_DPAD_DOWN);
+    CHECK_EQ(f.editor.Cursor().row,5u);
+}
+
+TEST_CASE(ArkOSMappedRawHatCarriesPATDirectionWithoutDuplicateControllerEdge) {
+    InputFixture f;
+    SDL_GameControllerButtonBind binds[SDL_CONTROLLER_BUTTON_MAX]{};
+    binds[SDL_CONTROLLER_BUTTON_DPAD_UP].bindType=SDL_CONTROLLER_BINDTYPE_HAT;
+    binds[SDL_CONTROLLER_BUTTON_DPAD_UP].value.hat={0,SDL_HAT_UP};
+    f.input.Select(7,ArkOSInputStream::VerifiedRaw,binds);
+    f.input.SetPatternTrigger(true);
+    CHECK_EQ(f.Edge(SDL_CONTROLLER_BUTTON_DPAD_UP).pattern,PatternNavigation::None);
+    SDL_Event event{};
+    event.type=SDL_JOYHATMOTION;event.jhat.which=7;event.jhat.hat=0;event.jhat.value=SDL_HAT_UP;
+    CHECK_EQ(f.input.Handle(event,0,true,f.editor).pattern,PatternNavigation::PreviousPattern);
+    CHECK(f.input.PatternNavigationHeld());
+    event.jhat.value=SDL_HAT_CENTERED;
+    CHECK_EQ(f.input.Handle(event,1,true,f.editor).pattern,PatternNavigation::None);
+    CHECK(!f.input.PatternNavigationHeld());
+}

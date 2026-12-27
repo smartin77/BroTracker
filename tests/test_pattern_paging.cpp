@@ -4,6 +4,7 @@
 #include "core/note_formatter.h"
 #include "ui/editor_repeat.h"
 #include "ui/navigation_repeat.h"
+#include "ui/pattern_navigation.h"
 #include <cstring>
 #include <cstdlib>
 #include <fstream>
@@ -308,4 +309,89 @@ TEST_CASE(PlayingWrapDoesNotChangePausedStoppedOrSixteenRowNavigation) {
     editor.RestoreCursor({15, 0, EditField::Note});
     CHECK(!editor.Apply(EditorAction::Down));
     CHECK_EQ(editor.Cursor().row, 15u);
+}
+
+TEST_CASE(PatternHeaderReservesItsPageSuffixAndBrowsedCellsHaveNoPlaybackRibbon) {
+    CHECK(LoadUiFont("assets/fonts/brotracker.btf"));
+    auto live=PageView(32);
+    Position(live,2);
+    live->device_playing=true;
+    LocalPatternEditor editor;editor.Sync(live);
+    Framebuffer first(640,480),browsed(640,480);
+    Tune tune;Pattern unused;
+    HostPanelInformation host;host.btt_pattern_id=1;
+    RenderMainScreen(first,tune,unused,live,&editor,host);
+    auto target=PageView(64);
+    host.btt_pattern_id=2;
+    host.browsed_pattern=&*target->device_pattern;
+    host.browsed_page=32;
+    RenderMainScreen(browsed,tune,unused,live,&editor,host);
+    // Mode and POS, and the fields to the left of PAT, retain their coordinates.
+    CHECK(PatternRenderReference::SameRect(first,browsed,559,8,80,15));
+    CHECK(PatternRenderReference::SameRect(first,browsed,0,8,500,15));
+    Glyph(browsed,0,0,false,"A-3",{255,255,255});
+    CHECK(!PatternRenderReference::SameRect(first,browsed,519,8,28,15));
+}
+
+TEST_CASE(PatternActivationCursorRetainsRelativeRowAcrossDifferentLengths) {
+    LocalPatternEditor editor;
+    auto first=PageView(64);Position(first,47);
+    editor.Sync(first);
+    editor.RestoreCursor({47,1,EditField::Instrument});
+    const auto cursor=editor.Cursor();
+    auto second=PageView(32);
+    second->device_playing=true; // Confirmed activation, first position may still be in flight.
+    editor.ResetContext();
+    editor.Sync(second);
+    editor.RestorePageCursor(cursor,0);
+    CHECK(editor.Playing());
+    CHECK_EQ(editor.Cursor().row,15u);
+    CHECK_EQ(editor.Cursor().channel,1u);
+    CHECK_EQ(editor.Cursor().field,EditField::Instrument);
+    editor.ResetContext();
+    auto next=PageView(64);
+    next->device_playing=true;
+    editor.Sync(next);
+    editor.RestorePageCursor(cursor,32);
+    CHECK_EQ(editor.PageStart(),32u);
+    CHECK_EQ(editor.Cursor().row,47u);
+}
+
+TEST_CASE(PatPageSequenceUsesTunePatternOrderWithoutWrapping) {
+    const std::vector<std::uint32_t> order{303,101,400};
+    const auto rows=[](std::uint32_t id) {return id==101?64u:32u;};
+    const auto first=AdjacentPatternPage(order,{303,0},true,rows);
+    CHECK(first && first->pattern==101 && first->first_row==0);
+    const auto second=AdjacentPatternPage(order,{101,0},true,rows);
+    CHECK(second && second->pattern==101 && second->first_row==32);
+    const auto last=AdjacentPatternPage(order,{101,32},true,rows);
+    CHECK(last && last->pattern==400 && last->first_row==0);
+    const auto back=AdjacentPatternPage(order,{400,0},false,rows);
+    CHECK(back && back->pattern==101 && back->first_row==32);
+    const auto previous=AdjacentPatternPage(order,{101,32},false,rows);
+    CHECK(previous && previous->pattern==101 && previous->first_row==0);
+    const auto front=AdjacentPatternPage(order,{101,0},false,rows);
+    CHECK(front && front->pattern==303 && front->first_row==0);
+    CHECK(!AdjacentPatternPage(order,{303,0},false,rows));
+    CHECK(!AdjacentPatternPage(order,{400,0},true,rows));
+}
+
+TEST_CASE(ActivePatternPageBrowsingKeepsEditingSeparateFromPlaybackRibbon) {
+    auto live=PageView();
+    Position(live,4);
+    LocalPatternEditor editor;
+    editor.Sync(live);
+    editor.RestoreCursor({15,1,EditField::Instrument});
+    CHECK(editor.BrowsePlayingPage(32));
+    editor.Sync(live);
+    CHECK_EQ(editor.PageStart(),32u);
+    CHECK_EQ(editor.Cursor().row,47u);
+    CHECK_EQ(editor.Cursor().channel,1u);
+    CHECK_EQ(editor.Cursor().field,EditField::Instrument);
+    CHECK(!ResolvePatternDisplay(live,false,editor.PageStart()).playback_highlight);
+    editor.FollowPlaybackPage();
+    editor.Sync(live);
+    CHECK_EQ(editor.PageStart(),0u);
+    CHECK_EQ(editor.Cursor().row,15u);
+    CHECK(ResolvePatternDisplay(live,false,editor.PageStart()).playback_highlight);
 }

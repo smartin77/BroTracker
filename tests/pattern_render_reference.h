@@ -34,11 +34,11 @@ inline void Header(Framebuffer& fb,const std::string& title,const std::string& t
                    bool pending=false,bool playing=false) {
     fb.Clear(background);fb.Rectangle(0,0,640,26,{64,64,64});
     DrawText(fb,7,9,"TUNE:",purple);
-    DrawClippedText(fb,43,9,449-43,title,{255,255,255});
-    DrawFixedText(fb,453,9,"BPM:",purple);
-    DrawFixedText(fb,477,9,tempo,pending?Color{255,160,64}:Color{255,255,255});
-    DrawFixedText(fb,519,9,"PAT:",purple);
-    DrawFixedText(fb,543,9,"01",{255,255,255});
+    DrawClippedText(fb,43,9,443-43,title,{255,255,255});
+    DrawFixedText(fb,447,9,"BPM:",purple);
+    DrawFixedText(fb,471,9,tempo,pending?Color{255,160,64}:Color{255,255,255});
+    DrawFixedText(fb,513,9,"PAT:",purple);
+    DrawFixedText(fb,537,9,"01",{255,255,255});
     DrawFixedText(fb,561,9,"POS:",purple);
     DrawFixedText(fb,585,9,"01",{255,255,255});
     const Color ink=playing?Color{0,0,0}:turquoise;

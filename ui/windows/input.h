@@ -4,6 +4,7 @@
 #include "ui/local_pattern_editor.h"
 #include "ui/editor_step_input.h"
 #include "ui/navigation_repeat.h"
+#include "ui/pattern_navigation.h"
 #include "ui/tempo_repeat.h"
 // Shared by the blocked main-loop path and fake-transport input integration tests.
 inline bool AllowWindowsBlockedAction(BringUpAction action,const BringUpSerial& serial,const BringUpControls& controls) {
@@ -43,6 +44,18 @@ inline BringUpAction MapWindowsInstrumentAction(const SDL_Event& event,BroTracke
 // Retired legacy file/publication shortcuts deliberately map to no action.
 inline bool MapWindowsPublish(const SDL_Event&) {return false;}
 inline BringUpSerial::FileAction MapWindowsFile(const SDL_Event&) {return BringUpSerial::FileAction::None;}
+inline PatternNavigation MapWindowsPatternNavigation(SDL_Keycode key,SDL_Keymod modifiers) noexcept {
+    if((modifiers&(KMOD_CTRL|KMOD_ALT|KMOD_GUI)) || (key!=SDLK_PAGEUP && key!=SDLK_PAGEDOWN))
+        return PatternNavigation::None;
+    return PatternNavigationDirection(key==SDLK_PAGEDOWN,(modifiers&KMOD_SHIFT)!=0);
+}
+constexpr unsigned kWindowsPatternModifiers=KMOD_SHIFT|KMOD_ALT|KMOD_CTRL|KMOD_GUI;
+inline bool EndsWindowsPatternNavigation(const SDL_Event& event,SDL_Keycode key,unsigned modifiers) noexcept {
+    if(event.type==SDL_WINDOWEVENT) return event.window.event==SDL_WINDOWEVENT_FOCUS_LOST;
+    if(event.type!=SDL_KEYDOWN && event.type!=SDL_KEYUP) return false;
+    return (event.key.keysym.mod&kWindowsPatternModifiers)!=modifiers ||
+        (event.type==SDL_KEYUP && event.key.keysym.sym==key);
+}
 // Ignore OS repeat: at most one editor action per physical key press.
 inline EditorAction MapWindowsEditorAction(const SDL_Event& event) {
     if (event.type != SDL_KEYDOWN || event.key.repeat ||

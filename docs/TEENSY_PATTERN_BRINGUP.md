@@ -302,10 +302,18 @@ is the revised message version. `state` is 0=Stopped, 1=Playing, 2=Paused;
 with a 0/1 `running` flag (no paused state). `tick`, `row` and `loop`
 support the full uint64 range. Active dimensions must be 1..64 rows and 1..8
 channels, the current implementation capacities. A valid position requires
-Playing or Paused, `row = (tick / 96) % rows` and `loop = (tick / 96) / rows`.
+Playing or Paused. In ordinary playback, `row = (tick / 96) % rows` and
+`loop = (tick / 96) / rows`. A contextual transition keeps `tick` absolute.
+Its row and loop come from the new activation, starting at its selected entry
+row in loop zero. For a live transition, BTX checks the received position against
+the committed origin using `local = tick / 96 - committed_tick / 96 + entry`,
+`row = local % rows` and `loop = local / rows`. A fresh START resets the
+position origin. Reconnect uses the current authoritative state, since a
+historical occurrence can predate a later START on the same boot.
 When invalid, tick/row/loop are all zero; Playing/Paused can be reported before the first
-tick has been rendered. Row and loop indices are zero-based in the protocol;
-BTX displays the row as one-based POS and keeps LOOP zero-based.
+tick has been rendered. Row and loop indices are zero-based in the protocol.
+BTX uses the row for the Pattern ribbon. The PAT screen's POS field represents
+the Tune order position and is independent of the playback row.
 
 Position is the **latest musical tick actually consumed within successfully
 rendered audio**, including empty rows. It is not the next sample/block position
@@ -1286,6 +1294,9 @@ mismatch. BUSY, MALFORMED, IDENTITY, TIMEOUT and NOTOPEN are admission
 outcomes. A rejected replacement leaves the earlier accepted target intact.
 On a coincident boundary, OUTGOING identifies the accepted outgoing edit
 (its request, context and outgoing Pattern ID) before COMMITTED.
+The foreground refreshes the coalesced POS snapshot after queuing COMMITTED.
+BTX waits for the live occurrence if STATE announces the incoming activation
+first and rejects positions older than the committed tick.
 
     BTTARGET1 COMMITTED 1 <request> <old_context> <target_pattern> <new_context> <entry> <absolute_tick> <sample_position> <outgoing_edit_or_0>
     BTTARGET1 DONE 1 <request> <old_context> <target_pattern>

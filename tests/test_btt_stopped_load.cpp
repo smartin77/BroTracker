@@ -8,7 +8,9 @@
 #include "ui/btt_working_tune.h"
 #include "ui/bringup_controls.h"
 #ifdef BROTRACKER_TEST_HOST_INPUT_ROUTING
+#include "ui/arkos/input.h"
 #include "ui/sdl/file_browser_input.h"
+#include "ui/windows/input.h"
 #endif
 #include "firmware/teensy/BroTracker/sd_wav_audition.h"
 #include "firmware/teensy/BroTracker/sd_pattern_storage.h"
@@ -2068,6 +2070,18 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         const auto from=ascii.rx.size();const auto context=contextual_targets.active_context;
         ascii.Advance(frames);ascii.WrapPreview(from,context);
     }
+    void OfferContextPosition() {
+        const auto snapshot=f.control.Snapshot();
+        const auto& p=snapshot.position;
+        PatternTelemetrySender sender;
+        sender.Offer({snapshot.running,p.valid,p.absolute_tick,p.pattern_row,p.loop_index,
+            snapshot.active_rows,snapshot.active_channels,
+            snapshot.transport==PatternTransportState::Paused,2,contextual_targets.contextual_only});
+        std::size_t size=0;
+        const auto* bytes=sender.Data(size);
+        if(size) ascii.rx.append(bytes,size);
+        CHECK(size!=0u);
+    }
     bulk::Buffers buffers;bulk::TextStorage text;btt::CurrentBttDownload endpoint{*this};
     struct UploadStorage final:btt::VerifiedBttUpload::Storage {
         BtxLoadPeer& p;
@@ -2579,7 +2593,16 @@ struct BtxApplication {
         (void)retained_sample;
 #endif
         serial=std::make_unique<BringUpSerial>(nullptr,std::move(p));controls=std::make_unique<BringUpControls>(*serial,nullptr);controls->ObserveEditor(editor);Pump(production_context?3000:150);CHECK(editor.Ready());}
-    void Pump(unsigned n){while(n--){peer->now=now;serial->Tick(now);serial->SyncEditor(editor,now);controls->Tick(now);now+=2;}}
+    void Pump(unsigned n) {
+        while(n--) {
+            peer->now=now;
+            serial->Tick(now);
+            serial->SyncEditor(editor,now);
+            controls->ObserveEditor(editor);
+            controls->Tick(now);
+            now+=2;
+        }
+    }
     bool Load(){controls->Request(BringUpAction::ScreenLeft,"test native entry",now);Pump(150);CHECK(controls->LoadSaveScreen());
         controls->Request(BringUpAction::BrowserConfirm,"Load menu",now);Pump(60);
         if(controls->WavDirectory()=="/BroTracker") {
@@ -2656,6 +2679,18 @@ TEST_CASE(BtxTuneContextHandoffKeepsPatternEditsAndRestoresRealtimeOwnership) {
         CHECK_EQ(editor.Draft()->active_rows,rows_a);
         CHECK_EQ(serial.PatternTarget().Occurrence().entry,entry);
         CHECK(!editor.Locked());CHECK(serial.Playing());
+        if(rows_a==rows_b) {
+            // Same dimensions cannot prove this delayed position belongs to the new activation.
+            peer.Reply(("BTPATTERN1 POS 2 1 1 0 0 0 "+std::to_string(rows_a)+" 8\n").c_str());
+            app.Pump(50);
+            const auto view=serial.PlaybackView(app.now);
+            CHECK(view && !view->position.valid);
+        }
+        peer.OfferContextPosition();app.Pump(25);
+        const auto live=serial.PlaybackView(app.now);
+        CHECK(live && live->position.valid);
+        CHECK_EQ(live->position.row,entry);
+        CHECK_EQ(live->position.rows,rows_a);
         CHECK_EQ(serial.LastTuneOutgoingEdit().confirmed_edit,edit);
         CHECK_EQ(serial.LastTuneOutgoingEdit().pattern,303u);
         expect_pattern(303,65);expect_pattern(101,48);
@@ -2700,6 +2735,110 @@ TEST_CASE(BtxTuneContextHandoffKeepsPatternEditsAndRestoresRealtimeOwnership) {
         CHECK_EQ(edited.At(edited_row*edited.channels).note,50u);
     }
 }
+TEST_CASE(BtxPATContinuousPagesUseActiveOwnerAndPrepareBoundaryEntry) {
+    BtxApplication app(true,false,false,64,64);
+    auto& serial=*app.serial;
+    auto& controls=*app.controls;
+    auto& editor=app.editor;
+    auto& wire=*app.peer;
+    if(!serial.TuneEditorOwnsActivation() || !editor.Ready()) { CHECK(false); return; }
+    CHECK(serial.Start());app.Pump(300);
+    editor.RestoreCursor({15,1,EditField::Instrument});
+    CHECK(controls.NavigatePattern(PatternNavigation::NextPattern,app.now));
+    CHECK_EQ(controls.DisplayedPatternPage().pattern,303u);
+    CHECK_EQ(controls.DisplayedPatternPage().first_row,32u);
+    CHECK_EQ(editor.Cursor().row,47u);
+    CHECK_EQ(serial.PatternTarget().Request().request,0u);
+    controls.BeginPatternNavigation(PatternNavigation::PreviousPattern,app.now);
+    CHECK_EQ(editor.Cursor().row,15u);
+    CHECK_EQ(serial.PatternTarget().Request().request,0u);
+    app.Pump(174);
+    CHECK_EQ(serial.PatternTarget().Request().request,0u);
+    app.Pump(3);
+    controls.EndPatternNavigation();
+    CHECK_EQ(controls.DisplayedPatternPage().pattern,101u);
+    CHECK_EQ(controls.DisplayedPatternPage().first_row,32u);
+    CHECK_EQ(serial.OwnedTunePattern(),303u);
+    CHECK(!controls.NavigatePattern(PatternNavigation::PreviousPattern,app.now));
+    CHECK_EQ(controls.DisplayedPatternPage().first_row,32u);
+    app.Pump(1200);
+    CHECK_EQ(wire.contextual_targets.accepted.entry,32u);
+    const auto accepted=wire.contextual_targets.accepted.request;
+    controls.BeginPatternNavigation(PatternNavigation::PreviousPage,app.now);
+    controls.EndPatternNavigation();
+    app.Pump(1200);
+    CHECK_EQ(wire.contextual_targets.accepted.entry,0u);
+    CHECK(wire.contextual_targets.accepted.request!=accepted);
+    CHECK_EQ(serial.OwnedTunePattern(),303u);
+    const auto replacement=wire.contextual_targets.accepted.request;
+    wire.reject_target=true;
+    CHECK(controls.NavigatePattern(PatternNavigation::NextPage,app.now));app.Pump(1200);
+    CHECK_EQ(wire.contextual_targets.accepted.request,replacement);
+    CHECK_EQ(controls.DisplayedPatternPage().first_row,0u);
+    CHECK_EQ(controls.DisplayedPatternPage().pattern,101u);
+    CHECK(serial.Pause());app.Pump(300);
+    CHECK_EQ(controls.DisplayedPatternPage().pattern,303u);
+    CHECK_EQ(wire.contextual_targets.accepted.request,replacement);
+    CHECK(serial.Continue());app.Pump(300);
+    CHECK_EQ(controls.DisplayedPatternPage().pattern,303u);
+    CHECK_EQ(wire.contextual_targets.accepted.request,replacement);
+    CHECK(serial.Stop());app.Pump(700);
+    CHECK(serial.Stopped());
+    CHECK(!controls.BrowsedPattern());
+    CHECK_EQ(controls.DisplayedPatternPage().pattern,303u);
+}
+
+#ifdef BROTRACKER_TEST_HOST_INPUT_ROUTING
+TEST_CASE(BtxPATTemporaryPageReleaseRestoresPlaybackFollowing) {
+    BtxApplication app(true,false,false,64,64);
+    auto& serial=*app.serial;
+    auto& controls=*app.controls;
+    auto& editor=app.editor;
+    CHECK(serial.Start());app.Pump(300);
+    app.peer->AdvanceContext(64);
+    app.peer->OfferContextPosition();app.Pump(20);
+    editor.RestoreCursor({15,1,EditField::Instrument});
+
+    SDL_Event key{};
+    key.type=SDL_KEYDOWN;
+    key.key.keysym.sym=SDLK_PAGEDOWN;
+    key.key.keysym.mod=KMOD_LSHIFT;
+    controls.BeginPatternNavigation(MapWindowsPatternNavigation(key.key.keysym.sym,KMOD_LSHIFT),app.now);
+    CHECK_EQ(editor.PageStart(),32u);
+    CHECK_EQ(editor.Cursor().row,47u);
+    key.type=SDL_KEYUP;
+    if(EndsWindowsPatternNavigation(key,SDLK_PAGEDOWN,KMOD_LSHIFT)) controls.EndPatternNavigation();
+    app.Pump(10);
+    CHECK_EQ(editor.PageStart(),0u);
+    CHECK_EQ(editor.Cursor().row,15u);
+
+    ArkOSEditorInput handheld;
+    handheld.Select(1);
+    handheld.SetPatternTrigger(true);
+    SDL_Event direction{};
+    direction.type=SDL_CONTROLLERBUTTONDOWN;
+    direction.cbutton.which=1;
+    direction.cbutton.button=SDL_CONTROLLER_BUTTON_DPAD_RIGHT;
+    const auto mapped=handheld.Handle(direction,app.now,true,editor);
+    controls.BeginPatternNavigation(mapped.pattern,app.now);
+    CHECK(handheld.PatternNavigationHeld());
+    CHECK_EQ(editor.PageStart(),32u);
+    direction.type=SDL_CONTROLLERBUTTONUP;
+    handheld.Handle(direction,app.now,true,editor);
+    if(!handheld.PatternNavigationHeld()) controls.EndPatternNavigation();
+    app.Pump(10);
+    CHECK_EQ(editor.PageStart(),0u);
+    CHECK_EQ(editor.Cursor().row,15u);
+    CHECK_EQ(editor.Cursor().channel,1u);
+    CHECK_EQ(editor.Cursor().field,EditField::Instrument);
+
+    controls.BeginPatternNavigation(PatternNavigation::NextPattern,app.now);
+    controls.EndPatternNavigation();app.Pump(10);
+    CHECK_EQ(editor.PageStart(),32u);
+    CHECK_EQ(serial.PatternTarget().Request().request,0u);
+}
+#endif
+
 TEST_CASE(BtxTuneContextRepeatActivationReconcilesNewerHostRevisionOrHoldsUncertainty) {
     for(unsigned outcome=0;outcome<4;++outcome) {
         BtxApplication app(true,false,false,32,32);

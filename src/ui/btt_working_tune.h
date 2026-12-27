@@ -53,6 +53,8 @@ public:
     uint32_t Bpm() const noexcept;
     bool SameTuneIdentity(const btt::Document&) const;
     std::vector<uint32_t> PatternIds() const;
+    // Borrowed stable definition order for PAT navigation. Valid until Tune adoption.
+    const std::vector<uint32_t>& PatternList() const noexcept;
     std::vector<uint32_t> InstrumentIds() const;
     std::vector<uint32_t> Order() const;
     btt::Result ReadPattern(uint32_t stable_id,btt::Pattern&) const;
