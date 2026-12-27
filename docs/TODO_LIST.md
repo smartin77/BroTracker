@@ -346,6 +346,19 @@ Project/Module packaging and XM remain deferred. Reuse existing
   while Playing. Instrument-file Save during playback still needs processing,
   consistent-snapshot and SD I/O analysis; no blanket live-preset permission.
 
+## USB application protocol
+
+* [ ] Evaluate migrating all production USB application messages from ASCII
+  framing to a compact binary protocol. Consider single-byte opcodes with room
+  for expansion, binary numeric parameters and metadata, block-based Pattern
+  transfer, and reuse of existing binary transfer mechanisms. Measure parsing,
+  formatting and copying costs, USB traffic and throughput, and the actual
+  impact on CPU, RAM1, RAM2 and Flash. Assess framing, versioning, integrity
+  checks, recovery, compatibility and migration, including whether to retain
+  human-readable diagnostic commands. Prioritize Teensy realtime performance,
+  low resource use and efficient USB utilization. Keep suitable processing
+  on BTX and account for future channel scaling and optional PSRAM.
+
 ## Hardware and physical validation
 
 * [ ] Investigate original-card BTT validation/I/O corruption under interleaved
