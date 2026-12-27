@@ -22,6 +22,7 @@
 #include "local_pattern_editor.h"
 #include "bringup/host_pattern_publication.h"
 #include "bringup/host_pattern_preview.h"
+#include "bringup/host_pattern_target.h"
 #include "bringup/host_channel_gains.h"
 #include "bringup/host_channel_mute.h"
 #include "bringup/host_master_volume.h"
@@ -266,6 +267,13 @@ public:
     unsigned InstrumentCommitMidiChannel() const {return define_success_ && define_edit_?define_applied_channel_:0;}
     BroTracker::SampleTuning InstrumentCommitTuning() const {return define_success_ && define_edit_?define_applied_tuning_:BroTracker::SampleTuning{};}
     const std::string& InstrumentCommitError() const {return define_error_;}
+    const BroTracker::HostPatternTarget& PatternTarget() const { return pattern_target_; }
+    bool QueryPatternTarget(std::uint32_t request) { return pattern_target_.Query(request); }
+    bool PreparePatternTarget(const BroTracker::PatternActivation& activation,std::uint32_t pattern,unsigned entry,
+                              const BroTracker::RealtimePattern& draft,std::uint32_t now);
+    bool EditPatternContext(const BroTracker::PatternActivation& activation,const BroTracker::RealtimePattern& draft,
+                            std::uint32_t now,bool full=false);
+    const BroTracker::RealtimePattern* ReadPatternContext(const BroTracker::PatternActivation& activation) const;
     bool Publish(LocalPatternEditor& editor, std::uint32_t now);
     void SyncEditor(LocalPatternEditor& editor, std::uint32_t now);
     bool PublicationBusy() const { return publish_queued_ || publication_.Blocking(); }
@@ -574,7 +582,7 @@ public:
         // A screen transition can wait for its own checkpoint. Every other
         // storage, restoration, connection and synchronization guard still wins.
         const bool checkpoint=wait_for_session_checkpoint && btt_save_session_ && BttSaveInProgress();
-        return ((!checkpoint) && (BttSaveInProgress() || bulk_->UploadActive())) || target_client_.Active() || btt_restore_pending_ || btt_restore_hold_ || btt_mismatch_ || BttLoading() || export_receiver_.Active() || !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
+        return ContextEditorHeld() || ((!checkpoint) && (BttSaveInProgress() || bulk_->UploadActive())) || target_client_.Active() || btt_restore_pending_ || btt_restore_hold_ || btt_mismatch_ || BttLoading() || export_receiver_.Active() || !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
             (!startup_selection_enabled_ && !initial_sync_ready_) || !pattern_assembler_.Snapshot() || continuity_pending_;
     }
     bool StopAvailable() const {return connected_ && SdStatus()!=SdAvailability::Unavailable;}
@@ -838,10 +846,20 @@ private:
     std::uint32_t sent_at_ = 0;
     bool attempted_ = false;
     BroTracker::HostPatternPublication publication_;
+    bool ContextEditorHeld() const {
+        const auto* state=pattern_target_.State();
+        return pattern_target_.supported && (!state || state->protected_preview || explicit_context_edit_);
+    }
+    BroTracker::HostPatternTarget pattern_target_;
     BroTracker::HostPatternPreview preview_;
+    bool QueuePatternPreview(std::uint32_t now,bool explicit_context);
+    bool tx_pattern_target_=false, contextual_full_=false, explicit_context_edit_=false;
+    std::uint32_t target_status_at_=0;
     // Host RAM only. Frozen across disconnect, including reset/different dimensions.
     BroTracker::DevicePatternSnapshot continuity_baseline_{};
     BroTracker::RealtimePattern continuity_draft_{};
+    BroTracker::DeviceFacts continuity_device_{};
+    bool continuity_contextual_=false;
     std::uint32_t continuity_tempo_=0;
     bool continuity_pending_=false,continuity_ready_=false,continuity_frozen_=false,continuity_auto_=false;
 

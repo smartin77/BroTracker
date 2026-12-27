@@ -163,11 +163,11 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
 * [x] Expose capability-gated prepared targets and contextual edit/transition
   feedback over USB. Reuse production scratch and verify the protocol and
   controller paths in native tests and the `teensy41_dev` build.
-* [ ] Integrate target delivery and transition feedback in BTX, retain edited
-  outgoing Patterns in the working Tune, and qualify timing and streaming on Teensy.
-* [ ] Review stale-preview retry and feedback during USB/BTX integration.
-  BTX currently verifies device state after `handoff-error`, keeps an unapplied
-  local draft, and does not automatically resubmit the same attempt.
+* [x] Integrate prepared target delivery, contextual preview/readback and
+  reconnect reconciliation in the BTX communication layer.
+* [ ] Bind the working Tune and Pattern navigation to the internal BTX activation
+  interface and retain outgoing edits in the working Tune.
+* [ ] Qualify the BTX/Teensy transition path, timing and streaming on hardware.
 * [x] Reuse preview staging for frozen snapshot readback. Verify the shared
   lifetime in native tests and measure the linked RAM saving in `teensy41_dev`.
 * [ ] Evaluate further production Pattern buffer reuse before increasing channel

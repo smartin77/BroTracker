@@ -4,6 +4,7 @@
 #include "bringup_serial.h"
 #include "host_logging.h"
 #include "bringup/instrument_identity.h"
+#include "bringup/pattern_target_usb.h"
 #include <cstring>
 
 BringUpSerial::BringUpSerial(FILE* log, const char* test_device)
@@ -473,7 +474,13 @@ void BringUpSerial::Disconnect(const char* reason)
     if(file_action_==FileAction::Session && pending_==Command::File)session_save_uncertain_=true;
     if((startup_attempted_ || startup_ready_sent_ || startup_stop_sent_) && !startup_editor_ready_) startup_failed_=true; // Never replay an uncertain load on reconnect.
     if(editor_seen_ && StartupPatternReady()) {
-        if(!continuity_pending_) continuity_frozen_=false;
+        if(!continuity_pending_) {
+            continuity_frozen_=false;
+            continuity_contextual_=pattern_target_.supported;
+            continuity_device_={};
+            if(continuity_contextual_ && pattern_target_.Settled() && !ContextEditorHeld() && device_facts_valid_)
+                continuity_device_=device_facts_;
+        }
         continuity_pending_=true; continuity_ready_=false;continuity_auto_=false;file_status_[0]=0;
     }
     if(pattern_load_state_==PatternLoadState::Pending)pattern_load_state_=PatternLoadState::Failed;
@@ -507,6 +514,9 @@ void BringUpSerial::Disconnect(const char* reason)
     mute_.Disconnect(); tx_mute_=false;
     gains_.Disconnect(); tx_gains_=false; tempo_.Disconnect(); tx_tempo_=false; tempo_publication_=false;
     publication_.Disconnect();
+    pattern_target_.ResetConnection(); tx_pattern_target_=false;
+    target_status_at_=0; contextual_full_=false; explicit_context_edit_=false;
+    preview_.ClearContext();
     preview_.Disconnect(); if(continuity_pending_) preview_.Suspend(true); tx_preview_=false;
     if(publish_queued_) { publish_queued_=false; preview_.Suspend(continuity_pending_); }
     paused_publication_supported_=false;
@@ -570,6 +580,9 @@ void BringUpSerial::SyncEditor(LocalPatternEditor& editor, std::uint32_t now)
             btt_restore_install_=false;
         }
     }
+    if(ContextEditorHeld() || (continuity_pending_ && pattern_target_.supported && !pattern_target_.Settled())) {
+        editor.SetLocked(true); return;
+    }
     if(btt_restore_pending_ || btt_restore_hold_ || BttLoading() || btt_mismatch_) {editor.SetLocked(true);preview_.Suspend(true);return;}
     if(btt_working_.Ready() && editor.Ready() && !ModelEdits(editor)) {editor.SetLocked(true);preview_.Suspend(true);return;}
     editor.SetInstrumentCollection(InstrumentCollectionSupported(),InstrumentCollectionKnown(),collection_count_);
@@ -605,15 +618,22 @@ void BringUpSerial::SyncEditor(LocalPatternEditor& editor, std::uint32_t now)
                     file_status_[0]=0;
                     Log("Reconnect working state verified; retained host edits available; no Publish or START; disk persistence not inferred");
                 } else if(!continuity_ready_ && !publication_.Blocking()) {
-                    if(baseline_matches && preview_.Supported() && preview_.BootWorkingState() && !Playing() && !Paused() &&
+                    // A reset revision namespace on the same contextual boot can
+                    // also follow an unconfirmed attempt. Require a verified reboot.
+                    const bool fresh_contextual_boot=continuity_contextual_ && pattern_target_.Settled() &&
+                        preview_.Contextual() && device_facts_valid_ &&
+                        BroTracker::CompareDeviceBoot(continuity_device_,device_facts_)==BroTracker::BootComparison::NewBoot;
+                    const bool recovery_owner=(!continuity_contextual_ && !pattern_target_.supported) || fresh_contextual_boot;
+                    if(recovery_owner && baseline_matches && preview_.Supported() && preview_.BootWorkingState() && !Playing() && !Paused() &&
                         !std::strcmp(state_,"IDLE") && (!tempo_.Supported() || tempo_.Synchronized()) &&
                         (tempo_matches || tempo_.Supported()) && preview_.RecoverRetained(continuity_draft_,now)) {
                         continuity_ready_=continuity_auto_=true;
+                        if(fresh_contextual_boot) continuity_device_=device_facts_;
                         if(!tempo_matches)(void)tempo_.Request(continuity_tempo_);
                         Log("Reconnect: recovering retained host draft through working preview, published baseline unchanged; no START or draft-file save");
-                    } else if(!baseline_matches || !preview_.Supported() || !preview_.BootWorkingState()) {
+                    } else if(!recovery_owner || !baseline_matches || !preview_.Supported() || !preview_.BootWorkingState()) {
                         continuity_ready_=true;
-                        Log("Reconnect continuity not established: baseline differs, device running, or capabilities unavailable; host work retained; STOP available");
+                        Log("Reconnect continuity not established: ownership or verified state does not permit automatic recovery; host work retained; STOP available");
                     }
                 }
             }
@@ -867,6 +887,8 @@ bool BringUpSerial::Stop()
     tempo_.StopRequested();
     if (!connected_) { Log("STOP unavailable: device disconnected"); return false; }
     publication_.StopRequested();
+    pattern_target_.StopRequested();
+    pattern_target_.Refresh();
     if(tx_publication_ && tx_offset_==0 && !tx_write_attempted_ && publication_.Phase()==BroTracker::HostPublicationPhase::Rejected) {
         tx_size_=0; tx_publication_=false; // Whole unattempted line may be dropped, never a partial line.
     }
@@ -894,10 +916,13 @@ bool BringUpSerial::QueueTransport(Command command) {
         BroTracker::DevTraceRequest trace(log_,"QueueTransport");
         trace.Detail("command=%u",unsigned(command));
         const bool trace_result=[&]() -> bool {
-    if(UserActionsBlocked())return false;
+    const auto* context=pattern_target_.State();
+    const bool contextual_transport=context && (context->protected_preview || explicit_context_edit_) && !exit_requested_ &&
+        !FilePending() && !BttLoading() && !BttSaveInProgress();
+    if(UserActionsBlocked() && !contextual_transport)return false;
     if (!connected_ || !transport_supported_ || TransportPending() || PublicationBusy()) return false;
     if ((command == Command::Pause && !Playing()) || (command == Command::Continue && !Paused())) return false;
-    if(command==Command::Continue && (continuity_pending_ || file_action_!=FileAction::None || !StartupPatternReady())) return false;
+    if(command==Command::Continue && !contextual_transport && (continuity_pending_ || file_action_!=FileAction::None || !StartupPatternReady())) return false;
     if(command==Command::Continue && !AudioTransportReady()) return false;
     if(command==Command::Continue && !MidiDelayReady())return false;
     transport_queued_ = command; stopped_ = false; return true;
@@ -1481,7 +1506,14 @@ void BringUpSerial::OnLine(std::uint32_t now)
     if(!std::strcmp(line_,"BTDEVICE1 CAP 1")) {if(connected_)device_facts_supported_=true;return;}
     if(!std::strncmp(line_,"BTDEVICE1 FACTS",15)) {
         if(connected_ && device_facts_supported_) {
+            const auto previous=device_facts_;
             device_facts_valid_=BroTracker::ParseDeviceFacts(std::string_view(line_,used_),device_facts_);
+            if(pattern_target_.supported && device_facts_valid_ && previous.boot[0] &&
+               device_facts_.boot[0] && std::strcmp(previous.boot,device_facts_.boot)) {
+                device_facts_=previous;
+                Disconnect("Teensy boot nonce changed; rediscovering Pattern context");
+                return;
+            }
             if(visit_scoped_ && visit_id_ && device_facts_valid_ &&
                BroTracker::CompareDeviceBoot(visit_device_,device_facts_)==BroTracker::BootComparison::NewBoot)
                 RetireInstrumentVisitAfterBootChange();
@@ -1541,8 +1573,42 @@ void BringUpSerial::OnLine(std::uint32_t now)
     else if (!std::strncmp(line_,"BTGAIN1",7)) {
         if(connected_) (void)gains_.Response(line_,used_,now);
     }
+    else if (!std::strncmp(line_,"BTTARGET1 ",10)) {
+        const auto* before=pattern_target_.State();
+        const bool was_ready=before!=nullptr;
+        if(!connected_ || !pattern_target_.Response(std::string_view(line_,used_))) return;
+        const auto* state=pattern_target_.State();
+        if(!state) return;
+        if(!was_ready) pattern_target_.Refresh(); // OPEN supplies state. GET also supplies retained outcomes.
+        const bool changed=!preview_.Contextual() || preview_.Context()!=state->context;
+        if(changed) {
+            const bool initial_baseline=!preview_.Contextual() && !state->protected_preview;
+            preview_.BindContext(state->context,initial_baseline);
+            contextual_full_=false;
+            explicit_context_edit_=false;
+        }
+        if(changed || !std::strncmp(line_,"BTTARGET1 STATE ",16))
+            preview_.ContextState(state->published,state->working,state->pending_edit,now);
+    }
+    else if (!std::strncmp(line_,"BTPREVIEW2 ",11)) {
+        std::uint32_t context=0;
+        const auto* state=pattern_target_.State();
+        std::size_t length=used_;
+        if(connected_ && state && BroTracker::UnwrapContextualPreview(line_,length,context) &&
+            context==state->context && preview_.Contextual() && preview_.Context()==context)
+            (void)preview_.Response(line_,length,now);
+    }
     else if (!std::strncmp(line_,"BTPREVIEW1",10)) {
-        if(connected_) (void)preview_.Response(line_,used_,now);
+        const std::string_view line(line_,used_);
+        // Working snapshot frames are unwrapped on the wire. The assembler
+        // requires a matching contextual READ label and unique snapshot ID.
+        const bool discovery=line=="BTPREVIEW1 CAP 1" || line=="BTPREVIEW1 DELTACAP 1" ||
+            line.substr(0,16)=="BTPREVIEW1 NEXT ";
+        const bool snapshot=line.substr(0,17)=="BTPREVIEW1 BEGIN " ||
+            line.substr(0,16)=="BTPREVIEW1 CELL " || line.substr(0,15)=="BTPREVIEW1 END " ||
+            line.substr(0,19)=="BTPREVIEW1 SNAPERR ";
+        if(connected_ && (!pattern_target_.supported || discovery || snapshot))
+            (void)preview_.Response(line_,used_,now);
     }
     else if(!std::strncmp(line_,"BTTEMPO1",8)) { if(connected_) (void)tempo_.Response(line_,used_); }
     else if(!std::strcmp(line_,"BTPUBLISH1 TEMPOCAP 2")) {if(connected_) tempo_publication_=true;}
@@ -1557,6 +1623,8 @@ void BringUpSerial::OnLine(std::uint32_t now)
             next_publication_id_=values[1];
             if(next_publication_id_ && next_publication_id_<=publication_.LastIdentity())
                 next_publication_id_=publication_.LastIdentity()==UINT32_MAX ? 0 : publication_.LastIdentity()+1;
+            if(next_publication_id_ && next_publication_id_<=pattern_target_.HighWater())
+                next_publication_id_=pattern_target_.HighWater()==UINT32_MAX ? 0 : pattern_target_.HighWater()+1;
             next_fresh_=true; next_discovery_expected_=false;
         }
     }
@@ -1565,6 +1633,7 @@ void BringUpSerial::OnLine(std::uint32_t now)
         if(connected_ && publication_.Response(line_,used_,now)) {
             if(publication_.NeedsReadback() && before!=publication_.Phase()) {
                 publication_readback_requested_=false; snapshot_requested_=false;
+                pattern_target_.Refresh();
             }
         }
     }
@@ -1788,6 +1857,10 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
     if(tx_publication_ && tx_offset_==0 && !tx_write_attempted_ && publication_.Phase()!=BroTracker::HostPublicationPhase::Sending) {
         tx_size_=0; tx_publication_=false;
     }
+    if(tx_pattern_target_ && tx_offset_==0 && !tx_write_attempted_ &&
+       (!pattern_target_.Sending() || TransportPending())) {
+        tx_size_=0; tx_pattern_target_=false;
+    }
     if(tx_preview_ && tx_offset_==0 && !tx_write_attempted_ && (!preview_.Sending() || TransportPending())) { tx_size_=0; tx_preview_=false; }
     if(tx_tempo_ && tx_offset_==0 && !tx_write_attempted_ && TransportPending()) { tx_size_=0; tx_tempo_=false; }
     if(tx_mute_ && tx_offset_==0 && !tx_write_attempted_ && TransportPending()) { tx_size_=0; tx_mute_=false; }
@@ -1808,6 +1881,7 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
         if (pending_ == Command::Start) start_write_attempted_ = true;
         if(tx_publication_) publication_.BeforeWrite();
         if(tx_preview_) preview_.BeforeWrite();
+        if(tx_pattern_target_) pattern_target_.BeforeWrite();
         if(tx_mute_) mute_.BeforeWrite(now);
         if(tx_volume_)volume_.BeforeWrite(now);
         if(tx_gains_) gains_.BeforeWrite(now);
@@ -1824,6 +1898,7 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
                 if(BroTracker::HostDebugLogging() || std::strncmp(tx_,"BTWAVE1 ",8))Log("TX complete:", tx_);
                 if(tx_publication_) { publication_.LineComplete(); tx_publication_=false; }
                 if(tx_preview_) { preview_.LineComplete(); tx_preview_=false; }
+                if(tx_pattern_target_) { pattern_target_.LineComplete(); tx_pattern_target_=false; }
                 if(tx_mute_) {mute_.LineComplete();tx_mute_=false;}
                 if(tx_volume_){volume_.LineComplete();tx_volume_=false;}
                 if(tx_gains_) { gains_.LineComplete(); tx_gains_=false; }
@@ -1870,6 +1945,7 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
                     }
                 }
                 else OnLine(now);
+                if(!opened_) return;
                 used_ = 0;
                 overflow_ = false;
             }
@@ -1964,6 +2040,23 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
         else if(const auto n=export_receiver_.Command(tx_,sizeof(tx_),now)){tx_size_=n;tx_offset_=0;}
         return;
     }
+    if(connected_ && pattern_target_.supported && !TransportPending() && pending_==Command::None &&
+       tx_offset_==tx_size_ && !publication_.Blocking()) {
+        if(preview_.NeedsContextState()) pattern_target_.Refresh();
+        if(now-target_status_at_>=1000) { pattern_target_.Refresh(); target_status_at_=now; }
+        if(device_facts_valid_) {
+            if(const auto size=pattern_target_.Command(device_facts_.boot,tx_,sizeof(tx_),now)) {
+                tx_size_=static_cast<unsigned>(size); tx_offset_=0;
+                tx_pattern_target_=pattern_target_.Sending();
+                return;
+            }
+        }
+    }
+    const auto* target_state=pattern_target_.State();
+    if(target_state && pattern_target_.Settled() && (target_state->protected_preview || explicit_context_edit_) &&
+       !TransportPending() && pending_==Command::None && tx_offset_==tx_size_ && !pattern_assembler_.Active()) {
+        if(QueuePatternPreview(now,true)) return;
+    }
     if(btt_mismatch_ && !btt_restore_pending_ && AudioTransportReady() && MidiDelayReady()) {
         if(pending_==Command::None && tx_offset_==tx_size_) {
             if(stop_queued_){Send(Command::Stop,now);stop_queued_=false;}
@@ -2009,7 +2102,7 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
             midi_delay_.Begin(now,audio_confirmed_ || (!midi_delay_.Supported() && AudioTransportReady()),!std::strcmp(audio_active_,"bridge")?BroTracker::AudioOutputChoice::Bridge:BroTracker::AudioOutputChoice::Default,MidiRecoveryStopped())) {
             std::size_t size=0;if(midi_delay_.FormatLine(tx_,sizeof(tx_),size)){tx_size_=size;tx_offset_=0;}
         }
-        else if(btt_restore_pending_ && !stop_queued_ && transport_queued_==Command::None && btt_context_cap_ && download_cap_ && device_facts_valid_ && AudioTransportReady() && MidiDelayReady()) {
+        else if(btt_restore_pending_ && (!target_state || !target_state->protected_preview) && !stop_queued_ && transport_queued_==Command::None && btt_context_cap_ && download_cap_ && device_facts_valid_ && AudioTransportReady() && MidiDelayReady()) {
             if(MidiRecoveryStopped() && !pattern_assembler_.Active()){
                 if(!btt_restore_readiness_ || btt_private_pending_){
                     if(now-btt_poll_>=1000){
@@ -2137,26 +2230,9 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
                 }
             }
         }
-        else if (connected_ && preview_.Supported() && !publication_.Blocking() && !pattern_assembler_.Active()) {
-            std::size_t length=0;
-            if(preview_.NeedsStatus() || next_refresh_) Send(Command::Status,now);
-            else if(preview_.Recovering() && next_snapshot_id_ &&
-                preview_.BeginRead(next_snapshot_id_,now,tx_,sizeof(tx_),length)) {
-                next_snapshot_id_=next_snapshot_id_==UINT32_MAX ? 0 : next_snapshot_id_+1;
-                tx_size_=static_cast<unsigned>(length); tx_offset_=0;
-            }
-            else if((StartupPatternReady() || continuity_auto_) && preview_.Sending()) {
-                if(preview_.FormatLine(tx_,sizeof(tx_),length)) {
-                    tx_size_=static_cast<unsigned>(length); tx_offset_=0; tx_preview_=true;
-                }
-            }
-            else if((StartupPatternReady() || continuity_auto_) && (!continuity_pending_ || (continuity_auto_ && !Playing() && !Paused())) && !publish_queued_ && pattern_assembler_.Snapshot() &&
-                preview_.TryBegin(*pattern_assembler_.Snapshot(),now)) {
-                if(preview_.FormatLine(tx_,sizeof(tx_),length)) {
-                    tx_size_=static_cast<unsigned>(length); tx_offset_=0; tx_preview_=true;
-                }
-            }
-            else if(now-sent_at_>=1000) Send(Command::Status,now);
+        else if (connected_ && preview_.Supported() && !publication_.Blocking() && !pattern_assembler_.Active() &&
+                 (!pattern_target_.supported || (target_state && !ContextEditorHeld()))) {
+            if(!QueuePatternPreview(now,false) && now-sent_at_>=1000) Send(Command::Status,now);
         }
         else if (connected_ && (next_refresh_ || now - sent_at_ >= 1000)) Send(Command::Status, now);
         if(tx_offset_==tx_size_ && pending_==Command::None && connected_ &&
@@ -2220,3 +2296,66 @@ bool BringUpSerial::RequestBttTarget(const char* path,uint32_t now) {
         if(trace_result && BroTracker::HostDebugLogging())TraceAdmitted("RequestBttTarget",trace.Id());
         return trace_result;
     }
+
+bool BringUpSerial::PreparePatternTarget(const BroTracker::PatternActivation& activation,std::uint32_t pattern,unsigned entry,
+                                         const BroTracker::RealtimePattern& draft,std::uint32_t now) {
+    const auto* state=pattern_target_.State();
+    if(!pattern_target_.Matches(activation) || (!Playing() && !Paused()) || TransportPending() ||
+       PublicationBusy() || FilePending() || BttLoading() || BttSaveInProgress() || exit_requested_) return false;
+    const auto used=std::max(publication_.LastIdentity(),pattern_target_.HighWater());
+    if(used==UINT32_MAX || !state->next) return false;
+    if(!pattern_target_.Begin(std::max(state->next,used+1),pattern,entry,draft,now)) return false;
+    next_fresh_=false; next_refresh_=true;
+    return true;
+}
+
+const BroTracker::RealtimePattern* BringUpSerial::ReadPatternContext(const BroTracker::PatternActivation& activation) const {
+    return pattern_target_.Matches(activation) && preview_.Contextual() && preview_.Context()==activation.context ?
+        preview_.VerifiedWorking() : nullptr;
+}
+
+bool BringUpSerial::EditPatternContext(const BroTracker::PatternActivation& activation,const BroTracker::RealtimePattern& draft,
+                                      std::uint32_t now,bool full) {
+    const auto* working=ReadPatternContext(activation);
+    if(!working || working->active_rows!=draft.active_rows || working->active_channels!=draft.active_channels ||
+       PublicationBusy() || FilePending() || BttLoading() || BttSaveInProgress() ||
+       TransportPending() || exit_requested_) return false;
+    explicit_context_edit_=true;
+    contextual_full_=full;
+    preview_.Observe(draft,now);
+    return true;
+}
+
+bool BringUpSerial::QueuePatternPreview(std::uint32_t now,bool explicit_context) {
+    if(preview_.NeedsStatus() || next_refresh_) {
+        Send(Command::Status,now);
+        return true;
+    }
+    std::size_t length=0;
+    if(preview_.Recovering()) {
+        // The working snapshot itself supplies the tempo and dimensions.
+        if(!next_snapshot_id_ || !preview_.BeginRead(next_snapshot_id_,now,tx_,sizeof(tx_),length) ||
+           !preview_.FormatContext(tx_,sizeof(tx_),length)) return false;
+        next_snapshot_id_=next_snapshot_id_==UINT32_MAX ? 0 : next_snapshot_id_+1;
+    } else {
+        BroTracker::DevicePatternSnapshot contextual_baseline{};
+        contextual_baseline.version=2;
+        const auto* baseline=explicit_context ? &contextual_baseline : pattern_assembler_.Snapshot();
+        if(explicit_context) {
+            preview_.Suspend(!explicit_context_edit_ || exit_requested_);
+        } else {
+            if(!StartupPatternReady() && !continuity_auto_) return false;
+            if(!preview_.Sending() && ((continuity_pending_ && (!continuity_auto_ || Playing() || Paused())) ||
+                publish_queued_)) return false;
+        }
+        if(!preview_.Sending()) {
+            if(!baseline || !preview_.TryBegin(*baseline,now,contextual_full_)) return false;
+            contextual_full_=false;
+        }
+        if(!preview_.FormatLine(tx_,sizeof(tx_),length) || !preview_.FormatContext(tx_,sizeof(tx_),length))
+            return false;
+        tx_preview_=true;
+    }
+    tx_size_=static_cast<unsigned>(length); tx_offset_=0;
+    return true;
+}

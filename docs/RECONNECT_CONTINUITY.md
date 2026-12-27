@@ -597,3 +597,28 @@ ascending increment was not exercised. Post-exit export is exact golden. The ear
 exFAT btt-validation-or-io remains a separate unresolved device-stage observation;
 FAT32/native results cannot establish its resolution. See
 build/btt-audit-load-fix/REPORT.md for evidence and current physical status.
+
+### BTX contextual Pattern recovery
+
+With BTTARGET1 capability and a valid boot nonce, BTX opens the context and
+reads authoritative state and the retained commit and receipt. When a target
+outcome was uncertain at disconnect, the same BTX process also queries that
+request on the same boot. A fresh process can query a known request ID. UNKNOWN
+or an unanswered query leaves the historical outcome unknown. Pending target
+state remains authoritative even if the corresponding receipt has been evicted.
+BTX does not replay a target, an uncertain contextual edit request, START or
+CONTINUE during reconnect. Before a transition, the single-Pattern editor can
+recover its retained draft as a new contextual full preview after a verified
+new boot on the same board. The matching published baseline, zero working
+revisions, verified readback and IDLE checks above still apply. BTX authorizes
+one automatic recovery attempt per verified boot while retaining that draft.
+A same-boot reconnect reads back the result and keeps a differing draft on hold.
+
+The internal activation key combines the boot nonce and Teensy's context ID.
+BTX validates that key for target preparation, edits and working readback.
+A newly observed activation invalidates the old preview transaction and view.
+The contextual READ label and unique snapshot transfer ID identify the frozen
+working or pending data. Delayed frames from a previous read cannot update the
+current activation. The single-Pattern editor remains held after a transition
+until a future Tune integration binds it to the active Pattern. Internal
+contextual readback and editing are available independently of that editor.

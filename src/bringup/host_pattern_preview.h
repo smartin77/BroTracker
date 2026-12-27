@@ -7,11 +7,47 @@ enum class HostPreviewPhase { Recovering, Ready, Sending, Waiting, Accepted, Syn
 // accepted metadata and readback staging never alias editing. No I/O or callbacks.
 class HostPatternPreview {
 public:
+    void BindContext(std::uint32_t context,bool retain_draft) noexcept {
+        if(contextual_ && context_==context) return;
+        contextual_=true; context_=context;
+        accepted_=current_=0;
+        if(!retain_draft) {
+            latest_valid_=attempted_valid_=debouncing_=retain_local_=false;
+            rows_=channels_=0;
+        }
+        Recover();
+    }
+    void ClearContext() noexcept {
+        if(contextual_) latest_valid_=attempted_valid_=debouncing_=retain_local_=false;
+        contextual_=false;
+    }
+    bool Contextual() const noexcept { return contextual_; }
+    std::uint32_t Context() const noexcept { return context_; }
+    void ContextState(std::uint32_t published,std::uint32_t working,std::uint32_t pending,std::uint32_t now) noexcept {
+        char line[96];
+        const auto size=std::snprintf(line,sizeof(line),"BTPREVIEW1 STATE 1 %" PRIu32 " %" PRIu32 " %" PRIu32,
+            published,working,pending);
+        discovery_=true;
+        (void)Response(line,static_cast<std::size_t>(size),now);
+    }
+    bool FormatContext(char* text,std::size_t capacity,std::size_t& length) const noexcept {
+        if(!contextual_) return true;
+        char line[kPatternSnapshotLineCapacity];
+        if(length>=sizeof(line) || length<11) return false;
+        std::memcpy(line,text,length);
+        line[length]='\0';
+        const auto size=std::snprintf(text,capacity,"BTPREVIEW2 %" PRIu32 " %s",context_,line+11);
+        if(size<0 || static_cast<std::size_t>(size)>=capacity) return false;
+        length=static_cast<std::size_t>(size);
+        return true;
+    }
     void SetBaseline(const DevicePatternSnapshot& baseline) noexcept {
         if(baseline.version==2 && baseline.tempo_hundredths && baseline.pattern.active_rows &&
             baseline.pattern.active_rows<=kRealtimePatternRowCapacity && baseline.pattern.active_channels &&
             baseline.pattern.active_channels<=kRealtimePatternChannelCapacity) {
-            tempo_=baseline.tempo_hundredths; rows_=baseline.pattern.active_rows; channels_=baseline.pattern.active_channels;
+            tempo_=baseline.tempo_hundredths;
+            if(contextual_ && rows_ && channels_) return;
+            rows_=baseline.pattern.active_rows; channels_=baseline.pattern.active_channels;
         }
     }
     void SetWorkingTempo(std::uint32_t value) noexcept { if(value) tempo_=value; }
@@ -33,7 +69,8 @@ public:
         phase_=HostPreviewPhase::Recovering; Set("Preview outcome unknown; recovering device state");
     }
     void DiscoveryRequested() noexcept { discovery_=true; }
-    bool NeedsStatus() const noexcept { return supported_ && (!next_fresh_ || (Recovering() && !state_fresh_)); }
+    bool NeedsStatus() const noexcept { return supported_ && (!next_fresh_ || (!contextual_ && Recovering() && !state_fresh_)); }
+    bool NeedsContextState() const noexcept { return contextual_ && Recovering() && !state_fresh_; }
     void Observe(const RealtimePattern& draft,std::uint32_t now) noexcept {
         if (!latest_valid_ || !SamePattern(latest_,draft)) {
             latest_=draft; latest_valid_=true; changed_=now;
@@ -105,7 +142,7 @@ public:
         working_id_=working;
     }
     void Suspend(bool value) noexcept { suspended_=value; }
-    bool TryBegin(const DevicePatternSnapshot& baseline,std::uint32_t now) noexcept {
+    bool TryBegin(const DevicePatternSnapshot& baseline,std::uint32_t now,bool full=false) noexcept {
         if(supported_ && !suspended_ && !Recovering() && !TransferBusy() && latest_valid_ &&
             (latest_.active_rows!=rows_ || latest_.active_channels!=channels_)) {
             phase_=HostPreviewPhase::Rejected;Set("Preview rejected: dimensions differ from device");return false;
@@ -125,7 +162,7 @@ public:
         if(!supported_ || suspended_ || Recovering() || TransferBusy() || !next_fresh_ || !next_ || !latest_valid_ ||
             (attempted_valid_ && SamePattern(latest_,attempted_)) ||
             (now-changed_<kPreviewDebounceMs && now-first_change_<kPreviewMaximumDebounceMs)) return false;
-        delta_transfer_=sparse_supported_ && verified_ && !force_full_;force_full_=false;
+        delta_transfer_=sparse_supported_ && verified_ && !force_full_ && !full;force_full_=false;
         delta_count_=delta_line_=0;
         if(delta_transfer_) {
             const auto& base=pending_id_ && pending_verified_?pending_:applied_;
@@ -172,7 +209,7 @@ public:
     }
     void ReadFailure() noexcept { read_active_=read_label_=false; Recover(); Set("Preview readback unavailable; recovering"); }
     bool BeginRead(std::uint32_t id,std::uint32_t now,char* text,std::size_t capacity,std::size_t& length) noexcept {
-        if(!supported_ || !Recovering() || !state_fresh_ || !tempo_ || read_active_ || !id) return false;
+        if(!supported_ || !Recovering() || !state_fresh_ || (!contextual_ && !tempo_) || read_active_ || !id) return false;
         selector_=verified_ ? 1 : 0;
         if(selector_ && (!pending_id_ || pending_verified_)) return false;
         const int n=std::snprintf(text,capacity,"BTPREVIEW1 GET 1 %" PRIu32 " %u\n",id,selector_);
@@ -283,12 +320,12 @@ public:
             else { phase_=HostPreviewPhase::Rejected; std::snprintf(status_,sizeof(status_),"Preview rejected: protocol error %u",unsigned(f[1])); }
             return true;
         }
-        constexpr const char* reasons[]={"not-configured","missing-instrument","unknown-instrument","unsupported-pitch","invalid-pattern","handoff-error"};
+        constexpr const char* reasons[]={"not-configured","missing-instrument","unknown-instrument","unsupported-pitch","invalid-pattern","handoff-error","stale-context"};
         for(const auto* reason:reasons) {
             char expected[96]; const int n=std::snprintf(expected,sizeof(expected),"BTPREVIEW1 REJECTED 1 %" PRIu32 " %s",current_,reason);
             if(n>=0 && static_cast<std::size_t>(n)==length && !std::memcmp(line,expected,length)) {
                 if(phase_!=HostPreviewPhase::Waiting || !submitted_) return false;
-                if(!std::strcmp(reason,"handoff-error")) Recover();
+                if(!std::strcmp(reason,"handoff-error") || !std::strcmp(reason,"stale-context")) Recover();
                 else { phase_=HostPreviewPhase::Rejected; std::snprintf(status_,sizeof(status_),"Preview rejected: %s; draft not playing",reason); }
                 return true;
             }
@@ -304,12 +341,21 @@ public:
         if(read_active_ && read_label_ && length>10 && !std::memcmp(line,"BTPREVIEW1",10)) {
             char normalized[kPatternSnapshotLineCapacity]{};
             std::memcpy(normalized,line,length); std::memcpy(normalized,"BTPATTERN1",10);
+            if(contextual_) {
+                SnapshotMessage message;
+                if(ParseSnapshotMessage(normalized,length,message) && message.fields[0]!=read_id_) return false;
+            }
             const auto result=readback_.Accept(normalized,length,now);
             if(result==SnapshotAssemblyStatus::Rejected || result==SnapshotAssemblyStatus::Timeout) ReadFailure();
             if(result==SnapshotAssemblyStatus::Complete) {
                 const auto* snapshot=readback_.Snapshot();
-                if(!tempo_ || snapshot->tempo_hundredths!=tempo_ || snapshot->pattern.active_rows!=rows_ ||
-                    snapshot->pattern.active_channels!=channels_) { ReadFailure(); return true; }
+                if(!contextual_ && (!tempo_ || snapshot->tempo_hundredths!=tempo_ || snapshot->pattern.active_rows!=rows_ ||
+                    snapshot->pattern.active_channels!=channels_)) { ReadFailure(); return true; }
+                if(contextual_ && selector_ && (snapshot->pattern.active_rows!=rows_ ||
+                    snapshot->pattern.active_channels!=channels_)) { ReadFailure(); return true; }
+                if(contextual_ && !selector_) {
+                    rows_=snapshot->pattern.active_rows; channels_=snapshot->pattern.active_channels;
+                }
                 if(selector_) { pending_=readback_.Snapshot()->pattern; pending_verified_=true; }
                 else { applied_=readback_.Snapshot()->pattern; verified_=true; }
                 read_active_=read_label_=false;
@@ -338,6 +384,8 @@ private:
         return {static_cast<std::uint8_t>(row),static_cast<std::uint8_t>(channel),p.cells[row][channel].note,
             p.cells[row][channel].instrument,p.note_off_timing[row][channel]};
     }
+    bool contextual_=false;
+    std::uint32_t context_=0;
     bool sparse_supported_=false,delta_transfer_=false,force_full_=false;
     std::uint16_t delta_indices_[kSparsePreviewCellCapacity]{};
     unsigned delta_count_=0,delta_line_=0;

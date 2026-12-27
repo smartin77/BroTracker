@@ -1330,6 +1330,24 @@ a target transfer is open. The existing audio FIFO serializes submissions.
 Foreground ownership updates happen before replies and do not depend on
 successful USB transmission. SD and BTT file access observe the scratch lease.
 
+### BTX contextual Pattern communication
+
+BTX negotiates contextual support through the existing USB service. Prepared
+targets share publication serialization, checksums and the publication request
+namespace. The internal interface exposes authoritative active and pending
+state, correlated target feedback, an outgoing edit notice and the latest full
+commit occurrence. ACCEPTED leaves the playback activation as-is. DONE records
+historical completion. COMMITTED includes the destination activation, entry and
+Teensy timing. An OUTGOING notice is recorded before its coincident live commit,
+and the commit retains the outgoing edit ID for reconnect recovery.
+
+On capable firmware BTX wraps the existing full and differential preview flows
+with BTPREVIEW2 and resumes readback on the confirmed activation after a
+transition. Snapshot frames retain the ordinary v2 format. The existing
+single-Pattern behavior uses BTPREVIEW1 on older firmware. See the
+[reconnect contract](RECONNECT_CONTINUITY.md#btx-contextual-pattern-recovery)
+for readback and recovery rules.
+
 ### Windows automatic volatile preview (host-tested; hardware pending)
 
 Shared `HostPatternPreview` coordinates complete drafts with BTPREVIEW1 CAP/NEXT,
