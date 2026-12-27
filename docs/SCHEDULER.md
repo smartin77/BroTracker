@@ -236,12 +236,23 @@ which follows the existing render error and rollback rules. Bound PCM and stream
 Requests use single-owner access. Live binding changes are rejected while a
 prepared target is pending.
 
-The player owns two bounded Pattern slots. A transition and a working preview
-use the inactive slot exclusively. Working and paused replacements are rejected
-while a transition is pending. After activation, a working replacement with
-unchanged dimensions can apply at the next unconsumed row start. A paused
-replacement applies immediately and Continue replays the reported local row and
-loop under D0054. The activation mapping and global cursor remain in use.
+The player owns three fixed DTCM Pattern slots in production, with separate
+roles for active playback, the working preview and the transition target.
+The internal single-owner foreground APIs can prepare or replace either
+candidate while the other is pending. Production preview admission retains
+its existing audio-block API and does not run combined validation.
+A playing edit applies at the next unconsumed row start. A paused edit applies
+immediately and Continue replays the reported local row and loop under D0054.
+
+Foreground preparation projects the edited remainder and checks the incoming
+target against the resulting logical state. A valid edit keeps a compatible
+target and cancels an incompatible target. Rejection leaves earlier accepted
+candidates intact. Preparation also checks the alternative boundary if Pause
+and Continue could replay the outgoing row before the staged edit would
+otherwise apply. Replay can then cancel an incompatible target at successful
+edit application without running revalidation in the callback.
+A later mute change clears that cached replay decision and follows the existing
+render and rollback rules.
 
 Replacement validation starts with the captured outgoing logical channel state
 and checks the entry suffix (for row 32) and two full passes, with the existing
@@ -256,8 +267,35 @@ At the actual end, render flushes due OFFs, applies pending tempo under the
 existing rules and interprets the selected entry row. Render commits the
 tentative slot and position alongside its existing transactional state, then
 exposes the latest committed occurrence for internal consumption. A failed
-render retains the target and produces no occurrence. The boundary requires no
-Pattern copy or validation scan. Sample streaming uses its existing service path.
+render retains both candidates and produces no occurrence or edit disposition.
+When a preview and a transition coincide, the preview is accepted for the
+outgoing Pattern and the target owns the boundary row. The edit emits no
+outgoing row commands or logical reconstruction, and the target starts with
+actual inherited selections. The internal disposition lets a submitter retain
+its accepted outgoing edit. Slot changes require no Pattern copy or validation
+scan at the transition boundary. STOP still adopts a staged edit and cancels
+the target. Sample streaming uses its existing service path.
+
+### Internal coordination notice consumption
+
+`TakePatternCoordination()` reads and clears two coalesced flags. An accepted
+foreground edit can report target cancellation immediately. A successful
+render can report cancellation when replay applies an edit, or report a
+coincident edit retained on the outgoing Pattern. The flags carry no Pattern
+identity or payload. STOP, START and subsequent candidate submissions leave
+unread flags latched. Successful Configure clears them. The transition
+occurrence is separate and STOP or START clears it.
+
+The single owner must consume notices at the end of each preparation call
+and each render before performing another operation or changing its Pattern
+context. After a successful render, take both the coordination flags and the
+transition occurrence in the same context. Resolve an outgoing edit against
+the outgoing Pattern and its accepted payload before adopting the target
+context. Keep each accepted payload associated with its originating Pattern
+until its disposition is handled. In particular, drain both results before
+STOP, START or Configure and before submitting a replacement. A late read
+can recover latched flags, but cannot date them or associate them with a
+new request, a reused slot or the currently active Pattern.
 
 Production BTX/USB delivery, Tune order execution, multi-Pattern editing
 coordination and hardware timing and resource qualification remain open.

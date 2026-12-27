@@ -66,6 +66,7 @@ namespace BroTracker
         [[nodiscard]] TickCursorStatus Pull(MusicalTick& tick) noexcept;
 
         std::uint32_t GetTempo() const noexcept { return tempo_hundredths_; }
+        std::uint64_t GetNextTick() const noexcept { return next_tick_; }
         // Anchor a new segment to an actual musical/sample boundary. No voices or
         // independent clock. The constant-tempo Configure/Reset API remains usable.
         [[nodiscard]] TickCursorStatus BeginSegment(std::uint32_t tempo, std::uint32_t rate,

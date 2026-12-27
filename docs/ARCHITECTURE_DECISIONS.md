@@ -1922,9 +1922,13 @@ order. Pause retains the target and Continue follows D0054. STOP cancels the
 target and resets playback of the active Pattern.
 
 Successful render commit makes the transition actual and publishes an internal
-occurrence. See [Scheduler](SCHEDULER.md#prepared-pattern-transitions) for
-ownership and editing behavior. PAT and TUN both require realtime
-editing. LIVE arrangement remains a separate mode proposal.
+occurrence. Internal foreground preparation supports a staged working edit
+and a prepared target together. A valid edit cancels an incompatible target.
+When their application boundaries coincide, the accepted edit belongs to
+the outgoing Pattern and the target starts from actual inherited playback state.
+See [Scheduler](SCHEDULER.md#prepared-pattern-transitions) for ownership and
+editing behavior. PAT and TUN both require realtime editing. LIVE arrangement
+remains a separate mode proposal.
 
 ### Approved playback modes and transitions
 
@@ -1965,8 +1969,8 @@ The earlier 16-row capacity note is superseded by current bounded 64-row support
 and the 32-row default fixture/display. Single-pattern looping remains the runtime
 baseline. Single-Pattern paging and editing are implemented and physically accepted by
 the owner. The internal prepared transition player supports working and paused
-editing of the active Pattern after row-0 or row-32 entry when no target is pending.
-Native regressions cover this continuation. Production multi-Pattern delivery,
+editing with a pending target and after row-0 or row-32 entry. Native regressions
+cover slot coordination and continuation. Production multi-Pattern delivery,
 Tune sequencing, playback mode selection and transitions, and flow FX remain
 future work.
 

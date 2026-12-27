@@ -116,6 +116,14 @@ loop. An uninterrupted reference checks Sample/Synth audio across an edit.
 Exported commands check MIDI continuation and the exact sample of the edited
 row's trigger.
 
+Concurrent preparation cases cover keeping or canceling a target after a valid
+edit, replacing either candidate, transactional rejection, paused editing and
+replay, STOP adoption, and consecutive slot reuse. The coincident case checks
+both target entries, stereo render rollback and retry, inherited selections,
+due OFF ordering and the outgoing edit disposition. An uninterrupted audio
+reference also covers a coincident edit with sounding Sample, Synth and MIDI
+voices.
+
 ## Future playback scope
 
 Production multi-Pattern delivery, Tune sequencing/POS selection, mode

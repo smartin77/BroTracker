@@ -155,8 +155,18 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
   at actual Pattern end, including page entry, Pause/Continue and render rollback.
 * [x] Restore working and paused edits after prepared Pattern activation with
   no pending target, with native coverage of local looping and voice continuation.
+* [x] Coordinate concurrent active edits and prepared targets in the internal
+  player, including incompatible-target cancellation and coincident application.
 * [ ] Integrate prepared target delivery and transition feedback, coordinate
-  multi-Pattern edits, and qualify timing and streaming on Teensy.
+  foreground audio ownership, retain edited outgoing Patterns in the working Tune,
+  and qualify timing and streaming on Teensy.
+* [ ] Audit and reduce redundant production Pattern buffers before increasing
+  channel capacity.
+* [ ] Evaluate moving the 10,509-byte serialization scratch buffer from DTCM to
+  RAM2, including storage, DMA/cache and timing constraints.
+* [ ] Measure edit reconstruction on physical Teensy hardware.
+* [ ] Consider 9–16 channels on PSRAM-equipped hardware after resource and timing
+  qualification. Preserve eight-channel operation without PSRAM.
 
 * [ ] Implement approved Home/End and standalone Select release mode cycling,
   preserving Select chords, double Select+Start Exit and current transport bindings.
@@ -255,7 +265,7 @@ Project/Module packaging and XM remain deferred. Reuse existing
   and bounded seekable current/next buffering. Validate admission, dirty ownership,
   source-change enforcement, jump invalidation and separate FX runtime state.
   [Format proposal](FILE_FORMATS.md#btt-v1-proposal--awaiting-review)
-  [Buffering](FILE_FORMATS.md#proposed-currentnext-pattern-buffering-and-deferred-validation)
+  [Buffering](FILE_FORMATS.md#current-working-and-next-pattern-buffering)
 * [ ] Resolve prefetch depth/deadlines, prepared-data exhaustion/disconnect safety
   and bounded instrument preparation. Transfer complete Patterns with all three FX
   lanes; preserve refill/audio/MIDI priority and avoid host-timed note delivery.

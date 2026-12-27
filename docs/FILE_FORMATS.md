@@ -3130,7 +3130,7 @@ post-cleanup owners; allocator/MSP snapshots do not measure runtime peaks. The
 diagnostic's larger linker DTCM gap is not a measured stack reserve or evidence
 that all production and candidate state fits together at runtime.
 
-#### Proposed current/next-pattern buffering and deferred validation
+#### Current, working and next Pattern buffering
 
 The earlier device-file prefetch proposal is superseded by the approved
 2026-11-29 ownership boundary: BTX plans orders and sends complete prepared
@@ -3142,10 +3142,16 @@ individual-note delivery. Tune/Project/Module Load/Save remain stopped-only;
 confirmed device IDLE/no pending transport remains sufficient for the stopped
 precondition, with Sample/instrument exceptions as documented.
 
-The [realtime transition foundation](SCHEDULER.md#prepared-pattern-transitions)
-owns two metadata slots and accepts a prepared next Pattern through an internal
-API. A working preview and a next Pattern use the inactive slot exclusively.
-PCM and streaming resources retain existing ownership. BTX delivery, FX lanes
+The [realtime Pattern player](SCHEDULER.md#prepared-pattern-transitions) owns
+three fixed DTCM metadata slots for active playback, a staged working edit
+and a prepared transition target. The internal foreground API can prepare
+either candidate while the other is pending. A valid edit keeps a compatible
+target and cancels an incompatible one. When edit application and activation
+coincide, the edit belongs to the outgoing Pattern and the target inherits the
+actual playback state. The submitter retains the accepted edit payload for
+future Tune integration and consumes the internal disposition in its original
+Pattern context. These runtime slots leave the stored Pattern format and the
+ownership of PCM and streaming resources unchanged. BTX delivery, FX lanes
 and prefetch policy remain integration work.
 
 A transition requires a complete validated target and prepared playable sources;
@@ -3157,8 +3163,9 @@ store to Teensy to fulfill this requirement. FX runtime state (effect memory,
 slides, delayed events, loops and channel/voice state) may outlive a buffer and
 must remain separate from saved cell storage. Do not clear it merely on reuse.
 
-On-device memory admission, active/candidate coexistence, prefetch deadlines,
-storage contention and failure/late-transition behavior remain unvalidated.
+Physical qualification of active/candidate coexistence, on-device memory
+admission, prefetch deadlines, storage contention and failure/late-transition
+behavior remain open.
 Whether to block Start, stop at a safe boundary or report another explicit
 failure requires design and device evidence; do not silently use stale data,
 skip a pattern or promise gapless playback. No firmware pattern streaming or FX
