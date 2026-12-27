@@ -311,5 +311,12 @@ Pattern sources for subsequent preparation. Render faults preserve the core
 rollback, then the production controller stops and reports the resulting target
 cancellation and pending working edit disposition.
 
-BTX/USB target delivery, Tune order execution, outgoing-edit persistence in a
-multi-Pattern Tune, and physical timing and resource qualification remain open.
+USB target delivery reuses the bounded Pattern publication assembler. The
+foreground leases the existing file scratch to the accepted target through
+consumption of its terminal notice. At commit it resolves the outgoing edit
+before adopting the target as working readback. The audio owner's transition
+occurrence supplies both absolute tick and sample time.
+
+BTX target delivery and navigation, Tune order execution, outgoing-edit
+persistence in a multi-Pattern Tune, and physical timing and resource
+qualification remain open.

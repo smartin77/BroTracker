@@ -160,9 +160,11 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
 * [x] Prepare production working edits and internal transition requests in the
   foreground. Verify bounded acceptance, stale rejection and context-tagged
   disposition in native tests and build `teensy41_dev`.
-* [ ] Integrate USB target delivery and transition feedback with BTX, retain
-  edited outgoing Patterns in the working Tune, and qualify timing and
-  streaming on Teensy.
+* [x] Expose capability-gated prepared targets and contextual edit/transition
+  feedback over USB. Reuse production scratch and verify the protocol and
+  controller paths in native tests and the `teensy41_dev` build.
+* [ ] Integrate target delivery and transition feedback in BTX, retain edited
+  outgoing Patterns in the working Tune, and qualify timing and streaming on Teensy.
 * [ ] Review stale-preview retry and feedback during USB/BTX integration.
   BTX currently verifies device state after `handoff-error`, keeps an unapplied
   local draft, and does not automatically resubmit the same attempt.

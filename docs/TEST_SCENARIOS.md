@@ -142,7 +142,15 @@ transport command or replaying the rejected attempt.
 
 ## Future playback scope
 
-Production multi-Pattern delivery, Tune sequencing/POS selection, mode
+Prepared USB targets have native coverage for fragmented transfer, timeout,
+duplicate and stale context rejection, replacement, disconnect and delayed
+STOP disposition. Tests pair the wire parser and publication assembler with
+the production controller and shared mirror. A 64-row source stays active
+at its internal page boundary. Entry 0 and entry 32, repeated activation,
+legacy preview gating and a coincident edit with a full ACK FIFO verify that
+the foreground sees the original context and releases scratch in order.
+
+BTX multi-Pattern delivery, Tune sequencing/POS selection, mode
 transitions, Play Page and LIVE remain integration work. Physical audio/MIDI
 timing, callback headroom and streaming during concurrent preparation require
 hardware qualification. See [D0056](ARCHITECTURE_DECISIONS.md#d0056--pattern-length-and-playback-flow).

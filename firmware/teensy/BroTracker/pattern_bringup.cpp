@@ -44,6 +44,10 @@ extern volatile uint8_t usb_configuration;
 #include "bringup/pattern_snapshot.h"
 #include "bringup/pattern_publication.h"
 #include "bringup/pattern_preview.h"
+#if defined(BROTRACKER_BTT_STOPPED_LOAD) && defined(BROTRACKER_PATTERN_VARIABLE_RATE) && defined(BROTRACKER_PATTERN_SD_PREPARE)
+#define BROTRACKER_USB_PATTERN_TARGET
+#include "bringup/pattern_target_usb.h"
+#endif
 #include "bringup/pattern_gains.h"
 #include "bringup/pattern_tempo.h"
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
@@ -333,9 +337,27 @@ namespace
     std::uint32_t g_session_tempo=0;unsigned g_session_mute=0;
     PatternFileResult g_session_result=PatternFileResult::Missing,g_boot_session_result=PatternFileResult::Missing;
     RealtimePattern g_storage_pattern; // Frozen main-context file/snapshot scratch, never live PCM.
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+    UsbPatternTargetState g_usb_targets;
+    bool g_usb_context_open=false;
+    std::uint32_t g_preview_origin=0, g_publication_origin=0;
+    bool g_preview_contextual=false, g_pending_contextual=false;
+    bool TargetStaging() { return g_usb_targets.Staging(g_publication); }
+    bool LegacyPublicationBusy() { return g_publication.Busy() && !TargetStaging(); }
+    bool TargetStorageReserved() { return g_usb_targets.StorageReserved(g_publication); }
+    bool ContextProtected() { return g_usb_targets.contextual_only; }
+    void ResetPatternConnection() {
+        g_usb_context_open=false;
+        if (!g_publication.Submitted()) g_usb_targets.DiscardIncoming(PatternPlayerStatus::InvalidTransportState);
+    }
+#endif
     std::uint32_t g_storage_restore_id=0;
     StorageReadyWait g_storage_ready_wait;
     char g_storage_restore_operation[40]="invalid";
+#endif
+#ifndef BROTRACKER_USB_PATTERN_TARGET
+    bool LegacyPublicationBusy() { return g_publication.Busy(); }
+    bool ContextProtected() { return false; }
 #endif
 #if defined(BROTRACKER_PATTERN_VARIABLE_RATE) && defined(BROTRACKER_PATTERN_SD_PREPARE)
     LiveInstrumentVisit g_live_visit;SdWavBrowseJob g_live_browser;
@@ -379,7 +401,7 @@ namespace
     } g_download_provider;
     btt::CurrentBttDownload g_download(g_download_provider);
     struct UploadStorage final:btt::VerifiedBttUpload::Storage {
-        bool Ready()override{return g_protocol_connected && BulkSettled() && BttIdle();}
+        bool Ready()override{return !ContextProtected() && g_protocol_connected && BulkSettled() && BttIdle();}
         bool Begin()override{return g_btt_load.BeginUpload(Ready());}
 #ifdef BTT_RAM_SESSION
         bool Begin(const Bulk::Descriptor& d)override{return g_btt_load.BeginDirect(d,Ready());}
@@ -400,7 +422,7 @@ namespace
         }
         Bulk::Outcome Commit()override{
 #ifdef BTT_RAM_SESSION
-            const auto outcome=BttIdle()?g_btt_load.CommitDirect(&g_session):Bulk::Outcome::Failed;
+            const auto outcome=!ContextProtected() && BttIdle()?g_btt_load.CommitDirect(&g_session):Bulk::Outcome::Failed;
             if(outcome==Bulk::Outcome::Ok && Owned()) {
                 g_session_saved_valid=g_session.lineage_persisted;
                 if(g_session_saved_valid)g_session_save.Completed(PatternFileResult::Ok);
@@ -490,7 +512,7 @@ namespace
         if(FormatDeviceFacts(g_output.Facts(g_identity.Facts()),line,sizeof(line)))
             (void)QueueLine(line);
     }
-    void QueueStatus(bool advertise_snapshot)
+    FLASHMEM void QueueStatus(bool advertise_snapshot)
     {
         const auto status = Snapshot();
         const char* state=status.fault != PatternFault::None ? "BTTEST1 STATE ERROR\n" :
@@ -556,7 +578,11 @@ namespace
             (void)QueueLine("BTPATTERN1 SNAPCAP 2\nBTPATTERN1 SNAPCAP 1\nBTPATTERN1 TRANSPORTCAP 1\nBTPUBLISH1 CAP 1\nBTPUBLISH1 PAUSEDCAP 1\n");
         }
         if (advertise_snapshot) { (void)QueueLine("BTPREVIEW1 CAP 1\n");
-            (void)QueueLine("BTPREVIEW1 DELTACAP 1\n"); }
+            (void)QueueLine("BTPREVIEW1 DELTACAP 1\n"
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                "BTTARGET1 CAP 1\n"
+#endif
+            ); }
         if (advertise_snapshot) (void)QueueLine("BTGAIN1 CAP 1\n");
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
         if (advertise_snapshot) { (void)QueueLine("BTSTORE1 NEWCAP 1\n"); (void)QueueLine("BTSTORE1 PATTERNSAVECAP 1\nBTSTORE1 PATTERNPATHCAP 1\n"); (void)QueueLine("BTSTORE1 LISTCAP 1\nBTSTORE1 BROWSECAP 1\n"); (void)QueueLine("BTSTORE1 CAP 1\n"); (void)QueueLine("BTSTORE1 SESSIONCAP 2\n"); (void)QueueLine("BTSESSION1 CAP 1\n");
@@ -579,7 +605,7 @@ namespace
         QueueTempo();
         char preview_discovery[96];
         if (FormatPreviewDiscovery(g_preview,preview_discovery,sizeof(preview_discovery))) (void)QueueLine(preview_discovery);
-        if (FormatPreviewState(status.published_id,status.working_id,status.pending_preview_id,
+        if (!ContextProtected() && FormatPreviewState(status.published_id,status.working_id,status.pending_preview_id,
             preview_discovery,sizeof(preview_discovery))) (void)QueueLine(preview_discovery);
         // Main-loop discovery; no audio mutation. STATUS refreshes discovery too.
         char discovery[64];
@@ -591,7 +617,8 @@ namespace
         std::snprintf(error,sizeof(error),"%s ERROR 1 %" PRIu32 " %u\n", preview ? "BTPREVIEW1" : "BTPUBLISH1", id, unsigned(reason));
         (void)QueueLine(error);
     }
-    PatternRequestStatus SubmitPatternTransfer(const PatternPublication& transfer, bool preview)
+    FLASHMEM PatternRequestStatus SubmitPatternTransfer(const PatternPublication& transfer, bool preview,
+        bool target=false)
     {
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
         using Player = VariableRatePatternPlayer;
@@ -601,8 +628,6 @@ namespace
             if (g_control.PreparationBusy()) return PatternRequestStatus::Full;
             source = g_control.CapturePreparation();
         }
-        // The serial facade has one working document and no target command.
-        // An internal target submitter supplies its own immutable context.
         const auto* pending = source.pending && source.pending == g_working.pending_id
             ? &g_working.pending : nullptr;
         const RealtimePattern* active = nullptr;
@@ -610,17 +635,158 @@ namespace
             if (source.working == g_working.working_id) active = &g_working.working;
             else if (source.working && source.working == g_working.pending_id) active = &g_working.pending;
         }
-        const auto kind = preview ? Player::PreparationKind::Working : Player::PreparationKind::Publication;
+        const RealtimePattern* accepted_target=nullptr;
+        std::uint8_t entry=0;
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+        if (source.context!=g_usb_targets.active_context ||
+            (target && source.context!=g_usb_targets.incoming.context) ||
+            (preview && source.context!=g_preview_origin) ||
+            (!preview && !target && source.context!=g_publication_origin)) return PatternRequestStatus::StalePreparation;
+        if (source.target && source.target==g_usb_targets.accepted.request &&
+            source.context==g_usb_targets.accepted.context) accepted_target=&g_storage_pattern;
+        if (target) entry=g_usb_targets.incoming.entry;
+#else
+        (void)target;
+#endif
+        const auto kind = target ? Player::PreparationKind::Target :
+            preview ? Player::PreparationKind::Working : Player::PreparationKind::Publication;
         g_pattern_plan = Player::Prepare(source.playback, kind, *transfer.Frozen(),
-            g_selected_bindings, active, pending, nullptr);
+            g_selected_bindings, active, pending, accepted_target,entry);
         InterruptGuard guard;
         return g_control.SubmitPrepared(g_pattern_plan,transfer.Identity(),preview ? 0 : transfer.Tempo());
 #else
+        (void)target;
         InterruptGuard guard;
         return preview ? g_control.SubmitPreview(*transfer.Frozen(),transfer.Identity())
             : g_control.SubmitPattern(*transfer.Frozen(),transfer.Identity(),transfer.Tempo());
 #endif
     }
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+    FLASHMEM void ContextPreviewReply(const char* line,std::uint32_t context) {
+        char reply[144];
+        std::snprintf(reply,sizeof(reply),"BTPREVIEW2 %" PRIu32 " %s",context,line+11);
+        (void)QueueLine(reply);
+    }
+    FLASHMEM void PreviewTransferReply(const char* line,bool contextual,std::uint32_t context) {
+        if (contextual) ContextPreviewReply(line,context);
+        else (void)QueueLine(line);
+    }
+    FLASHMEM void ContextPreviewError(std::uint32_t context,std::uint32_t id,PublicationStatus status) {
+        char reply[112];
+        std::snprintf(reply,sizeof(reply),"BTPREVIEW2 %" PRIu32 " ERROR 1 %" PRIu32 " %u\n",
+            context,id,unsigned(status));
+        (void)QueueLine(reply);
+    }
+    FLASHMEM void TargetReply(const char* phase, const UsbPatternTarget& target, std::uint32_t replacement=0) {
+        if (!g_protocol_connected) return;
+        char reply[112];
+        if (replacement)
+            std::snprintf(reply,sizeof(reply),"BTTARGET1 %s 1 %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 "\n",
+                phase,target.request,target.context,target.pattern,replacement);
+        else std::snprintf(reply,sizeof(reply),"BTTARGET1 %s 1 %" PRIu32 " %" PRIu32 " %" PRIu32 "\n",
+                phase,target.request,target.context,target.pattern);
+        (void)QueueLine(reply);
+    }
+    FLASHMEM void TargetStateReply() {
+        const auto status=Snapshot();
+        if (status.pattern_context!=g_usb_targets.active_context ||
+            status.pending_target_id!=g_usb_targets.accepted.request ||
+            status.working_id!=g_working.working_id || status.pending_preview_id!=g_working.pending_id ||
+            status.published_id!=g_working.published_id) {
+            (void)QueueLine("BTTARGET1 SETTLING 1\n");
+            return;
+        }
+        char reply[192];
+        std::snprintf(reply,sizeof(reply),"BTTARGET1 STATE 1 %" PRIu32 " %" PRIu32 " %" PRIu32
+            " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %u %" PRIu32 " %u\n",
+            g_usb_targets.active_context,g_usb_targets.active_pattern,status.published_id,status.working_id,
+            status.pending_preview_id,g_usb_targets.accepted.request,g_usb_targets.accepted.pattern,
+            unsigned(g_usb_targets.accepted.entry),g_publication.NextIdentity(),unsigned(g_usb_targets.contextual_only));
+        (void)QueueLine(reply);
+    }
+    FLASHMEM void TargetCommitReply() {
+        if (!g_protocol_connected || !g_usb_targets.committed.target.request) return;
+        const auto& target=g_usb_targets.committed.target;
+        const auto& occurrence=g_usb_targets.occurrence;
+        char reply[192];
+        std::snprintf(reply,sizeof(reply),"BTTARGET1 COMMITTED 1 %" PRIu32 " %" PRIu32 " %" PRIu32
+            " %" PRIu32 " %u %" PRIu64 " %" PRIu64 " %" PRIu32 "\n",
+            target.request,target.context,target.pattern,g_usb_targets.committed_context,
+            unsigned(occurrence.entry_row),occurrence.absolute_tick,occurrence.sample_position,
+            g_usb_targets.committed_outgoing_edit);
+        (void)QueueLine(reply);
+    }
+    FLASHMEM void TargetCommand(const char* line,std::size_t used,std::uint32_t now) {
+        if (!g_protocol_connected) return;
+        if (!std::strncmp(line,"BTTARGET1 OPEN 1 ",17)) {
+            const auto* boot=g_identity.Facts().boot;
+            g_usb_context_open=boot[0] && !std::strcmp(line+17,boot);
+            if (!g_usb_context_open) { TargetReply("STALE",{}); return; }
+            TargetStateReply();
+            return;
+        }
+        if (!g_usb_context_open) { TargetReply("NOTOPEN",{}); return; }
+        if (!std::strcmp(line,"BTTARGET1 GET 1")) {
+            TargetStateReply();
+            TargetCommitReply();
+            const auto& receipt=g_usb_targets.latest;
+            if (receipt.target.request) TargetReply(receipt.WirePhase(),receipt.target,receipt.replacement_id);
+            return;
+        }
+        std::uint32_t query=0;
+        if (SnapshotFields(line,used,"BTTARGET1 GET 1 ",&query,1)) {
+            UsbPatternTargetState::Receipt receipt;
+            const auto response=g_usb_targets.QueryReceipt(query,receipt);
+            if (response==UsbPatternTargetState::Query::Committed) TargetCommitReply();
+            else if (response==UsbPatternTargetState::Query::ReceiptOnly)
+                TargetReply(receipt.WirePhase(),receipt.target,receipt.replacement_id);
+            else if (TargetStaging() && query==g_usb_targets.incoming.request)
+                TargetReply(g_publication.Submitted() ? "SUBMITTED" : "RECEIVING",g_usb_targets.incoming);
+            else TargetReply("UNKNOWN",{query,0,0});
+            return;
+        }
+        UsbTargetMessage message;
+        if (!ParseUsbTarget(line,used,message)) { TargetReply("MALFORMED",message.target); return; }
+        const auto kind=message.publication.kind;
+        const bool begin=kind==PublicationKind::Begin, commit=kind==PublicationKind::Commit;
+        const auto status=Snapshot();
+        const auto& incoming=g_usb_targets.incoming;
+        const auto identity=message.publication.fields[0];
+        if (begin) {
+            if (g_publication.Busy() || g_btt_load.Busy() || g_btt_load.ExportActive() ||
+                g_btt_load.UploadOwned() || g_btt_load.HandoffActive() || g_btt_load.PlaybackBlocked() ||
+                g_storage_restore_id) { TargetReply("BUSY",message.target); return; }
+            if (status.transport==PatternTransportState::Stopped) { TargetReply("REJECTED",message.target); return; }
+        } else if (!TargetStaging() || identity!=incoming.request || g_publication.Submitted()) {
+            TargetReply("IDENTITY",{identity,0,0}); return;
+        }
+        if ((begin || commit) && (!g_usb_targets.ContextMatches(message.target.context,status.pattern_context) ||
+            (commit && incoming.context!=status.pattern_context))) {
+            TargetReply("STALE",begin ? message.target : incoming);
+            if (commit) { g_publication.Cancel(); g_usb_targets.DiscardIncoming(PatternPlayerStatus::StalePreparation); }
+            return;
+        }
+        const auto result=g_publication.Accept(message.publication,now);
+        if (result==PublicationStatus::Receiving && begin) {
+            g_usb_targets.incoming=message.target;
+            TargetReply("RECEIVING",message.target);
+        } else if (result==PublicationStatus::Ready) {
+            (void)g_publication.Freeze();
+            const auto queued=SubmitPatternTransfer(g_publication,false,true);
+            if (queued==PatternRequestStatus::Accepted) TargetReply("SUBMITTED",incoming);
+            else {
+                TargetReply(queued==PatternRequestStatus::StalePreparation ? "STALE" : "BUSY",incoming);
+                g_publication.Finish();
+                g_usb_targets.DiscardIncoming(queued==PatternRequestStatus::StalePreparation ?
+                    PatternPlayerStatus::StalePreparation : PatternPlayerStatus::InvalidTransportState);
+            }
+        } else if (result!=PublicationStatus::Receiving) {
+            TargetReply(result==PublicationStatus::Identity ? "IDENTITY" :
+                result==PublicationStatus::Timeout ? "TIMEOUT" : "REJECTED",begin ? message.target : incoming);
+            if (!g_publication.Busy()) g_usb_targets.DiscardIncoming(PatternPlayerStatus::InvalidTransportState);
+        }
+    }
+#endif
     const char* ReplacementRejection(PatternPlayerStatus status)
     {
         switch (status) {
@@ -707,6 +873,9 @@ namespace
         return nullptr;
     }
     const char* StorageBlock(bool allow_paused=false) {
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+        if (TargetStorageReserved()) return "target-buffer";
+#endif
         if(g_storage_restore_id) return "storage-apply";
         if(g_publication.Busy()) return "publication";
         if(g_preview.Busy()) return "preview";
@@ -850,6 +1019,13 @@ namespace
     }
     void StorageCommand(const char* line,std::uint32_t now);
     BTT_FLASHMEM("btt_dispatch") void BttCommand(const char* line) {
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+        if (ContextProtected() && std::strncmp(line,"BTBTT1 PREAD",12) &&
+            std::strcmp(line,"BTBTT1 STATUS") && std::strcmp(line,"BTBTT1 MEDIA 1")) {
+            (void)QueueLine("BTBTT1 ERROR context-required\n");
+            return;
+        }
+#endif
         {uint32_t id;if(SnapshotFields(line,std::strlen(line),"BTBTT1 PREADCANCEL 1 ",&id,1)) {
             (void)g_pattern_transfer.CancelWindow(id);return;
         }}
@@ -1493,6 +1669,13 @@ namespace
         } else std::snprintf(operation,sizeof(operation),"%s",StorageOperationName(op));
         if(op==StorageOperation::Invalid) {StorageReply(operation,"malformed");return;}
         if(!g_protocol_connected) {StorageReply(operation,"not-connected");return;}
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+        if (ContextProtected() && (op==StorageOperation::Save || op==StorageOperation::SavePattern ||
+            op==StorageOperation::SaveDraft || op==StorageOperation::Load || op==StorageOperation::LoadDraft ||
+            op==StorageOperation::Restore)) {
+            StorageReply(operation,"context-required");return;
+        }
+#endif
         if(!(op==StorageOperation::Load && !explicit_path && selection.IsNone()) && !g_storage_backend.ready) {StorageReply(operation,"sd-unavailable");return;}
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
 #ifdef BTT_RAM_SESSION
@@ -1554,6 +1737,9 @@ namespace
                 if(StorageControlBlock() || !StageStoredPattern(g_publication,g_storage_pattern,tempo,now)) {
                     StorageReply(operation,"busy-or-identity-exhausted");return;
                 }
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                g_publication_origin=Snapshot().pattern_context;
+#endif
                 const auto accepted=SubmitPatternTransfer(g_publication,false);
                 if(accepted!=PatternRequestStatus::Accepted) {
                     g_publication.Finish();StorageReply(operation,"queue-full");return;
@@ -1588,6 +1774,39 @@ namespace
     }
     FLASHMEM void DispatchProtocolLine(char* line,std::size_t used,bool overflow,std::uint32_t now,const PatternBringUpStatus& status)
     {
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+        if (!overflow && !std::strncmp(line,"BTTARGET1",9)) { TargetCommand(line,used,now); return; }
+        std::uint32_t wire_context=0;
+        const bool contextual=!overflow && !std::strncmp(line,"BTPREVIEW2",10);
+        if (contextual && (!g_usb_context_open || !UnwrapContextualPreview(line,used,wire_context))) {
+            (void)QueueLine("BTPREVIEW2 ERROR 1 malformed-or-not-open\n");return;
+        }
+        const auto preview_context=!overflow && !std::strncmp(line,"BTPREVIEW1",10) ? Snapshot().pattern_context : 0;
+        if (!overflow && !std::strncmp(line,"BTPREVIEW1",10) &&
+            !(contextual ? g_usb_targets.ContextMatches(wire_context,preview_context) :
+                g_usb_targets.AllowsLegacyPreview(preview_context))) {
+            if (!std::strncmp(line,"BTPREVIEW1 GET",14))
+                PreviewTransferReply("BTPREVIEW1 READERR 1\n",contextual,wire_context);
+            else {
+                PublicationMessage full;
+                SparsePreviewMessage sparse;
+                const auto id=ParsePublication(line,used,full,true) ? full.fields[0] :
+                    ParseSparsePreview(line,used,sparse) ? sparse.fields[0] : 0;
+                if(contextual)ContextPreviewError(wire_context,id,PublicationStatus::StaleBase);
+                else PublicationError(id,PublicationStatus::StaleBase,true);
+            }
+            return;
+        }
+        if (!overflow && TargetStaging() && !std::strncmp(line,"BTPUBLISH1",10)) {
+            PublicationError(0,PublicationStatus::Busy);return;
+        }
+#endif
+        const auto transfer_error=[&](std::uint32_t id,PublicationStatus result,bool preview) {
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+            if(preview && contextual) { ContextPreviewError(wire_context,id,result); return; }
+#endif
+            PublicationError(id,result,preview);
+        };
         do {
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
             if(!overflow && !std::strncmp(line,"BTBULK1",7) && g_link.Entry(line,g_identity.Facts().boot,BulkSettled(),BulkDrained(),now))break;
@@ -1601,7 +1820,11 @@ namespace
                 else if (!std::strncmp(line,"BTGAIN1",7)) (void)QueueLine("BTGAIN1 ERROR 1 0 malformed\n");
                 else if (!std::strncmp(line,"BTPUBLISH1",10) || !std::strncmp(line,"BTPREVIEW1",10)) {
                     const bool preview=!std::strncmp(line,"BTPREVIEW1",10);
-                    (preview ? g_preview : g_publication).Cancel(); PublicationError(0,PublicationStatus::Malformed,preview);
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                    if (preview || !TargetStaging())
+#endif
+                        (preview ? g_preview : g_publication).Cancel();
+                    PublicationError(0,PublicationStatus::Malformed,preview);
                 } else (void)QueueLine(!std::strncmp(line, "BTPATTERN1 GET", 14) ?
                     "BTPATTERN1 SNAPERR 1 0\n" : "BTTEST1 ERROR line-too-long\n");
             }
@@ -1648,6 +1871,9 @@ namespace
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
                     g_btt_load.ExportDisconnect(); // Fresh request namespace, same accepted tune lifetime.
 #endif
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                    ResetPatternConnection();
+#endif
                     g_publication.NewSession();g_preview.NewSession();
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
                     g_wall_clock.NewConnection();
@@ -1685,6 +1911,7 @@ namespace
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
             else if (!std::strncmp(line,"BTCLOCK1 ",9)) ClockCommand(line,used,now);
             else if (!std::strncmp(line,"BTSESSION1 CLAIM 1 ",19) && g_protocol_connected) {
+                if (ContextProtected()) { (void)QueueLine("BTSESSION1 LINEAGE 1 0 -\n"); break; }
                 g_session.EstablishLineage(std::string_view(line+19,used-19));
                 char reply[72];
                 std::snprintf(reply,sizeof(reply),"BTSESSION1 LINEAGE 1 %u %s\n",
@@ -1889,26 +2116,45 @@ namespace
             }
             else if (!std::strncmp(line,"BTPREVIEW1 D",12)) {
                 SparsePreviewMessage message{};
-                if(!ParseSparsePreview(line,used,message)) { g_preview.Cancel(); PublicationError(0,PublicationStatus::Malformed,true); }
-                else if(!g_protocol_connected) PublicationError(message.fields[0],PublicationStatus::NotConnected,true);
+                if(!ParseSparsePreview(line,used,message)) { g_preview.Cancel(); transfer_error(0,PublicationStatus::Malformed,true); }
+                else if(!g_protocol_connected) transfer_error(message.fields[0],PublicationStatus::NotConnected,true);
                 else {
                     const auto base_id=g_working.pending_id?g_working.pending_id:g_working.working_id;
                     const auto& base=g_working.pending_id?g_working.pending:g_working.working;
                     const auto result=g_preview.AcceptSparse(message,now,base,base_id,
-                        g_pattern_transfer.HasData() || g_publication.Busy());
+                        g_pattern_transfer.HasData() || LegacyPublicationBusy()
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                        || (message.kind!=PublicationKind::Begin &&
+                            (g_preview_origin!=preview_context || g_preview_contextual!=contextual))
+#endif
+                        );
                     if(result==PublicationStatus::Ready) {
                         (void)g_preview.Freeze();
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-                        if(g_btt_load.RetainsTune() && !g_btt_load.CanEdit(*g_preview.Frozen())) {
-                            g_preview.Finish();PublicationError(message.fields[0],PublicationStatus::Dimensions,true);break;
+                        if(!ContextProtected() && g_btt_load.RetainsTune() && !g_btt_load.CanEdit(*g_preview.Frozen())) {
+                            g_preview.Finish();transfer_error(message.fields[0],PublicationStatus::Dimensions,true);break;
                         }
 #endif
                         const auto accepted=SubmitPatternTransfer(g_preview,true);
-                        if(accepted!=PatternRequestStatus::Accepted) {g_preview.Finish();PublicationError(message.fields[0],PublicationStatus::QueueFull,true);}
-                        else {char response[64];std::snprintf(response,sizeof(response),"BTPREVIEW1 SUBMITTED 1 %" PRIu32 "\n",message.fields[0]);(void)QueueLine(response);}
-                    } else if(result!=PublicationStatus::Receiving) PublicationError(message.fields[0],result,true);
+                        if(accepted!=PatternRequestStatus::Accepted) {g_preview.Finish();transfer_error(message.fields[0],
+                            accepted==PatternRequestStatus::StalePreparation ? PublicationStatus::StaleBase : PublicationStatus::QueueFull,true);}
+                        else {char response[64];std::snprintf(response,sizeof(response),"BTPREVIEW1 SUBMITTED 1 %" PRIu32 "\n",message.fields[0]);
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                            PreviewTransferReply(response,contextual,preview_context);
+#else
+                            (void)QueueLine(response);
+#endif
+                        }
+                    } else if(result!=PublicationStatus::Receiving) transfer_error(message.fields[0],result,true);
                     else if(message.kind==PublicationKind::Begin) {char response[64];
-                        std::snprintf(response,sizeof(response),"BTPREVIEW1 RECEIVING 1 %" PRIu32 "\n",message.fields[0]);(void)QueueLine(response);}
+                        std::snprintf(response,sizeof(response),"BTPREVIEW1 RECEIVING 1 %" PRIu32 "\n",message.fields[0]);
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                        g_preview_origin=preview_context;g_preview_contextual=contextual;
+                        PreviewTransferReply(response,contextual,preview_context);
+#else
+                        (void)QueueLine(response);
+#endif
+                    }
                 }
             }
             else if (!std::strncmp(line,"BTPREVIEW1 GET 1 ",17)) {
@@ -1916,9 +2162,16 @@ namespace
                 const auto latest=Snapshot();
                 const bool coherent=g_working.working_id==latest.working_id && g_working.published_id==latest.published_id;
                 if (!SnapshotFields(line,used,"BTPREVIEW1 GET 1 ",fields,2) || !fields[0] || fields[1]>1 ||
-                    !g_protocol_connected || !coherent || g_preview.Busy() || g_publication.Busy() || g_pattern_transfer.HasData() ||
+                    !g_protocol_connected || !coherent || g_preview.Busy() || LegacyPublicationBusy() || g_pattern_transfer.HasData() ||
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                    latest.pattern_context!=preview_context ||
+#endif
                     (fields[1]==1 && g_working.pending_id!=latest.pending_preview_id) || (fields[1]==1 && !g_working.pending_id)) {
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                    PreviewTransferReply("BTPREVIEW1 READERR 1\n",contextual,preview_context);
+#else
                     (void)QueueLine("BTPREVIEW1 READERR 1\n");
+#endif
                 } else {
                     (void)g_preview.StageSnapshot(fields[1] ? g_working.pending : g_working.working,g_pattern_transfer);
                     (void)g_pattern_transfer.SetTempo(latest.tempo?latest.tempo:kTempoHundredths);
@@ -1927,40 +2180,71 @@ namespace
                     char label[96];
                     std::snprintf(label,sizeof(label),"BTPREVIEW1 READ 1 %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 "\n",
                         fields[0],fields[1],g_working.published_id,fields[1]?g_working.pending_id:g_working.working_id);
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                    PreviewTransferReply(label,contextual,preview_context);
+#else
                     (void)QueueLine(label);
+#endif
                 }
             }
             else if (!std::strncmp(line,"BTPUBLISH1",10) || !std::strncmp(line,"BTPREVIEW1",10))
             {
                 const bool preview=!std::strncmp(line,"BTPREVIEW1",10);
                 auto& transfer=preview ? g_preview : g_publication;
-                const auto& other=preview ? g_publication : g_preview;
                 PublicationMessage message;
                 if (!ParsePublication(line,used,message,preview)) {
-                    transfer.Cancel(); PublicationError(0,PublicationStatus::Malformed,preview);
-                } else if (!g_protocol_connected) PublicationError(message.fields[0],PublicationStatus::NotConnected,preview);
+                    transfer.Cancel(); transfer_error(0,PublicationStatus::Malformed,preview);
+                } else if (!g_protocol_connected) transfer_error(message.fields[0],PublicationStatus::NotConnected,preview);
                 else {
-                    const auto result = transfer.Accept(message,now,g_pattern_transfer.HasData() || other.Busy());
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                    const auto publication_context=preview ? preview_context : Snapshot().pattern_context;
+                    if (!preview && message.kind!=PublicationKind::Begin &&
+                        publication_context!=g_publication_origin) {
+                        if(message.fields[0]==transfer.Identity())transfer.Cancel();
+                        PublicationError(message.fields[0],PublicationStatus::StaleBase);
+                        break;
+                    }
+#endif
+                    const auto result = transfer.Accept(message,now,g_pattern_transfer.HasData() ||
+                        (preview ? LegacyPublicationBusy() : g_preview.Busy())
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                        || (preview && message.kind!=PublicationKind::Begin &&
+                            (g_preview_origin!=preview_context || g_preview_contextual!=contextual))
+#endif
+                        );
                     if (result == PublicationStatus::Ready) {
                         (void)transfer.Freeze();
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-                        if(g_btt_load.RetainsTune() && !g_btt_load.CanEdit(*transfer.Frozen())) {
-                            transfer.Finish();PublicationError(message.fields[0],PublicationStatus::Dimensions,preview);break;
+                        if((!preview || !ContextProtected()) && g_btt_load.RetainsTune() && !g_btt_load.CanEdit(*transfer.Frozen())) {
+                            transfer.Finish();transfer_error(message.fields[0],PublicationStatus::Dimensions,preview);break;
                         }
 #endif
                         const auto accepted=SubmitPatternTransfer(transfer,preview);
                         if (accepted != PatternRequestStatus::Accepted) {
-                            transfer.Finish(); PublicationError(message.fields[0],PublicationStatus::QueueFull,preview);
+                            transfer.Finish(); transfer_error(message.fields[0],
+                                accepted==PatternRequestStatus::StalePreparation ? PublicationStatus::StaleBase : PublicationStatus::QueueFull,preview);
                         } else {
                             char reply[64];
                             std::snprintf(reply,sizeof(reply),"%s SUBMITTED 1 %" PRIu32 "\n",preview?"BTPREVIEW1":"BTPUBLISH1",message.fields[0]);
-                            (void)QueueLine(reply); // Not proof of application; never automatically retries.
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                            PreviewTransferReply(reply,preview && contextual,preview_context);
+#else
+                            (void)QueueLine(reply);
+#endif
                         }
-                    } else if (result != PublicationStatus::Receiving) PublicationError(message.fields[0],result,preview);
+                    } else if (result != PublicationStatus::Receiving) transfer_error(message.fields[0],result,preview);
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                    else if (!preview && message.kind==PublicationKind::Begin) g_publication_origin=publication_context;
+#endif
                     else if (preview && message.kind == PublicationKind::Begin) {
                         char receipt[64];
                         std::snprintf(receipt,sizeof(receipt),"BTPREVIEW1 RECEIVING 1 %" PRIu32 "\n",message.fields[0]);
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                        g_preview_origin=preview_context;g_preview_contextual=contextual;
+                        PreviewTransferReply(receipt,contextual,preview_context);
+#else
                         (void)QueueLine(receipt);
+#endif
                     }
                 }
             }
@@ -1968,11 +2252,11 @@ namespace
             {
                 std::uint32_t id = 0; unsigned version = 1;
                 const bool parsed=ParseSnapshotRequest(line, used, id, version);
-                if (parsed && !g_publication.Busy() && g_preview.StageSnapshot(g_active_pattern,g_pattern_transfer)) {
+                if (parsed && !LegacyPublicationBusy() && g_preview.StageSnapshot(g_active_pattern,g_pattern_transfer)) {
                     (void)g_pattern_transfer.SetTempo(g_published_tempo);
                     (void)g_pattern_transfer.SetWorkingNamespace(false);
                 }
-                if (!parsed || !g_pattern_transfer.Begin(id, now, version,g_publication.Busy() || g_preview.Busy()))
+                if (!parsed || !g_pattern_transfer.Begin(id, now, version,LegacyPublicationBusy() || g_preview.Busy()))
                 {
                     char error[64];
                     std::snprintf(error, sizeof(error), "BTPATTERN1 SNAPERR %u %" PRIu32 "\n", version, id);
@@ -2053,6 +2337,9 @@ namespace
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
             g_storage_ready_wait.Cancel();
 #endif
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+            ResetPatternConnection();
+#endif
             g_publication.NewSession();
             g_preview.NewSession();
             g_protocol_connected = false;
@@ -2075,17 +2362,42 @@ namespace
             bool ready;
             { InterruptGuard guard; ready = g_control.TakeApplied(applied); }
             if (!ready) break;
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+            if (applied.request==PatternRequest::Target || applied.request==PatternRequest::TargetCanceled ||
+                applied.request==PatternRequest::TransitionCommitted || applied.request==PatternRequest::PreviewOutgoing) {
+                if (!g_usb_targets.Complete(applied,g_publication,g_storage_pattern,g_working)) {
+                    if(g_protocol_connected)(void)QueueLine("BTTARGET1 ERROR 1 handoff-error\n");
+                } else if (applied.request==PatternRequest::TransitionCommitted) {
+                    g_preview.Cancel(); // Any unsubmitted edit belongs to the prior context.
+                    g_pending_contextual=false;
+                    if(g_usb_context_open)TargetCommitReply();
+                } else if (applied.request==PatternRequest::PreviewOutgoing) {
+                    if(g_usb_context_open)
+                        TargetReply("OUTGOING",{applied.publication_id,applied.context,g_usb_targets.active_pattern});
+                } else if(g_usb_context_open) {
+                    const auto& receipt=g_usb_targets.latest;
+                    TargetReply(receipt.WirePhase(),receipt.target,receipt.replacement_id);
+                }
+                continue;
+            }
+#endif
             if (applied.request == PatternRequest::Preview || applied.request == PatternRequest::PreviewApplied ||
                 applied.request == PatternRequest::PreviewSuperseded) {
                 char reply[96];
                 const char* phase="REJECTED";
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                const bool contextual=applied.request==PatternRequest::Preview ? g_preview_contextual : g_pending_contextual;
+#endif
                 if (applied.request == PatternRequest::Preview) {
                     const bool ok=applied.result==PatternPlayerStatus::Success;
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-                    if(ok && g_btt_load.RetainsTune() && g_preview.Submitted() && g_preview.Identity()==applied.publication_id)
+                    if(ok && !ContextProtected() && g_btt_load.RetainsTune() && g_preview.Submitted() && g_preview.Identity()==applied.publication_id)
                         if(g_btt_load.AcceptEdits(*g_preview.Frozen())){g_session.lineage_persisted=false;g_session_saved_valid=false;}
 #endif
                     (void)g_working.Accepted(g_preview,applied.publication_id,ok);
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                    if(ok)g_pending_contextual=contextual;
+#endif
                     phase=ok ? "ACCEPTED" : "REJECTED";
                 } else if (applied.request == PatternRequest::PreviewApplied) {
                     phase=g_working.Applied(applied.publication_id) ? "APPLIED" : "HANDOFFERROR";
@@ -2093,8 +2405,16 @@ namespace
                 if (applied.result == PatternPlayerStatus::Success)
                     std::snprintf(reply,sizeof(reply),"BTPREVIEW1 %s 1 %" PRIu32 "\n",phase,applied.publication_id);
                 else std::snprintf(reply,sizeof(reply),"BTPREVIEW1 REJECTED 1 %" PRIu32 " %s\n",
-                    applied.publication_id,ReplacementRejection(applied.result));
+                    applied.publication_id,
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                    contextual && applied.result==PatternPlayerStatus::StalePreparation ? "stale-context" :
+#endif
+                    ReplacementRejection(applied.result));
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                PreviewTransferReply(reply,contextual,applied.request==PatternRequest::Preview ? g_preview_origin : applied.context);
+#else
                 (void)QueueLine(reply);
+#endif
 
             }
             else if(applied.request==PatternRequest::MasterVolume) {
@@ -2127,6 +2447,9 @@ namespace
 #endif
                     g_published_tempo=applied.tempo;
                     g_working.Published(g_active_pattern,applied.publication_id);
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                    g_usb_targets.Baseline(applied.context+1);
+#endif
                     std::snprintf(reply,sizeof(reply),"BTPUBLISH1 APPLIED 1 %" PRIu32 "\n",applied.publication_id);
                 } else std::snprintf(reply,sizeof(reply),"BTPUBLISH1 REJECTED 1 %" PRIu32 " %s\n",
                     applied.publication_id,synchronized ? ReplacementRejection(applied.result) : "handoff-error");
@@ -2154,6 +2477,15 @@ namespace
 #endif
             }
             else {
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                if (applied.result==PatternPlayerStatus::Success &&
+                    (applied.request==PatternRequest::Stop || applied.request==PatternRequest::Start) &&
+                    TargetStaging() && !g_publication.Submitted()) {
+                    if(g_usb_context_open)TargetReply("REJECTED",g_usb_targets.incoming);
+                    g_publication.Cancel();
+                    g_usb_targets.DiscardIncoming(PatternPlayerStatus::InvalidTransportState);
+                }
+#endif
                 (void)QueueLine(applied.result != PatternPlayerStatus::Success ? "BTTEST1 ERROR transport\n" :
                     applied.request == PatternRequest::Start ? "BTTEST1 STARTED\n" :
                     applied.request == PatternRequest::Pause ? "BTTEST1 PAUSED\n" :
@@ -2199,10 +2531,27 @@ namespace
         }
 #endif
         // Preserve timeout notifications under TX backpressure (do not Tick/drop).
-        if (TxRoom(1) && g_publication.Tick(now))
-            PublicationError(g_publication.Identity(),PublicationStatus::Timeout);
-        if (TxRoom(1) && g_preview.Tick(now))
-            PublicationError(g_preview.Identity(),PublicationStatus::Timeout,true);
+        if (TxRoom(1)) {
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+            const bool target_timeout=TargetStaging();
+#endif
+            if (g_publication.Tick(now)) {
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                if (target_timeout) {
+                    TargetReply("TIMEOUT",g_usb_targets.incoming);
+                    g_usb_targets.DiscardIncoming(PatternPlayerStatus::InvalidTransportState);
+                } else
+#endif
+                    PublicationError(g_publication.Identity(),PublicationStatus::Timeout);
+            }
+        }
+        if (TxRoom(1) && g_preview.Tick(now)) {
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+            if(g_preview_contextual)ContextPreviewError(g_preview_origin,g_preview.Identity(),PublicationStatus::Timeout);
+            else
+#endif
+                PublicationError(g_preview.Identity(),PublicationStatus::Timeout,true);
+        }
         if (g_protocol_connected &&
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
             !g_link.Transition() &&
@@ -2225,7 +2574,12 @@ namespace
         }
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-        const auto music_before=g_btt_load.MusicalGeneration();g_btt_load.AcceptTempo(status.tempo);
+        const auto music_before=g_btt_load.MusicalGeneration();
+        if(!ContextProtected()
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+            && status.pattern_context==g_usb_targets.active_context
+#endif
+            )g_btt_load.AcceptTempo(status.tempo);
         if(music_before!=g_btt_load.MusicalGeneration()){g_session.lineage_persisted=false;g_session_saved_valid=false;}
 #endif
         if(status.mute_mask!=g_session_mute) {g_session_mute=status.mute_mask;g_session_save.Changed();}
@@ -2242,7 +2596,7 @@ namespace
             checkpoint_block=next_checkpoint_block;
         }
 #endif
-        if(
+        if(!ContextProtected() &&
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
 #ifdef BTT_RAM_SESSION
             false && // Complete RAM model is owned by BTX; never autosave a projection.

@@ -2,6 +2,7 @@
 #include "test_framework.h"
 #include "bringup/pattern_publication.h"
 #include "bringup/pattern_player_selection.h"
+#include "bringup/pattern_target_usb.h"
 #include <string>
 #include <vector>
 #include <cstring>
@@ -945,4 +946,325 @@ TEST_CASE(VariableBringUp_TargetPreparationRejectsChangedRowsAndBindingsWithoutS
     control.AudioBlock(&out,0,true);
     HandoffEvent(control,PatternRequest::Stop,0);
     CHECK_EQ(HandoffEvent(control,PatternRequest::TargetCanceled,3).context,0u);
+}
+
+namespace {
+struct UsbTargetFixture {
+    static constexpr unsigned rate=44100;
+    PreparedControl control;
+    PatternPublication publication;
+    PatternPreviewReadback working;
+    UsbPatternTargetState usb;
+    RealtimePattern storage;
+    SelectedPatternBindings bindings=Bindings();
+    PreparedPlayer::PreparedPattern plan;
+    std::string partial;
+
+    UsbTargetFixture() {
+        RealtimePattern initial;
+        initial.active_rows=64;
+        initial.active_channels=1;
+        working.Published(initial,0);
+        bindings.bindings[0].sample=Pcm16MonoView{pcm,8,rate};
+        CHECK_EQ(control.InitializeAudio(12000,rate,initial,bindings),PatternPlayerStatus::Success);
+        CHECK_EQ(control.Submit(PatternRequest::Start),PatternRequestStatus::Accepted);
+        RenderTo(control,1);
+        HandoffEvent(control,PatternRequest::Start,0);
+    }
+
+    PublicationStatus Line(const std::string& line,unsigned now=0) {
+        UsbTargetMessage message;
+        if(!ParseUsbTarget(line.data(),line.size(),message)) return PublicationStatus::Malformed;
+        const auto kind=message.publication.kind;
+        if(kind==PublicationKind::Begin || kind==PublicationKind::Commit) {
+            if(!usb.ContextMatches(message.target.context,control.Snapshot().pattern_context) ||
+                (kind==PublicationKind::Commit && message.target.context!=usb.incoming.context)) {
+                if(kind==PublicationKind::Commit) {
+                    publication.Cancel();
+                    usb.DiscardIncoming(PatternPlayerStatus::StalePreparation);
+                }
+                return PublicationStatus::StaleBase;
+            }
+        }
+        const auto result=publication.Accept(message.publication,now);
+        if(result==PublicationStatus::Receiving && kind==PublicationKind::Begin) usb.incoming=message.target;
+        if(result==PublicationStatus::Ready) {
+            CHECK(publication.Freeze());
+            const auto source=control.CapturePreparation();
+            plan=PreparedPlayer::Prepare(source.playback,PreparationKind::Target,
+                *publication.Frozen(),bindings,&working.working,nullptr,
+                usb.accepted.request?&storage:nullptr,usb.incoming.entry);
+            CHECK_EQ(control.SubmitPrepared(plan,usb.incoming.request),PatternRequestStatus::Accepted);
+        }
+        return result;
+    }
+
+    void Deliver(const RealtimePattern& pattern,unsigned id,unsigned context,unsigned identity,unsigned entry) {
+        auto lines=Transfer(pattern,id);
+        lines.front()="BTTARGET1 BEGIN 1 "+std::to_string(id)+" "+std::to_string(context)+" "+
+            std::to_string(identity)+" "+std::to_string(entry)+" "+std::to_string(pattern.active_rows)+" "+
+            std::to_string(pattern.active_channels)+" "+std::to_string(pattern.active_rows*pattern.active_channels);
+        lines.back()+=" "+std::to_string(context);
+        std::string wire;
+        for(auto& line:lines) {
+            if(line.find("BTPUBLISH1")==0)line.replace(0,10,"BTTARGET1");
+            wire+=line+"\n";
+        }
+        unsigned line_number=0;
+        for(std::size_t offset=0;offset<wire.size();offset+=7) {
+            partial+=wire.substr(offset,7);
+            for(auto end=partial.find('\n');end!=std::string::npos;end=partial.find('\n')) {
+                const auto result=Line(partial.substr(0,end));
+                CHECK_EQ(result,++line_number==lines.size()?PublicationStatus::Ready:PublicationStatus::Receiving);
+                partial.erase(0,end+1);
+            }
+        }
+        CHECK(partial.empty());
+    }
+
+    PatternAppliedRequest Complete(PatternRequest kind,unsigned request,
+        PatternPlayerStatus status=PatternPlayerStatus::Success) {
+        const auto event=HandoffEvent(control,kind,request,status);
+        CHECK(usb.Complete(event,publication,storage,working));
+        return event;
+    }
+
+    void Process() {
+        std::int16_t out{};
+        control.AudioBlock(&out,0,true);
+    }
+};
+}
+
+TEST_CASE(VariableBringUp_UsbTargetReplacesInOrderAndKeepsContextAcrossRepeatedActivation) {
+    UsbTargetFixture f;
+    RealtimePattern target=f.working.working;
+    target.cells[32][0]={60,7};
+    f.Deliver(target,1,0,9,32);
+    f.Process();
+    f.Complete(PatternRequest::Target,1);
+    CHECK(f.usb.ReservesStorage());
+    CHECK_EQ(f.usb.active_context,0u);
+    CHECK(!f.usb.contextual_only);
+    CHECK(f.usb.AllowsLegacyPreview(0));
+
+    auto invalid=target;
+    invalid.cells[32][0]={60,200};
+    f.Deliver(invalid,2,0,10,32);
+    f.Process();
+    f.Complete(PatternRequest::Target,2,PatternPlayerStatus::UnknownInstrument);
+    CHECK_EQ(f.usb.accepted.request,1u);
+    Same(f.storage,target);
+    CHECK_EQ(f.Line("BTTARGET1 BEGIN 1 2 0 10 0 64 1 64"),PublicationStatus::Identity);
+    CHECK_EQ(f.Line("BTTARGET1 BEGIN 1 3 1 10 0 64 1 64"),PublicationStatus::StaleBase);
+    CHECK_EQ(f.Line("BTTARGET1 BEGIN 1 3 0 10 32 32 1 32"),PublicationStatus::Malformed);
+
+    auto replacement=target;
+    replacement.cells[32][0]={NOTE_EMPTY,7};
+    f.Deliver(replacement,3,0,9,32);
+    f.Process();
+    // Disconnection clears serial reception but does not touch the plan or mirror.
+    f.publication.NewSession();
+    CHECK(f.usb.Staging(f.publication));
+    f.Complete(PatternRequest::TargetCanceled,1);
+    CHECK(f.usb.Staging(f.publication));
+    CHECK(f.usb.StorageReserved(f.publication));
+    f.Complete(PatternRequest::Target,3);
+    CHECK_EQ(f.usb.accepted.request,3u);
+    Same(f.storage,replacement);
+    CHECK_EQ(f.usb.Find(1)->phase,PatternRequest::TargetCanceled);
+    CHECK_EQ(f.usb.Find(1)->replacement_id,3u);
+    CHECK(!f.usb.Complete({PatternRequest::TargetCanceled,PatternPlayerStatus::Success,1},
+        f.publication,f.storage,f.working));
+    CHECK_EQ(f.usb.accepted.request,3u);
+    Same(f.storage,replacement);
+
+    RenderTo(f.control,HandoffRowSample(32,UsbTargetFixture::rate)+1);
+    CHECK_EQ(f.control.Snapshot().pending_target_id,3u);
+    CHECK_EQ(f.control.Snapshot().pattern_context,0u);
+    CHECK_EQ(f.control.Submit(PatternRequest::Pause),PatternRequestStatus::Accepted);
+    f.Process();
+    HandoffEvent(f.control,PatternRequest::Pause,0);
+    CHECK(f.usb.ReservesStorage());
+    CHECK_EQ(f.control.Submit(PatternRequest::Continue),PatternRequestStatus::Accepted);
+    f.Process();
+    HandoffEvent(f.control,PatternRequest::Continue,0);
+    RenderTo(f.control,HandoffRowSample(64,UsbTargetFixture::rate)+1);
+    f.Complete(PatternRequest::TransitionCommitted,3);
+    CHECK_EQ(f.usb.committed_context,1u);
+    CHECK_EQ(f.usb.active_pattern,9u);
+    CHECK(f.usb.contextual_only);
+    CHECK(!f.usb.ReservesStorage());
+
+    f.Deliver(replacement,4,1,9,0);
+    f.Process();
+    f.Complete(PatternRequest::Target,4);
+    RenderTo(f.control,HandoffRowSample(96,UsbTargetFixture::rate)+1);
+    f.Complete(PatternRequest::TransitionCommitted,4);
+    CHECK_EQ(f.usb.committed_context,2u);
+    CHECK_EQ(f.usb.active_pattern,9u);
+    CHECK(f.usb.contextual_only);
+    CHECK_EQ(f.usb.occurrence.entry_row,0u);
+    UsbPatternTargetState::Receipt receipt;
+    CHECK_EQ(f.usb.QueryReceipt(3,receipt),UsbPatternTargetState::Query::ReceiptOnly);
+    CHECK_EQ(std::string_view(receipt.WirePhase()),"DONE");
+    CHECK_EQ(receipt.target.request,3u);
+    CHECK_EQ(receipt.target.context,0u);
+    CHECK_EQ(receipt.target.pattern,9u);
+    CHECK_EQ(f.usb.QueryReceipt(4,receipt),UsbPatternTargetState::Query::Committed);
+    CHECK_EQ(receipt.target.context,1u);
+    CHECK_EQ(f.usb.committed_context,2u);
+    CHECK_EQ(f.usb.occurrence.absolute_tick,96u*kTicksPerRow);
+    CHECK_EQ(f.usb.occurrence.sample_position,HandoffRowSample(96,UsbTargetFixture::rate));
+    CHECK_EQ(f.Line("BTTARGET1 BEGIN 1 5 1 9 0 64 1 64"),PublicationStatus::StaleBase);
+    f.publication.NewSession();
+    CHECK(f.usb.contextual_only);
+    CHECK(!f.usb.AllowsLegacyPreview(2));
+    CHECK_EQ(f.control.Submit(PatternRequest::Stop),PatternRequestStatus::Accepted);
+    f.Process();
+    HandoffEvent(f.control,PatternRequest::Stop,0);
+    CHECK(f.control.StorageReady());
+    CHECK(!f.usb.ReservesStorage());
+    f.usb.Baseline(3);
+    CHECK(!f.usb.contextual_only);
+    CHECK(f.usb.AllowsLegacyPreview(3));
+}
+
+TEST_CASE(VariableBringUp_UsbPendingTargetQuerySurvivesReceiptEviction) {
+    UsbTargetFixture f;
+    auto target=f.working.working;
+    target.cells[32][0]={60,7};
+    f.Deliver(target,1,0,9,32);
+    f.Process();
+    f.Complete(PatternRequest::Target,1);
+
+    auto invalid=target;
+    invalid.cells[32][0]={60,200};
+    for (unsigned id=2;id<=6;++id) {
+        f.Deliver(invalid,id,0,10,32);
+        f.Process();
+        f.Complete(PatternRequest::Target,id,PatternPlayerStatus::UnknownInstrument);
+    }
+    CHECK(f.usb.Find(1)==nullptr);
+    UsbPatternTargetState::Receipt receipt;
+    CHECK_EQ(f.usb.QueryReceipt(1,receipt),UsbPatternTargetState::Query::ReceiptOnly);
+    CHECK_EQ(std::string_view(receipt.WirePhase()),"ACCEPTED");
+    CHECK_EQ(receipt.target.request,1u);
+    CHECK_EQ(receipt.target.pattern,9u);
+    CHECK_EQ(receipt.target.context,0u);
+    CHECK_EQ(receipt.target.entry,32u);
+    CHECK_EQ(f.control.Snapshot().pending_target_id,1u);
+    Same(f.storage,target);
+
+    CHECK_EQ(f.control.Submit(PatternRequest::Stop),PatternRequestStatus::Accepted);
+    f.Process();
+    HandoffEvent(f.control,PatternRequest::Stop,0);
+    f.Complete(PatternRequest::TargetCanceled,1);
+    CHECK_EQ(f.usb.QueryReceipt(1,receipt),UsbPatternTargetState::Query::ReceiptOnly);
+    CHECK_EQ(std::string_view(receipt.WirePhase()),"CANCELED");
+    CHECK_EQ(f.usb.QueryReceipt(2,receipt),UsbPatternTargetState::Query::Unknown);
+}
+
+TEST_CASE(VariableBringUp_UsbTargetTimeoutStaleCommitAndDelayedStopKeepStorageLease) {
+    UsbTargetFixture f;
+    const auto target=f.working.working;
+    f.Deliver(target,1,0,8,0);
+    f.Process();
+    f.Complete(PatternRequest::Target,1);
+    CHECK_EQ(f.Line("BTTARGET1 BEGIN 1 2 0 8 0 64 1 64"),PublicationStatus::Receiving);
+    CHECK_EQ(f.Line("BTTARGET1 COMMIT 1 2 64 0 1"),PublicationStatus::StaleBase);
+    CHECK_EQ(f.usb.Find(2)->result,PatternPlayerStatus::StalePreparation);
+    CHECK(!f.usb.Staging(f.publication));
+    CHECK_EQ(f.Line("BTTARGET1 BEGIN 1 3 0 8 0 64 1 64"),PublicationStatus::Receiving);
+    CHECK(f.publication.Tick(kPatternPublicationTimeoutMs));
+    f.usb.DiscardIncoming(PatternPlayerStatus::InvalidTransportState);
+    CHECK(!f.usb.Staging(f.publication));
+    CHECK(f.usb.ReservesStorage());
+    CHECK_EQ(f.Line("BTTARGET1 BEGIN 1 4 0 8 0 64 1 64"),PublicationStatus::Receiving);
+    CHECK_EQ(f.Line("BTTARGET1 COMMIT 1 4 64 0 0"),PublicationStatus::Completion);
+    CHECK_EQ(f.usb.accepted.request,1u);
+
+    CHECK_EQ(f.control.Submit(PatternRequest::Stop),PatternRequestStatus::Accepted);
+    f.Process();
+    f.publication.NewSession();
+    HandoffEvent(f.control,PatternRequest::Stop,0);
+    CHECK(f.usb.ReservesStorage());
+    CHECK(!f.control.StorageReady());
+    f.Complete(PatternRequest::TargetCanceled,1);
+    CHECK(!f.usb.StorageReserved(f.publication));
+    CHECK(f.control.StorageReady());
+}
+
+TEST_CASE(VariableBringUp_ContextualPreviewEnvelopeReusesExistingParsers) {
+    char line[96]="BTPREVIEW2 4294967295 DBEGIN 1 8 0 1";
+    auto length=std::strlen(line);
+    std::uint32_t context=0;
+    CHECK(UnwrapContextualPreview(line,length,context));
+    CHECK_EQ(context,UINT32_MAX);
+    SparsePreviewMessage message;
+    CHECK(ParseSparsePreview(line,length,message));
+    CHECK_EQ(message.fields[0],8u);
+    char overflow[]="BTPREVIEW2 4294967296 GET 1 3 0";
+    length=std::strlen(overflow);
+    CHECK(!UnwrapContextualPreview(overflow,length,context));
+}
+
+TEST_CASE(VariableBringUp_UsbTargetLeaseSurvivesCoincidentEditAndDeferredCommit) {
+    UsbTargetFixture f;
+    auto incoming=f.working.working;
+    incoming.cells[0][0]={60,7};
+    const auto boundary=HandoffRowSample(64,UsbTargetFixture::rate);
+    RenderTo(f.control,boundary);
+    f.Deliver(incoming,1,0,9,0);
+    f.Process();
+    f.Complete(PatternRequest::Target,1);
+    auto edit=f.working.working;
+    edit.cells[4][0]={60,7};
+    PatternPublication preview;
+    PreviewStage(preview,edit,1);
+    const auto plan=PrepareFor(f.control,PreparationKind::Working,*preview.Frozen(),f.bindings,
+        f.working.working,nullptr,&f.storage);
+    CHECK_EQ(f.control.SubmitPrepared(plan,1),PatternRequestStatus::Accepted);
+    f.Process();
+    HandoffEvent(f.control,PatternRequest::Preview,1);
+    CHECK(f.working.Accepted(preview,1,true));
+    PatternControlAckTestAccess::Fill(f.control);
+    RenderTo(f.control,boundary+1);
+    CHECK_EQ(f.control.Snapshot().pattern_context,1u);
+    CHECK(!f.usb.AllowsLegacyPreview(f.control.Snapshot().pattern_context));
+    CHECK(f.usb.ReservesStorage());
+    CHECK_EQ(PatternControlAckTestAccess::Deferred(f.control),2u);
+    f.publication.NewSession();
+    for (std::uint32_t id=1; id<=kPatternRequestCapacity; ++id)
+        CHECK_EQ(HandoffEvent(f.control,PatternRequest::Gains,id).context,0u);
+    CHECK_EQ(f.Complete(PatternRequest::PreviewOutgoing,1).context,0u);
+    CHECK(f.usb.ReservesStorage());
+    CHECK_EQ(f.Complete(PatternRequest::TransitionCommitted,1).transition.sample_position,boundary);
+    CHECK_EQ(f.usb.committed_outgoing_edit,1u);
+    CHECK_EQ(f.usb.committed_context,1u);
+    CHECK(!f.usb.ReservesStorage());
+    Same(f.working.working,incoming);
+    PatternAppliedRequest extra;
+    CHECK(!f.control.TakeApplied(extra));
+}
+
+TEST_CASE(VariableBringUp_UsbTargetStaleAtAudioAcceptancePreservesAcceptedMirror) {
+    UsbTargetFixture f;
+    const auto target=f.working.working;
+    f.Deliver(target,1,0,8,0);
+    f.Process();
+    f.Complete(PatternRequest::Target,1);
+    PatternControlAckTestAccess::Fill(f.control);
+    f.Deliver(target,2,0,9,0);
+    RenderTo(f.control,HandoffRowSample(1,UsbTargetFixture::rate)+1);
+    CHECK(f.usb.Staging(f.publication));
+    for (std::uint32_t id=1; id<=kPatternRequestCapacity; ++id)
+        HandoffEvent(f.control,PatternRequest::Gains,id);
+    f.Process();
+    f.Complete(PatternRequest::Target,2,PatternPlayerStatus::StalePreparation);
+    CHECK_EQ(f.usb.Find(2)->result,PatternPlayerStatus::StalePreparation);
+    CHECK_EQ(f.usb.accepted.request,1u);
+    Same(f.storage,target);
+    CHECK_EQ(f.control.Snapshot().transport,PatternTransportState::Playing);
+    CHECK_EQ(f.control.Snapshot().fault,PatternFault::None);
 }

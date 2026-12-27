@@ -3152,7 +3152,9 @@ coincide, the edit belongs to the outgoing Pattern and the target inherits the
 actual playback state. The submitter retains the accepted edit payload for
 future Tune integration and consumes the internal disposition in its original
 Pattern context. These runtime slots leave the stored Pattern format and the
-ownership of PCM and streaming resources unchanged. BTX delivery, FX lanes
+ownership of PCM and streaming resources unchanged. Contextual USB targets
+reuse the publication transfer and file scratch without a stored-format change.
+BTX delivery, FX lanes
 and prefetch policy remain integration work.
 
 A transition requires a complete validated target and prepared playable sources;

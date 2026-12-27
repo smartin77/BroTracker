@@ -1903,11 +1903,12 @@ requiring qualification or decisions.
 
 ### Prepared Pattern transition foundation
 
-The realtime foundation and the internal production handoff are implemented.
-The production controller validates foreground snapshots and preserves the
-originating Pattern context in ordered edit and transition feedback. USB target
-delivery, BTX navigation feedback, Tune sequencing and multi-Pattern edit
-persistence remain deferred.
+The realtime foundation, production handoff and capability-gated USB target
+delivery are implemented. The production controller validates foreground
+snapshots and preserves the originating playback context in ordered edit and
+transition feedback. A new activation creates a new context even when it
+targets the same Pattern. BTX navigation, Tune sequencing and multi-Pattern
+edit persistence remain deferred.
 
 The realtime player finishes the stored Pattern independently of the visible
 page. It holds one prepared target. A newer accepted request replaces it and a

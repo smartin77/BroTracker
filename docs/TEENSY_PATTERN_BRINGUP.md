@@ -1257,6 +1257,79 @@ interleaved with telemetry. The shared staging payload is covered by the native
 variable-rate bring-up suite and the production `teensy41_dev` build.
 
 
+### USB prepared Pattern targets and contextual preview
+
+Discovery advertises BTTARGET1 CAP 1 on the production profile. The client
+opens contextual operations with BTTARGET1 OPEN 1 followed by the exact boot
+nonce from device facts. A USB reconnect requires another OPEN. An accepted
+pending target and its disposition belong to that boot and survive reconnect.
+OPEN and GET query state. Neither schedules playback.
+
+Target requests reuse the publication assembler, cell ordering, timeout, and
+FNV-1a checksum over dimensions and cell triples. The request namespace is
+shared with BTPUBLISH1. Request IDs advance across sessions. A nonzero
+Pattern ID identifies the client's logical Pattern. The playback context
+identifies an activation on this boot. Acceptance leaves the active context
+unchanged. Each committed transition advances it, including a transition to
+the same Pattern ID. Entry is 0 or 32, with 32 limited to 64 rows.
+
+    BTTARGET1 BEGIN 1 <request> <context> <pattern> <entry> <rows> <channels> <count>
+    BTTARGET1 CELL 1 <request> <index> <note> <instrument> <off_timing>
+    BTTARGET1 COMMIT 1 <request> <count> <checksum> <context>
+    BTTARGET1 GET 1
+    BTTARGET1 GET 1 <request>
+
+RECEIVING, SUBMITTED, ACCEPTED, REJECTED, STALE, CANCELED and REPLACED carry
+the version, request, originating context and Pattern ID. REPLACED appends
+the replacement request ID. STALE indicates a context or prepared-state
+mismatch. BUSY, MALFORMED, IDENTITY, TIMEOUT and NOTOPEN are admission
+outcomes. A rejected replacement leaves the earlier accepted target intact.
+On a coincident boundary, OUTGOING identifies the accepted outgoing edit
+(its request, context and outgoing Pattern ID) before COMMITTED.
+
+    BTTARGET1 COMMITTED 1 <request> <old_context> <target_pattern> <new_context> <entry> <absolute_tick> <sample_position> <outgoing_edit_or_0>
+    BTTARGET1 DONE 1 <request> <old_context> <target_pattern>
+    BTTARGET1 STATE 1 <context> <pattern_or_0> <published> <working> <pending_edit_or_0> <pending_target_or_0> <target_pattern_or_0> <target_entry_or_0> <next_request_or_0> <protected>
+
+SETTLING asks the caller to query again once the foreground has caught up.
+GET returns the current state, latest committed occurrence and latest
+target receipt. A request query for the most recent committed transition
+returns COMMITTED with the full occurrence. DONE confirms a commit recorded
+as a receipt only. It carries the originating context and Pattern ID and
+provides no destination context, entry row, timing or outgoing-edit ID.
+The general GET may also include DONE as its latest receipt alongside COMMITTED.
+
+A request query for the current accepted pending target returns ACCEPTED
+from the live pending record, even after its original receipt is evicted.
+Other request queries can return an in-flight state or a retained receipt.
+UNKNOWN means the device has no retained outcome for that request. Receipt
+eviction never reauthorizes a consumed ID. An uncertain caller reconciles
+state and readback without replaying the request.
+
+The versioned preview envelope uses `BTPREVIEW2 <context> <verb> 1 ...`
+with the existing BEGIN/CELL/COMMIT, DBEGIN/DCELL/DCOMMIT and GET fields.
+The context is checked at reception and completion. Replies carry the context
+envelope. A contextual READ label precedes the existing v2 snapshot data
+frames, which remain frozen for that read. A snapshot of an outgoing context
+can finish draining with its original label. It cannot authorize edits on
+the new context. Contextual previews use the existing preview request IDs
+and edit semantics, including ordered acceptance and application.
+
+After an actual transition, legacy preview writes and working readback are
+rejected even on reconnect. Status and transport remain available. BTPATTERN1
+GET remains published-baseline readback. Legacy Tune writes are protected.
+Only a successful explicit publication establishes a new single-Pattern
+baseline. The USB path never restarts, reloads or republishes on reconnect.
+
+Incoming targets use publication staging. The accepted mirror uses file
+scratch and is reserved through foreground consumption of cancellation or
+commit. Both leases survive disconnect after submission or acceptance. The
+foreground adopts target readback after recording the coincident outgoing
+edit. Ordinary previews retain their own storage and can be received while
+a target transfer is open. The existing audio FIFO serializes submissions.
+Foreground ownership updates happen before replies and do not depend on
+successful USB transmission. SD and BTT file access observe the scratch lease.
+
 ### Windows automatic volatile preview (host-tested; hardware pending)
 
 Shared `HostPatternPreview` coordinates complete drafts with BTPREVIEW1 CAP/NEXT,

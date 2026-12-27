@@ -19,7 +19,7 @@ namespace BroTracker
     template<class P> struct SupportsPreparedPattern<P,std::void_t<typename P::PreparedPattern>> : std::true_type {};
     constexpr std::size_t kPatternRequestCapacity = 8;
     enum class PatternRequest { Start, Stop, Pause, Continue, Replace, Preview, PreviewApplied, PreviewSuperseded, Gains, Tempo, MasterVolume, Target, TargetCanceled, TransitionCommitted, PreviewOutgoing };
-    enum class PatternRequestStatus { Accepted, Full, InvalidRequest, InvalidGain, Identity, InvalidTempo };
+    enum class PatternRequestStatus { Accepted, Full, InvalidRequest, InvalidGain, Identity, InvalidTempo, StalePreparation };
     enum class PatternFault { None, Configuration, Render, Allocation };
     struct PatternAppliedRequest
     {
@@ -28,6 +28,7 @@ namespace BroTracker
         std::uint32_t publication_id = 0;
         std::uint32_t tempo = 0;
         std::uint32_t context = 0;
+        std::uint32_t replacement_id = 0;
         VariableRatePatternTransition transition;
     };
     struct PatternBringUpStatus
@@ -306,7 +307,7 @@ namespace BroTracker
                     if constexpr (SupportsPreparedPattern<Player>::value) {
                         result = player_.AcceptPrepared(*entry.plan);
                         if (result == PatternPlayerStatus::Success) {
-                            CancelTarget();
+                            CancelTarget(entry.id);
                             status_.pending_target_id = entry.id;
                         }
                     }
@@ -374,7 +375,7 @@ namespace BroTracker
                 else if (request == PatternRequest::Pause) result = player_.Pause();
                 else result = player_.Continue();
                 applied_[(applied_head_ + applied_count_) % kPatternRequestCapacity] =
-                    {request,result,entry.id,player_.GetTempo(),status_.pattern_context,{}};
+                    {request,result,entry.id,player_.GetTempo(),status_.pattern_context,0,{}};
                 ++applied_count_;
                 DrainPatternNotices();
                 if (request == PatternRequest::Replace && result == PatternPlayerStatus::Success)
@@ -426,16 +427,16 @@ namespace BroTracker
         // can produce at most two render notices, plus a pending edit or target
         // disposition on a subsequent fail-stop. Drain in FIFO order.
         void Notify(PatternRequest kind, std::uint32_t id,
-            VariableRatePatternTransition occurrence = {}) noexcept {
+            VariableRatePatternTransition occurrence = {},std::uint32_t replacement_id=0) noexcept {
             const PatternAppliedRequest event{kind, PatternPlayerStatus::Success, id, 0,
-                status_.pattern_context, occurrence};
+                status_.pattern_context, replacement_id, occurrence};
             if (!notification_count_ && applied_count_ < kPatternRequestCapacity) {
                 applied_[(applied_head_+applied_count_)%kPatternRequestCapacity] = event;
                 ++applied_count_;
             } else notifications_[notification_count_++] = event;
         }
-        void CancelTarget() noexcept {
-            if (status_.pending_target_id) Notify(PatternRequest::TargetCanceled, status_.pending_target_id);
+        void CancelTarget(std::uint32_t replacement_id=0) noexcept {
+            if (status_.pending_target_id) Notify(PatternRequest::TargetCanceled,status_.pending_target_id,{},replacement_id);
             status_.pending_target_id = 0;
         }
         void DrainPatternNotices() noexcept {
