@@ -46,7 +46,7 @@ try {
 }
 
 # Refresh runtime artwork even when CMake has no source files to rebuild.
-foreach ($asset in @("assets/icons/disable-cross-1.png", "third_party/stb/LICENSE.txt")) {
+foreach ($asset in @("assets/icons/disable-cross-1.png", "third_party/stb/LICENSE.txt", "config/config.ini.example")) {
     $relative = if ($asset -eq "third_party/stb/LICENSE.txt") { "licenses/stb_image.txt" } else { $asset }
     $destination = Join-Path (Split-Path -Parent $deployed) $relative
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null

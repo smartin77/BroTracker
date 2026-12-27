@@ -34,4 +34,5 @@ build_output.txt
 # Actual per-installation user settings are never package/Git payloads.
 /config/config.ini
 /deploy/*/config/config.ini
-/deploy/windows/config/config.ini.example
+/deploy/windows/BroTrackerMidiConnect.exe
+/deploy/windows/config/midi-connect.ini

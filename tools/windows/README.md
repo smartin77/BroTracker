@@ -297,3 +297,62 @@ production development fixture starts at 155.00 BPM; new projects default to
 The build helper supports `-EmptyWindowTitle` for the existing empty-title
 preference; use the normal build/package commands above with that switch when
 required. No extra controls or hardware validation are implied by that option.
+
+## Standalone MIDI Connect
+
+Run `deploy/windows/BroTrackerMidiConnect.exe` in a console, then launch BTX
+normally. The console logs timestamped endpoint discovery, connection progress
+and observable errors. Press **Ctrl+C** for orderly shutdown. To save the console
+output from PowerShell, run the executable with `2>&1 | Tee-Object midi-connect.log`.
+
+MIDI Connect reads the same `config/config.ini` as BTX, beside the installed
+executables, at startup. An absent file or destination selects CME H4MIDI.
+To use M-VAVE FM-1, add or update this section in the shared file. If you have
+no runtime file yet, start with `config/config.ini.example` and save a copy as
+`config.ini` in UTF-8 without a BOM.
+
+```ini
+[midi_connect]
+destination=fm1
+```
+
+Set `destination=h4midi` to explicitly select H4MIDI. Use one `[midi_connect]`
+section and at most one `destination` entry. Invalid destinations stop the
+keeper at startup. To switch hardware, stop playback, exit BTX, stop MIDI
+Connect, edit the file, then start both again.
+
+To migrate, copy the `[midi_connect]` destination from the old
+`config/midi-connect.ini` into the shared file, keeping all other BTX settings.
+The old file is ignored and can be kept as a backup. Builds and updates
+preserve both user files.
+
+Use `BroTrackerMidiConnect.exe --list` for read-only WinMM discovery. The source is
+`BroTracker USB audio`. H4MIDI uses its first USB output, shown in WinMM as
+`H4MIDI-WC`. Configure that USB port to feed the desired CME DIN OUT. FM-1 uses
+`M-VAVE FM-1`. Exact names select directional endpoints and USB VID/PID validates
+them when Windows maps the WinMM interface to a USB device. Multiple eligible
+matches block routing. Windows may reuse numeric IDs after reconnect.
+
+MIDI Connect opens one native `midiConnect` route for the Teensy's short MIDI
+messages across all channels. It needs no external router or virtual MIDI port.
+It checks endpoints about once per second and retries with capped backoff. PnP
+removal and WinMM input errors trigger revalidation. A route established by
+WinMM means the driver accepted the connection. Audible delivery is checked
+separately. Windows BTX displays Teensy MIDI health in its own UI and has no
+standalone health exchange. Silent stalls can escape detection. Follow the
+existing explicit Teensy MIDI recovery procedure when BTX reports a fault.
+
+On Windows the route belongs to the keeper's open WinMM handles. On shutdown
+it stops its input, disconnects its route and closes its handles. The route
+ends with the process. The dArkOS ALSA subscription can outlive its keeper.
+
+Build and deploy just this component from the repository root using the existing
+MinGW/UCRT64 toolchain.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/build-windows-midi-connect.ps1
+```
+
+The script builds the executable and its CTest regression, then copies the
+verified binary into `deploy/windows`. See the [physical verification
+procedure](MIDI_CONNECT_VERIFICATION.md).

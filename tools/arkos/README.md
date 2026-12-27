@@ -13,7 +13,7 @@ No Docker, console compiler, copied console sysroot, or bundled SDL2 is needed.
 
 The existing `tools/arkos/install-port.sh` installer also installs
 **Ports > BroTracker MIDI Connect**. Run it manually before BroTracker Terminal.
-It starts one detached, user-owned route keeper; Teensy and H4MIDI can arrive in
+It starts one detached, user-owned route keeper; Teensy and the selected destination can arrive in
 either order, before or after launch. Reopening the entry shows the existing
 keeper's current status rather than starting another. No boot service is installed.
 It requires Python 3 and `aconnect` from alsa-utils; prepare these while online.
@@ -50,8 +50,8 @@ playback with an unpowered OTG hub and externally powered H4MIDI. H4MIDI stayed
 connected while Teensy and Wi-Fi were swapped for playback and SSH respectively;
 this does not validate all three devices together or establish a USB failure cause.
 
-The tool discovers the exact ALSA sequencer port names `BroTracker USB audio MIDI 1`
-and `H4MIDI-WC MIDI 1`, connects only source to destination, and verifies the route.
+The tool discovers the exact ALSA sequencer source port `BroTracker USB audio MIDI 1`
+and the selected output port, connects source to destination, and verifies the route.
 Only the expected kernel ALSA clients are accepted, with direction/identity
 rechecked before connecting. USB path, bus/device number and sysfs incarnation are
 recorded where available. An existing subscription is a no-op. States are missing,
@@ -62,7 +62,8 @@ acknowledgement or permission for the keeper to control playback.
 The keeper observes every two seconds, with five connection attempts per stable
 device/port identity and capped 2/4/8/16-second backoff. After exhaustion it keeps
 observing without repeated connection attempts; device/port changes, observed
-removal/reappearance, or loss after a verified connection permit a new bounded
+removal/reappearance, loss after a verified connection, or a newly observed
+Teensy completion stall permit a new bounded
 attempt sequence. Each aconnect command has a five-second timeout. Numeric ALSA
 addresses are rediscovered; unrelated subscriptions are never changed. It never
 opens CDC, sends MIDI notes or STOP/START, resets USB, changes system/BTX config,
@@ -72,8 +73,9 @@ explicit STOP/cleanup/START recovery. BTX exit does not stop the keeper or its r
 USB attribution uses the sequencer's `card=` when provided. On the handheld format
 without that field, exact supported raw-MIDI names/directions from `amidi -l` are
 joined to actual control character devices, `/sys/dev/char` and sound-card/raw-MIDI
-ancestry. Proven control-device aliases are collapsed; multiple physical matches,
-missing ancestry or identities changing during the read remain reduced visibility.
+ancestry. Proven control-device aliases are collapsed. Multiple proven physical
+matches reject the endpoint. Missing ancestry or identities changing during the
+read can leave USB mapping unavailable and are reported as reduced visibility.
 Client/card-number equality and USB VID/PID alone never establish identity.
 
 Read-only kernel-ring observations attribute new USB errors to supported paths
@@ -85,7 +87,7 @@ old-device errors are not transferred to a replacement. Missing or conflicting
 evidence stays explicitly reduced visibility, including exhausted history buffers.
 Disconnect/replacement records racing a device snapshot prevent attribution to
 that stale incarnation. Missing mappings/history, unreadable logs or missing dmesg
-are explicitly reduced visibility. This is not USB packet tracing or an H4MIDI
+are explicitly reduced visibility. This is not USB packet tracing or an external MIDI
 delivery acknowledgement. A latched error remains unavailable for that incarnation
 even if its subscription is present: reconnecting a route is not USB repair.
 Physical USB/power/kernel failures can exceed what this tool can recover.
@@ -107,6 +109,48 @@ send TERM to that keeper only; the intended subscription is left intact. No broa
 route teardown, USB reset or playback command is performed at shutdown. After a
 reboot, launch the Ports entry again. Updating installed helper files does not
 replace an already-running keeper; stop that keeper explicitly before upgrading.
+
+### Selecting the MIDI Connect destination
+
+Add or update this section in the shared BTX file
+`/roms/ports/brotracker/config/config.ini` for FM-1. If there is no runtime
+file yet, start with the installed `config.ini.example`.
+
+```ini
+[midi_connect]
+destination=fm1
+```
+
+| Value | External device | Expected ALSA client and port | USB VID/PID |
+| --- | --- | --- | --- |
+| `h4midi` (default when absent) | CME H4MIDI | `H4MIDI-WC` / `H4MIDI-WC MIDI 1` | `7104:2100` |
+| `fm1` | M-VAVE FM-1 | `M-VAVE FM-1` / `M-VAVE FM-1 MIDI 1` | `4d4a:4155` |
+
+When mapped, the FM-1 ALSA raw card ID must be `FM1`. The ALSA subscription
+passes events on all channels. Set the instrument's channel or Omni mode as
+appropriate. Channel 12 was used in the FM-1 qualification fixture.
+
+The keeper reads the shared file beside its installed helper at startup. The
+choice stays fixed for the keeper lifetime, including recovery. Use one
+`[midi_connect]` section and at most one `destination` key, with optional
+whole-line `#` or `;` comments. Invalid MIDI Connect settings fail launch
+with a diagnostic. An absent, ambiguous or unsupported
+endpoint leaves the configured route unavailable until rediscovery.
+
+To switch destinations, stop playback and exit BTX. Get the current keeper PID with
+`--status`, and send `kill -TERM <keeper-pid>`. The existing ALSA subscription
+survives keeper exit. Unplug the previous destination to release its
+subscription before launching again, or disconnect that specific pair using
+fresh addresses from `aconnect -l`. Edit the INI, relaunch **BroTracker MIDI
+Connect**, then restart BTX. Reopening MIDI Connect while the previous keeper
+is active reports the mismatch.
+To migrate, copy the destination from the old `config/midi-connect.ini` into
+`[midi_connect]` in the shared file, keeping all other BTX settings. The old
+file is ignored and can be kept as a backup. The installer preserves both
+user files and copies the helper directly from the checkout.
+
+For offline playback and recovery verification, use the [delayed handheld
+procedure](MIDI_CONNECT_VERIFICATION.md).
 
 All MIDI status, health and lock files use the same private `brotracker-<uid>`
 directory, outside the checkout. A valid absolute `TMPDIR` replaces `/tmp` for
@@ -166,7 +210,7 @@ Then prepare offline logs and swap Wi-Fi for Teensy while H4MIDI stays connected
 verify discovery after Ports return, user-started PT8211/WASP playback and keeper
 survival after BTX exits. Do not connect all three devices just for this check.
 
-This is the temporary H4MIDI-only route authority. A future BroTracker MIDI host
+This is the standalone dArkOS route authority. A future BroTracker MIDI host
 must explicitly take over this ownership rather than run a competing route writer.
 
 ### BTX health/status exchange
@@ -200,7 +244,12 @@ Keeper logs add BTX owner/health/cleanup transitions but not every heartbeat.
 BTX logs route/USB visibility transitions. No status-file field can issue transport,
 change the session or alter an unrelated ALSA route.
 
-Fault 8 is a Teensy USB completion stall, separate from Linux H4MIDI URB errors.
+Fault 8 is a Teensy USB completion stall, separate from Linux destination URB errors.
+The keeper revalidates the subscription on its normal polling cadence. A fresh
+fault 8 in the existing BTX observation can renew the retry budget for a missing
+subscription. A present subscription is preserved. With BTX closed or its
+observation stale, the keeper still checks ALSA and available USB diagnostics.
+There is no independent signal for a silent stall behind a present subscription.
 Current firmware permits recovery only at an explicit stopped START boundary after
 cancellation/cleanup. BTX shows `STOP; wait STOPPED + cleanup=0; then START` while
 cleanup is uncertain or transport running/paused; once stopped and clean, it shows

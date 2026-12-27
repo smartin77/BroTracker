@@ -191,3 +191,15 @@ title. Check the entire captured frame for this requirement before presenting;
 use only suitable prearranged musical views. Desktop access and state-changing
 runs require their own explicit coordination; this plan grants no desktop/device
 authority.
+
+### Windows MIDI Connect
+
+The focused Windows delivery build runs the `windows_midi_connect` CTest.
+It exercises shared BTX destination configuration, default and invalid
+settings, unrelated sections, missing and ambiguous endpoints,
+changed numeric IDs, simulated WinMM connection and input failures, fixed
+selection, repeated recovery, the named instance guard and owned-resource
+cleanup. To repeat the suite in an existing build, run
+`ctest --test-dir build/windows-midi-connect -R "^windows_midi_connect$" --output-on-failure`.
+Use the [Windows physical procedure](../tools/windows/MIDI_CONNECT_VERIFICATION.md)
+to qualify USB reconnect and audible delivery.

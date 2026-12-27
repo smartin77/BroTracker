@@ -100,6 +100,11 @@ the example is template-only. Existing host log and diagnostic paths remain
 unchanged; see [Logging](LOGGING.md) and the
 [listening-evidence location](../tools/alsa_bridge/README.md#manual-listening-correlation-normal-ports-launch).
 
+MIDI Connect reads `[midi_connect]` from the shared BTX runtime file on both
+platforms. The ArkOS installer copies the standalone keeper and Ports entry
+from the checkout and preserves the shared and legacy user files on upgrade.
+See the [destination setup](../tools/arkos/README.md#selecting-the-midi-connect-destination).
+
 A future Linux distribution may expose application files through `/opt/BroTracker`;
 that is an optional deployment mapping, not a current canonical path requirement.
 Application logic must resolve its own resources without treating the process
@@ -216,3 +221,11 @@ checksums and isolated clean installation. Review deploy/arkos binaries and all
 required assets for the eventual Git delivery; generated Windows packages remain
 untracked. No SSH or handheld installation is implied. See
 [exact build/update/install instructions](../tools/arkos/README.md#build-check-and-prepare-git-delivery).
+
+### Standalone Windows MIDI Connect
+
+`tools/build-windows-midi-connect.ps1` builds and verifies the standalone
+WinMM executable and deploys it to `deploy/windows/BroTrackerMidiConnect.exe`.
+It uses a dedicated build directory. The keeper reads `[midi_connect]` from
+the shared BTX `config/config.ini` at startup. See the
+[Windows configuration and launch guide](../tools/windows/README.md#standalone-midi-connect).

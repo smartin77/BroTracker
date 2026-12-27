@@ -31,6 +31,7 @@ HostConfigStatus ParseHostConfig(std::string_view text, HostConfig& output) noex
     bool display=false,numbering=false,diagnostics=false,audible=false;
     bool pattern=false,confirm_load=false,holdback=false,swap_channels=false;
     bool audio_bridge=false,midi_delay=false;
+    bool midi_connect=false,midi_destination=false;
     bool development=false,startup_pattern=false,language=false;
     bool waveform_cache=false;
     bool btx=false,logging=false,version=false,length=false,mode=false,preserve=false,editing=false,direction=false,audio=false,audio_output=false,midi=false;
@@ -49,11 +50,16 @@ HostConfigStatus ParseHostConfig(std::string_view text, HostConfig& output) noex
         if(line=="[diagnostics]") {if(diagnostics) return HostConfigStatus::Invalid; diagnostics=true; section=7; continue;}
         if(line=="[development]") {if(development) return HostConfigStatus::Invalid; development=true; section=8; continue;}
         if(line=="[pattern]") {if(pattern)return HostConfigStatus::Invalid;pattern=true;section=9;continue;}
+        if(line=="[midi_connect]") {if(midi_connect) return HostConfigStatus::Invalid; midi_connect=true; section=11; continue;}
         if(!section) return HostConfigStatus::Invalid;
         const auto eq=line.find('='); if(eq==line.npos) return HostConfigStatus::Invalid;
         const auto key=Trim(line.substr(0,eq)), raw=Trim(line.substr(eq+1));
         std::uint32_t value=0;
-        if(section==10 && key=="midi_delay_ms" && !midi_delay) {
+        if(section==11 && key=="destination" && !midi_destination) {
+            midi_destination=true;
+            if(raw=="fm1") candidate.midi_connect_destination=MidiConnectDestination::Fm1;
+            else if(raw!="h4midi") candidate.midi_connect_destination_invalid=true;
+        } else if(section==10 && key=="midi_delay_ms" && !midi_delay) {
             midi_delay=true;
             if(Decimal(raw,value) && value<=160)candidate.midi_delay_ms=value;
             else candidate.midi_delay_ms_invalid=true;
@@ -154,7 +160,7 @@ const char* HostConfigDiagnostic(HostConfigStatus status) noexcept {
     case HostConfigStatus::Loaded: return "config.ini loaded";
     case HostConfigStatus::Missing: return "config.ini absent; using built-in defaults";
     case HostConfigStatus::SafeDefaults: return "--safe-config: external config bypassed; using built-in defaults";
-    case HostConfigStatus::TooLarge: return "config.ini exceeds 4096 bytes; using defaults. Reduce the file or use --safe-config";
+    case HostConfigStatus::TooLarge: return "config.ini exceeds 8192 bytes; using defaults. Reduce the file or use --safe-config";
     case HostConfigStatus::Invalid: return "Invalid config.ini; using defaults. Check required [btx] fields, duplicate keys/sections and optional [audio.bridge] midi_delay_ms=0..160, [logging] mode=basic/debug, preserve_last=0..20 [audio] output=bridge/pt8211/audio_shield and [editing] value_step_direction=normal/reversed (deprecated alias note_step_direction; use one name only), or use --safe-config";
     default: return "Cannot read config.ini; using defaults. Check path/permissions or use --safe-config";
     }

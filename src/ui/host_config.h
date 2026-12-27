@@ -12,6 +12,7 @@ namespace BroTracker {
 // Host-only startup settings; unrelated to existing pattern/device dimensions.
 enum class HostLogMode { Basic, Debug };
 enum class ValueStepDirection { Normal, Reversed };
+enum class MidiConnectDestination { H4Midi, Fm1 };
 struct HostConfig {
     char language[32]="en_US"; // Optional [btx] language; English fallback.
     DevelopmentPattern startup_pattern;
@@ -27,6 +28,8 @@ struct HostConfig {
     bool audio_output_invalid = false; // Warn, ignore this field, retain other settings.
     bool swap_channels = false;
     bool swap_channels_invalid = false;
+    MidiConnectDestination midi_connect_destination = MidiConnectDestination::H4Midi;
+    bool midi_connect_destination_invalid = false; // Standalone keeper rejects this field.
     unsigned midi_delay_ms=0;
     bool midi_delay_ms_invalid=false; // Reject playback setup; retain unrelated config.
     std::uint64_t waveform_cache_bytes = 0; // [btx] decimal MB. Zero retains the durable lineage.
@@ -36,7 +39,7 @@ struct HostConfig {
     unsigned preserve_last = 0;
     ValueStepDirection value_step_direction = ValueStepDirection::Normal;
 };
-constexpr std::size_t kMaxHostConfigBytes = 4096;
+constexpr std::size_t kMaxHostConfigBytes = 8192;
 enum class HostConfigStatus { Loaded, Missing, SafeDefaults, Invalid, TooLarge, Unreadable };
 // Strict INI subset: [btx], schema_version and new_pattern_length are required
 // exactly once. Optional [btx] language=en_US (English), using language_REGION notation.
@@ -50,6 +53,8 @@ enum class HostConfigStatus { Loaded, Missing, SafeDefaults, Invalid, TooLarge, 
 // Invalid/empty values reject playback setup visibly, retaining unrelated fields.
 // Optional [audio] capture_holdback_frames=0..128; absent/invalid uses 0.
 // Linux ALSA capture reserve only; Windows parses but ignores it.
+// Optional [midi_connect]: destination=h4midi/fm1, absent defaults h4midi.
+// An invalid value is reported to the standalone keeper and ignored by BTX.
 // Optional [midi]: output_channel=decimal 1..16; absent/empty uses 12.
 // Optional [diagnostics]: bridge_audible_test=yes/on/true/1 or no/off/false/0.
 // Missing/empty defaults disabled; invalid warns and disables this field only.
@@ -62,7 +67,7 @@ enum class HostConfigStatus { Loaded, Missing, SafeDefaults, Invalid, TooLarge, 
 // No fallback replay on reconnect and no automatic START.
 // Whole-line #/; comments and ASCII whitespace are allowed.
 // Unknown settings/sections, unsupported versions and nondecimal values reject.
-// Every failure preserves output. No allocation; work bounded by 4096 bytes.
+// Every failure preserves output. No allocation; work bounded by 8192 bytes.
 HostConfigStatus ParseHostConfig(std::string_view text, HostConfig& output) noexcept;
 bool UseSafeConfig(int argc, char* const argv[]) noexcept;
 struct HostConfigResolution {

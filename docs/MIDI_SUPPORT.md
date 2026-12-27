@@ -68,6 +68,28 @@ During initial hardware development, BroTracker will use USB connectivity.
 
 The primary external MIDI routing hardware is the CME H4MIDI.
 
+### M-VAVE FM-1 qualification
+
+On dArkOS, the owner heard FM-1 play USB MIDI sent from the host command line
+using direct ALSA raw MIDI output, with Wi-Fi active on the unpowered OTG hub.
+The FM-1 receiver was in Omni mode. The reported ALSA kernel client is
+`M-VAVE FM-1`, with bidirectional port `M-VAVE FM-1 MIDI 1` and raw card ID
+`FM1`. Its USB identity is `4d4a:4155` and it enumerates at Full Speed.
+A controlled dArkOS run also confirmed audible Teensy-to-FM-1 playback on
+MIDI channel 12 through a native ALSA subscription on the unpowered OTG hub
+with Wi-Fi removed. The source monitor recorded six Note On/Off pairs and
+BTX reported no MIDI fault. The earlier completion stall did not recur.
+Its cause and long-run stability remain open.
+
+Windows enumerated native WinMM input and output endpoints named
+`M-VAVE FM-1` and `BroTracker USB audio`. WinMM accepted a native route from
+the BroTracker input to the FM-1 output. The FM-1 output driver accepted
+direct Note On and Note Off messages. The owner confirmed audible native
+Teensy-to-FM-1 routing on channel 12. See the [WinMM diagnostic](../tools/midi/qualify-fm1-winmm.py)
+and [offline ALSA diagnostic](../tools/arkos/qualify-fm1.py).
+
+### H4MIDI routing
+
 H4MIDI is the current development routing hardware and should remain a supported
 external routing alternative alongside future BroTracker routing options. This is
 an interoperability direction, not a new built-in H4MIDI integration or implemented
@@ -89,6 +111,54 @@ do not route between themselves. The H4MIDI WC USB-A host port is a different
 physical topology and does not automatically preserve BTX's Teensy CDC control.
 See [routing prerequisites and measurement procedure](MIDI_FOUNDATION.md#actual-routing-prerequisites).
 Direct physical DIN MIDI circuitry on Teensy remains deferred.
+
+## Standalone MIDI Connect route recovery
+
+Both keepers read the shared BTX `config/config.ini` at startup. Use
+`[midi_connect]` with `destination=fm1` for M-VAVE FM-1, the current primary
+test device. H4MIDI remains supported and is the built-in default when the
+setting is absent. MIDI Connect is a temporary standalone component. Direct
+BTX integration is planned, with architecture and UI to be designed later.
+
+Standalone dArkOS MIDI Connect maintains one configured ALSA route from
+Teensy to CME H4MIDI (default) or M-VAVE FM-1. See the [installed
+configuration and verification procedure](../tools/arkos/README.md#selecting-the-midi-connect-destination).
+The selection is fixed at startup and used throughout recovery. A destination
+change requires restarting BTX and MIDI Connect.
+
+Standalone [Windows MIDI Connect](../tools/windows/README.md#standalone-midi-connect)
+uses the same destination contract and maintains an owned WinMM route. It uses
+exact WinMM names and checks USB identity when available. It revalidates after
+endpoint changes, PnP removal and WinMM MIDI input errors. The Windows route
+ends with the keeper process. Windows BTX health is available in BTX itself.
+WinMM route establishment leaves delivery unverified, and silent transport
+stalls can remain invisible.
+
+On dArkOS the keeper polls for endpoint and subscription changes, retries
+missing routes with bounded backoff and revalidates routing after an observable
+stall. It uses existing BTX health observations when fresh. A healthy
+subscription remains in place. A silent transport stall with a present
+subscription can be invisible to the host. The earlier FM-1 fault 8 and long-term
+stability remain open. The qualification above covers the native ALSA path,
+and the keeper's configurable routing is covered by autonomous regression tests.
+In a dArkOS handheld trial, the owner confirmed audible FM-1 playback and
+the same keeper restored the route after FM-1 and Teensy re-enumerated.
+ALSA reused the numeric addresses in that trial. Changing ALSA addresses
+is covered by the autonomous tests. A fresh H4MIDI physical regression
+was deferred by the owner.
+
+- Rediscover the source and selected destination by their configured endpoint
+  names. Verify USB VID/PID where available. Treat numeric endpoint identifiers
+  as temporary and resolve them again after re-enumeration. Require an
+  unambiguous match before restoring a route.
+- Revalidate endpoint identity and route state before restoring a missing or
+  invalid route. Repeated recovery attempts must leave one valid route without
+  creating duplicate connections or taking ownership of unrelated subscriptions.
+  Release or replace only connections owned by MIDI Connect.
+- Keep host route recovery independent of Teensy playback recovery. Restoring
+  a route must never send playback commands, replay missed events, or clear a
+  Teensy MIDI fault. Preserve the existing explicit Teensy recovery procedure,
+  MIDI fault protection, and realtime audio and MIDI scheduling priorities.
 
 ## MIDI Input
 

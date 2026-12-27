@@ -81,3 +81,10 @@ confirm_load_replace=true
 
 [audio.bridge]
 midi_delay_ms=0
+
+# Supported MIDI destinations:
+# h4midi - CME H4MIDI (default)
+# fm1    - M-VAVE FM-1
+# Restart BTX and MIDI Connect after changing the destination.
+[midi_connect]
+destination=h4midi
