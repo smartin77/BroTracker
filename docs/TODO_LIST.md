@@ -164,8 +164,10 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
   lifetime in native tests and measure the linked RAM saving in `teensy41_dev`.
 * [ ] Evaluate further production Pattern buffer reuse before increasing channel
   capacity, including the independent submitted and accepted-pending payloads.
-* [ ] Evaluate moving the 10,509-byte serialization scratch buffer from DTCM to
-  RAM2, including storage, DMA/cache and timing constraints.
+* [x] Move the 10,509-byte working-session serialization scratch from DTCM to
+  RAM2. Verify production ELF placement and run native storage regressions.
+* [ ] Qualify the relocated scratch on physical Teensy hardware for SD
+  storage behavior and timing.
 * [ ] Measure edit reconstruction on physical Teensy hardware.
 * [ ] Consider 9–16 channels on PSRAM-equipped hardware after resource and timing
   qualification. Preserve eight-channel operation without PSRAM.

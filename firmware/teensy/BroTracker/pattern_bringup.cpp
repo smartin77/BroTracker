@@ -303,7 +303,10 @@ namespace
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
     SdPatternFiles g_storage_backend;
     PatternFileStore<SdPatternFiles> g_pattern_files;
-    WorkingSessionStore<SdPatternFiles> g_session_files;
+    // The store is entirely foreground serialization scratch. RAM2 starts
+    // uninitialized, so Save encodes and Read fills bytes before consuming them.
+    DMAMEM alignas(32) static WorkingSessionStore<SdPatternFiles> g_session_files;
+    static_assert(sizeof(g_session_files) == kWorkingSessionCapacity);
     WorkingSession g_session;
     WallClockDevice g_wall_clock;
     bool g_clock_exfat=false;
