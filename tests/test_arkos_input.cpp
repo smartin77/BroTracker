@@ -1003,6 +1003,21 @@ TEST_CASE(ArkOSR2DirectionalEdgesDoNotFallThroughToCellEditing) {
     CHECK_EQ(f.editor.Cursor().row,5u);
 }
 
+TEST_CASE(ArkOSPATDirectionReversalDuringBarrierCancelsOldHold) {
+    InputFixture f;
+    f.input.SetPatternTrigger(true);
+    CHECK_EQ(f.Edge(SDL_CONTROLLER_BUTTON_DPAD_DOWN).pattern,PatternNavigation::NextPattern);
+    f.input.SetActionBarrier(true);
+    CHECK(f.input.PatternNavigationHeld());
+    CHECK_EQ(f.Edge(SDL_CONTROLLER_BUTTON_DPAD_UP).pattern,PatternNavigation::None);
+    CHECK(!f.input.PatternNavigationHeld());
+    f.input.SetActionBarrier(false);
+    CHECK(!f.input.PatternNavigationHeld());
+    f.Edge(SDL_CONTROLLER_BUTTON_DPAD_DOWN,false);
+    f.Edge(SDL_CONTROLLER_BUTTON_DPAD_UP,false);
+    CHECK_EQ(f.Edge(SDL_CONTROLLER_BUTTON_DPAD_UP).pattern,PatternNavigation::PreviousPattern);
+}
+
 TEST_CASE(ArkOSMappedRawHatCarriesPATDirectionWithoutDuplicateControllerEdge) {
     InputFixture f;
     SDL_GameControllerButtonBind binds[SDL_CONTROLLER_BUTTON_MAX]{};

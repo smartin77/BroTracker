@@ -122,7 +122,8 @@ automatic following of the current playback page and preserves the editing
 cursor's page-relative row, channel and field. SDL's mapped R2 routes the handheld
 chords. Physical mapping and listening qualification remain open. Further
 Pattern-change requests during handover are ignored. Browsing can resume
-after verified context synchronization. The
+after verified context synchronization if the same direction is still held.
+Release or a direction change during handover cancels that hold. The
 [screen map](UI_SCREEN_MAP.md#shared-interaction-and-navigation) distinguishes
 implemented routes from future directions and
 [Pattern section focus shortcuts](UI_SCREEN_MAP.md#1-pat--pattern).

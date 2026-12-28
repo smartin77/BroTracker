@@ -41,6 +41,7 @@ namespace BroTracker {
             Set("Publication sending"); return true;
         }
         bool CommitLine() const noexcept { return line_index_==Count()+1; }
+        unsigned NextLineIndex() const noexcept { return line_index_; }
         bool FormatLine(char* output,std::size_t capacity,std::size_t& length, bool preview=false) const noexcept {
             if (phase_!=HostPublicationPhase::Sending || !output || !capacity) return false;
             int written;

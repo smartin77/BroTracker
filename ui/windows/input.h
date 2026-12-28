@@ -53,8 +53,11 @@ constexpr unsigned kWindowsPatternModifiers=KMOD_SHIFT|KMOD_ALT|KMOD_CTRL|KMOD_G
 inline bool EndsWindowsPatternNavigation(const SDL_Event& event,SDL_Keycode key,unsigned modifiers) noexcept {
     if(event.type==SDL_WINDOWEVENT) return event.window.event==SDL_WINDOWEVENT_FOCUS_LOST;
     if(event.type!=SDL_KEYDOWN && event.type!=SDL_KEYUP) return false;
+    const auto event_key=event.key.keysym.sym;
     return (event.key.keysym.mod&kWindowsPatternModifiers)!=modifiers ||
-        (event.type==SDL_KEYUP && event.key.keysym.sym==key);
+        (event.type==SDL_KEYUP && event_key==key) ||
+        (event.type==SDL_KEYDOWN && !event.key.repeat && event_key!=key &&
+            (event_key==SDLK_PAGEUP || event_key==SDLK_PAGEDOWN));
 }
 // Ignore OS repeat: at most one editor action per physical key press.
 inline EditorAction MapWindowsEditorAction(const SDL_Event& event) {

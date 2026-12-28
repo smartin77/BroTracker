@@ -564,5 +564,11 @@ int main() {
     CHECK(MapWindowsPatternNavigation(SDLK_PAGEUP,KMOD_SHIFT)==PatternNavigation::PreviousPage);
     CHECK(MapWindowsPatternNavigation(SDLK_PAGEDOWN,KMOD_SHIFT)==PatternNavigation::NextPage);
     CHECK(MapWindowsPatternNavigation(SDLK_PAGEUP,KMOD_ALT)==PatternNavigation::None);
+    SDL_Event opposite{};
+    opposite.type=SDL_KEYDOWN;
+    opposite.key.keysym.sym=SDLK_PAGEUP;
+    CHECK(EndsWindowsPatternNavigation(opposite,SDLK_PAGEDOWN,KMOD_NONE));
+    opposite.key.repeat=1;
+    CHECK(!EndsWindowsPatternNavigation(opposite,SDLK_PAGEDOWN,KMOD_NONE));
     std::puts("Windows keyboard mapping and Teensy identity checks passed");
 }

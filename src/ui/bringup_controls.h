@@ -159,6 +159,10 @@ private:
     };
     std::optional<PatternBrowse> pattern_browse_;
     PatternNavigation held_pattern_navigation_=PatternNavigation::None;
+    bool HoldingPatternBrowse() const noexcept {
+        return held_pattern_navigation_==PatternNavigation::PreviousPattern ||
+            held_pattern_navigation_==PatternNavigation::NextPattern;
+    }
     bool temporary_playback_page_=false;
     NavigationRepeatClock pattern_repeat_;
     InstrumentEntry instrument_entry_{};

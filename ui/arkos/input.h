@@ -230,6 +230,8 @@ private:
             }
         }
         if(action_barrier_) {
+            if(down && b>=SDL_CONTROLLER_BUTTON_DPAD_UP && b<=SDL_CONTROLLER_BUTTON_DPAD_RIGHT)
+                pattern_direction_=-1;
             Cancel();
             // Keep existing connected STOP and explicit recovery chords, never normal actions.
             if(down && focused_ && b==SDL_CONTROLLER_BUTTON_B && stop_available_)return {BringUpAction::ResetStop,false};

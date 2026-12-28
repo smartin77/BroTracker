@@ -47,6 +47,7 @@ extern volatile uint8_t usb_configuration;
 #if defined(BROTRACKER_BTT_STOPPED_LOAD) && defined(BROTRACKER_PATTERN_VARIABLE_RATE) && defined(BROTRACKER_PATTERN_SD_PREPARE)
 #define BROTRACKER_USB_PATTERN_TARGET
 #include "bringup/pattern_target_usb.h"
+#include "bringup/pattern_target_block.h"
 #endif
 #include "bringup/pattern_gains.h"
 #include "bringup/pattern_tempo.h"
@@ -624,6 +625,9 @@ namespace
             (void)QueueLine("BTPREVIEW1 DELTACAP 1\n"
 #ifdef BROTRACKER_USB_PATTERN_TARGET
                 "BTTARGET1 CAP 1\n"
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+                "BTTARGET1 BLOCKCAP 1\n"
+#endif
 #endif
             ); }
         if (advertise_snapshot) (void)QueueLine("BTGAIN1 CAP 1\n");
@@ -762,7 +766,8 @@ namespace
     FLASHMEM void TargetCommand(const char* line,std::size_t used,std::uint32_t now) {
         if (!g_protocol_connected) return;
         if (!std::strncmp(line,"BTTARGET1 OPEN 1 ",17)) {
-            const auto* boot=g_identity.Facts().boot;
+            const auto facts=g_identity.Facts();
+            const auto* boot=facts.boot;
             g_usb_context_open=boot[0] && !std::strcmp(line+17,boot);
             if (!g_usb_context_open) { TargetReply("STALE",{}); return; }
             TargetStateReply();
@@ -788,6 +793,31 @@ namespace
             else TargetReply("UNKNOWN",{query,0,0});
             return;
         }
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+        if (!std::strncmp(line,kTargetBlockPrefix,sizeof(kTargetBlockPrefix)-1)) {
+            TargetCellBlock block;
+            if (!g_link.Framed() || !ParseTargetCellBlock({line,used},block)) {
+                TargetReply("MALFORMED",{}); return;
+            }
+            const auto incoming=g_usb_targets.incoming;
+            if (!TargetStaging() || !block.request || block.request!=incoming.request || g_publication.Submitted()) {
+                TargetReply("IDENTITY",{block.request,0,0}); return;
+            }
+            const auto context=Snapshot().pattern_context;
+            if (block.context!=incoming.context || !g_usb_targets.ContextMatches(block.context,context)) {
+                TargetReply("STALE",incoming);
+                g_publication.Cancel();
+                g_usb_targets.DiscardIncoming(PatternPlayerStatus::StalePreparation);
+                return;
+            }
+            const auto result=AcceptTargetCellBlock(g_publication,block,now);
+            if (result!=PublicationStatus::Receiving) {
+                TargetReply(result==PublicationStatus::Timeout ? "TIMEOUT" : "REJECTED",incoming);
+                g_usb_targets.DiscardIncoming(PatternPlayerStatus::InvalidTransportState);
+            }
+            return;
+        }
+#endif
         UsbTargetMessage message;
         if (!ParseUsbTarget(line,used,message)) { TargetReply("MALFORMED",message.target); return; }
         const auto kind=message.publication.kind;

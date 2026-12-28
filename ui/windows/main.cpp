@@ -302,8 +302,11 @@ int main(int argc, char* argv[]) try {
             WindowsDiagnostic(log_file, "Terminal error", SDL_GetError()); display_failed = true;
             controls.Request(BringUpAction::Exit, "display error", SDL_GetTicks());
         }
-        for(unsigned pass=0;pass<kWindowsSerialIdleServicePasses && !controls.Quit();++pass) {
-            SDL_Delay(kWindowsSerialServiceSliceMs);
+        const bool sending_target=serial.PatternTarget().Sending();
+        const auto service_passes=sending_target?kWindowsTargetIdleServicePasses:kWindowsSerialIdleServicePasses;
+        const auto service_slice=sending_target?kWindowsTargetServiceSliceMs:kWindowsSerialServiceSliceMs;
+        for(unsigned pass=0;pass<service_passes && !controls.Quit();++pass) {
+            SDL_Delay(service_slice);
             // Capture already accepted edits before processing recovery replies.
             serial.SyncEditor(editor,SDL_GetTicks());controls.ObserveEditor(editor);
             controls.Tick(SDL_GetTicks());

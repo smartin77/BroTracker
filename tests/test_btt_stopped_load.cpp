@@ -2894,6 +2894,47 @@ TEST_CASE(BtxPATTemporaryPageReleaseRestoresPlaybackFollowing) {
 }
 #endif
 
+TEST_CASE(BtxHeldPatternNavigationResumesOnlyAfterVerifiedHandoff) {
+    for(bool release_during_handoff:{false,true}) {
+        BtxApplication app(true,false,false,64,32);
+        auto& serial=*app.serial;
+        auto& controls=*app.controls;
+        auto& peer=*app.peer;
+        CHECK(serial.Start());app.Pump(300);
+        controls.BeginPatternNavigation(PatternNavigation::PreviousPattern,app.now);
+        CHECK_EQ(controls.DisplayedPatternPage().pattern,101u);
+        CHECK_EQ(controls.DisplayedPatternPage().first_row,32u);
+        const auto request=serial.PatternTarget().Request().request;
+        // Commit the first selected page before giving the held key enough
+        // host ticks to replace the accepted target with the other page.
+        for(unsigned i=0;i<1200 && serial.PatternTarget().Request().phase!=TargetPhase::Accepted;++i) {
+            peer.now=app.now;
+            serial.Tick(app.now);
+            serial.SyncEditor(app.editor,app.now);
+            app.now+=2;
+        }
+        CHECK_EQ(serial.PatternTarget().Request().phase,TargetPhase::Accepted);
+        CHECK_EQ(peer.contextual_targets.accepted.entry,32u);
+        const auto before=peer.contextual_targets.active_context;
+        for(unsigned i=0;i<9000 && peer.contextual_targets.active_context==before;++i)
+            peer.AdvanceContext(64);
+        CHECK_EQ(peer.contextual_targets.active_context,before+1);
+        for(unsigned i=0;i<100 && !serial.TunePatternHandoffPending();++i) app.Pump(1);
+        CHECK(serial.TunePatternHandoffPending());
+        CHECK_EQ(serial.PatternTarget().Request().request,request);
+        if(release_during_handoff) controls.EndPatternNavigation();
+        app.Pump(1200);
+        CHECK_EQ(serial.OwnedTunePattern(),101u);
+        CHECK(!app.editor.Locked());
+        CHECK_EQ(serial.PatternTarget().Request().request,request);
+        if(release_during_handoff) {
+            CHECK_EQ(controls.DisplayedPatternPage().first_row,32u);
+        } else {
+            CHECK_EQ(controls.DisplayedPatternPage().first_row,0u);
+        }
+    }
+}
+
 TEST_CASE(BtxTuneContextRepeatActivationReconcilesNewerHostRevisionOrHoldsUncertainty) {
     for(unsigned outcome=0;outcome<4;++outcome) {
         BtxApplication app(true,false,false,32,32);

@@ -276,6 +276,12 @@ public:
     bool TuneEditorOwnsActivation() const {
         return tune_activation_.pattern && pattern_target_.Matches(tune_activation_.activation) && !tune_reconnect_;
     }
+    bool TunePatternHandoffPending() const {
+        const auto* state=pattern_target_.State();
+        return connected_ && !tune_reconnect_ && !continuity_pending_ && tune_activation_.pattern &&
+            state && (!pattern_target_.Settled() ||
+                (state->protected_preview && state->context>tune_activation_.activation.context));
+    }
     std::uint32_t OwnedTunePattern() const { return tune_activation_.pattern; }
     struct TuneOutgoingEdit {
         std::uint32_t pattern=0, context=0, confirmed_edit=0, uncertain_edit=0;

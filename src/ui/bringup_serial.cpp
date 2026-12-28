@@ -98,6 +98,9 @@ void BringUpSerial::TraceAdmitted(const char* request,std::uint64_t id) {
 void BringUpSerial::TraceTxBegin() {
     if(!BroTracker::HostDebugLogging() || dev_tx_id_)return;
     unsigned slot=8;const std::string_view command(tx_,tx_size_);
+    // The completed CELL record identifies the transfer and index. Avoid
+    // flushing adapter progress for every cell in a PAT target.
+    if(command.rfind("BTTARGET1 CELL ",0)==0) {dev_tx_completed_id_=0;return;}
     if(command=="BTTEST1 START\n" || command=="BTTEST1 STOP\n" || command=="BTTEST1 PAUSE\n" || command=="BTTEST1 CONTINUE\n")slot=0;
     else if(command.rfind("BTBTT1 ",0)==0)slot=BttSaveInProgress()?1:BttLoading()?2:8;
     else if(command.rfind("BTSTORE1 SAVE ",0)==0 || command.rfind("BTSTORE1 READY ",0)==0)slot=3;
@@ -109,7 +112,7 @@ void BringUpSerial::TraceTxBegin() {
         (unsigned long long)dev_tx_id_,(unsigned long long)(slot<8?dev_intents_[slot]:0),slot<8?"latest-admitted-family; use wire IDs for exact result":"automatic/unattributed",unsigned(tx_size_));
 }
 void BringUpSerial::TraceTxProgress(int n) {
-    if(!BroTracker::HostDebugLogging())return;
+    if(!BroTracker::HostDebugLogging() || !dev_tx_id_)return;
     if(!n){if(!dev_tx_blocked_)BroTracker::HostLogf(log_,BroTracker::HostLogLevel::Debug,"Trace protocol","tx_id=%llu stage=backpressured-or-asynchronous-pending",(unsigned long long)dev_tx_id_);dev_tx_blocked_=true;return;}
     const bool complete=n>0 && tx_offset_+unsigned(n)>=tx_size_;
     BroTracker::HostLogf(log_,BroTracker::HostLogLevel::Debug,"Trace protocol","tx_id=%llu stage=%s accepted=%d offset=%u total=%u",
@@ -2101,7 +2104,7 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
         if(preview_.NeedsContextState()) pattern_target_.Refresh();
         if(now-target_status_at_>=1000) { pattern_target_.Refresh(); target_status_at_=now; }
         if(device_facts_valid_) {
-            if(const auto size=pattern_target_.Command(device_facts_.boot,tx_,sizeof(tx_),now)) {
+            if(const auto size=pattern_target_.Command(device_facts_.boot,tx_,sizeof(tx_),now,bulk_->Framed())) {
                 tx_size_=static_cast<unsigned>(size); tx_offset_=0;
                 tx_pattern_target_=pattern_target_.Sending();
                 return;

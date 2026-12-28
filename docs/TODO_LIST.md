@@ -132,9 +132,10 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
   entry page, or temporarily browse the active Pattern's pages when no target
   is pending. Restore playback page following on temporary browse release.
 * [ ] Qualify physical R2 and both approved handheld direction mappings.
-* [ ] Physically qualify accelerated browsing, entry pages, and continued
-  playback and editing under the implemented state-based handoff protection.
+* [x] Qualify Windows fixed-32 accelerated browsing, list bounds, and continued
+  playback and editor ownership under state-based handoff protection.
   [D0056](ARCHITECTURE_DECISIONS.md#approved-navigation-and-playback-intent)
+* [ ] Physically qualify legacy target entry pages during accelerated browsing.
 * [x] Reserve the displayed PAT field's numeric and lowercase page suffix
   space. PAT changes leave the existing POS field in place.
 * [x] Display the one-based Tune Pattern list ordinal for sparse stable IDs.
@@ -274,9 +275,14 @@ Project/Module packaging and XM remain deferred. Reuse existing
 * [ ] Define safe fresh-process adoption of an unowned live Tune context.
   Until then, a fresh BTX cannot edit, navigate or checkpoint that context.
   The authorized close test confirmed that it exits without a checkpoint.
+  The later owner trace separately confirmed STOP and a complete checkpoint
+  from the owning process, followed by a protected live context on same-boot
+  startup.
 * [x] Verify the Windows position ribbon across a PAT handoff and on pause.
-* [ ] Qualify accelerated PAT browsing through target commit. A held Page Down
-  issued a second target transfer, but only the first target committed.
+* [x] Qualify Windows accelerated PAT browsing through target commit on JOES04.
+  Keep an existing hold through verified handoff and service individual target
+  writes faster. Confirm accepted replacement, late-target fallback and both
+  fixed-32 list bounds.
 * [x] Qualify the session-only contextual checkpoint on production hardware.
   Confirmed normal close, cold recovery of JOES04 PAT 02 and Windows BTX adoption.
   The approved contract is in RECONNECT_CONTINUITY.md.
@@ -402,6 +408,11 @@ Project/Module packaging and XM remain deferred. Reuse existing
   consistent-snapshot and SD I/O analysis; no blanket live-preset permission.
 
 ## USB application protocol
+
+* [x] Deliver bounded PAT target cell blocks on the existing framed link.
+  Keep the CELL fallback, one publication staging buffer, and the verified
+  target lifecycle. On deployed Windows BTX and Teensy, 256-cell targets
+  reached acceptance in 101–157 ms at 140 BPM.
 
 * [ ] Evaluate migrating all production USB application messages from ASCII
   framing to a compact binary protocol. Consider single-byte opcodes with room

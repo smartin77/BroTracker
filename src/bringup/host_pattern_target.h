@@ -1,11 +1,13 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <optional>
 #include <string>
 #include <string_view>
 #include "host_pattern_publication.h"
+#include "pattern_target_block.h"
 
 namespace BroTracker {
 enum class TargetPhase {
@@ -59,7 +61,7 @@ public:
     bool Settled() const { return ready_ && settled_; }
     bool Busy() const { return transfer_.Blocking(); }
     void Disconnect() {
-        supported=ready_=opened_=settled_=refresh_=false;
+        supported=block_supported_=ready_=opened_=settled_=refresh_=false;
         query_=0;
         if(Busy() || request_.phase==TargetPhase::Accepted)
             request_.phase=TargetPhase::Unknown;
@@ -84,14 +86,17 @@ public:
         return true;
     }
     void BeforeWrite() { transfer_.BeforeWrite(); }
-    void LineComplete() { transfer_.LineComplete(); }
+    void LineComplete() {
+        for(unsigned i=0;i<lines_in_write_;++i) transfer_.LineComplete();
+        lines_in_write_=1;
+    }
     void StopRequested() {
         transfer_.StopRequested();
         if(transfer_.Phase()==HostPublicationPhase::Rejected) {
             transfer_={}; request_.phase=TargetPhase::Unknown; Refresh();
         }
     }
-    std::size_t Command(const char* boot,char* line,std::size_t capacity,std::uint32_t now) {
+    std::size_t Command(const char* boot,char* line,std::size_t capacity,std::uint32_t now,bool framed=false) {
         if(!supported || !boot || std::strlen(boot)!=32) return 0;
         if(boot_!=boot) {
             boot_=boot; high_water_=0;
@@ -107,7 +112,12 @@ public:
         if(query_sent_ && query_ && now-query_at_>=kHostPublicationTimeoutMs) {
             query_result_={TargetPhase::Unknown,query_}; query_=0;
         }
-        if(Sending() && settled_) return FormatLine(line,capacity);
+        if(Sending() && settled_) {
+            lines_in_write_=1;
+            if(framed && block_supported_ && transfer_.NextLineIndex() && !transfer_.CommitLine())
+                return FormatBlock(line,capacity);
+            return FormatLine(line,capacity);
+        }
         int size=0;
         if(!opened_) {
             if(open_attempted_ && now-poll_at_<250) return 0;
@@ -126,6 +136,7 @@ public:
 
     bool Response(std::string_view line) {
         if(line=="BTTARGET1 CAP 1") { supported=true; return true; }
+        if(line=="BTTARGET1 BLOCKCAP 1") { block_supported_=true; return true; }
         if(!supported || !open_attempted_ || !Take(line,"BTTARGET1 ")) return false;
         if(line=="SETTLING 1") { opened_=true; settled_=false; Refresh(); return true; }
         if(line=="ERROR 1 handoff-error") {
@@ -239,6 +250,28 @@ private:
     static std::size_t Size(int length,std::size_t capacity) {
         return length>0 && static_cast<std::size_t>(length)<capacity ? static_cast<std::size_t>(length) : 0;
     }
+    std::size_t FormatBlock(char* line,std::size_t capacity) {
+        const auto& pattern=transfer_.Frozen();
+        const unsigned first=transfer_.NextLineIndex()-1;
+        const unsigned count=std::min(kTargetBlockCells,
+            unsigned(pattern.active_rows)*pattern.active_channels-first);
+        auto size=Size(std::snprintf(line,capacity,"%s%" PRIu32 " %" PRIu32 " %u ",
+            kTargetBlockPrefix,request_.request,request_.context,first),capacity);
+        if(!size || size+6*count+1>=capacity) return 0;
+        constexpr char hex[]="0123456789abcdef";
+        for(unsigned index=first;index<first+count;++index) {
+            const auto row=index/pattern.active_channels, channel=index%pattern.active_channels;
+            const auto cell=pattern.cells[row][channel];
+            for(const auto value:{cell.note,cell.instrument,static_cast<std::uint8_t>(pattern.note_off_timing[row][channel])}) {
+                line[size++]=hex[value>>4];
+                line[size++]=hex[value&15];
+            }
+        }
+        line[size++]='\n';
+        line[size]=0;
+        lines_in_write_=count;
+        return size;
+    }
     std::size_t FormatLine(char* line,std::size_t capacity) const {
         char publication[96];
         std::size_t length=0;
@@ -304,7 +337,8 @@ private:
     TargetFeedback request_,latest_,outgoing_,query_result_;
     std::string boot_;
     std::uint32_t high_water_=0, started_=0, poll_at_=0, query_=0, query_at_=0;
-    unsigned entry_=0;
+    unsigned entry_=0, lines_in_write_=1;
+    bool block_supported_=false;
     bool opened_=false, ready_=false, settled_=false, open_attempted_=false, refresh_=false, query_sent_=false;
 };
 }

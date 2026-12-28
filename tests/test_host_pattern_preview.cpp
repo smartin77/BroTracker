@@ -1133,6 +1133,75 @@ struct ContextPort : PreviewPort {
 };
 }
 
+TEST_CASE(ContextualTargetBlockNegotiatesAndReusesCellOrderingAndCommit) {
+    for(bool framed:{false,true}) for(bool capability:{false,true}) {
+        HostPatternTarget host;
+        CHECK(host.Response("BTTARGET1 CAP 1"));
+        if(capability) CHECK(host.Response("BTTARGET1 BLOCKCAP 1"));
+        char line[512];
+        const auto command=[&] {
+            const auto size=host.Command(ContextPort::boot,line,sizeof(line),1,framed);
+            return std::string_view(line,size?size-1:0);
+        };
+        CHECK(command().find("BTTARGET1 OPEN 1 ")==0);
+        CHECK(host.Response("BTTARGET1 STATE 1 4 1 0 0 0 0 0 0 1 1"));
+        auto draft=PreviewBaseline().pattern;
+        draft.active_rows=32;
+        draft.active_channels=8;
+        CHECK(host.Begin(1,2,0,draft,1));
+        PatternPublication stage;
+        unsigned writes=0, blocks=0;
+        while(host.Sending() && writes<260) {
+            const auto wire=command();
+            TargetCellBlock block;
+            if(ParseTargetCellBlock(wire,block)) {
+                CHECK_EQ(block.context,4u);
+                CHECK_EQ(AcceptTargetCellBlock(stage,block,1),PublicationStatus::Receiving);
+                ++blocks;
+            } else {
+                UsbTargetMessage message;
+                CHECK(ParseUsbTarget(wire.data(),wire.size(),message));
+                const auto expected=message.publication.kind==PublicationKind::Commit?
+                    PublicationStatus::Ready:PublicationStatus::Receiving;
+                CHECK_EQ(stage.Accept(message.publication,1),expected);
+            }
+            host.BeforeWrite();
+            host.LineComplete();
+            ++writes;
+        }
+        CHECK_EQ(blocks,framed && capability?4u:0u);
+        CHECK_EQ(writes,framed && capability?6u:258u);
+        CHECK(stage.Freeze());
+        if(stage.Frozen()) CHECK(SamePattern(*stage.Frozen(),draft));
+    }
+}
+
+TEST_CASE(ContextualTargetBlockRejectsInvalidOrIncompleteStaging) {
+    PatternPublication stage;
+    std::uint32_t request=0;
+    const auto begin=[&] {
+        ++request;
+        CHECK_EQ(stage.Accept({PublicationKind::Begin,{request,32,1,32}},0),PublicationStatus::Receiving);
+    };
+    for(const auto cells:{"", "ff", "ggff00", "ffff02"}) {
+        begin();
+        CHECK(AcceptTargetCellBlock(stage,{request,1,0,cells},0)!=PublicationStatus::Receiving);
+        CHECK(!stage.Busy());
+    }
+    begin();
+    CHECK_EQ(AcceptTargetCellBlock(stage,{request-1,1,0,"ffff00"},0),PublicationStatus::Identity);
+    CHECK(stage.Busy());
+    CHECK_EQ(AcceptTargetCellBlock(stage,{request,1,0,"ffff00"},0),PublicationStatus::Receiving);
+    CHECK_EQ(AcceptTargetCellBlock(stage,{request,1,0,"ffff00"},0),PublicationStatus::Cell);
+    CHECK(!stage.Busy());
+    begin();
+    CHECK_EQ(AcceptTargetCellBlock(stage,{request,1,512,"ffff00"},0),PublicationStatus::Malformed);
+    begin();
+    CHECK_EQ(AcceptTargetCellBlock(stage,{request,1,0,"ffff00"},0),PublicationStatus::Receiving);
+    CHECK_EQ(stage.Accept({PublicationKind::Commit,{request,32,0}},0),PublicationStatus::Completion);
+    CHECK(!stage.Freeze());
+}
+
 TEST_CASE(ContextualTargetAndPreviewThroughExistingSerialOwner) {
     auto activation=[](unsigned context) {
         PatternActivation key{};

@@ -1287,6 +1287,23 @@ the same Pattern ID. Entry is 0 or 32, with 32 limited to 64 rows.
     BTTARGET1 GET 1
     BTTARGET1 GET 1 <request>
 
+Firmware with framed block support also advertises `BTTARGET1 BLOCKCAP 1`.
+On the framed link a capable BTX may replace CELL lines with:
+
+    BTTARGET1 BLOCK 1 <request> <context> <first_index> <hex_cells>
+
+The payload is one to 64 consecutive row-major cells. Each cell has six
+lowercase hexadecimal digits encoding note, instrument and OFF timing bytes
+in that order. The payload length determines the count. One complete BLOCK
+line fits in one existing TEXT frame. BEGIN fixes the identity, origin, shape
+and total count and COMMIT still checks the total and the original checksum.
+The assembler applies the same cell validation and strict next-index check
+to both routes. A malformed payload, duplicate or out-of-range index invalidates
+the matching unsubmitted transfer. Submitted and accepted storage follows the
+existing lifecycle. A stale context cannot advance staging or reach playback.
+BEGIN and COMMIT remain separate commands. Peers without BLOCKCAP and legacy
+links continue using CELL.
+
 RECEIVING, SUBMITTED, ACCEPTED, REJECTED, STALE, CANCELED and REPLACED carry
 the version, request, originating context and Pattern ID. REPLACED appends
 the replacement request ID. STALE indicates a context or prepared-state

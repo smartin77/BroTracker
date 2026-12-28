@@ -1039,8 +1039,12 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
 void BringUpControls::Tick(std::uint32_t now) {
     ControlTraceState trace(*this,"automatic tick/result");
     serial_.Tick(now);
-    if(!serial_.Playing() || !serial_.TuneEditorOwnsActivation() || serial_.UserActionsBlocked() ||
-       PatternInputBlocked()) EndPatternNavigation();
+    const bool handoff=HoldingPatternBrowse() && serial_.TunePatternHandoffPending();
+    if(!serial_.Playing() || serial_.TransportPending() || PatternInputBlocked() ||
+       (!handoff && (!serial_.TuneEditorOwnsActivation() || serial_.UserActionsBlocked())))
+        EndPatternNavigation();
+    // Keep the cadence through handoff. NavigatePattern still admits only
+    // verified edits and targets, and missed repeats carry no work forward.
     if(held_pattern_navigation_!=PatternNavigation::None && pattern_repeat_.Due(now))
         (void)NavigatePattern(held_pattern_navigation_,now);
     if(serial_.TakeInstrumentVisitBootLost() && instrument_screen_) {
@@ -1202,7 +1206,7 @@ void BringUpControls::ObserveEditor(LocalPatternEditor& editor) {
         return;
     }
     if(!serial_.TuneEditorOwnsActivation() || serial_.UserActionsBlocked()) {
-        EndPatternNavigation();
+        if(!HoldingPatternBrowse() || !serial_.TunePatternHandoffPending()) EndPatternNavigation();
         return;
     }
     if(!pattern_browse_) return;
@@ -1210,7 +1214,7 @@ void BringUpControls::ObserveEditor(LocalPatternEditor& editor) {
     if(current && (current->boot!=pattern_browse_->origin.boot ||
                    current->context!=pattern_browse_->origin.context)) {
         pattern_browse_.reset();
-        EndPatternNavigation();
+        if(!HoldingPatternBrowse()) EndPatternNavigation();
         return;
     }
     const auto* state=serial_.PatternTarget().State();
