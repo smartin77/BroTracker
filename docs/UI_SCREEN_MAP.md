@@ -189,6 +189,17 @@ no new background bands. See [palette and priorities](UI_UX_ARCHITECTURE.md).
 Implemented 2026-10-22; actual Windows BTX changes visually approved by the user.
 Handheld visual approval remains pending.
 
+#### Future Pattern and channel Copy/Paste
+
+BTX will manage the clipboard and support copying and pasting a whole Pattern
+or one Pattern channel. Within a native Tune, the common configured length
+gives source and destination the same row range under
+[D0062](ARCHITECTURE_DECISIONS.md#d0062---uniform-pattern-length-within-a-tune).
+Paste will preserve instrument identities and use the existing Pattern editing
+and ownership mechanisms when the destination is active, preserving realtime
+playback and protecting user data. Shortcuts, clipboard scope, cross-Tune
+compatibility, overwrite behavior and undo semantics remain deferred.
+
 #### POS/PAT order-list section
 
 Initially display actual order positions and whole-Pattern references from the

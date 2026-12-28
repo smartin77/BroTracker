@@ -260,6 +260,11 @@ Project/Module packaging and XM remain deferred. Reuse existing
   Preserve four rows per quarter note and 384 PPQ. LPB remains deferred.
 * [ ] Decide future import normalization and migration of mixed-length Tunes
   separately. Preserve current mixed-length behavior and regression coverage.
+* [ ] Design BTX whole-Pattern and single-channel Copy/Paste using the Tune's
+  common length and checked Pattern edit ownership. Preserve instrument
+  identities, realtime playback and user data. Resolve shortcuts, clipboard
+  scope, cross-Tune compatibility, overwrite and undo before implementation.
+  [Copy/Paste](UI_SCREEN_MAP.md#future-pattern-and-channel-copypaste)
 
 ### Controls and UI
 
