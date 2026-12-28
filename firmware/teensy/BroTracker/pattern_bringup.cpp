@@ -47,6 +47,7 @@ extern volatile uint8_t usb_configuration;
 #if defined(BROTRACKER_BTT_STOPPED_LOAD) && defined(BROTRACKER_PATTERN_VARIABLE_RATE) && defined(BROTRACKER_PATTERN_SD_PREPARE)
 #define BROTRACKER_USB_PATTERN_TARGET
 #include "bringup/pattern_target_usb.h"
+#include "bringup/checkpoint_restart_lease.h"
 #include "bringup/pattern_target_block.h"
 #endif
 #include "bringup/pattern_gains.h"
@@ -396,10 +397,31 @@ namespace
             std::snprintf(reply,sizeof(reply),"BTBULK1 COMMAND 1 %s %u %08lx\n",event,unsigned(line.size),(unsigned long)crc);g_tx.Push(reply);
         }
     } g_link_route;
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
+    struct RestartProof : CheckpointRestartLease {
+        uint32_t context=0, pattern=0, edit=0, published=0, generation=0;
+        uint32_t bytes=0, raw=0, crc=0, tempo_id=0, mute_id=0;
+        uint16_t tempo=0;
+        uint8_t mute=0;
+    };
+    static_assert(kMaximumTempo<=UINT16_MAX && kRealtimePatternChannelCapacity<=8);
+    DMAMEM RestartProof g_restart;
+    bool RestartDownload();
+    void BindRestartWriter();
+    void RestartDownloadFinished(bool);
+#endif
     struct DownloadProvider final:btt::CurrentBttDownload::Provider {
-        bool Acquire()override{return g_btt_load.AcquireBinaryExport(g_protocol_connected && BulkSettled() && BttIdle());}
+        bool Acquire()override{
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
+            if(ContextProtected())return RestartDownload();
+#endif
+            return g_btt_load.AcquireBinaryExport(g_protocol_connected && BulkSettled() && BttIdle());
+        }
         btt::Export& Lease()override{return g_btt_load.ExportLease();}
         uint32_t Micros()override{return micros();}
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
+        FLASHMEM void DownloadFinished(bool ok)override {RestartDownloadFinished(ok);}
+#endif
     } g_download_provider;
     btt::CurrentBttDownload g_download(g_download_provider);
 #if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
@@ -427,6 +449,9 @@ namespace
         bool Begin()override{return g_btt_load.BeginUpload(Ready());}
 #ifdef BTT_RAM_SESSION
         bool Begin(const Bulk::Descriptor& d)override{
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+            g_restart.Invalidate();
+#endif
             if(d.path.data[0]=='C') {
 #ifdef BROTRACKER_USB_PATTERN_TARGET
                 return g_btt_load.BeginDirect(d,ContextReady(d));
@@ -463,6 +488,20 @@ namespace
             if(outcome==Bulk::Outcome::Ok && Owned()) {
                 g_session_saved_valid=g_session.lineage_persisted;
                 if(g_session_saved_valid)g_session_save.Completed(PatternFileResult::Ok);
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                const auto& d=g_btt_load.DirectDescriptor();
+                if(g_session_saved_valid && d.path.data[0]=='C' && g_restart.Sequence()!=UINT32_MAX) {
+                    const auto status=Snapshot();
+                    g_restart.context=status.pattern_context;g_restart.pattern=g_usb_targets.active_pattern;
+                    g_restart.edit=status.working_id;g_restart.published=status.published_id;
+                    g_restart.generation=g_btt_load.MusicalGeneration();
+                    g_restart.bytes=d.total;g_restart.raw=d.raw_crc;g_restart.crc=d.btt_crc;
+                    g_restart.tempo=status.tempo;g_restart.tempo_id=status.applied_tempo_id;
+                    g_restart.mute=status.mute_mask;g_restart.mute_id=status.applied_mute_id;
+                    // Bound to the writer's actual framed connection below.
+                    BindRestartWriter();
+                }
+#endif
             }
             return outcome;
 #else
@@ -472,6 +511,68 @@ namespace
     } g_upload_storage;
     btt::VerifiedBttUpload g_upload(g_upload_storage);
     ProductionBulkLink g_link(g_link_buffers,g_command_workspace,g_link_route,&g_download,&g_upload);
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
+    bool QueueLine(const char*);
+    FLASHMEM void BindRestartWriter(){g_restart.Saved(g_link.State().LinkIdentity());}
+    FLASHMEM void RestartDownloadFinished(bool ok){
+        g_restart.DownloadFinished(g_link.State().LinkIdentity(),ok);
+    }
+    FLASHMEM bool RestartCurrent(){
+        const auto status=Snapshot();
+        return g_restart.Valid() && g_session_saved_valid && g_session.lineage_persisted &&
+            g_restart.generation==g_btt_load.MusicalGeneration() && g_restart.published==status.published_id &&
+            g_restart.tempo==status.tempo && g_restart.tempo_id==status.applied_tempo_id &&
+            g_restart.mute==status.mute_mask && g_restart.mute_id==status.applied_mute_id &&
+            g_usb_targets.MatchesCheckpoint(status,g_restart.context,g_restart.pattern,g_restart.edit) &&
+            !g_usb_targets.incoming.request && g_btt_load.CheckpointBacking(g_restart.crc);
+    }
+    FLASHMEM bool RestartReading(){
+        return g_link.Framed() && g_restart.Reading(g_link.State().LinkIdentity()) && RestartCurrent();
+    }
+    FLASHMEM bool RestartDownload(){
+        RestartDownloadFinished(false);
+        return g_protocol_connected && RestartReading() && BulkSettled() && BttIdle() &&
+            g_btt_load.AcquireCheckpointExport(g_restart.crc);
+    }
+    FLASHMEM bool RestartCommand(const char* line) {
+        static const char root[] PROGMEM="BTBTT1 RESTART ";
+        static const char release[] PROGMEM="BTBTT1 RESTART RELEASE 1 ";
+        static const char released[] PROGMEM="BTBTT1 RESTART RELEASED 1\n";
+        static const char not_ready[] PROGMEM="BTBTT1 RESTART NOTREADY 1\n";
+        static const char get[] PROGMEM="BTBTT1 RESTART GET 1";
+        static const char unavailable[] PROGMEM="BTBTT1 RESTART UNAVAILABLE 1\n";
+        static const char info[] PROGMEM="BTBTT1 RESTART READY 1 %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu\n";
+        static const char claim[] PROGMEM="BTBTT1 RESTART CLAIM 1 ";
+        static const char claimed[] PROGMEM="BTBTT1 RESTART CLAIMED 1\n";
+        if(std::strncmp(line,root,sizeof(root)-1))return false;
+        if(!g_link.Framed() || !g_protocol_connected) return true;
+        const auto& link=g_link.State().LinkIdentity();
+        const auto size=std::strlen(line);
+        uint32_t f[3]{};
+        const bool ready=RestartCurrent() && BulkSettled() && BttIdle() && !g_btt_load.UploadOwned();
+        if(SnapshotFields(line,size,release,f,3)) {
+            if(ready && g_restart.context==f[0] && g_restart.edit==f[1] && g_restart.crc==f[2] &&
+               g_restart.Release(link)) {
+                (void)QueueLine(released);
+            }else (void)QueueLine(not_ready);
+        }else if(!std::strcmp(line,get)) {
+            if(!ready || !g_restart.Open(link)) {
+                (void)QueueLine(unavailable);return true;
+            }
+            char reply[160];
+            std::snprintf(reply,sizeof(reply),info,
+                (unsigned long)g_restart.Sequence(),(unsigned long)g_restart.context,(unsigned long)g_restart.pattern,
+                (unsigned long)g_restart.edit,(unsigned long)g_restart.generation,(unsigned long)g_restart.bytes,
+                (unsigned long)g_restart.raw,(unsigned long)g_restart.crc,(unsigned long)g_restart.tempo,(unsigned long)g_restart.mute);
+            (void)QueueLine(reply);
+        }else if(SnapshotFields(line,size,claim,f,1)) {
+            if(ready && g_restart.Claim(link,f[0])) {
+                (void)QueueLine(claimed);
+            }else (void)QueueLine(unavailable);
+        }
+        return true;
+    }
+#endif
     struct LinkClock final:Bulk::Clock {uint32_t Micros()override{return micros();}} g_link_clock;
     extern "C" int brotracker_serial_try_write(const void*,uint32_t);
     struct Cdc final:Bulk::Transport {
@@ -587,7 +688,11 @@ namespace
         if(advertise_snapshot) {
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
             (void)QueueLine(ProductionBulkLink::Capable(g_identity.Facts().boot)?
-                "BTDEVICE1 CAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTBULK1 DIRECTCAP 1\nBTBULK1 CONTEXTSESSION 1\n":"BTDEVICE1 CAP 1\n");
+                "BTDEVICE1 CAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTBULK1 DIRECTCAP 1\nBTBULK1 CONTEXTSESSION 1\n"
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
+                "BTBTT1 RESTARTCAP 1\n"
+#endif
+                :"BTDEVICE1 CAP 1\n");
 #else
             (void)QueueLine("BTDEVICE1 CAP 1\n");
 #endif
@@ -968,7 +1073,7 @@ namespace
         return StorageBlock();
     }
     bool BttIdle() { return !BttIdleBlock(); }
-    void BttReply() {
+    FLASHMEM void BttReply() {
         char reply[192];
         std::snprintf(reply,sizeof(reply),"BTBTT1 STATE 1 %u %s %lu %lu %u %u\n",
             g_btt_load.NewSessionPending()?unsigned(btt::production::LoadPhase::Submitted):unsigned(g_btt_load.phase()),
@@ -1020,8 +1125,12 @@ namespace
         static const char format[] PROGMEM="BTBTT1 CONTEXT 1 %lu %lu ";
         if(!g_btt_load.RetainsTune() || g_btt_load.Busy()) {(void)QueueLine(unsettled);return;}
         char reply[kPathProtocolCapacity];
+        auto pattern=g_btt_load.AcceptedPattern();
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
+        if(RestartReading())pattern=g_restart.pattern;
+#endif
         const auto n=std::snprintf(reply,sizeof(reply),format,
-            (unsigned long)g_btt_load.MusicalGeneration(),(unsigned long)g_btt_load.AcceptedPattern());
+            (unsigned long)g_btt_load.MusicalGeneration(),(unsigned long)pattern);
         const auto* path=g_btt_load.active_path();
         if(path[0]) {if(!EncodePathToken(path,reply+n,sizeof(reply)-n-1))return;}
         else std::strcpy(reply+n,"-");
@@ -1092,6 +1201,11 @@ namespace
     }
     void StorageCommand(const char* line,std::uint32_t now);
     BTT_FLASHMEM("btt_dispatch") void BttCommand(const char* line) {
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
+        if(RestartReading() && (!std::strcmp(line,"BTBTT1 CONTEXT 1") || !std::strncmp(line,"BTBTT1 MAP 1 ",13))) {
+            // Use the canonical backing's generation and the live stable selection.
+        }else
+#endif
 #ifdef BROTRACKER_USB_PATTERN_TARGET
         if (ContextProtected() && std::strncmp(line,"BTBTT1 PREAD",12) &&
             std::strcmp(line,"BTBTT1 STATUS") && std::strcmp(line,"BTBTT1 MEDIA 1")) {
@@ -1170,8 +1284,12 @@ namespace
         uint32_t map[2]{};
         if(SnapshotFields(line,std::strlen(line),"BTBTT1 MAP ",map,2) && map[0]==1 && map[1]<99) {
             if(!g_btt_load.RetainsTune() || g_btt_load.Busy()){(void)QueueLine("BTBTT1 ERROR map-not-settled\n");return;}
+            auto pattern=g_btt_load.AcceptedPattern();
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
+            if(RestartReading())pattern=g_restart.pattern;
+#endif
             char reply[192];unsigned n=std::snprintf(reply,sizeof(reply),"BTBTT1 MAP 1 %lu %lu %lu",
-                (unsigned long)g_btt_load.MusicalGeneration(),(unsigned long)g_btt_load.AcceptedPattern(),(unsigned long)map[1]);
+                (unsigned long)g_btt_load.MusicalGeneration(),(unsigned long)pattern,(unsigned long)map[1]);
             for(unsigned i=map[1];i<std::min<uint32_t>(99,map[1]+8);++i)n+=std::snprintf(reply+n,sizeof(reply)-n," %lu",(unsigned long)g_btt_load.StableId(i));
             std::snprintf(reply+n,sizeof(reply)-n,"\n");(void)QueueLine(reply);return;
         }
@@ -1248,7 +1366,7 @@ namespace
         }
         if(checkpoint || before!=g_btt_load.phase())BttReply();
     }
-    BttSerialDisposition BttCommandPolicy(std::string_view line) {
+    FLASHMEM BttSerialDisposition BttCommandPolicy(std::string_view line) {
         uint32_t audition_id;
         if(ParseWavAuditionCancel(line,audition_id))return BttSerialDisposition::Dispatch;
         if(g_btt_load.HandoffActive() && line!="BTTEST1 STOP" && line!="BTTEST1 STATUS" &&
@@ -1827,6 +1945,9 @@ namespace
     }
 #endif
     void SubmitTransport(PatternRequest request) {
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
+        if(request!=PatternRequest::Stop)g_restart.PlaybackRequested();
+#endif
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
                 if(request==PatternRequest::Start) {
                     InterruptGuard guard;
@@ -1902,6 +2023,9 @@ namespace
                     "BTPATTERN1 SNAPERR 1 0\n" : "BTTEST1 ERROR line-too-long\n");
             }
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
+            else if(RestartCommand(line)) {}
+#endif
             else if(BttCommandPolicy({line,used})==BttSerialDisposition::Reject) {
                 char reply[96];FormatBttSerialRejection({line,used},reply,sizeof(reply));(void)QueueLine(reply);
             }
@@ -2773,6 +2897,10 @@ namespace
 }
     FLASHMEM void PatternBringUpPlatformInit()
     {
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
+        // The Teensy startup code does not clear DMAMEM.
+        g_restart={};
+#endif
         Serial.begin(115200);
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
         g_midi_timer.priority(208);

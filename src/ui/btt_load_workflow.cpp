@@ -4,6 +4,7 @@
 #include <charconv>
 #include <random>
 #include "bringup/pattern_import_protocol.h"
+#include "bringup/pattern_target_usb.h"
 
 bool BringUpSerial::RequestPatternImport(std::string_view path,uint32_t now) {
     if(!pattern_import_cap_ || (!direct_cap_ && !upload_cap_) || pattern_import_cancel_ || !BttSaveSettled() || UserActionsBlocked() ||
@@ -189,6 +190,7 @@ void BringUpSerial::FailBttLoad(const char* why,bool mismatch){
     }
     BroTracker::HostLogf(log_,BroTracker::HostLogLevel::Debug,"Recovery attempt","operation=btt-load-or-restore result=%s elapsed_ms=%u deadline_ms=60000 decision=abandon-retain-host; no mutation replay",why,diagnostic_now_-btt_at_);
     btt_readonly_retry_=false;
+    restart_restoring_=false;restart_read_={};
     btt_readback_retry_pending_=false;
     if(BttPatternReadback())pattern_assembler_.Cancel();
     if(btt_restoring_ || btt_restore_pending_) {btt_restore_pending_=false;btt_restore_hold_=true;btt_restoring_=false;mismatch=true;}
@@ -229,7 +231,11 @@ void BringUpSerial::StartBttRestore(uint32_t now){
     BroTracker::HostLogf(log_,BroTracker::HostLogLevel::Debug,"Recovery attempt","operation=btt-restore trigger=accepted-device-context connection_attempt=%u elapsed_ms=%u deadline_ms=%u decision=read-only-discovery",connection_attempt_,btt_restore_elapsed_,kBttRestoreTimeoutMs);
     btt_restoring_=true;btt_restore_verified_=false;btt_restore_retries_=0;
     btt_boot_matched_=false;btt_boot_request_={};btt_current_check_=false;btt_current_state_={};
-    if(tune_boot_proof_!=TuneBootProof::Checking && (btt_boot_cap_ || btt_current_cap_)) {
+    restart_restoring_=restart_cap_ && !btt_working_.Ready() && pattern_target_.State() &&
+        pattern_target_.State()->protected_preview;
+    restart_read_={};
+    if(restart_restoring_)std::copy_n(device_facts_.boot,btt_restore_boot_.size(),btt_restore_boot_.begin());
+    if(!restart_restoring_ && tune_boot_proof_!=TuneBootProof::Checking && (btt_boot_cap_ || btt_current_cap_)) {
         std::copy_n(device_facts_.boot,btt_restore_boot_.size(),btt_restore_boot_.begin());
         try {
             std::random_device random;
@@ -239,13 +245,67 @@ void BringUpSerial::StartBttRestore(uint32_t now){
         }
     }
     btt_at_=now;btt_poll_=now;btt_status_pending_=false;btt_submitted_=false;
-    btt_restore_snapshot_.Clear();btt_load_=BttLoad::Context;
+    btt_restore_snapshot_.Clear();btt_load_=restart_restoring_?BttLoad::RestartProof:BttLoad::Context;
     preview_.Suspend(true);
     std::strcpy(file_status_,"Restoring current complete BTT; no named-file LOAD");
+}
+bool BringUpSerial::RestartProofMatches() const {
+    const auto* state=pattern_target_.State();
+    return device_facts_valid_ && !std::strcmp(device_facts_.boot,btt_restore_boot_.data()) &&
+        MidiRecoveryStopped() && pattern_target_.Settled() && state && state->protected_preview &&
+        state->context==restart_read_.context && state->pattern==restart_read_.pattern &&
+        state->working==restart_read_.edit && !state->pending && !state->pending_edit &&
+        session_lineage_persisted_ && mute_.Known() && mute_.Mask()==restart_read_.mute;
 }
 bool BringUpSerial::BttLine(uint32_t now){
     const std::string_view line(line_,used_);
     if(PatternImportLine(line,now))return true;
+    if(line=="BTBTT1 RESTARTCAP 1"){restart_cap_=connected_;return true;}
+    if(line=="BTBTT1 RESTART RELEASED 1") {
+        if(exit_requested_ && exit_phase_==ExitPhase::Releasing) {
+            exit_phase_=ExitPhase::Saved;exit_done_=true;exit_status_="Session saved; restart ownership released.";
+            Log(exit_status_.c_str());
+        }
+        return true;
+    }
+    if(line=="BTBTT1 RESTART UNAVAILABLE 1" && restart_restoring_) {
+        if(btt_load_==BttLoad::RestartProof && ++btt_restore_retries_<4) {
+            btt_status_pending_=false;btt_readonly_retry_=true;btt_readonly_retry_at_=now;
+        }else if(!btt_restore_verified_)FailBttLoad("No verified restart checkpoint for the stopped activation",true);
+        return true;
+    }
+    constexpr std::string_view restart_ready="BTBTT1 RESTART READY 1 ";
+    if(line.rfind(restart_ready,0)==0 && restart_restoring_ && btt_load_==BttLoad::RestartProof && btt_status_pending_) {
+        std::istringstream input(std::string(line.substr(restart_ready.size())));
+        auto& p=restart_read_;std::string extra;
+        if(!(input>>p.sequence>>p.context>>p.pattern>>p.edit>>p.generation>>p.bytes>>p.raw>>p.crc>>p.bpm>>p.mute) ||
+           input>>extra || !p.sequence || !p.generation || !p.bytes || !RestartProofMatches()) {
+            FailBttLoad("Restart checkpoint identity differs from live state",true);return true;
+        }
+        p.link=bulk_->LinkIdentity();
+        btt_load_=BttLoad::Context;btt_status_pending_=false;return true;
+    }
+    if(line=="BTBTT1 RESTART CLAIMED 1" && restart_restoring_ && btt_load_==BttLoad::RestartClaim && btt_status_pending_) {
+        if(!bulk_->Framed() || bulk_->LinkIdentity()!=restart_read_.link) {
+            FailBttLoad("Restart claim link changed",true);return true;
+        }
+        btt_status_pending_=false;btt_restore_verified_=true;btt_load_=BttLoad::Readback;
+        return true;
+    }
+    if(restart_restoring_ && btt_load_==BttLoad::Readback && line.rfind("BTPREVIEW2 ",0)==0) {
+        uint32_t context=0,f[4]{};
+        std::size_t length=used_;
+        const auto* state=pattern_target_.State();
+        if(BroTracker::UnwrapContextualPreview(line_,length,context) && context==restart_read_.context &&
+           state && BroTracker::SnapshotFields(line_,length,"BTPREVIEW1 READ 1 ",f,4) &&
+           f[0]==btt_restore_read_id_ && f[1]==0 && f[2]==state->published && f[3]==restart_read_.edit)
+            btt_restore_label_=true;
+        else if(context==restart_read_.context && std::string_view(line_,length)=="BTPREVIEW1 READERR 1" &&
+                ++btt_readback_retries_<3) {
+            btt_load_=BttLoad::RestoreBaseline;btt_readonly_retry_=true;btt_readonly_retry_at_=now;
+        }else FailBttLoad("Restart contextual readback identity mismatch",true);
+        return true;
+    }
     if(line=="BTBULK1 CONTEXTSESSION 1"){contextual_checkpoint_cap_=connected_;return true;}
     if(line=="BTBULK1 DIRECTCAP 1"){direct_cap_=connected_;bulk_->AllowDirect(direct_cap_);return true;}
     if(line=="BTBTT1 HANDOFFCAP 1"){handoff_cap_=connected_;return true;}
@@ -261,7 +321,9 @@ bool BringUpSerial::BttLine(uint32_t now){
     }
     if(!BroTracker::HostDebugLogging() && line.rfind("BTBTT1 ",0)==0)Log("RX BTT:",line_);
     if(line=="BTBTT1 CONTEXTCAP 1"){btt_context_cap_=connected_;return true;}
-    if(btt_restoring_ && btt_load_==BttLoad::Readback && line.rfind("BTPREVIEW1 ",0)==0){
+    if(btt_restoring_ && btt_load_==BttLoad::Readback &&
+       (line.rfind("BTPREVIEW1 READ",0)==0 || line.rfind("BTPREVIEW1 BEGIN ",0)==0 ||
+        line.rfind("BTPREVIEW1 CELL ",0)==0 || line.rfind("BTPREVIEW1 END ",0)==0)){
         if(line.rfind("BTPREVIEW1 READ ",0)==0){
             uint32_t f[4]{};
             if(btt_restore_label_ || !BroTracker::SnapshotFields(line_,used_,"BTPREVIEW1 READ 1 ",f,4) || f[0]!=btt_restore_read_id_ || f[1]!=0)
@@ -272,8 +334,11 @@ bool BringUpSerial::BttLine(uint32_t now){
         if(!btt_restore_label_){FailBttLoad("Current BTT readback missing identity",true);return true;}
         std::string normalized(line);normalized.replace(0,10,"BTPATTERN1");
         const auto result=btt_restore_snapshot_.Accept(normalized.data(),normalized.size(),now);
-        if(result==BroTracker::SnapshotAssemblyStatus::Rejected || result==BroTracker::SnapshotAssemblyStatus::Timeout)
-            FailBttLoad("Current BTT working readback failed; host work retained",true);
+        if(result==BroTracker::SnapshotAssemblyStatus::Rejected || result==BroTracker::SnapshotAssemblyStatus::Timeout) {
+            if(restart_restoring_ && ++btt_readback_retries_<3) {
+                btt_load_=BttLoad::RestoreBaseline;btt_readonly_retry_=true;btt_readonly_retry_at_=now;
+            }else FailBttLoad("Current BTT working readback failed; host work retained",true);
+        }
         return true;
     }
     if(line.rfind("BTBTT1 CONTEXT 1 ",0)==0){
@@ -285,6 +350,9 @@ bool BringUpSerial::BttLine(uint32_t now){
             FailBttLoad("Malformed current BTT context; host work retained",true);return true;
         }
         btt_status_pending_=false;
+        if(restart_restoring_ && (revision!=restart_read_.generation || pattern!=restart_read_.pattern)) {
+            FailBttLoad("Restart checkpoint and retained Tune identity differ",true);return true;
+        }
         if(btt_load_==BttLoad::RestoreCheck){
             if(revision==btt_generation_ && pattern==btt_pattern_ && btt_context_path_==path){
                 btt_restore_verified_=true;
@@ -407,14 +475,14 @@ bool BringUpSerial::BttLine(uint32_t now){
 }
 void BringUpSerial::ServiceBttLoad(uint32_t now){
     if(btt_load_==BttLoad::PatternImport){ServicePatternImport(now);return;}
-    if(btt_restoring_ && btt_boot_request_ &&
+    if(btt_restoring_ && (btt_boot_request_ || restart_restoring_) &&
        (!device_facts_valid_ || std::strcmp(device_facts_.boot,btt_restore_boot_.data()))){
         bulk_->CancelDownload();FailBttLoad("BTT context boot identity changed; prior host draft retained",true);return;
     }
     if(btt_restoring_ && btt_load_==BttLoad::Readback && btt_restore_snapshot_.Tick(now)==BroTracker::SnapshotAssemblyStatus::Timeout){FailBttLoad("Current BTT readback timed out",true);return;}
     if(now-btt_at_>=60000){CancelBttLoad();return;}
     if(btt_readonly_retry_) {
-        if(now-btt_readonly_retry_at_<250)return;
+        if(now-btt_readonly_retry_at_<(restart_restoring_ && btt_load_==BttLoad::RestoreBaseline ? 1000u : 250u))return;
         btt_readonly_retry_=false;
     }
     if(tx_offset_!=tx_size_ || pending_!=Command::None)return;
@@ -423,13 +491,41 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
         return;
     }
     auto queue=[&](const char* command){tx_size_=std::snprintf(tx_,sizeof(tx_),"%s\n",command);tx_offset_=0;tx_write_attempted_=false;btt_poll_=now;};
-    if(btt_load_==BttLoad::Context || btt_load_==BttLoad::RestoreCheck){
+    if(btt_load_==BttLoad::RestartProof){
+        if(!bulk_->Framed()){
+            if(!bulk_->Negotiate(device_facts_.boot,now))FailBttLoad("Restart link negotiation failed",true);
+        }else if(!btt_status_pending_ || now-btt_poll_>=1000){queue("BTBTT1 RESTART GET 1");btt_status_pending_=true;}
+    }else if(btt_load_==BttLoad::RestartClaim){
+        if(!bulk_->Framed() || bulk_->LinkIdentity()!=restart_read_.link || !RestartProofMatches()) {
+            FailBttLoad("Restart claim identity changed",true);return;
+        }
+        if(!btt_status_pending_ || now-btt_poll_>=250){
+            if(btt_restore_retries_==3) {
+                FailBttLoad("Restart claim reply unconfirmed",true);return;
+            }
+            char command[96];std::snprintf(command,sizeof(command),"BTBTT1 RESTART CLAIM 1 %u",restart_read_.sequence);
+            queue(command);btt_status_pending_=true;++btt_restore_retries_;
+        }
+    }else if(btt_load_==BttLoad::Context || btt_load_==BttLoad::RestoreCheck){
         if(!btt_status_pending_){queue("BTBTT1 CONTEXT 1");btt_status_pending_=true;}
     }else if(btt_load_==BttLoad::RestoreBaseline){
-        if(!pattern_assembler_.Snapshot())return;
+        if(restart_restoring_) {
+            const auto* state=pattern_target_.State();
+            if(state) {
+                if(const auto* verified=preview_.WorkingReadback(restart_read_.context,state->published,restart_read_.edit)) {
+                    btt_restore_snapshot_.InstallConfirmed(*verified);
+                    btt_load_=BttLoad::Readback;
+                    return;
+                }
+            }
+        }
+        if(!restart_restoring_ && !pattern_assembler_.Snapshot())return;
         if(!next_snapshot_id_){FailBttLoad("Working readback identity exhausted",true);return;}
         const auto id=next_snapshot_id_++;btt_restore_snapshot_.Request(id,now,2);btt_restore_read_id_=id;btt_restore_label_=false;
-        tx_size_=std::snprintf(tx_,sizeof(tx_),"BTPREVIEW1 GET 1 %u 0\n",id);tx_offset_=0;tx_write_attempted_=false;
+        if(restart_restoring_)
+            tx_size_=std::snprintf(tx_,sizeof(tx_),"BTPREVIEW2 %u GET 1 %u 0\n",restart_read_.context,id);
+        else tx_size_=std::snprintf(tx_,sizeof(tx_),"BTPREVIEW1 GET 1 %u 0\n",id);
+        tx_offset_=0;tx_write_attempted_=false;
         btt_load_=BttLoad::Readback;
     }else if(btt_load_==BttLoad::Waiting){
         if(!btt_private_pending_){
@@ -464,7 +560,7 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
             }else if(btt_restoring_ && btt_boot_request_){
                 btt_current_check_=btt_current_cap_ && (!btt_boot_cap_ || btt_generation_!=1);
                 btt_load_=BttLoad::BootDigest;btt_status_pending_=false;
-            }else RequestBttReadback(now);
+            }else if(!restart_restoring_)RequestBttReadback(now);
         }
     }else if(btt_load_==BttLoad::BootDigest){
         if(btt_status_pending_)return;
@@ -493,7 +589,16 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
             const auto stable=got.instrument==BroTracker::kNoInstrumentUpdate?0:got.instrument<99?btt_map_[got.instrument]:0;
             if(cell.note!=got.note || cell.instrument!=stable || cell.timing!=uint8_t(snapshot->pattern.note_off_timing[r][c])){FailBttLoad("BTT stable cell/readback mismatch; prior host draft retained",true);return;}
         }
-        if(btt_restoring_ && !btt_restore_verified_){btt_load_=BttLoad::RestoreCheck;btt_status_pending_=false;return;}
+        if(restart_restoring_) {
+            if(!RestartProofMatches() || document.saved_bytes!=restart_read_.bytes ||
+               document.whole_crc!=restart_read_.crc || bulk_->VerifiedRawCrc()!=restart_read_.raw ||
+               document.bpm!=restart_read_.bpm) {
+                FailBttLoad("Restart checkpoint integrity or live context mismatch",true);return;
+            }
+            if(!btt_restore_verified_) {
+                btt_load_=BttLoad::RestartClaim;btt_status_pending_=false;btt_restore_retries_=0;return;
+            }
+        }else if(btt_restoring_ && !btt_restore_verified_){btt_load_=BttLoad::RestoreCheck;btt_status_pending_=false;return;}
         AdoptBtt(document);
     }
 }
@@ -655,6 +760,19 @@ void BringUpSerial::AdoptBtt(const btt::Document& document){
         // Drop old preview readbacks only after validated complete adoption.
         // This does not reset session-owned cursor/view or mute.
         preview_.FileLoaded();
+        if(restart_restoring_) {
+            const auto activation=pattern_target_.Activation();
+            const auto* state=pattern_target_.State();
+            const auto* working=btt_restore_snapshot_.Snapshot();
+            tune_activation_={*activation,restart_read_.pattern,true};
+            preview_.BindContext(activation->context,false);
+            preview_.ConfirmWorking(*working,state->published,state->working);
+            checkpoint_context_=activation->context;checkpoint_edit_=state->working;checkpoint_crc_=restart_read_.crc;
+            checkpoint_tempo_id_=tempo_.State().applied_id;checkpoint_mute_next_=mute_.NextIdentity();
+            if(restore_view_pending_)checkpoint_view_=restored_view_;
+            restart_restoring_=false;restart_read_={};
+            Log("Verified canonical checkpoint adopted on the same boot");
+        }
     }else {preview_session_=false;preview_.FileLoaded();}
     preview_.Suspend(false);
     snapshot_requested_=true;snapshot_failed_=false;tempo_.Refresh();next_refresh_=true;collection_request_=true;collection_ready_=false;

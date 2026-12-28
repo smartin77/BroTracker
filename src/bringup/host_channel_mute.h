@@ -29,6 +29,7 @@ public:
     bool Synchronized() const noexcept {return Available() && !current_ && goal_==mask_ && !read_;}
     bool Known() const noexcept { return supported_ && known_; }
     unsigned Mask() const noexcept { return mask_; }
+    std::uint32_t NextIdentity() const noexcept { return next_; }
     const char* Status() const noexcept {
         return !supported_?"Mute unavailable":!known_?"Reading channel mute":uncertain_?"Mute uncertain; reading state":
             rejected_?"Mute rejected":(!next_ || last_id_==UINT32_MAX)?"Mute identities exhausted":current_ || goal_!=mask_?"Mute pending":"Mute synchronized";

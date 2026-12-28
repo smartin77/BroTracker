@@ -207,12 +207,16 @@ void BringUpSerial::FinishBttSave(BttSaveState state,const char* why) {
         if(session_save_succeeded_) {
             checkpoint_revision_=btt_save_.revision;checkpoint_lifetime_=btt_save_lifetime_;checkpoint_pattern_=btt_save_pattern_id_;
             checkpoint_mute_=mute_.Mask();checkpoint_destination_=btt_destination_;checkpoint_view_=save_view_;
+            checkpoint_context_=btt_save_context_;
+            checkpoint_edit_=btt_save_edit_;
+            checkpoint_crc_=btt_save_.btt_crc;
+            checkpoint_tempo_id_=tempo_.State().applied_id;checkpoint_mute_next_=mute_.NextIdentity();
             session_lineage_persisted_=true;
         }
         std::snprintf(file_status_,sizeof(file_status_),"Session save: %s",session_save_succeeded_?"ok":"failed; current RAM retained");
         file_action_=FileAction::None;
         if(exit_requested_) {
-            if(session_save_succeeded_){exit_phase_=ExitPhase::Saved;exit_done_=true;exit_status_="Latest edits saved; closing.";}
+            if(session_save_succeeded_)FinishSessionExit();
             else FailExit(why);
         }
     }
@@ -444,10 +448,12 @@ bool BringUpSerial::StartDirectCheckpoint(uint32_t now) {
     if(checkpoint_pattern_==btt_save_pattern_id_ && checkpoint_revision_==btt_working_.Revision() && checkpoint_lifetime_==btt_document_lifetime_ &&
        checkpoint_mute_==mute_.Mask() && checkpoint_destination_==btt_destination_ &&
        checkpoint_view_.row==save_view_.row && checkpoint_view_.channel==save_view_.channel &&
-       checkpoint_view_.field==save_view_.field && checkpoint_view_.header==save_view_.header) {
+       checkpoint_view_.field==save_view_.field && checkpoint_view_.header==save_view_.header &&
+       (!contextual || !restart_cap_ || (checkpoint_context_==state->context && checkpoint_edit_==state->working &&
+           checkpoint_tempo_id_==tempo_.State().applied_id && checkpoint_mute_next_==mute_.NextIdentity()))) {
         session_save_succeeded_=true;session_save_recovery_required_=false;file_action_=FileAction::None;
         std::strcpy(file_status_,"Session save: ok; unchanged");
-        if(exit_requested_){exit_phase_=ExitPhase::Saved;exit_done_=true;exit_status_="Latest edits saved; closing.";}
+        if(exit_requested_)FinishSessionExit();
         return true;
     }
     btt_save_session_=true;btt_save_export_=btt_save_complete_=false;btt_save_={};
@@ -460,8 +466,10 @@ bool BringUpSerial::StartDirectCheckpoint(uint32_t now) {
     btt_save_boot_=device_facts_.boot;btt_save_lifetime_=btt_document_lifetime_;
     btt_save_phase_=BttSavePhase::ContextRequest;btt_save_at_=now;btt_save_.state=BttSaveState::Pending;
     file_action_=FileAction::Session;file_requested_at_=now;session_save_succeeded_=session_save_recovery_required_=false;
+    btt_save_context_=btt_save_edit_=0;
     if(contextual) {
         btt_save_context_=state->context;
+        btt_save_edit_=state->working;
         if(!StartDirectTransfer(now)) {
             FailBttSave(BttSaveState::Failed,"Contextual session snapshot transfer refused");
             return true;

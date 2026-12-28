@@ -368,9 +368,22 @@ void BringUpSerial::ServiceExit(std::uint32_t now) {
     if(now-exit_requested_at_>=kCloseDeadlineMs){
         if(BttLoading())CancelBttLoad();
         else if(btt_restore_pending_)FailBttLoad("Exit deadline; current restoration unconfirmed",true);
-        FailExit("Overall close deadline: SAVE was not performed or its outcome is uncertain; retained work is not replayed.");return;
+        if(exit_phase_==ExitPhase::Releasing) {
+            exit_done_=true;exit_status_="Session saved; restart release reply unconfirmed.";
+            BroTracker::HostLog(log_,BroTracker::HostLogLevel::Basic,"Session exit",exit_status_.c_str());
+        }else FailExit("Overall close deadline: SAVE was not performed or its outcome is uncertain; retained work is not replayed.");
+        return;
     }
     if(!connected_){FailExit("Teensy disconnected; save outcome is unconfirmed.");return;}
+    if(exit_phase_==ExitPhase::Releasing && !BttSaveInProgress()) {
+        if(tx_offset_==tx_size_ && pending_==Command::None && now-exit_release_at_>=250 &&
+           ContextCheckpointReady()) {
+            tx_size_=std::snprintf(tx_,sizeof(tx_),"BTBTT1 RESTART RELEASE 1 %u %u %u\n",
+                checkpoint_context_,checkpoint_edit_,checkpoint_crc_);
+            tx_offset_=0;tx_write_attempted_=false;exit_release_at_=now;
+        }
+        return;
+    }
     if(BttSaveInProgress()) {
         if(btt_save_session_)exit_status_="SAVE sent; waiting for acknowledgement...";
         else exit_status_="Waiting for named-save completion or private candidate release...";
@@ -429,6 +442,14 @@ void BringUpSerial::ServiceExit(std::uint32_t now) {
         }
     }
 }
+void BringUpSerial::FinishSessionExit(){
+    if(restart_cap_ && HasOwnedContext() && checkpoint_context_) {
+        exit_phase_=ExitPhase::Releasing;exit_release_at_=diagnostic_now_-250;
+        exit_status_="Checkpoint confirmed; releasing restart ownership...";
+    }else {
+        exit_phase_=ExitPhase::Saved;exit_done_=true;exit_status_="Latest edits saved; closing.";
+    }
+}
 
 void BringUpSerial::MarkDefinitionUnconfirmed()
 {
@@ -477,6 +498,7 @@ void BringUpSerial::Disconnect(const char* reason)
     btt_restore_survived_=editor_seen_ || btt_working_.Ready();
     direct_cap_=contextual_checkpoint_cap_=false;
     btt_context_cap_=btt_restore_pending_=btt_restore_offered_=btt_restore_hold_=false;
+    restart_cap_=restart_restoring_=false;restart_read_={};checkpoint_context_=0;
     btt_restoring_=false;btt_restore_readiness_=false;btt_private_pending_=true;btt_restore_dirty_=false;btt_restore_snapshot_.Clear();
     pattern_import_cap_=false;pattern_import_cancel_=0;pattern_import_snapshot_={};pattern_import_read_.Clear();
     btt_cap_=download_cap_=btt_digest_cap_=btt_boot_cap_=btt_current_cap_=false;btt_digest_request_={};btt_boot_request_={};
@@ -2161,14 +2183,16 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
             midi_delay_.Begin(now,audio_confirmed_ || (!midi_delay_.Supported() && AudioTransportReady()),!std::strcmp(audio_active_,"bridge")?BroTracker::AudioOutputChoice::Bridge:BroTracker::AudioOutputChoice::Default,MidiRecoveryStopped())) {
             std::size_t size=0;if(midi_delay_.FormatLine(tx_,sizeof(tx_),size)){tx_size_=size;tx_offset_=0;}
         }
-        else if(btt_restore_pending_ && (!target_state || !target_state->protected_preview) && !stop_queued_ && transport_queued_==Command::None && btt_context_cap_ && download_cap_ && device_facts_valid_ && AudioTransportReady() && MidiDelayReady()) {
+        else if(btt_restore_pending_ && (!target_state || !target_state->protected_preview ||
+            (restart_cap_ && !btt_working_.Ready() && !btt_restore_survived_)) && !stop_queued_ && transport_queued_==Command::None && btt_context_cap_ && download_cap_ && device_facts_valid_ && AudioTransportReady() && MidiDelayReady()) {
             if(MidiRecoveryStopped() && !pattern_assembler_.Active()){
                 if(!btt_restore_readiness_ || btt_private_pending_){
                     if(now-btt_poll_>=1000){
                         tx_size_=std::snprintf(tx_,sizeof(tx_),"BTBTT1 STATUS\n");
                         tx_offset_=0;tx_write_attempted_=false;btt_poll_=now;btt_status_pending_=true;
                     }
-                }else if(!FilePending() && !PatternListBusy() && (!preview_.Supported() || !preview_.TransferBusy()))StartBttRestore(now);
+                }else if((!pattern_target_.supported || pattern_target_.Settled()) && !FilePending() && !PatternListBusy() &&
+                          (!preview_.Supported() || !preview_.TransferBusy()))StartBttRestore(now);
             }else if(now-sent_at_>=1000)Send(Command::Status,now);
         }
         else if(connected_ && MidiDelayReady() && startup_selection_enabled_ && !startup_attempted_ && !startup_failed_) {
@@ -2222,7 +2246,7 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
                 tx_size_=static_cast<unsigned>(length); tx_offset_=0; tx_publication_=true;
             }
         }
-        else if (connected_ && snapshot_supported_ && !snapshot_requested_)
+        else if (connected_ && snapshot_supported_ && !snapshot_requested_ && !restart_restoring_)
         {
             snapshot_requested_ = true;
             if(publication_.NeedsReadback()) publication_readback_requested_=true;

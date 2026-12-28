@@ -108,6 +108,11 @@ public:
     const DevicePatternSnapshot* WorkingReadback() const noexcept {
         return VerifiedWorking() && !pending_id_ ? readback_.Snapshot() : nullptr;
     }
+    const DevicePatternSnapshot* WorkingReadback(std::uint32_t context,std::uint32_t published,
+                                                 std::uint32_t working) const noexcept {
+        return Contextual() && context_==context && published_id_==published && working_id_==working ?
+            WorkingReadback() : nullptr;
+    }
     bool BootWorkingState() const noexcept {
         return VerifiedWorking() && !published_id_ && !working_id_ && !pending_id_;
     }
@@ -146,6 +151,7 @@ public:
                         std::uint32_t working) noexcept {
         SetBaseline(baseline);
         Published(baseline.pattern);
+        if(contextual_)readback_.InstallConfirmed(baseline);
         published_id_=published;
         working_id_=working;
     }

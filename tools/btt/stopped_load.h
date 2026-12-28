@@ -100,8 +100,8 @@ class StoppedLoad : private Reader,private ReaderControl {
             return WriteEmptyTune(slice,scratch,rows_,identity_,bpm_)==Result::Ok?n:0;
         }
     } empty_sources_[2];
-    bool PrepareDirectSource() noexcept;
-    bool ResumeDirectSource(bool completed) noexcept;
+    BTT_FLASHMEM("direct_source_prepare") bool PrepareDirectSource() noexcept;
+    BTT_FLASHMEM("direct_source_resume") bool ResumeDirectSource(bool completed) noexcept;
 public:
     BTT_FLASHMEM("direct_upload_begin") bool BeginDirect(const Bulk::Descriptor&,bool ready) noexcept;
     const Bulk::Descriptor& DirectDescriptor()const noexcept{return direct_descriptor_;}
@@ -307,6 +307,17 @@ public:
     }
     bool BinaryExportActive()const noexcept{return export_.BinaryActive();}
     Export& ExportLease()noexcept{return export_;}
+#ifdef BTT_RAM_SESSION
+    BTT_FLASHMEM("load_session_export") bool AcquireCheckpointExport(uint32_t crc) noexcept {
+        return CheckpointBacking(crc) && !upload_owned_ && !Busy() && !ExportActive() &&
+            !SaveRecoveryPending() && export_.AcquireBinary(recovered_,accepted_generation_,crc);
+    }
+    bool CheckpointBacking(uint32_t crc) const noexcept {
+        return active_>=0 && !edited_ && !edit_dirty_ && recovered_ && direct_sources_session_[active_] &&
+            BttPathEqual(direct_files_[active_].Path(),kSessionPath) && AcceptedCrc()==crc &&
+            recovered_->identity()==direct_files_[active_].identity() && !PlaybackBlocked();
+    }
+#endif
     BTT_FLASHMEM("load_binary_export") bool AcquireBinaryExport(bool ready) noexcept {
         if(upload_owned_ || !ready || Busy() || private_scanning_ || private_code_==Code::Io || ExportActive() || SaveRecoveryPending() || !RetainsTune() || !SnapshotEdits())return false;
         return export_.AcquireBinary(AcceptedBacking(),accepted_generation_,AcceptedCrc());

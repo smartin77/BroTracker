@@ -645,7 +645,7 @@ private:
     void TraceRejectionFlags();
     void TraceTxBegin();
     void TraceTxProgress(int);
-    enum class BttLoad {Idle,Waiting,Device,Map,Download,Digest,BootDigest,Readback,Context,RestoreBaseline,RestoreCheck,PatternImport};
+    enum class BttLoad {Idle,Waiting,Device,Map,Download,Digest,BootDigest,Readback,Context,RestoreBaseline,RestoreCheck,PatternImport,RestartProof,RestartClaim};
     enum class PatternImport {Context,Read,Upload,Adopt,Wait};
     PatternImport pattern_import_phase_=PatternImport::Read;
     bool pattern_import_cap_=false;
@@ -677,6 +677,15 @@ private:
     uint32_t btt_restore_elapsed_=0,btt_restore_tick_=0;
     void ServiceBttRestoreDeadline(uint32_t);
     void StartBttRestore(uint32_t);
+    bool RestartProofMatches() const;
+    void FinishSessionExit();
+    struct RestartReadProof {
+        uint32_t sequence=0,context=0,pattern=0,edit=0,generation=0,bytes=0,raw=0,crc=0,bpm=0,mute=0;
+        BroTracker::Bulk::Id link{};
+    } restart_read_;
+    bool restart_cap_=false,restart_restoring_=false;
+    uint32_t checkpoint_context_=0,checkpoint_edit_=0,checkpoint_crc_=0,exit_release_at_=0,btt_save_edit_=0;
+    uint32_t checkpoint_tempo_id_=0,checkpoint_mute_next_=0;
 
     uint32_t btt_at_=0,btt_poll_=0,btt_pattern_=0,btt_generation_=0,btt_map_offset_=0;
     std::array<uint32_t,99> btt_map_{};
@@ -790,7 +799,7 @@ private:
     uint32_t session_retry_at_=0;
     char file_status_[160]{};
     static constexpr uint32_t kCloseDeadlineMs=5000;
-    enum class ExitPhase { Idle, Stopping, Readiness, Synchronizing, Saving, Saved, Failed };
+    enum class ExitPhase { Idle, Stopping, Readiness, Synchronizing, Saving, Releasing, Saved, Failed };
     void ServiceExit(std::uint32_t now);
     void FailExit(const std::string& reason);
     ExitPhase exit_phase_=ExitPhase::Idle;std::string exit_status_;

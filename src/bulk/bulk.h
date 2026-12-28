@@ -158,6 +158,7 @@ public:
     Phase OperationPhase()const noexcept{return phase_;}
     bool Active()const noexcept{return phase_!=Phase::Idle;}
     const Id& Operation()const noexcept{return id_;}
+    const Id& LinkIdentity()const noexcept{return link_;}
     uint32_t Sent()const noexcept{return sent_;}
     uint32_t Accepted()const noexcept{return accepted_;}
     uint32_t Staged()const noexcept{return staged_;}

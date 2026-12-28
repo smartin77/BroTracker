@@ -57,6 +57,7 @@ public:
     const char* DownloadError()const{return error_.c_str();}
     btt::ReaderOwner TakeCandidate();
     bool Framed()const{return pump_.LinkMode()==BroTracker::Bulk::Mode::Framed;}
+    const BroTracker::Bulk::Id& LinkIdentity()const{return pump_.LinkIdentity();}
     uint32_t VerifiedRawCrc()const{return raw_crc_;}
 private:
     FILE* trace_log_=nullptr;

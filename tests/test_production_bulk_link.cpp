@@ -1,5 +1,6 @@
 #include "test_framework.h"
 #include "bringup/production_bulk_link.h"
+#include "bringup/checkpoint_restart_lease.h"
 #include "bringup/serial_tx_queue.h"
 #include <vector>
 #include <string>
@@ -149,4 +150,51 @@ TEST_CASE(ProductionLinkAuditionCancelFencesDeferredPlayAndPreservesOtherCommand
  s.route.room=true;s.Step(4);
  CHECK_EQ(s.route.audition_cancels.back(),6u);
  CHECK((s.route.commands==std::vector<std::string>{"BTTEST1 STATUS"}));
+}
+TEST_CASE(CheckpointRestartRequiresReleaseAndVerifiedDownloadOnTheClaimingLink) {
+    CheckpointRestartLease proof;
+    Id writer{1}, interrupted{2}, next{3}, last{4};
+    CHECK(!proof.Open(next));
+    proof.Saved(writer);
+    CHECK(!proof.Open(next));
+    CHECK(!proof.Release(next));
+    CHECK(proof.Release(writer)); // The reply may be lost after this state change.
+    CHECK(proof.Open(interrupted));
+    CHECK(!proof.Claim(interrupted,proof.Sequence()));
+    CHECK(proof.Open(next));
+    CHECK(!proof.Claim(interrupted,proof.Sequence()));
+    proof.DownloadFinished(next,true);
+    CHECK(proof.Release(writer)); // A retry preserves the current reader's receipt.
+    CHECK(!proof.Claim(last,proof.Sequence()));
+    CHECK(proof.Claim(next,proof.Sequence()));
+    CHECK(!proof.Open(last)); // Claim consumed the release, not the checkpoint.
+    CHECK(proof.Release(next));
+    CHECK(proof.Open(last));
+    proof.DownloadFinished(last,true);
+    proof.Invalidate();
+    CHECK(!proof.Claim(last,proof.Sequence()));
+    CHECK(!proof.Release(next));
+}
+TEST_CASE(CheckpointRestartReplaysClaimOnlyForTheVerifiedConnectionAndProof) {
+    CheckpointRestartLease proof;
+    const Id writer{1}, reader{2}, other{3};
+    proof.Saved(writer);
+    const auto sequence=proof.Sequence();
+    CHECK(proof.Release(writer));
+    CHECK(proof.Open(reader));
+    proof.DownloadFinished(other,true);
+    CHECK(!proof.Claim(reader,sequence));
+    proof.DownloadFinished(reader,true);
+    CHECK(proof.Claim(reader,sequence)); // Drop the reply after ownership changes.
+    CHECK(proof.Claim(reader,sequence));
+    CHECK(!proof.Claim(other,sequence));
+    CHECK(!proof.Claim(reader,sequence+1));
+    proof.PlaybackRequested();
+    CHECK(!proof.Claim(reader,sequence));
+    CHECK(proof.Release(reader));
+    CHECK(proof.Open(other));
+    proof.DownloadFinished(other,true);
+    proof.Saved(reader);
+    CHECK(!proof.Claim(other,sequence));
+    CHECK(!proof.Claim(reader,sequence));
 }

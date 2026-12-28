@@ -272,12 +272,14 @@ Project/Module packaging and XM remain deferred. Reuse existing
   Pattern handoff and reversible edits in the deployed UI.
 * [x] Identify the protected live Tune when fresh BTX cannot verify ownership.
   Preserve the readiness and session-save guards.
-* [ ] Define safe fresh-process adoption of an unowned live Tune context.
-  Until then, a fresh BTX cannot edit, navigate or checkpoint that context.
-  The authorized close test confirmed that it exits without a checkpoint.
-  The later owner trace separately confirmed STOP and a complete checkpoint
-  from the owning process, followed by a protected live context on same-boot
-  startup.
+* [x] Support same-boot fresh-process adoption after confirmed checkpoint
+  and explicit ownership release. Windows and Teensy verified repeated
+  normal close and reopen using the same checkpoint without upload.
+* [x] Confirm a missing restart CLAIM reply with a bounded retry on the
+  original framed connection. Keep the restart proof out of static RAM1.
+* [ ] Review Flash placement of other foreground-only protocol literals
+  if a production link crosses another RAM1 vector-table alignment boundary.
+* [ ] Consider recovery of an unsaved, unowned live Tune separately.
 * [x] Verify the Windows position ribbon across a PAT handoff and on pause.
 * [x] Qualify Windows accelerated PAT browsing through target commit on JOES04.
   Keep an existing hold through verified handoff and service individual target

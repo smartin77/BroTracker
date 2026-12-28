@@ -1480,10 +1480,12 @@ struct DownloadWire:bulk::Transport {
 };
 struct DownloadProvider:btt::CurrentBttDownload::Provider {
  StoppedLoad& load;bool ready=true;uint32_t ticks=0,acquisitions=0;DownloadClock* clock=nullptr;uint32_t delay=0;
+ bool download_verified=false;
  explicit DownloadProvider(StoppedLoad& p):load(p){}
  bool Acquire()override{++acquisitions;return load.AcquireBinaryExport(ready);}
  btt::Export& Lease()override{return load.ExportLease();}
  uint32_t Micros()override{return clock?(clock->us+=delay):ticks++;}
+ void DownloadFinished(bool ok)override{download_verified=ok;}
 };
 struct DownloadRoute:ProductionBulkLink::Routing {
  unsigned stops=0;std::vector<std::string> replies;
@@ -1539,7 +1541,9 @@ TEST_CASE(BttBinary_actual_endpoint_download_lease_credit_integrity_and_conflict
  CHECK(ended);CHECK_EQ(received,expected);CHECK_EQ(endcrc,bulk::Crc(0xffffffffu,expected.data(),expected.size())^0xffffffffu);
  CHECK(p.endpoint.Active());uint8_t done[8];for(unsigned i=0;i<4;++i){done[i]=uint8_t(received.size()>>(8*i));done[4+i]=uint8_t(endcrc>>(8*i));}
  auto stale=p.id;stale[1]++;p.Feed(bulk::Kind::Verified,{done,8},stale);p.Step(20);CHECK(p.endpoint.Active());
+ CHECK(!p.provider.download_verified);
  p.Feed(bulk::Kind::Verified,{done,8},p.id);p.Step(20);CHECK(!p.endpoint.Active());CHECK(!p.owner.State().Active());
+ CHECK(p.provider.download_verified);
  CHECK_EQ(p.fixture.load->AcceptedBacking().use_count(),pins);CHECK_EQ(p.fixture.load->MusicalGeneration(),generation);
  CHECK_EQ(p.fixture.load->SessionGeneration(),session);CHECK_EQ(p.fixture.load->BttGeneration(),saved);CHECK_EQ(std::string(p.fixture.load->active_path()),path);
  CHECK_EQ(DeviceSd::files["/Tunes/test.btt"].bytes,expected);
@@ -1551,7 +1555,7 @@ TEST_CASE(BttBinary_actual_endpoint_failure_cancel_disconnect_and_stale_identity
   if(scenario==1){for(const auto& f:DeviceSd::files)if(f.first.find(".btt-load/")!=std::string::npos && f.second.opens)DeviceSd::fail_read_path=f.first;p.Window(0,2048);p.Step(60);CHECK(p.owner.State().OperationPhase()==bulk::Phase::Retained);CHECK(p.endpoint.Active());DeviceSd::fail_read_path.clear();}
   if(scenario<2){p.Feed(bulk::Kind::Cancel,{},p.id);p.Step(40);CHECK(!p.endpoint.Active());bool cancelled=false;for(auto& r:p.records)cancelled|=r.h.kind==bulk::Kind::Cancelled && r.h.operation==p.id;CHECK(cancelled);}
   else {if(scenario==3){p.Window(0,2048);p.wire.zero=true;p.Step(50);CHECK(p.endpoint.ReadSteps()<=1u);}p.owner.Observe(false,1);CHECK(!p.endpoint.Active());CHECK(!p.owner.State().Active());}
-  CHECK_EQ(p.provider.acquisitions,acquisitions);CHECK(p.fixture.load->RetainsTune());
+  CHECK(!p.provider.download_verified);CHECK_EQ(p.provider.acquisitions,acquisitions);CHECK(p.fixture.load->RetainsTune());
  }
 }
 TEST_CASE(BttBinary_reuses_snapshot_edits_and_rejects_noncurrent_or_unsettled_admission) {

@@ -654,9 +654,9 @@ stopped. BTX requires a matched boot and activation, a verified working
 Pattern matching the retained stable Pattern, and settled target, edit and
 recovery state. It freezes the complete working Tune, including outgoing and
 incoming Pattern edits, and records the active stable Pattern in the session.
-Protected contexts still reject named Tune and legacy storage writes. A fresh
-process cannot claim an unowned live Tune. After BTX closes, a Teensy reboot
-uses the saved canonical session and the existing previous-session fallback.
+Protected contexts still reject named Tune and legacy storage writes.
+Unreleased live Tunes remain unavailable to a fresh process. Cold restart
+still uses the saved canonical session and the existing previous-session fallback.
 
 Firmware advertises `BTBULK1 CONTEXTSESSION 1` for this session-only upload.
 In the boot-bound direct upload, the 329-byte descriptor path contains
@@ -674,3 +674,42 @@ invalid until the checked commit. If the upload ends early, the previous
 valid session remains available to recovery. BTX confirms save and normal
 close only after the commit result. An uncertain reply is never replayed
 automatically.
+
+### Same-boot restart after normal close
+
+The device advertises `BTBTT1 RESTARTCAP 1`. On the framed link, the owning
+process sends `BTBTT1 RESTART RELEASE 1 <context> <working-edit> <BTT-CRC>`
+after confirmed checkpointing and after input has been frozen for exit.
+The device binds the release to the writer's framed connection and its
+verified canonical checkpoint. A repeated RELEASE from that writer is
+idempotent. A lost release reply does not erase the recorded release.
+An automatic checkpoint without RELEASE does not transfer ownership.
+
+A fresh connection requests `BTBTT1 RESTART GET 1`. An eligible reply
+`BTBTT1 RESTART READY 1` supplies the proof sequence, activation, stable
+Pattern, working edit, retained generation, length, raw CRC, BTT CRC, BPM
+and mute mask in that order. The proof lives only on that Teensy boot. The
+reader uses the existing CONTEXT, MAP, framed current download and contextual
+working readback. The download reads the verified canonical backing. It
+does not snapshot the live document or rotate storage. BTX validates the
+complete BTT and compares the mapped active Pattern against readback.
+
+BTX sends `BTBTT1 RESTART CLAIM 1 <sequence>` after validation. The device
+rechecks the stopped activation and requires a complete verified download on
+the claiming connection. Interrupted downloads leave the release available
+on a new connection. Successful claim consumes the release and binds the
+checkpoint to the new owner. The same framed connection can repeat the
+same CLAIM after a missing reply. The device acknowledges the existing
+claim only while the same proof still matches. BTX sends at most three
+attempts, 250 ms apart, and holds the editor if it cannot confirm the
+outcome. Playback, a new checkpoint attempt, and re-release end claim
+replay eligibility. A normal unchanged close can release the same
+checkpoint again. Context protection remains active throughout; adoption
+does not load a Tune, replay an edit, change transport, or start playback.
+
+A newer checkpoint attempt invalidates the proof. A playback request after
+release revokes it. At admission and claim the device compares the retained
+generation, activation, working and published edits, applied tempo and mute
+identities, and canonical checkpoint identity. A mutation that returns a
+visible setting to its prior value still changes its operation identity.
+Pending targets, unsettled state and a changed canonical backing block claim.
