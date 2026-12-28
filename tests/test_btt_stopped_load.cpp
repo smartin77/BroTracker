@@ -3788,7 +3788,7 @@ TEST_CASE(NewTuneCandidateFailurePreservesPreviousTuneAndDurableSession) {
     Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);
     WorkingSession metadata;CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);DrainPrivate(f);
     const auto session=DeviceSd::files[kSessionPath].bytes;const auto before=CandidateBytes(f.load->AcceptedBacking());
-    DeviceSd::fail_write=true;CHECK(f.load->BeginNew(16,"1234567890abcdef1234567890abcdef",true));
+    DeviceSd::fail_write=true;CHECK(f.load->BeginNew(32,"1234567890abcdef1234567890abcdef",true));
     for(unsigned i=0;i<200 && f.load->Busy();++i)f.load->Step(true);
     DeviceSd::fail_write=false;CHECK_EQ(f.load->phase(),LoadPhase::Failed);CHECK(!f.load->NewSessionPending());
     CHECK_EQ(CandidateBytes(f.load->AcceptedBacking()),before);CHECK_EQ(DeviceSd::files[kSessionPath].bytes,session);
@@ -3815,7 +3815,7 @@ TEST_CASE(BtxNewTuneReplacesLoadedEditedWholeTuneAndClearsAcceptedNameAndDestina
     CHECK_EQ(app.editor.Draft()->active_rows,32u);CHECK_EQ(app.editor.Draft()->cells[0][0].note,255u);
     CHECK_EQ(DeviceSd::files["/BroTracker/development/ordinary.btt"].bytes,original);
     SdBttSession session;BttSessionInfo info;btt::Document document;btt::Workspace work;
-    CHECK_EQ(session.Open(kSessionPath,info,document,work),PatternFileResult::Ok);CHECK_EQ(std::string(info.destination),"");CHECK_EQ(document.bpm,kDefaultTempo);
+    CHECK_EQ(session.Open(kSessionPath,info,document,work),PatternFileResult::Ok);CHECK_EQ(std::string(info.destination),"");CHECK_EQ(document.bpm,kDefaultTempo);CHECK_EQ(document.major,btt::kNativeVersion);
     document.backing.reset();CHECK(session.FinishRead());
 }
 
@@ -3823,7 +3823,7 @@ TEST_CASE(NewTuneCheckpointFailureDoesNotReportDurableSuccessOrErasePriorSession
     Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);
     WorkingSession metadata;CHECK_EQ(f.load->Checkpoint(metadata,true),PatternFileResult::Ok);DrainPrivate(f);
     const auto previous=DeviceSd::files[kSessionPath].bytes;
-    CHECK(f.load->BeginNew(16,"1234567890abcdef1234567890abcdef",true));f.Ready();
+    CHECK(f.load->BeginNew(32,"1234567890abcdef1234567890abcdef",true));f.Ready();
     if(f.load->phase()!=LoadPhase::Ready)return;
     f.Commit();DeviceSd::fail_write=true;
     CHECK(f.load->CheckpointNew(metadata)!=PatternFileResult::Ok);DeviceSd::fail_write=false;
@@ -5408,7 +5408,9 @@ TEST_CASE(SessionRam_failed_Pattern_overwrite_is_explicit_and_has_no_siblings) {
 
 TEST_CASE(SessionRam_repeated_New_uses_virtual_empty_source_without_payload_writes) {
     Fixture f;const auto writes=DeviceSd::write_calls;
-    for(unsigned rows:{16u,32u,64u,16u}) {
+    CHECK(!f.load->BeginNew(16,"0123456789abcdef0123456789abcdef",true));
+    CHECK(!f.load->BeginNew(64,"0123456789abcdef0123456789abcdef",true));
+    for(unsigned rows:{32u,32u,32u,32u}) {
         CHECK(f.load->BeginNew(rows,"0123456789abcdef0123456789abcdef",true));f.Ready();f.Commit();
         CHECK_EQ(f.control.Snapshot().active_rows,rows);CHECK(f.load->AcceptedBacking());
         BttWorkingTune model;CHECK_EQ(model.AdoptCandidate(f.load->AcceptedBacking()),btt::Result::Ok);

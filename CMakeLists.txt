@@ -185,7 +185,7 @@ add_executable(BroTrackerBttBackingTests tests/test_btt_backing.cpp tools/btt/fo
 target_include_directories(BroTrackerBttBackingTests PRIVATE tests tools/btt src)
 add_test(NAME BroTrackerBttBackingTests COMMAND BroTrackerBttBackingTests
     ${BROTRACKER_BTT_TEST_ARTIFACT_ROOT}/btt-backing-prototype)
-add_executable(BroTrackerBttFoundationTests tests/test_btt_foundation.cpp tools/btt/foundation.cpp)
+add_executable(BroTrackerBttFoundationTests tests/test_btt_foundation.cpp tests/test_btt_migration.cpp tools/btt/foundation.cpp)
 target_include_directories(BroTrackerBttFoundationTests PRIVATE tests tools/btt)
 add_test(NAME BroTrackerBttFoundationTests COMMAND BroTrackerBttFoundationTests
     ${BROTRACKER_BTT_TEST_ARTIFACT_ROOT}/btt-foundation)
@@ -601,6 +601,17 @@ add_executable(BroTrackerProductionBulkLinkTests tests/test_main.cpp tests/test_
 target_include_directories(BroTrackerProductionBulkLinkTests PRIVATE tests libraries/scheduler/src)
 target_link_libraries(BroTrackerProductionBulkLinkTests PRIVATE BroTrackerBulk)
 add_test(NAME BroTrackerProductionBulkLinkTests COMMAND BroTrackerProductionBulkLinkTests)
+
+# Offline native Tune migration.
+add_executable(BroTrackerBttMigrate tools/btt/migrate.cpp tools/btt/foundation.cpp)
+if(MINGW)
+    target_link_options(BroTrackerBttMigrate PRIVATE -municode)
+endif()
+
+add_test(NAME BroTrackerBttMigrationCli
+    COMMAND ${CMAKE_COMMAND} "-DMIGRATOR=$<TARGET_FILE:BroTrackerBttMigrate>"
+    "-DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/audit-current-session.btt"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_btt_migration_cli.cmake")
 
 # Developer-only complete BTT receiver validation, no delivery/editor routing.
 add_executable(BroTrackerBulkBttValidate tools/bulk_usb/validate_btt.cpp tools/btt/foundation.cpp)

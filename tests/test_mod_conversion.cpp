@@ -169,7 +169,7 @@ static void Names() {
     t.patterns=&definition;t.pattern_count=1;
     std::string long_name(65536,'x');btt::NewSample sample{1,"sample.wav",60,0,long_name.c_str()};
     t.samples=&sample;t.sample_count=1;FileBytes writer;
-    Check(btt::WriteTune(writer,t)==btt::Result::Capacity && writer.bytes.empty());
+    Check(btt::WriteTune(writer,t,btt::kLegacyVersion)==btt::Result::Capacity && writer.bytes.empty());
     // Individually legal sections can still exceed the existing 1 MiB file
     // profile. Refuse in composition preflight, before any resize/write call.
     struct UnusedWriter final:btt::Writer {
@@ -181,7 +181,7 @@ static void Names() {
     std::string section_name(60000,'x');std::array<btt::NewSample,18> large;
     for(unsigned i=0;i<large.size();++i)large[i]={i+1,"sample.wav",60,0,section_name.c_str()};
     t.samples=large.data();t.sample_count=unsigned(large.size());
-    Check(btt::WriteTune(untouched,t)==btt::Result::Capacity && !untouched.touched);
+    Check(btt::WriteTune(untouched,t,btt::kLegacyVersion)==btt::Result::Capacity && !untouched.touched);
 }
 int main(int argc,char** argv) {
     try {

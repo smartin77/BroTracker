@@ -31,6 +31,25 @@ host validator/rewriter subset below is implemented; `.btproj`/ZIP BTM
 details remain open. Existing working-session formats below retain their
 separately documented behavior.
 
+## Native BTT v2
+
+BTT v2.0 implements the fixed 32-row format approved in D0063. The four-byte
+family magic remains `BTT1`. The little-endian major at byte 4 is 2 and the
+minor at byte 6 is 0. Directory layout, CRC coverage, section and TLV framing,
+Tune metadata, stable IDs, instruments, Order List and cell codecs retain
+their v1 layout. A v2 `PATT` requires TLVs 2 (cells) and 3 (codec) and reserves
+the former row-count tag 1. Dense payloads contain exactly 32 ? Tune channels
+cells. Sparse indices address that same range.
+
+New native Tunes use v2. During migration, existing v1 Tunes remain loadable,
+editable and explicitly saveable in v1 with their stored geometry. Checkpoint
+and recovery continue to carry the accepted BTT version through the existing
+BTSC envelope. Boot and reconnect never convert a BTT. The legacy MOD importer
+continues to emit v1, which can be passed through the offline migrator.
+
+See [offline BTT migration](BTT_MIGRATION.md) for conversion limits, backup
+handling and usage. The v1 layout and earlier implementation notes follow.
+
 ## Approved two-session/direct-Save implementation (2026-12-21)
 
 The owner's latest storage approval takes precedence over historical candidate,

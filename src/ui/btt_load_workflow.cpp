@@ -437,7 +437,7 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
                 return;
             }
             if(btt_new_tune_)
-                tx_size_=std::snprintf(tx_,sizeof(tx_),"BTBTT1 NEW 1 %u %s\n",startup_blank_rows_,btt_new_identity_.c_str());
+                tx_size_=std::snprintf(tx_,sizeof(tx_),"BTBTT1 NEW 1 %u %s\n",btt::kNativeRows,btt_new_identity_.c_str());
             else if(btt_digest_request_)
                 tx_size_=std::snprintf(tx_,sizeof(tx_),"BTBTT1 LOAD2 1 %" PRIu32 " %" PRIu32 " %s\n",
                     btt_digest_request_.high,btt_digest_request_.low,btt_pending_path_.c_str());

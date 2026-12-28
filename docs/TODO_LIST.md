@@ -254,10 +254,14 @@ Project/Module packaging and XM remain deferred. Reuse existing
   [D0056](ARCHITECTURE_DECISIONS.md) [Scheduler](SCHEDULER.md)
 * [x] Approve fixed 32-row native Patterns and the future PAT playback and
   header contract. [D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns)
-* [ ] Update native BTT and evaluate implicit Pattern length. Add protected
-  migration for project Tunes and retained sessions, and update the MOD
-  importer. Preserve split identities and repeated Order List references.
-  Defer 16-row migration until suitable playback-flow FX exist.
+* [x] Implement fixed 32-row BTT v2 with implicit length and protected offline
+  migration for named v1 Tunes. Preserve split identities and repeated Order List
+  references. [Migration guide](BTT_MIGRATION.md)
+* [ ] Remove temporary v1 writing after the migration phase and retire legacy
+  runtime decoding once the retained-session and project transition is complete.
+* [ ] Qualify the migrated SD contents on hardware after owner synchronization.
+  Update the MOD importer separately and defer 16-row migration until there are
+  suitable playback-flow FX.
 * [ ] Simplify the native player and BTX navigation in stages. Remove paging
   and page suffixes and invert PAT only for the displayed playing Pattern.
   Preserve four rows per quarter note, 384 PPQ, existing mixed-length

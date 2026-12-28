@@ -792,7 +792,7 @@ bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready,Btt
     if(path!=path_)std::strcpy(path_,path);committed_cleanup_=false;reason_="pending";phase_=LoadPhase::Open;return true;
 }
 bool StoppedLoad::BeginNew(unsigned rows,const char* identity,bool ready) noexcept {
-    if(!identity || !ValidSessionLineage(identity) || (rows!=16 && rows!=32 && rows!=64))return false;
+    if(!identity || !ValidSessionLineage(identity) || rows!=kNativeRows)return false;
     bool nonzero=false;for(unsigned i=0;i<32;++i)nonzero|=identity[i]!='0';if(!nonzero)return false;
     if(!Begin("new-tune",1,ready))return false;
     new_tune_=true;new_rows_=rows;path_[0]=0;

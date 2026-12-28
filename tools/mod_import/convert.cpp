@@ -189,7 +189,7 @@ bool Convert(const Module& mod,const std::string& directory,Conversion& output,s
     tune.samples=samples.data();tune.sample_count=unsigned(samples.size());
     tune.patterns=definitions.data();tune.pattern_count=unsigned(definitions.size());
     auto bytes=std::make_shared<Bytes>();
-    if(btt::WriteTune(*bytes,tune)!=btt::Result::Ok)return fail("native BTT writer rejected conversion");
+    if(btt::WriteTune(*bytes,tune,btt::kLegacyVersion)!=btt::Result::Ok)return fail("native BTT writer rejected conversion");
     btt::Document checked;btt::Workspace work;
     if(btt::Validate(bytes,checked,work)!=btt::Result::Ok)return fail("native reader rejected generated BTT");
     if(checked.status.unresolved_instruments || checked.status.unresolved_patterns || checked.status.unsupported_values)

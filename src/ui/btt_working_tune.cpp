@@ -238,6 +238,8 @@ btt::Result BttWorkingTune::ImportPattern(uint32_t id,const RealtimePattern& sou
        !btt::Find(state_->document,"PATT",id))return btt::Result::Invalid;
     if(revision_==UINT64_MAX)return btt::Result::Capacity;
     if(source.active_channels!=state_->settings.channels)return btt::Result::Unsupported;
+    if(state_->document.major==btt::kNativeVersion && source.active_rows!=btt::kNativeRows)
+        return btt::Result::Unsupported;
     btt::Pattern pattern;pattern.rows=source.active_rows;pattern.channels=source.active_channels;pattern.ready=true;
     for(unsigned r=0;r<pattern.rows;++r)for(unsigned c=0;c<pattern.channels;++c) {
         const auto v=source.cells[r][c];uint32_t stable=0;
