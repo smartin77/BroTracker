@@ -129,6 +129,7 @@ int main(int argc, char* argv[]) try {
     BroTracker::HostLogf(log_file,BroTracker::HostLogLevel::Debug,"Controls", "Controls: Space START/PAUSE/CONTINUE when supported (legacy START/RESTART); Enter STOP/reset (stay); Ctrl+X/window close EXIT; Ctrl+Left/Right Load / Save; capability-gated automatic preview\n");
     WindowsHeaderInput header_input;
     bool display_failed = false;
+    auto logged_tune_title = BroTracker::TuneTitleState::Normal;
     DevInputTrace dev_input_trace;
     BroTracker::SetHostTraceFile(log_file);
     while (!controls.Quit()) {
@@ -262,6 +263,14 @@ int main(int argc, char* argv[]) try {
             "Space: START/RESTART | Enter: STOP | Ctrl+X: EXIT | KP +/-: BPM | Ctrl+Left: Load/Save", serial.PublicationStatus(), diagnostic_gains.Status(), serial.MidiStatus()};
         if(controls.Exiting())panel.publication_status=controls.ExitStatus();
         controls.DescribePattern(panel);
+        if (panel.tune_title_state != logged_tune_title) {
+            logged_tune_title = panel.tune_title_state;
+            using Title = BroTracker::TuneTitleState;
+            BroTracker::HostLog(log_file, BroTracker::HostLogLevel::Basic, "USB startup",
+                logged_tune_title == Title::Loading ? "Tune title: Loading..." :
+                logged_tune_title == Title::Unavailable ? "Tune title: Tune unavailable" :
+                "Tune title: normal");
+        }
         panel.btt_destination=serial.BttDestination();
         panel.midi_status+=std::string(" | ")+serial.MidiDelayStatus();
         panel.text=warning_text;

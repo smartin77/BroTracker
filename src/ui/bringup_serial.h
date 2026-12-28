@@ -896,6 +896,8 @@ private:
     std::uint32_t last_attempt_ = 0;
     std::uint32_t sent_at_ = 0;
     bool attempted_ = false;
+    bool port_opening_ = false;
+    bool editor_ready_logged_ = false;
     BroTracker::HostPatternPublication publication_;
     struct TuneActivation {
         BroTracker::PatternActivation activation;

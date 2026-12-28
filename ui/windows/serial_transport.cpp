@@ -22,8 +22,7 @@ namespace {
 // are considered; unrelated COM ports are never opened or sent probes.
 constexpr GUID ports_class{0x4d36e978,0xe325,0x11ce,{0xbf,0xc1,0x08,0x00,0x2b,0xe1,0x03,0x18}};
 class WindowsSerialTransport final : public SerialTransport {
-    enum State { Idle, Discovering, Opened, Failed };
-    std::atomic<State> state_{Idle};
+    std::atomic<OpenState> state_{OpenState::Failed};
     std::atomic<bool> stop_{false};
     std::atomic<bool> binary_{false};
     std::thread worker_;
@@ -87,11 +86,11 @@ class WindowsSerialTransport final : public SerialTransport {
         Log("discovery begin");
         const std::wstring device = Discover();
         Log("discovery end");
-        if (device.empty() || stop_) { state_ = Failed; return; }
+        if (device.empty() || stop_) { state_ = OpenState::Failed; return; }
         Log("COM open begin");
         HANDLE port = CreateFileW(device.c_str(), GENERIC_READ | GENERIC_WRITE,
                                   0, nullptr, OPEN_EXISTING, 0, nullptr);
-        if (port == INVALID_HANDLE_VALUE) { Fail("open failed (port may be busy or removed)"); state_ = Failed; return; }
+        if (port == INVALID_HANDLE_VALUE) { Fail("open failed (port may be busy or removed)"); state_ = OpenState::Failed; return; }
         Log("COM open complete; configuration begin");
         DCB config{}; config.DCBlength = sizeof(config);
         bool configured = GetCommState(port, &config);
@@ -106,9 +105,14 @@ class WindowsSerialTransport final : public SerialTransport {
         timeouts.WriteTotalTimeoutConstant = 100;
         configured = configured && SetCommState(port, &config) &&
             SetCommTimeouts(port, &timeouts) && PurgeComm(port, PURGE_RXCLEAR | PURGE_TXCLEAR);
-        if (!configured) { Fail("CDC configuration failed"); CloseHandle(port); state_ = Failed; return; }
+        if (!configured || stop_) {
+            if (!configured) Fail("CDC configuration failed");
+            CloseHandle(port);
+            state_ = OpenState::Failed;
+            return;
+        }
         Log("opened identified Teensy; 115200 8N1, DTR/RTS enabled");
-        state_ = Opened;
+        state_ = OpenState::Opened;
         bool first_state = true;
         char received_line[256]{}; unsigned received_used = 0;
         while (!stop_) {
@@ -182,21 +186,29 @@ class WindowsSerialTransport final : public SerialTransport {
         }
         CloseHandle(port);
         Log("serial handle closed");
-        state_ = Failed;
+        state_ = OpenState::Failed;
     }
 public:
     ~WindowsSerialTransport() override { Close(); if (worker_.joinable()) worker_.join(); }
     bool Open(FILE* log, const char*) override {
-        if (state_ == Opened && !stop_) return true;
-        if (state_ == Discovering || (stop_ && state_ == Opened)) return false;
+        return RequestOpen(log, nullptr) == OpenState::Opened;
+    }
+    OpenState RequestOpen(FILE* log, const char*) override {
+        const auto state = state_.load();
+        if (state == OpenState::Opened && !stop_) return state;
+        if (state != OpenState::Failed) return OpenState::Opening;
         if (worker_.joinable()) worker_.join(); // worker has already finished
         log_ = log; binary_ = false; stop_ = false; head_ = size_ = tx_size_ = 0; tx_result_ = 0;
-        state_ = Discovering;
+        state_ = OpenState::Opening;
         worker_ = std::thread([this] { Run(); });
-        return false;
+        return OpenState::Opening;
+    }
+    OpenState OpenProgress() override {
+        const auto state = state_.load();
+        return state == OpenState::Opened && stop_ ? OpenState::Opening : state;
     }
     void Close() override { stop_ = true; wake_.notify_one(); } // No UI-thread wait for serial I/O.
-    bool Healthy() override { return state_ == Opened && !stop_; }
+    bool Healthy() override { return state_ == OpenState::Opened && !stop_; }
     int Read(char* data, unsigned capacity) override {
         if (!Healthy()) return -1;
         std::lock_guard<std::mutex> lock(mutex_);

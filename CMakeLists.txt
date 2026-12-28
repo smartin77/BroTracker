@@ -282,6 +282,7 @@ add_executable(BroTrackerTests
     tests/test_instrument_availability.cpp
     tests/test_pattern_beat_colors.cpp
     tests/test_host_logging.cpp
+    tests/test_serial_open.cpp
     tests/test_host_config.cpp
     src/ui/font.cpp
     src/ui/text_renderer.cpp

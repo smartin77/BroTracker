@@ -85,6 +85,10 @@ void DevTraceRequest::Result(bool ok,const char* reason) noexcept {
 }
 DevTraceRequest::~DevTraceRequest(){if(file_&&!finished_)HostLogf(file_,HostLogLevel::Debug,"Trace request","end id=%llu name=%s outcome=returned; see decision/state/protocol",(unsigned long long)id_,name_);}
 HostLogLevel ClassifyHostDiagnostic(std::string_view source,std::string_view message) noexcept {
+    if(source=="Windows CDC" &&
+       (message=="discovery begin" || message=="discovery end" ||
+        message=="COM open begin" || message=="COM open complete; configuration begin" ||
+        message=="HELLO WriteFile complete")) return HostLogLevel::Basic;
     for(auto token:{"error","Error","fault","disabled","Invalid"})
         if(Contains(source,token)) return HostLogLevel::Basic;
     // Explicit payload filtering precedes general lifecycle/error classification.
@@ -93,7 +97,8 @@ HostLogLevel ClassifyHostDiagnostic(std::string_view source,std::string_view mes
     for(auto token:{"error","ERROR","failed","failure","fault","rejected","REJECTED","invalid","Invalid",
         "ignored","suppressed","confirmed","mismatch","Mismatch","Device identities reset","Draft not applied","unavailable","disabled","timeout","denied","disconnected","recover","uncertain",
         "File result:","Session persistence:","waiting","synchronized"," APPLIED "," SUPERSEDED ","connected:","opened:","opened identified","routing started","STATE PLAYING","STATE IDLE",
-        "STATE PAUSED","STATE ERROR","STARTED","STOPPED","CONTINUED","BTTEST1 PAUSED","waiting:"})
+        "STATE PAUSED","STATE ERROR","STARTED","STOPPED","CONTINUED","BTTEST1 PAUSED","waiting:",
+        "BTT current context restored:"})
         if(Contains(message,token)) return HostLogLevel::Basic;
     if(source=="Terminal" || source=="Configuration" || source=="Logging" || source=="Transport input") return HostLogLevel::Basic;
     return HostLogLevel::Debug;

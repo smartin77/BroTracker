@@ -92,9 +92,12 @@ The current PAT cell blocks provide a verified baseline. At 140 BPM, deployed
 Windows BTX and Teensy accepted 256-cell targets in 101–157 ms. Existing native
 tests and dArkOS build/package checks do not replace physical dArkOS qualification.
 
-1. Optimize Windows BTX asynchronous USB open detection. Measure launch, discovery,
-   port open, handshake, adoption and editor activation. The recorded Windows run
-   displayed Loading at 1,905 ms and the restored Tune at 3,222 ms.
+1. **Complete.** Windows BTX observes asynchronous CDC opening on the existing
+   service tick and retains bounded rediscovery after failure. Native regressions
+   passed. In three matched debug runs per build on Windows/Teensy, median
+   configured-port recognition fell from 969 ms to 42 ms, and median editor
+   readiness from 3,394 ms to 2,755 ms. Normal logging also passed same-boot
+   adoption on monitor 2. [Measurements](../_backyard/windows-btx-startup-optimization/REPORT.md)
 2. Establish the binary envelope, handshake and message IDs. Validate bounded
    parsing, version mismatch, stale connection state, disconnect and priority STOP.
 3. Migrate Pattern communication, including block readback, sparse edits and

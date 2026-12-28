@@ -17,6 +17,9 @@ public:
     enum class Result {Idle,Pending,Ready,Verified,Released,Failed,Saved,Unconfirmed};
     explicit BttBulkTransport(std::unique_ptr<SerialTransport>);
     bool Open(FILE*,const char*)override;
+    OpenState RequestOpen(FILE*,const char*) override;
+    OpenState OpenProgress() override;
+    void ResetOpenedLink();
     void Close()override;
     bool Healthy()override;
     int Read(char*,unsigned)override;

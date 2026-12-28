@@ -20,13 +20,26 @@ public:
 }
 BttBulkTransport::BttBulkTransport(std::unique_ptr<SerialTransport> p):native_(std::move(p)),driver_(*native_){}
 bool BttBulkTransport::Open(FILE* log,const char* device){
-    trace_log_=log;direct_cap_=direct_upload_=direct_commit_=false;direct_path_.clear();direct_pattern_.clear();
+    return RequestOpen(log,device)==OpenState::Opened;
+}
+SerialTransport::OpenState BttBulkTransport::RequestOpen(FILE* log,const char* device){
+    trace_log_=log;
+    const auto state=native_->RequestOpen(log,device);
+    if(state==OpenState::Opened)ResetOpenedLink();
+    return state;
+}
+SerialTransport::OpenState BttBulkTransport::OpenProgress() {
+    const auto state=native_->OpenProgress();
+    if(state==OpenState::Opened)ResetOpenedLink();
+    return state;
+}
+void BttBulkTransport::ResetOpenedLink(){
+    direct_cap_=direct_upload_=direct_commit_=false;direct_path_.clear();direct_pattern_.clear();
     commit_cap_=commit_sent_=commit_ack_=commit_report_saved_=false;commit_={};binding_.clear();commit_path_.clear();binding_at_=0;
     lost_=opening_=uploading_=upload_cap_=cancel_queued_=false;upload_snapshot_={};upload_result_=Result::Idle;result_=Result::Idle;error_.clear();
-    if(!native_->Open(log,device))return false;
     pump_.Reset(true,*this);driver_.at=driver_.size=driver_.pending=0;driver_.frozen=nullptr;
     received_.clear();legacy_.clear();entry_.clear();read_at_=entry_at_=text_pending_=0;text_frozen_=nullptr;
-    candidate_.reset();bytes_.clear();return true;
+    candidate_.reset();bytes_.clear();
 }
 void BttBulkTransport::Close(){native_->Close();pump_.Disconnect(*this);}
 bool BttBulkTransport::Healthy(){return !lost_ && native_->Healthy();}

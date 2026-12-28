@@ -359,7 +359,10 @@ void BringUpSerial::BeginExit(std::uint32_t now) {
     exit_tempo_=tempo_.Desired();exit_tempo_pending_=tempo_.Supported();exit_tempo_uncertain_=tempo_.Phase()==BroTracker::HostTempoPhase::Uncertain;
     start_queued_=false;transport_queued_=Command::None; // Whole unsent transport intent only; never abort a partially written line.
     exit_phase_=ExitPhase::Stopping;exit_status_="Stopping Teensy before saving latest edits...";
-    if(!connected_){FailExit("Teensy is disconnected; latest edits cannot be saved.");return;}
+    if(!connected_){
+        if(port_opening_){transport_->Close();port_opening_=false;}
+        FailExit("Teensy is disconnected; latest edits cannot be saved.");return;
+    }
     if(!MidiRecoveryStopped() && !stop_queued_ && pending_!=Command::Stop && !Stop())FailExit("STOP is unavailable; latest edits cannot be saved.");
     else if(MidiRecoveryStopped() && tempo_.Supported())tempo_.Refresh();
 }
@@ -583,6 +586,8 @@ void BringUpSerial::Disconnect(const char* reason)
     }
     transport_->Close();
     opened_ = false;
+    port_opening_ = false;
+    editor_ready_logged_ = false;
     connected_ = false;
     if(define_pending_)MarkDefinitionUnconfirmed();
     replace_supported_=relink_supported_=false;
@@ -785,6 +790,10 @@ void BringUpSerial::SyncEditor(LocalPatternEditor& editor, std::uint32_t now)
         host_view_=editor.Cursor();host_view_seen_=true;
     }
     editor.SetLocked(UserActionsBlocked() || exit_requested_ || file_action_==FileAction::Save || file_action_==FileAction::Session || file_action_==FileAction::PatternSave || !StartupPatternReady() || PublicationBusy());
+    if(connected_ && editor.Ready() && !editor.Locked() && !editor_ready_logged_){
+        editor_ready_logged_=true;
+        BroTracker::HostLogf(log_,BroTracker::HostLogLevel::Basic,"USB startup","editor ready host_ms=%u",now);
+    }
     publication_.RefreshAvailability(PublicationUnavailable(editor));
     if(std::strcmp(logged_preview_status_,preview_.Status())) {
         std::snprintf(logged_preview_status_,sizeof(logged_preview_status_),"%s",preview_.Status());
@@ -1962,14 +1971,27 @@ void BringUpSerial::ServiceSerial(std::uint32_t now)
         snapshot_requested_=false;
     if (!opened_)
     {
-        if (attempted_ && now - last_attempt_ < 1000) return;
-        attempted_ = true;
+        using OpenState = SerialTransport::OpenState;
+        OpenState state;
+        if (port_opening_) {
+            state = transport_->OpenProgress();
+        } else {
+            if (attempted_ && now - last_attempt_ < 1000) return;
+            attempted_ = true;
+            if(!connection_attempt_)connection_first_at_=now;
+            ++connection_attempt_;
+            BroTracker::HostLogf(log_,BroTracker::HostLogLevel::Debug,"Recovery attempt","trigger=%s attempt=%u elapsed_ms=%u deadline_ms=6000 operation=connect decision=attempt",btt_working_.Ready()?"retained-host-reconnect":"startup",connection_attempt_,now-connection_first_at_);
+            state = transport_->RequestOpen(log_, test_device_);
+        }
+        port_opening_ = state == OpenState::Opening;
+        if (port_opening_) return;
         last_attempt_ = now;
-        if(!connection_attempt_)connection_first_at_=now;
-        ++connection_attempt_;
-        BroTracker::HostLogf(log_,BroTracker::HostLogLevel::Debug,"Recovery attempt","trigger=%s attempt=%u elapsed_ms=%u deadline_ms=6000 operation=connect decision=attempt",btt_working_.Ready()?"retained-host-reconnect":"startup",connection_attempt_,now-connection_first_at_);
-        if (!transport_->Open(log_, test_device_)) {BroTracker::HostLog(log_,BroTracker::HostLogLevel::Debug,"Recovery attempt","operation=connect result=unavailable decision=retry-after-1000ms; no mutation replay");return;}
+        if (state == OpenState::Failed) {
+            BroTracker::HostLog(log_,BroTracker::HostLogLevel::Debug,"Recovery attempt","operation=connect result=unavailable decision=retry-after-1000ms; no mutation replay");
+            return;
+        }
         opened_ = true;
+        BroTracker::HostLogf(log_,BroTracker::HostLogLevel::Basic,"USB startup","host recognized open port host_ms=%u",now);
         Send(Command::Hello, now);
     }
     if (!transport_->Healthy()) { Disconnect(transport_->Error()); return; }

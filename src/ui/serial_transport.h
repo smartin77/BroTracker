@@ -5,8 +5,14 @@
 // Discovery must never send data to devices that do not match our identity.
 class SerialTransport {
 public:
+    enum class OpenState { Failed, Opening, Opened };
     virtual ~SerialTransport() = default;
     virtual bool Open(FILE* log, const char* test_device) = 0;
+    virtual OpenState RequestOpen(FILE* log, const char* test_device) {
+        return Open(log, test_device) ? OpenState::Opened : OpenState::Failed;
+    }
+    // Observe an outstanding asynchronous request without starting discovery.
+    virtual OpenState OpenProgress() { return OpenState::Failed; }
     // Optional platform-specific discovery result; default preserves other hosts.
     virtual bool AccessDenied() const { return false; }
     virtual void Close() = 0;
