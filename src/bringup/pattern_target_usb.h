@@ -95,6 +95,12 @@ public:
     bool ContextMatches(std::uint32_t expected,std::uint32_t authoritative) const noexcept {
         return expected==active_context && expected==authoritative;
     }
+    bool MatchesCheckpoint(const PatternBringUpStatus& status,std::uint32_t context,
+                           std::uint32_t pattern,std::uint32_t edit) const noexcept {
+        return contextual_only && status.transport==PatternTransportState::Stopped &&
+            ContextMatches(context,status.pattern_context) && pattern && pattern==active_pattern &&
+            !accepted.request && !status.pending_target_id && !status.pending_preview_id && status.working_id==edit;
+    }
     bool AllowsLegacyPreview(std::uint32_t authoritative) const noexcept {
         return !contextual_only && ContextMatches(active_context,authoritative);
     }

@@ -205,7 +205,7 @@ void BringUpSerial::FinishBttSave(BttSaveState state,const char* why) {
         session_save_recovery_required_=!session_save_succeeded_;
         host_checkpoint_failed_=!session_save_succeeded_;
         if(session_save_succeeded_) {
-            checkpoint_revision_=btt_save_.revision;checkpoint_lifetime_=btt_save_lifetime_;
+            checkpoint_revision_=btt_save_.revision;checkpoint_lifetime_=btt_save_lifetime_;checkpoint_pattern_=btt_save_pattern_id_;
             checkpoint_mute_=mute_.Mask();checkpoint_destination_=btt_destination_;checkpoint_view_=save_view_;
             session_lineage_persisted_=true;
         }
@@ -396,10 +396,14 @@ bool BringUpSerial::StartDirectTransfer(uint32_t now) {
     std::vector<uint8_t> path,pattern_bytes;
     if(btt_save_session_) {
         BroTracker::CompleteSessionInfo info;const auto& d=btt_save_snapshot_.Document();
-        info.bytes=d.saved_bytes;info.crc=d.whole_crc;info.pattern=btt_pattern_;
+        info.bytes=d.saved_bytes;info.crc=d.whole_crc;info.pattern=btt_save_pattern_id_;
         info.view={uint8_t(save_view_.row),uint8_t(save_view_.channel),uint8_t(save_view_.field),uint8_t(save_view_.header)};info.mute=mute_.Mask();
         std::strcpy(info.lineage,session_lineage_);std::strcpy(info.destination,btt_destination_.c_str());
-        path.resize(325);path[0]='S';if(!BroTracker::EncodeCompleteSession(info,path.data()+5))return false;
+        const bool contextual=HasOwnedContext();
+        if(contextual && !ContextCheckpointReady())return false;
+        path.resize(contextual?329:325);path[0]=contextual?'C':'S';
+        if(!BroTracker::EncodeCompleteSession(info,path.data()+5))return false;
+        if(contextual)BroTracker::PatternFilePut32(path.data()+325,pattern_target_.State()->working);
     }else {
         path.resize(6+btt_save_.target.size());path[0]=btt_save_export_?'P':'T';std::memcpy(path.data()+5,btt_save_.target.c_str(),btt_save_.target.size()+1);
     }
@@ -416,11 +420,28 @@ bool BringUpSerial::StartDirectTransfer(uint32_t now) {
     if(btt_save_export_){btt_save_.length=bulk_->UploadLength();btt_save_.raw_crc=bulk_->UploadRawCrc();btt_save_.btt_crc=0;}
     btt_save_phase_=BttSavePhase::Upload;return true;
 }
+bool BringUpSerial::ContextCheckpointReady()const {
+    const auto* state=pattern_target_.State();
+    if(!contextual_checkpoint_cap_ || !direct_cap_ || !device_facts_valid_ ||
+       !btt_working_.Ready() || !HasOwnedContext() || !TuneEditorOwnsActivation() ||
+       !state || !pattern_target_.Settled() || state->pattern!=tune_activation_.pattern ||
+       state->pending || state->pending_edit || preview_.UnsettledEdit() || tune_reconciliation_.target ||
+       tune_target_.request || tune_pending_.request || tune_outgoing_.uncertain_edit || btt_restore_hold_ || btt_restore_pending_ ||
+       btt_mismatch_ || continuity_pending_)return false;
+    const auto* remote=ReadPatternContext(tune_activation_.activation);
+    BroTracker::RealtimePattern retained;
+    return remote && ReadTuneTarget(state->pattern,retained) && BroTracker::SamePattern(retained,*remote);
+}
+
 bool BringUpSerial::StartDirectCheckpoint(uint32_t now) {
     if(!direct_cap_ || BttSaveInProgress() || !btt_working_.Ready() || !MidiRecoveryStopped() ||
        !FileIdle() || InstrumentVisitActive() || AbandonedInstrumentVisit() ||
        !mute_.Synchronized() || !tempo_.Synchronized())return false;
-    if(checkpoint_revision_==btt_working_.Revision() && checkpoint_lifetime_==btt_document_lifetime_ &&
+    const auto* state=pattern_target_.State();
+    const bool contextual=state && state->protected_preview;
+    if((contextual || tune_activation_.protected_preview) && !ContextCheckpointReady())return false;
+    btt_save_pattern_id_=contextual?state->pattern:btt_pattern_;
+    if(checkpoint_pattern_==btt_save_pattern_id_ && checkpoint_revision_==btt_working_.Revision() && checkpoint_lifetime_==btt_document_lifetime_ &&
        checkpoint_mute_==mute_.Mask() && checkpoint_destination_==btt_destination_ &&
        checkpoint_view_.row==save_view_.row && checkpoint_view_.channel==save_view_.channel &&
        checkpoint_view_.field==save_view_.field && checkpoint_view_.header==save_view_.header) {
@@ -439,6 +460,13 @@ bool BringUpSerial::StartDirectCheckpoint(uint32_t now) {
     btt_save_boot_=device_facts_.boot;btt_save_lifetime_=btt_document_lifetime_;
     btt_save_phase_=BttSavePhase::ContextRequest;btt_save_at_=now;btt_save_.state=BttSaveState::Pending;
     file_action_=FileAction::Session;file_requested_at_=now;session_save_succeeded_=session_save_recovery_required_=false;
+    if(contextual) {
+        btt_save_context_=state->context;
+        if(!StartDirectTransfer(now)) {
+            FailBttSave(BttSaveState::Failed,"Contextual session snapshot transfer refused");
+            return true;
+        }
+    }
     if(exit_requested_){exit_phase_=ExitPhase::Saving;exit_status_="Saving frozen complete session...";}
     return true;
 }
@@ -448,9 +476,10 @@ void BringUpSerial::ServiceHostCheckpoint(uint32_t now) {
     if(revision!=checkpoint_observed_ || mask!=checkpoint_observed_mute_) {
         checkpoint_observed_=revision;checkpoint_observed_mute_=mask;checkpoint_changed_at_=now;host_checkpoint_failed_=false;
     }
-    const bool dirty=revision!=checkpoint_revision_ || checkpoint_lifetime_!=btt_document_lifetime_ || mask!=checkpoint_mute_;
+    const bool dirty=revision!=checkpoint_revision_ || checkpoint_lifetime_!=btt_document_lifetime_ || mask!=checkpoint_mute_ ||
+        (HasOwnedContext() && tune_activation_.pattern!=checkpoint_pattern_);
     if(dirty && !host_checkpoint_failed_ && uint32_t(now-checkpoint_changed_at_)>=1000 &&
-       !exit_requested_ && !UserActionsBlocked() && !FilePending() && !PatternListBusy() && BttSaveSettled()) {
+       !exit_requested_ && !UserActionsBlocked() && !FilePending() && !PatternListBusy() && (HasOwnedContext()?ContextCheckpointReady():BttSaveSettled())) {
         save_view_=host_view_;(void)StartDirectCheckpoint(now);
     }
 }

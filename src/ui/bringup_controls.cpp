@@ -1306,6 +1306,7 @@ void BringUpControls::EndPatternNavigation() noexcept {
 }
 
 void BringUpControls::DescribePattern(HostPanelInformation& panel) const {
+    panel.protected_tune_unavailable=serial_.ProtectedTuneUnavailable();
     const auto& tune=serial_.WorkingTune();
     if(!tune.Ready()) return;
     const auto& patterns=tune.PatternList();

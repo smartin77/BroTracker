@@ -56,7 +56,7 @@ std::vector<uint8_t> Wav(){
     Put(b,24,44100,4);Put(b,28,88200,4);Put(b,32,2,2);Put(b,34,16,2);
     std::memcpy(b.data()+36,"data",4);Put(b,40,14000,4);return b;
 }
-std::vector<uint8_t> Tune(bool fx=false,bool missing=false,uint32_t bpm=14500,bool pattern_opaque=true,unsigned rows_a=0,unsigned rows_b=0) {
+std::vector<uint8_t> Tune(bool fx=false,bool missing=false,uint32_t bpm=14500,bool pattern_opaque=true,unsigned rows_a=0,unsigned rows_b=0,bool v2=false) {
     std::vector<uint8_t> tune,order,p1,p2;
     f::Tlv(tune,1,4,std::vector<uint8_t>(16,1));f::Tlv(tune,2,5,{'T','u','n','e'});
     f::Scalar(tune,3,4,bpm);f::Scalar(tune,4,1,8);f::Scalar(tune,5,4,100);f::Scalar(tune,6,4,1000);
@@ -77,9 +77,21 @@ std::vector<uint8_t> Tune(bool fx=false,bool missing=false,uint32_t bpm=14500,bo
     pattern.Clear(rows_b?rows_b:3);cell={};cell.note=60;cell.instrument=11;
     if(fx){cell.fx={601,602,603};cell.values={0,42,255};}pattern.Put(0,cell);
     cell={};cell.note=72;cell.instrument=22;pattern.Put(1,cell);CHECK(f::Encode(pattern,3,p2));
+    if(v2) {
+        CHECK_EQ(rows_a,32u);CHECK_EQ(rows_b,32u);
+        p1.erase(p1.begin(),p1.begin()+10);p2.erase(p2.begin(),p2.begin()+10); // v2 omits the row TLV.
+    }
     f::Tlv(p1,888,99,{0,251,41},false);if(pattern_opaque)f::Tlv(p2,889,99,{0,250,40},false);
     sections.push_back({"PATT",101,p1});sections.push_back({"PATT",303,p2});
-    sections.push_back({"XTRA",77,{0,1,255,7},false});return f::Envelope(sections);
+    sections.push_back({"XTRA",77,{0,1,255,7},false});
+    auto bytes=f::Envelope(sections);
+    if(v2) {
+        f::Patch(bytes,4,2,2);
+        auto crc=f::CrcStep(0xffffffffu,bytes.data(),20);
+        crc=f::CrcStep(crc,bytes.data()+24,unsigned(bytes.size())-24);
+        f::Patch(bytes,20,crc^0xffffffffu,4);
+    }
+    return bytes;
 }
 static SdSampleStreaming::Storage pcm;
 struct Fixture {
@@ -2086,10 +2098,26 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     struct UploadStorage final:btt::VerifiedBttUpload::Storage {
         BtxLoadPeer& p;
         explicit UploadStorage(BtxLoadPeer& peer):p(peer){}
-        bool Ready()override{return !p.force_playing && !p.force_paused && p.f.control.StorageReady();}
+        bool Ready()override{
+#ifdef BTT_RAM_SESSION
+            if(Owned() && p.f.load->DirectDescriptor().path.data[0]=='C')
+                return ContextReady(p.f.load->DirectDescriptor());
+            if(p.contextual_targets.contextual_only)return false;
+#endif
+            return Stopped();
+        }
+        bool Stopped()const{return !p.force_playing && !p.force_paused && p.f.control.StorageReady();}
+#ifdef BTT_RAM_SESSION
+        bool ContextReady(const bulk::Descriptor& d)const {
+            const auto* path=d.path.data;
+            const auto status=p.f.control.Snapshot();
+            return Stopped() && d.path.size==329 && status.mute_mask==path[33] &&
+                p.contextual_targets.MatchesCheckpoint(status,PatternFileU32(path+1),PatternFileU32(path+21),PatternFileU32(path+325));
+        }
+#endif
         bool Begin()override{return p.f.load->BeginUpload(Ready());}
 #ifdef BTT_RAM_SESSION
-        bool Begin(const bulk::Descriptor& d)override{return p.f.load->BeginDirect(d,Ready());}
+        bool Begin(const bulk::Descriptor& d)override{return p.f.load->BeginDirect(d,d.path.data[0]=='C'?ContextReady(d):Ready());}
 #endif
         int Write(uint32_t at,const uint8_t* b,unsigned n)override{return p.f.load->WriteUpload(at,b,n);}
         bool Seal()override{return p.f.load->SealUpload();}
@@ -2208,6 +2236,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         ascii.rx+="BTDEVICE1 FACTS 1 17681760 "+reported_boot+" initialized bridge\n";
 #ifdef BTT_RAM_SESSION
         if(hello && upload_cap)Reply("BTBULK1 DIRECTCAP 1\nBTBTT1 PIMPORTCAP 1\n");
+        if(hello && upload_cap && contextual_cap)Reply("BTBULK1 CONTEXTSESSION 1\n");
         if(hello && retained_sample_cap)Reply("BTINS1 RETAINEDCAP 1\nBTINS1 COLLECTIONCAP 1\n");
 #endif
         if(hello && target_cap)Reply("BTBTT1 TARGETCAP 1\n");
@@ -2577,8 +2606,8 @@ struct BtxApplication {
     Fixture device;BtxLoadPeer* peer;std::unique_ptr<BringUpSerial> serial;
     LocalPatternEditor editor;std::unique_ptr<BringUpControls> controls;uint32_t now=1;
     explicit BtxApplication(bool production_context=false,bool digest=false,bool retained_sample=false,
-                            unsigned rows_a=0,unsigned rows_b=0){
-        if(rows_a && rows_b) DeviceSd::files["/Tunes/test.btt"].bytes=Tune(false,false,14500,false,rows_a,rows_b);
+                            unsigned rows_a=0,unsigned rows_b=0,bool v2=false){
+        if(rows_a && rows_b) DeviceSd::files["/Tunes/test.btt"].bytes=Tune(false,false,14500,false,rows_a,rows_b,v2);
         CHECK(device.Begin());device.Ready();device.Commit();DrainPrivate(device);
         DeviceSd::files["/BroTracker/development/ordinary.btt"].bytes=Tune(false,false,15000);
         auto p=std::make_unique<BtxLoadPeer>(device);peer=p.get();peer->context_cap=production_context || digest;peer->digest_cap=digest;
@@ -2615,6 +2644,32 @@ struct BtxApplication {
         if(serial->PatternLoadResult()!=BringUpSerial::PatternLoadState::Succeeded)std::cerr<<"BTT app failed: "<<serial->PublicationStatus()<<" phase="<<unsigned(device.load->phase())<<" reason="<<device.load->reason()<<"\n";
         return serial->PatternLoadResult()==BringUpSerial::PatternLoadState::Succeeded;}
 };
+}
+TEST_CASE(SessionRam_FreshHostIdentifiesProtectedTuneWithoutTakingOwnership) {
+    Fixture device;
+    CHECK(device.Begin());device.Ready();device.Commit();
+    auto peer=std::make_unique<BtxLoadPeer>(device);
+    auto* wire=peer.get();
+    wire->context_cap=wire->contextual_cap=true;
+    wire->contextual_targets.Baseline(device.control.Snapshot().pattern_context);
+    wire->contextual_targets.active_pattern=303;
+    wire->contextual_targets.contextual_only=true;
+    wire->ascii.contextual=&wire->contextual_targets;
+    BringUpSerial serial(nullptr,std::move(peer));
+    LocalPatternEditor editor;
+    BringUpControls controls(serial,nullptr);
+    for(unsigned now=1;now<6000;now+=2) {
+        wire->now=now;serial.Tick(now);serial.SyncEditor(editor,now);controls.Tick(now);
+    }
+    CHECK(serial.Connected());
+    CHECK(serial.ProtectedTuneUnavailable());
+    CHECK(std::string_view(serial.Status()).find("Live Tune context unavailable")!=std::string_view::npos);
+    CHECK(serial.UserActionsBlocked());
+    CHECK(!serial.WorkingTune().Ready());
+    controls.Request(BringUpAction::ScreenLeft,"unowned contextual Tune",6001);
+    CHECK(!controls.LoadSaveScreen());
+    CHECK(serial.StopAvailable());
+    CHECK(!serial.RequestFile(BringUpSerial::FileAction::Session,6001));
 }
 TEST_CASE(BtxTuneContextHandoffKeepsPatternEditsAndRestoresRealtimeOwnership) {
     for(unsigned rows_a:{32u,64u}) for(unsigned rows_b:{32u,64u}) {
@@ -5132,6 +5187,95 @@ TEST_CASE(SessionRam_actual_BTX_named_Save_uses_edits_without_checkpoint_and_rej
         btt::Pattern p;CHECK_EQ(model.ReadPattern(303,p),btt::Result::Ok);CHECK_EQ(p.At(0).note,69u);}
     app.peer->force_playing=true;app.peer->Discovery(false);app.Pump(100);CHECK(!app.serial->RequestBttSave(app.editor,"Tunes/playing.btt",app.now,true));
     CHECK(!DeviceSd::files.count("/Tunes/playing.btt"));app.peer->force_playing=false;NoWorkingFiles();
+}
+TEST_CASE(SessionRam_contextual_close_checkpoints_both_stable_patterns) {
+    BtxApplication app(true,false,false,32,32,true);
+    auto& serial=*app.serial;
+    auto& editor=app.editor;
+    auto& peer=*app.peer;
+    const auto named=DeviceSd::files["/Tunes/test.btt"].bytes;
+    const auto order=serial.WorkingTune().Order();
+    CHECK(serial.Start());app.Pump(300);CHECK(serial.Playing());
+    editor.RestoreCursor({0,0});
+    CHECK(editor.Apply(EditorAction::SetValue,62));app.Pump(350);
+    for(unsigned i=0;i<180;++i)peer.AdvanceContext(64);
+    app.Pump(200);
+    CHECK(serial.PrepareTunePatternTarget(101,0,editor,app.now));app.Pump(1200);
+    const auto origin=peer.contextual_targets.active_context;
+    for(unsigned i=0;i<9000 && peer.contextual_targets.active_context==origin;++i)peer.AdvanceContext(64);
+    app.Pump(1200);
+    CHECK_EQ(serial.OwnedTunePattern(),101u);
+    editor.RestoreCursor({0,0});
+    CHECK(editor.Apply(EditorAction::SetValue,65));app.Pump(350);
+    for(unsigned i=0;i<180;++i)peer.AdvanceContext(64);
+    app.Pump(300);
+    CHECK(serial.Stop());app.Pump(200);
+    CHECK(!serial.RequestBttSave(editor,"Tunes/forbidden.btt",app.now,true));
+    CHECK(serial.ToggleChannelMute(4));app.Pump(100);
+    editor.RestoreCursor({3,2});
+    app.Pump(10);
+    serial.BeginExit(app.now);
+    for(unsigned i=0;i<2500 && !serial.ExitReady();++i)app.Pump(1);
+    CHECK(serial.ExitReady());
+    CHECK(serial.SessionSaveSucceeded());
+    CHECK_EQ(DeviceSd::files["/Tunes/test.btt"].bytes,named);
+    const auto& bytes=DeviceSd::files[kSessionPath].bytes;
+    CHECK(bytes.size()>320);
+    if(bytes.size()<=320)return;
+    CompleteSessionInfo info;
+    CHECK(DecodeCompleteSession(bytes.data(),info));
+    CHECK_EQ(info.pattern,101u);
+    CHECK_EQ(info.mute,16u);
+    CHECK_EQ(info.view.row,3u);CHECK_EQ(info.view.channel,2u);
+    CHECK_EQ(std::string_view(info.lineage),serial.SessionLineage());
+    CHECK_EQ(std::string_view(info.destination),"Tunes/test.btt");
+    CHECK_EQ(f::Get(bytes.data()+324,2),2u);
+    BttWorkingTune model;
+    CHECK_EQ(model.AdoptCandidate(std::make_shared<SavedBytes>(std::vector<uint8_t>(bytes.begin()+320,bytes.end()))),btt::Result::Ok);
+    CHECK_EQ(model.Order(),order);
+    btt::Pattern p;
+    CHECK_EQ(model.ReadPattern(303,p),btt::Result::Ok);CHECK_EQ(p.At(0).note,62u);CHECK_EQ(p.At(0).instrument,11u);
+    CHECK_EQ(model.ReadPattern(101,p),btt::Result::Ok);CHECK_EQ(p.At(0).note,65u);CHECK_EQ(p.At(0).instrument,22u);
+    app.controls.reset();app.serial.reset();RestartSessionDevice(app.device);
+    WorkingSession restored;
+    CHECK_EQ(RestoreEither(app.device,restored),PatternFileResult::Ok);
+    CHECK_EQ(app.device.load->pattern_id(),101u);
+    CHECK_EQ(app.device.load->projection().cells[0][0].note,65u);
+}
+TEST_CASE(SessionRam_context_identity_rejects_stale_or_unsettled_checkpoint) {
+    UsbPatternTargetState targets;
+    targets.Baseline(42);targets.active_pattern=101;
+    PatternBringUpStatus status{};
+    status.pattern_context=42;status.working_id=8;status.transport=PatternTransportState::Stopped;
+    CHECK(!targets.MatchesCheckpoint(status,42,101,8));
+    targets.contextual_only=true;
+    CHECK(targets.MatchesCheckpoint(status,42,101,8));
+    CHECK(!targets.MatchesCheckpoint(status,41,101,8));
+    CHECK(!targets.MatchesCheckpoint(status,42,303,8));
+    CHECK(!targets.MatchesCheckpoint(status,42,101,7));
+    status.pending_preview_id=9;
+    CHECK(!targets.MatchesCheckpoint(status,42,101,8));
+    status.pending_preview_id=0;status.pending_target_id=10;
+    CHECK(!targets.MatchesCheckpoint(status,42,101,8));
+    status.pending_target_id=0;status.transport=PatternTransportState::Paused;
+    CHECK(!targets.MatchesCheckpoint(status,42,101,8));
+}
+TEST_CASE(SessionRam_contextual_uncommitted_body_keeps_previous_recoverable) {
+    Fixture fixture;
+    const auto snapshot=EditedSnapshot();
+    auto path=SessionDescriptor(snapshot);
+    DirectStorage initial;
+    CHECK(WriteDirect(initial,snapshot,path));
+    const auto saved=DeviceSd::files[kSessionPath].bytes;
+    path[0]='C';path.resize(329);
+    DirectStorage interrupted;
+    CHECK(WriteDirect(interrupted,snapshot,path)); // VERIFIED body only, no contextual COMMIT.
+    CompleteSessionInfo info;
+    CHECK(!DecodeCompleteSession(DeviceSd::files[kSessionPath].bytes.data(),info));
+    CHECK_EQ(DeviceSd::files[kSessionPreviousPath].bytes,saved);
+    WorkingSession restored;
+    CHECK_EQ(RestoreEither(fixture,restored),PatternFileResult::BackupRetained);
+    CHECK_EQ(fixture.load->projection().cells[0][0].note,69u);
 }
 TEST_CASE(SessionRam_actual_BTX_checkpoint_complete_RAM_and_mutual_exclusion) {
     BtxApplication app(true,true);app.editor.RestoreCursor({});CHECK(app.editor.Apply(EditorAction::SetValue,70));app.Pump(100);

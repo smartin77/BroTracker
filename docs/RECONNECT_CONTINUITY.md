@@ -646,6 +646,31 @@ in the incoming context. This works while playing and after STOP. BTX releases
 handoff protection after the device reports that edit as working and complete
 readback matches the retained local revision. If delivery or application is
 uncertain, reconnect checks device state and readback. A differing or ambiguous
-result keeps protection in place without retransmission. Current firmware
-protects legacy persistence after transition. BTX keeps the working Tune dirty
-in RAM and issues no boundary write.
+result keeps protection in place without retransmission. A PAT handoff issues
+no boundary write.
+
+The owning BTX process can checkpoint a complete Tune once transport is
+stopped. BTX requires a matched boot and activation, a verified working
+Pattern matching the retained stable Pattern, and settled target, edit and
+recovery state. It freezes the complete working Tune, including outgoing and
+incoming Pattern edits, and records the active stable Pattern in the session.
+Protected contexts still reject named Tune and legacy storage writes. A fresh
+process cannot claim an unowned live Tune. After BTX closes, a Teensy reboot
+uses the saved canonical session and the existing previous-session fallback.
+
+Firmware advertises `BTBULK1 CONTEXTSESSION 1` for this session-only upload.
+In the boot-bound direct upload, the 329-byte descriptor path contains
+`C`, a little-endian 32-bit activation ID, the existing 320-byte BTSC header,
+and a little-endian 32-bit working edit ID. The header carries the selected
+stable Pattern and mute mask. Firmware matches these fields to the stopped
+activation, including the absence of pending targets and edits, at admission
+and again before commit. This is a consistency check on a trusted BTX client.
+BTX establishes complete Tune ownership through its retained document and
+verified handoff.
+
+The upload streams through the existing rollback rotation and validates
+the full BTT before it reports the body verified. The session header stays
+invalid until the checked commit. If the upload ends early, the previous
+valid session remains available to recovery. BTX confirms save and normal
+close only after the commit result. An uncertain reply is never replayed
+automatically.

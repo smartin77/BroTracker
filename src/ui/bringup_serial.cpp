@@ -156,7 +156,8 @@ bool BringUpSerial::RequestFile(FileAction action,std::uint32_t now,bool wait_fo
         const bool trace_result=[&]() -> bool {
     diagnostic_now_=now;
     if(const auto* state=pattern_target_.State(); state && state->protected_preview &&
-       (action==FileAction::Save || action==FileAction::PatternSave || action==FileAction::Session)) {
+       (action==FileAction::Save || action==FileAction::PatternSave ||
+        (action==FileAction::Session && !ContextCheckpointReady()))) {
         std::strcpy(file_status_,"Contextual Pattern active; device storage is protected");
         return false;
     }
@@ -202,7 +203,7 @@ bool BringUpSerial::RequestFile(FileAction action,std::uint32_t now,bool wait_fo
     }
     if(action==FileAction::Session) {
         if(wait_for_storage && !storage_ready_supported_) {std::strcpy(file_status_,"Session save readiness unsupported");return false;}
-        save_view_=view?*view:host_view_;session_save_succeeded_=session_save_recovery_required_=session_storage_ready_=false;session_ready_required_=wait_for_storage;
+        save_view_=view?*view:host_view_;session_save_succeeded_=session_save_recovery_required_=session_storage_ready_=false;session_ready_required_=wait_for_storage && !ContextCheckpointReady();
     }
     file_action_=action;file_requested_at_=now;
     std::strcpy(file_status_,action==FileAction::PatternSave?"Pattern Save queued; synchronizing working edits":action==FileAction::Save?"Save queued; synchronizing working edits":action==FileAction::Session?"Session save queued":"Load requested; current work retained until validation");
@@ -336,8 +337,10 @@ void BringUpSerial::FailExit(const std::string& reason) {
 void BringUpSerial::BeginExit(std::uint32_t now) {
     BroTracker::DevTraceRequest trace(log_,"BeginExit");
     if(exit_requested_)return;
-    CancelBttSave();
-    bulk_->ReleaseUpload();
+    if(!btt_save_session_ || !BttSaveInProgress()) {
+        CancelBttSave();
+        bulk_->ReleaseUpload();
+    }
     exit_requested_=true;exit_done_=false;exit_requested_at_=now;session_save_succeeded_=false;
     if(file_action_==FileAction::PatternSave) {
         // A zero Write result may already own bytes in the Windows worker.
@@ -406,8 +409,7 @@ void BringUpSerial::ServiceExit(std::uint32_t now) {
             if(!RequestFile(FileAction::Session,now,true)){FailExit(file_status_);return;}
         }
         if(file_action_!=FileAction::Session)return;
-        if(pending_!=Command::File)session_ready_required_=true;
-        if(!session_storage_ready_)return;
+        if(session_ready_required_ && !session_storage_ready_)return;
         exit_phase_=ExitPhase::Synchronizing;file_requested_at_=now;exit_status_="Storage ready; synchronizing latest edits...";
     }
     if(exit_phase_==ExitPhase::Synchronizing) {
@@ -470,7 +472,7 @@ void BringUpSerial::Disconnect(const char* reason)
     }
     if(btt_working_.Ready())btt_mismatch_=true;
     btt_restore_survived_=editor_seen_ || btt_working_.Ready();
-    direct_cap_=false;
+    direct_cap_=contextual_checkpoint_cap_=false;
     btt_context_cap_=btt_restore_pending_=btt_restore_offered_=btt_restore_hold_=false;
     btt_restoring_=false;btt_restore_readiness_=false;btt_private_pending_=true;btt_restore_dirty_=false;btt_restore_snapshot_.Clear();
     pattern_import_cap_=false;pattern_import_cancel_=0;pattern_import_snapshot_={};pattern_import_read_.Clear();
@@ -986,6 +988,7 @@ const char* BringUpSerial::Status() const
         if (start_unconfirmed_) return "Waiting - START result unknown";
         return "Waiting for Teensy USB";
     }
+    if(ProtectedTuneUnavailable()) return "Live Tune context unavailable. Power-cycle Teensy to restore the saved session.";
     if(!AudioTransportReady()) return AudioReadinessStatus();
     if(!MidiDelayReady())return MidiDelayStatus();
     if(startup_failed_) return "SD startup pattern failed/uncertain - see log; no automatic retry";

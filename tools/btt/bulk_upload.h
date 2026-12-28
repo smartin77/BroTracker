@@ -30,7 +30,7 @@ private:
     uint32_t offset_=0,checked_=0,crc_=0xffffffffu,max_step_us_=0;
     uint8_t phase_=0;
 #ifdef BTT_RAM_SESSION
-    uint8_t path_[325]{};
+    uint8_t path_[329]{};
 #endif
     void Timed(uint32_t start){const auto elapsed=uint32_t(storage_.Micros()-start);if(elapsed>max_step_us_)max_step_us_=elapsed;}
 public:
@@ -42,7 +42,7 @@ public:
         fault_=BroTracker::Bulk::Fault::Unsupported;
 #ifdef BTT_RAM_SESSION
         if(sender || d.object!=3 || !d.path.data || d.path.size>sizeof(path_) || d.path.size<6 ||
-           (d.path.data[0]!='S' && d.path.data[0]!='T' && d.path.data[0]!='P'))return false;
+           (d.path.data[0]!='S' && d.path.data[0]!='C' && d.path.data[0]!='T' && d.path.data[0]!='P'))return false;
         if(!d.revision || d.total<(d.path.data[0]=='P'?24u:32u) || d.total>1048576)return false;
         fault_=BroTracker::Bulk::Fault::Conflict;
         if(!storage_.Begin(d))return false;

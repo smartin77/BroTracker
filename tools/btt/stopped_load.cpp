@@ -45,7 +45,7 @@ bool StoppedLoad::ResumeDirectSource(bool completed) noexcept {
 }
 bool StoppedLoad::BeginDirect(const Bulk::Descriptor& d,bool ready) noexcept {
     if(!ready || upload_owned_ || Busy() || ExportActive() || SaveRecoveryPending() || !d.path.data ||
-       d.path.size<6 || d.path.size>sizeof(direct_path_) || PatternFileU32(d.path.data+1)!=accepted_generation_)return false;
+       d.path.size<6 || d.path.size>sizeof(direct_path_) || (d.path.data[0]!='C' && PatternFileU32(d.path.data+1)!=accepted_generation_))return false;
     for(unsigned i=0;i<2;++i)if(int(i)!=active_ && !direct_files_[i].Close())return false;
     if(!PrepareDirectSource())return false;
     std::memcpy(direct_path_,d.path.data,d.path.size);direct_descriptor_=d;direct_descriptor_.path={direct_path_,d.path.size};
@@ -58,6 +58,7 @@ bool StoppedLoad::BeginDirect(const Bulk::Descriptor& d,bool ready) noexcept {
 }
 Bulk::Outcome StoppedLoad::CommitDirect(WorkingSession* metadata) noexcept {
     if(!upload_owned_ || !direct_storage_.Verified())return Bulk::Outcome::Failed;
+    if(direct_path_[0]=='C' && !direct_storage_.Finalize(document_,work_))return Bulk::Outcome::Failed;
     if(direct_storage_.Session()) {
         CompleteSessionInfo info;if(!DecodeCompleteSession(direct_path_+5,info))return Bulk::Outcome::Failed;
         std::strcpy(active_path_,info.destination); // Match the verified session before emitting its receipt/CONTEXT.
@@ -1238,7 +1239,7 @@ void StoppedLoad::ServiceUploadCleanup(bool ready) noexcept {
 #ifdef BTT_RAM_SESSION
     if(!ready || !upload_release_)return;
     ReleaseDocument();sealed_.reset();
-    const bool completed=direct_storage_.Verified();
+    const bool completed=direct_path_[0]=='C'?direct_receipt_:direct_storage_.Verified();
     if(!direct_storage_.Release()){upload_code_=Code::Io;upload_cleanup_blocked_=true;return;}
     if(!ResumeDirectSource(completed)){upload_code_=Code::Io;playback_blocked_=true;reason_="source-reconciliation-required";}
     upload_owned_=upload_release_=false;

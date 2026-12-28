@@ -45,8 +45,10 @@ BROTRACKER_BULK_FLASH bool DescriptorValid(const Descriptor& d,bool download_req
     // 512-byte OPEN frame; legacy UTF-8 path validation remains unchanged.
     if(d.object==3) {
         if(download_request || !d.revision || d.total<24 || d.total>1048576 || d.base_present>1 ||
-           !d.path.data || d.path.size<6 || d.path.size>325)return false;
-        return d.path.data[0]=='S'?d.path.size==325 && !d.base_present && !d.base_length && !d.base_crc:
+           !d.path.data || d.path.size<6 || d.path.size>329)return false;
+        if(d.path.data[0]=='S' || d.path.data[0]=='C')
+            return d.path.size==(d.path.data[0]=='S'?325u:329u) && !d.base_present && !d.base_length && !d.base_crc;
+        return
             ((d.path.data[0]=='T' && d.path.size<=251) || (d.path.data[0]=='P' && d.path.size<=261 && !d.base_present && !d.base_length && !d.base_crc)) &&
             d.path.data[d.path.size-1]==0 &&
             !std::memchr(d.path.data+5,0,d.path.size-6);
@@ -136,7 +138,7 @@ BROTRACKER_BULK_FLASH Decoder::Event Decoder::Feed(uint8_t b,uint8_t* raw) noexc
 BROTRACKER_BULK_FLASH bool ParseDescriptor(Bytes bytes,Descriptor& d) noexcept {
     if(bytes.size<40 || !bytes.data)return false;
     const auto* p=bytes.data;const auto n=Le(p+36,2);
-    if(n>(Le(p,2)==3?325u:245u) || bytes.size!=40+n || Le(p+2,2) || Le(p+38,2))return false;
+    if(n>(Le(p,2)==3?329u:245u) || bytes.size!=40+n || Le(p+2,2) || Le(p+38,2))return false;
     Descriptor candidate;candidate.object=uint16_t(Le(p,2));
     candidate.revision=uint64_t(Le(p+4,4))|(uint64_t(Le(p+8,4))<<32);
     candidate.total=Le(p+12,4);candidate.raw_crc=Le(p+16,4);candidate.btt_crc=Le(p+20,4);

@@ -112,7 +112,7 @@ class DirectStorage {
     uint32_t length_=0,crc_=0,raw_=0;
     uint8_t pattern_bytes_[BroTracker::kPatternFileCapacity]{};
     bool pattern_=false,rotated_=false;
-    bool session_=false,owned_=false,sealed_=false,verified_=false,failed_=false;
+    bool contextual_=false,session_=false,owned_=false,sealed_=false,verified_=false,failed_=false;
 public:
     DirectFile& File(){return file_;}
     bool Rotated()const{return rotated_;}
@@ -126,11 +126,11 @@ public:
     bool Begin(const BroTracker::Bulk::Descriptor& d,Document& scratch,Workspace& work) {
         using namespace BroTracker;
         if(owned_ || Failed() || !d.path.data || d.path.size<6 || !d.revision || d.total<24 || d.total>1048576)return false;
-        rotated_=false;session_=d.path.data[0]=='S';pattern_=d.path.data[0]=='P';
+        rotated_=false;contextual_=d.path.data[0]=='C';session_=contextual_ || d.path.data[0]=='S';pattern_=d.path.data[0]=='P';
         if((!pattern_ && d.total<32) || (pattern_ && d.total>sizeof(pattern_bytes_)))return false;
         if(session_) {
             CompleteSessionInfo info;
-            if(d.path.size!=325 || !DecodeCompleteSession(d.path.data+5,info) || info.bytes!=d.total || info.crc!=d.btt_crc ||
+            if(d.path.size!=(contextual_?329u:325u) || !DecodeCompleteSession(d.path.data+5,info) || info.bytes!=d.total || info.crc!=d.btt_crc ||
                d.base_present || d.base_length || d.base_crc)return false;
             std::memcpy(header_,d.path.data+5,320);std::strcpy(target_,kSessionPath);
             // Validate current before retiring anything; never rotate an invalid
@@ -208,6 +208,10 @@ public:
             if(!BroTracker::DecodeCompleteSession(header_,info) || !Find(doc,"PATT",info.pattern)){failed_=true;return false;}
         }
         doc.backing.reset();doc.accepted=false;
+        if(contextual_)return file_.Close() && (verified_=true);
+        return Finalize(doc,work);
+    }
+    bool Finalize(Document& doc,Workspace& work) {
         // Finalize session only after both transport CRC and native validation.
         if(session_ && !file_.Header(header_)){failed_=true;return false;}
         const auto result=file_.Open(target_,session_,doc,work);

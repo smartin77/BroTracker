@@ -118,7 +118,8 @@ namespace
         pattern_tempo_stream << pattern_hundredths / 100 << '.' << std::setfill('0') << std::setw(2) << pattern_hundredths % 100;
         const std::string tempo = pattern_tempo_stream.str();
         const Color tempo_color = live && live->tempo_pending ? editing_frame : header_value;
-        const std::string title(BroTracker::ResolveTuneTitle(host.project_name,host.btt_destination));
+        const std::string title(BroTracker::ResolveTuneTitle(
+            host.project_name,host.btt_destination,host.protected_tune_unavailable));
 
         {
             constexpr int y = 9;

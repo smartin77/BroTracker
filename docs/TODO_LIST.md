@@ -257,11 +257,32 @@ Project/Module packaging and XM remain deferred. Reuse existing
 * [x] Implement fixed 32-row BTT v2 with implicit length and protected offline
   migration for named v1 Tunes. Preserve split identities and repeated Order List
   references. [Migration guide](BTT_MIGRATION.md)
+* [x] Complete the authorized physical SD cleanup and migrate the retained named
+  Tunes and both canonical session payloads to BTT v2. Verify originals and the
+  synchronized backup, and exercise current and rollback selection offline
+  against the installed session bytes.
 * [ ] Remove temporary v1 writing after the migration phase and retire legacy
   runtime decoding once the retained-session and project transition is complete.
-* [ ] Qualify the migrated SD contents on hardware after owner synchronization.
-  Update the MOD importer separately and defer 16-row migration until there are
-  suitable playback-flow FX.
+* [x] Verify BTT v2 boot recovery and named Tune validation on the replacement
+  FAT32 card. Exercise JOES04 looping, contextual edits, prepared target
+  replacement and late-target handling through the production serial path.
+* [x] Verify Windows BTX startup from the saved v2 session, Load/Save
+  navigation, theme checkpoint and BTX reopen, and JOES04 transport,
+  Pattern handoff and reversible edits in the deployed UI.
+* [x] Identify the protected live Tune when fresh BTX cannot verify ownership.
+  Preserve the readiness and session-save guards.
+* [ ] Define safe fresh-process adoption of an unowned live Tune context.
+  Until then, a fresh BTX cannot edit, navigate or checkpoint that context.
+  The authorized close test confirmed that it exits without a checkpoint.
+* [x] Verify the Windows position ribbon across a PAT handoff and on pause.
+* [ ] Qualify accelerated PAT browsing through target commit. A held Page Down
+  issued a second target transfer, but only the first target committed.
+* [x] Qualify the session-only contextual checkpoint on production hardware.
+  Confirmed normal close, cold recovery of JOES04 PAT 02 and Windows BTX adoption.
+  The approved contract is in RECONNECT_CONTINUITY.md.
+* [ ] Qualify physical dArkOS controls and audible playback.
+* [ ] Update the MOD importer separately and defer 16-row migration until
+  suitable playback-flow FX exist.
 * [ ] Simplify the native player and BTX navigation in stages. Remove paging
   and page suffixes and invert PAT only for the displayed playing Pattern.
   Preserve four rows per quarter note, 384 PPQ, existing mixed-length

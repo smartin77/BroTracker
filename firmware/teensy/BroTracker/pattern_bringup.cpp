@@ -378,6 +378,7 @@ namespace
     void SubmitTransport(PatternRequest);
     bool BulkSettled();bool BulkDrained();
     bool BttIdle();
+    PatternBringUpStatus Snapshot();
     DMAMEM Bulk::Buffers g_link_buffers;
     Bulk::TextStorage g_command_workspace;
     struct LinkRouting final:ProductionBulkLink::Routing {
@@ -400,11 +401,40 @@ namespace
         uint32_t Micros()override{return micros();}
     } g_download_provider;
     btt::CurrentBttDownload g_download(g_download_provider);
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
+    BTT_FLASHMEM("context_checkpoint") bool ContextCheckpointMatches(const Bulk::Descriptor& d) {
+        if(!ContextProtected() || !d.path.data || d.path.size!=329 || d.path.data[0]!='C')return false;
+        const auto status=Snapshot();
+        const auto* path=d.path.data;
+        return status.working_id==g_working.working_id && status.mute_mask==path[33] &&
+            g_usb_targets.MatchesCheckpoint(status,PatternFileU32(path+1),PatternFileU32(path+21),PatternFileU32(path+325));
+    }
+#endif
     struct UploadStorage final:btt::VerifiedBttUpload::Storage {
-        bool Ready()override{return !ContextProtected() && g_protocol_connected && BulkSettled() && BttIdle();}
+        bool Ready()override{
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
+            if(ContextProtected() || (Owned() && g_btt_load.DirectDescriptor().path.data[0]=='C'))
+                return Owned() && ContextReady(g_btt_load.DirectDescriptor());
+#endif
+            return !ContextProtected() && g_protocol_connected && BulkSettled() && BttIdle();
+        }
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
+        BTT_FLASHMEM("context_upload_ready") bool ContextReady(const Bulk::Descriptor& d) {
+            return g_protocol_connected && BulkSettled() && BttIdle() && ContextCheckpointMatches(d);
+        }
+#endif
         bool Begin()override{return g_btt_load.BeginUpload(Ready());}
 #ifdef BTT_RAM_SESSION
-        bool Begin(const Bulk::Descriptor& d)override{return g_btt_load.BeginDirect(d,Ready());}
+        bool Begin(const Bulk::Descriptor& d)override{
+            if(d.path.data[0]=='C') {
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+                return g_btt_load.BeginDirect(d,ContextReady(d));
+#else
+                return false;
+#endif
+            }
+            return g_btt_load.BeginDirect(d,Ready());
+        }
 #endif
         int Write(uint32_t at,const uint8_t* p,unsigned n)override{return g_btt_load.WriteUpload(at,p,n);}
         bool Seal()override{return g_btt_load.SealUpload();}
@@ -422,7 +452,13 @@ namespace
         }
         Bulk::Outcome Commit()override{
 #ifdef BTT_RAM_SESSION
-            const auto outcome=!ContextProtected() && BttIdle()?g_btt_load.CommitDirect(&g_session):Bulk::Outcome::Failed;
+            if(!Owned())return Bulk::Outcome::Failed;
+            bool ready=!ContextProtected() && BttIdle();
+#ifdef BROTRACKER_USB_PATTERN_TARGET
+            const auto& d=g_btt_load.DirectDescriptor();
+            if(d.path.data[0]=='C')ready=ContextReady(d);
+#endif
+            const auto outcome=ready?g_btt_load.CommitDirect(&g_session):Bulk::Outcome::Failed;
             if(outcome==Bulk::Outcome::Ok && Owned()) {
                 g_session_saved_valid=g_session.lineage_persisted;
                 if(g_session_saved_valid)g_session_save.Completed(PatternFileResult::Ok);
@@ -550,7 +586,7 @@ namespace
         if(advertise_snapshot) {
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
             (void)QueueLine(ProductionBulkLink::Capable(g_identity.Facts().boot)?
-                "BTDEVICE1 CAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTBULK1 DIRECTCAP 1\n":"BTDEVICE1 CAP 1\n");
+                "BTDEVICE1 CAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTBULK1 DIRECTCAP 1\nBTBULK1 CONTEXTSESSION 1\n":"BTDEVICE1 CAP 1\n");
 #else
             (void)QueueLine("BTDEVICE1 CAP 1\n");
 #endif

@@ -246,6 +246,7 @@ void BringUpSerial::StartBttRestore(uint32_t now){
 bool BringUpSerial::BttLine(uint32_t now){
     const std::string_view line(line_,used_);
     if(PatternImportLine(line,now))return true;
+    if(line=="BTBULK1 CONTEXTSESSION 1"){contextual_checkpoint_cap_=connected_;return true;}
     if(line=="BTBULK1 DIRECTCAP 1"){direct_cap_=connected_;bulk_->AllowDirect(direct_cap_);return true;}
     if(line=="BTBTT1 HANDOFFCAP 1"){handoff_cap_=connected_;return true;}
     if(line=="BTBTT1 PEXPORTCAP 1"){pattern_export_cap_=connected_;return true;}
@@ -650,7 +651,7 @@ void BringUpSerial::AdoptBtt(const btt::Document& document){
         btt_restore_pending_=btt_restore_hold_=btt_restoring_=false;btt_restore_install_=true;
         startup_decided_=true;initial_sync_ready_=true;
         if(direct_cap_ && session_lineage_persisted_){checkpoint_revision_=btt_working_.Revision();checkpoint_lifetime_=btt_document_lifetime_;
-            checkpoint_mute_=mute_.Mask();checkpoint_destination_=btt_context_path_;checkpoint_view_=host_view_;host_checkpoint_failed_=false;}
+            checkpoint_pattern_=btt_pattern_;checkpoint_mute_=mute_.Mask();checkpoint_destination_=btt_context_path_;checkpoint_view_=host_view_;host_checkpoint_failed_=false;}
         // Drop old preview readbacks only after validated complete adoption.
         // This does not reset session-owned cursor/view or mute.
         preview_.FileLoaded();

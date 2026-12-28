@@ -64,6 +64,7 @@ struct HostPanelInformation
     unsigned browsed_page=0;
     uint32_t btt_tempo_hundredths=0;
     std::string_view project_name{},btt_destination{};
+    bool protected_tune_unavailable=false;
 };
 
 void RenderMainScreen(

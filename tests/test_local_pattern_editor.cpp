@@ -23,6 +23,8 @@ TEST_CASE(TuneHeaderResolvesProjectThenAcceptedFilenameThenNewTune) {
     CHECK_EQ(ResolveTuneTitle({},"C:\\Tunes\\Restored.BTT"),"Restored.BTT");
     CHECK_EQ(ResolveTuneTitle({},"restored.btt"),"restored.btt");
     CHECK_EQ(ResolveTuneTitle({},{}),"new tune");
+    CHECK_EQ(ResolveTuneTitle({},{},true),"Tune unavailable");
+    CHECK_EQ(ResolveTuneTitle({},"Tunes/ordinary.btt",true),"ordinary.btt");
 }
 
 TEST_CASE(TuneHeaderUsesDocumentIdentityInDeviceAndBrowserModesWithoutChangingLayout) {

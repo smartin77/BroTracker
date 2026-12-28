@@ -270,7 +270,7 @@ bool BttBulkTransport::CommitUpload(uint32_t id,const char* path,const BroTracke
 
 bool BttBulkTransport::UploadDirect(BroTracker::BttWorkingSnapshot snapshot,const char* boot,uint32_t now,
     std::vector<uint8_t> destination,const BroTracker::BttTargetFacts& base,std::vector<uint8_t> pattern) {
-    if(!direct_cap_ || destination.size()<6 || destination.size()>325)return false;
+    if(!direct_cap_ || destination.size()<6 || destination.size()>329)return false;
     const bool old=upload_cap_;upload_cap_=true;
     const bool ok=Upload(std::move(snapshot),boot,now);upload_cap_=old;
     if(!ok)return false;

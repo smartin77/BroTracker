@@ -469,6 +469,10 @@ public:
     bool TuneLoadAvailable()const{return connected_ && btt_cap_ && download_cap_;}
     bool FileBrowserAvailable()const{return connected_ && file_browser_supported_ && path_supported_;}
     const BroTracker::BttWorkingTune& WorkingTune()const{return btt_working_;}
+    bool ProtectedTuneUnavailable() const {
+        const auto* target=pattern_target_.State();
+        return connected_ && target && target->protected_preview && !btt_working_.Ready();
+    }
     bool BttModelDirty()const{return btt_working_.Ready() && btt_working_.Revision()!=btt_adopted_revision_;}
     bool BttMismatch()const{return btt_mismatch_;}
     bool BttLoadInProgress()const{return BttLoading();}
@@ -686,6 +690,9 @@ private:
     unsigned checkpoint_mute_=0,checkpoint_observed_mute_=0;
     std::string checkpoint_destination_;
     EditCursor checkpoint_view_{};
+    bool contextual_checkpoint_cap_=false;
+    uint32_t checkpoint_pattern_=0,btt_save_pattern_id_=0;
+    bool ContextCheckpointReady()const;
     bool StartDirectCheckpoint(uint32_t);
     bool StartDirectTransfer(uint32_t);
     void ServiceHostCheckpoint(uint32_t);

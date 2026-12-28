@@ -60,7 +60,7 @@ class StoppedLoad : private Reader,private ReaderControl {
     DirectFile direct_files_[2];
     DirectStorage direct_storage_;
     bool direct_sources_session_[2]{};
-    uint8_t direct_path_[325]{};
+    uint8_t direct_path_[329]{};
     Bulk::Descriptor direct_descriptor_{};
     bool direct_receipt_=false;
     char direct_saved_path_[256]{};
@@ -103,9 +103,10 @@ class StoppedLoad : private Reader,private ReaderControl {
     bool PrepareDirectSource() noexcept;
     bool ResumeDirectSource(bool completed) noexcept;
 public:
-    bool BeginDirect(const Bulk::Descriptor&,bool ready) noexcept;
+    BTT_FLASHMEM("direct_upload_begin") bool BeginDirect(const Bulk::Descriptor&,bool ready) noexcept;
+    const Bulk::Descriptor& DirectDescriptor()const noexcept{return direct_descriptor_;}
     bool DirectCommitReady()const noexcept{return direct_storage_.Verified();}
-    Bulk::Outcome CommitDirect(WorkingSession* metadata=nullptr) noexcept;
+    BTT_FLASHMEM("direct_upload_commit") Bulk::Outcome CommitDirect(WorkingSession* metadata=nullptr) noexcept;
 private:
 #endif
     FsBackend backend_{true};
