@@ -1844,7 +1844,7 @@ playback implementation or changes to the native-rate baseline.
 The current engine and file formats support stored lengths of 16, 32 or 64
 rows per Pattern, including mixed-length Tunes. The BTX host default for
 blank Pattern creation is 32 rows and leaves existing Patterns intact.
-[D0062](#d0062---uniform-pattern-length-within-a-tune) defines the future
+[D0063](#d0063---fixed-32-row-native-patterns) defines the future
 native Tune authoring rule. Stored length is distinct from playback flow and from the
 number of rows visible in the UI. Row numbering remains a presentation choice
 per [D0016](#d0016---pattern-row-numbering), with zero-based internal indices.
@@ -1994,8 +1994,8 @@ route through serial negotiation; it is not a host playback-device selector.
 See `TEENSY_AUDIO_ARCHITECTURE.md` for precedence and restart requirements.
 Built-in defaults are always available: schema version 1 and new-pattern length
 32 rows. The current host creation preference accepts 16, 32 and 64 rows and
-leaves existing Patterns intact. Future Tune-wide length configuration belongs
-to Project/Tune settings under [D0062](#d0062---uniform-pattern-length-within-a-tune).
+leaves existing Patterns intact. The approved future native geometry is fixed
+under [D0063](#d0063---fixed-32-row-native-patterns).
 
 Windows and ArkOS resolve `config/config.ini` beside the loaded executable using
 SDL_GetBasePath, independent of launch working directory (location corrected
@@ -2171,6 +2171,8 @@ records design only.
 
 ## D0062 - Uniform Pattern length within a Tune
 
+Historical decision. Superseded by [D0063](#d0063---fixed-32-row-native-patterns).
+
 A future native Tune will have one configured Pattern length in Project/Tune
 settings. All its Patterns will use that length. Users will choose 32 or 64
 rows for the Tune as a whole. A 16-row Tune setting remains deferred.
@@ -2193,3 +2195,64 @@ require separate decisions.
 The current engine, file formats, import behavior, runtime validation and
 navigation retain their mixed-length capabilities and regression coverage.
 Playback scheduling remains as implemented.
+
+## D0063 - Fixed 32-row native Patterns
+
+All native Patterns will contain exactly 32 stored rows. Project and Tune
+share this fixed geometry. Future implementation stages remove variable
+stored length and Pattern paging from native authoring and playback.
+Future playback-flow FX such as Pattern Break provide shorter effective
+playback. The current implementation retains its mixed lengths and paging
+until those stages land.
+
+At four rows per quarter note, a Pattern spans two bars in 4/4. The geometry
+supports sequencer-oriented composition and realtime editing, with reusable
+Patterns and variations arranged through the Order List. Matching geometry
+simplifies whole-Pattern and single-channel Copy/Paste in BTX and reduces
+Teensy memory and implementation complexity. A 32-row by 16-channel Pattern
+has the same cell payload capacity as 64 rows by eight channels. Realtime
+channel scaling and optional PSRAM require separate evaluation. Preserve
+eight-channel operation without PSRAM.
+
+### Fixed-32 PAT playback and display
+
+The active Pattern loops until another prepared target commits or transport
+pauses or stops. A PAT change selects one replaceable pending transition
+target. Teensy completes the current Pattern first. The latest successfully
+accepted target takes precedence. If a newer selection is still being
+prepared at the boundary, Teensy uses the previous accepted compatible
+target if available, or continues the active Pattern. Playback never waits
+for BTX or USB. Preserve state-based handoff protection, realtime editing,
+voice continuation, authoritative Teensy timing and the paused-row replay
+contract in D0054. A fixed four-row lock remains outside this contract.
+
+PAT identifies the displayed Pattern. Invert its value using the existing
+playback-mode visual style only while the displayed Pattern is actually
+playing. An uncommitted browsed or accepted target has no playing inversion.
+Remove page suffixes when fixed-32 navigation is implemented.
+
+### BTT and migration
+
+Updating the unpublished native BTT schema for fixed 32 rows is approved.
+Evaluate making the row count implicit. Keep legacy decoding as needed for
+migration tooling. Permanent legacy realtime compatibility is outside the
+target architecture.
+
+Split every 64-row Pattern into two independent 32-row Patterns. Keep its
+stable ID for the first half and allocate a fresh ID for the second half.
+Replace every Order List occurrence with the ordered pair, including repeated
+occurrences. Update existing project Tunes and the MOD importer in future
+tasks. Protect source data and retained sessions during migration, and defer
+16-row migration until appropriate playback-flow FX exist.
+
+Fixed-32 PAT intentionally loops only the selected 32-row Pattern. Migration
+can proceed before TUN playback. Full converted arrangement playback requires
+future POS sequencing.
+
+### Resource verification
+
+The production-profile ARM ELF used in the analysis measured 128,832 bytes
+of static DTCM and 223,552 bytes of static RAM2. The modeled reduction from
+shrinking nine eight-channel Pattern copies is 6,912 payload bytes of DTCM.
+That reduction remains an estimate until a fixed-32 build is linked. CPU,
+Flash, ITCM bank recovery and wider-channel feasibility remain unverified.

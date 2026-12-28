@@ -112,8 +112,9 @@ end. The full rules and pending decisions are in
 ### Approved navigation contract and implemented foundation
 
 The [Pattern navigation/playback contract](UI_SCREEN_MAP.md#mode-table) is
-canonical for Playing PgUp/PgDn, independent target-entry page selection, and
-state-based protection during unresolved Pattern handover. Held navigation uses
+canonical for the currently implemented Playing PgUp/PgDn, independent
+target-entry page selection, and state-based protection during unresolved
+Pattern handover. Held navigation uses
 the existing repeat timing. Ordinary PAT browsing and a pending target's
 entry-page selection survive release. With no pending target, the entry-page
 chords temporarily browse the active Pattern's pages. Release restores
@@ -132,6 +133,11 @@ Pattern/page, independently of editor browsing. See the contract for deferred
 Play Page/LIVE and unresolved policies. The approved future handheld R2
 direction mappings require physical availability and mapping verification.
 The controls table above describes implemented behavior.
+
+The approved fixed-32 PAT design removes page selection and page suffixes.
+PAT will identify the displayed Pattern and invert its value only while that
+Pattern is actually playing.
+[D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns)
 The [same-Pattern foundation notes](UI_SCREEN_MAP.md#current-implementation-differences)
 identify completed paging/following, paused ribbon removal, same-Pattern Continue
 page return, held-value cancellation and Playing page-local arrows and headers.

@@ -252,14 +252,19 @@ Project/Module packaging and XM remain deferred. Reuse existing
   ordering, sounding audio/MIDI and deferred OFF handling, optional Stop At End behavior and
   temporary playback ranges. Resolve FX conflict/invalid-target and undo rules.
   [D0056](ARCHITECTURE_DECISIONS.md) [Scheduler](SCHEDULER.md)
-* [x] Record the future native Tune policy of one configured 32- or 64-row
-  Pattern length and the approved length conversion direction.
-  [D0062](ARCHITECTURE_DECISIONS.md#d0062---uniform-pattern-length-within-a-tune)
-* [ ] Design Project/Tune length settings and conversion details, including
-  stable identities, FX references and data protection. Defer 16-row conversion.
-  Preserve four rows per quarter note and 384 PPQ. LPB remains deferred.
-* [ ] Decide future import normalization and migration of mixed-length Tunes
-  separately. Preserve current mixed-length behavior and regression coverage.
+* [x] Approve fixed 32-row native Patterns and the future PAT playback and
+  header contract. [D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns)
+* [ ] Update native BTT and evaluate implicit Pattern length. Add protected
+  migration for project Tunes and retained sessions, and update the MOD
+  importer. Preserve split identities and repeated Order List references.
+  Defer 16-row migration until suitable playback-flow FX exist.
+* [ ] Simplify the native player and BTX navigation in stages. Remove paging
+  and page suffixes and invert PAT only for the displayed playing Pattern.
+  Preserve four rows per quarter note, 384 PPQ, existing mixed-length
+  behavior and regressions until migration. LPB remains deferred.
+* [ ] Measure linked memory and callback costs after fixed-32 simplification.
+  Preserve eight-channel operation without PSRAM and qualify wider channel
+  counts and optional PSRAM separately.
 * [ ] Design BTX whole-Pattern and single-channel Copy/Paste using the Tune's
   common length and checked Pattern edit ownership. Preserve instrument
   identities, realtime playback and user data. Resolve shortcuts, clipboard

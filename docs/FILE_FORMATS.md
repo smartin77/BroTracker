@@ -1887,11 +1887,15 @@ occur exactly once with the stated encoding and required flag.
 | `INST` | 1: instrument type (2), 1 Sample / 2 MIDI / 3 Sine Synth |
 
 The current BTT format stores the row count in each `PATT` section and
-supports Tunes with mixed Pattern lengths. The future native Tune authoring
-policy uses one common configured 32- or 64-row length. Current file layout,
-validation and imports continue to use per-Pattern row counts. Import
-normalization and migration remain separate design decisions.
-[D0062](ARCHITECTURE_DECISIONS.md#d0062---uniform-pattern-length-within-a-tune)
+supports Tunes with mixed Pattern lengths. The unpublished native schema
+may change for fixed 32 rows, including making the row count implicit after
+evaluation. Legacy decoding remains available as needed for migration tools.
+Migration splits every 64-row Pattern, keeps its ID for the first half, gives
+the second half a fresh ID and expands every Order List occurrence. Protect
+source files and retained sessions. Defer 16-row migration until appropriate
+playback-flow FX exist. The current schema, validation and imports remain in
+use until migration is implemented.
+[D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns)
 
 Each logical row-major cell starts with uint8 note, uint8 NOTE OFF timing and
 uint32 stable instrument ID, followed by **all three FX slots**. The earlier

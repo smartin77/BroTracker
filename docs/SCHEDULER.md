@@ -218,6 +218,14 @@ only after evidence for the chosen audio route and MIDI topology.
 
 ## Prepared Pattern transitions
 
+The following describes the current mixed-length implementation. The approved
+fixed-32 path preserves absolute ticks, voice continuation, state-based handoff
+and D0054. At the end of the active Pattern, the latest successfully accepted
+compatible target takes precedence. If a newer selection is still being
+prepared, the prior accepted compatible target can commit. Otherwise the
+active Pattern loops. The realtime callback never waits for BTX or USB.
+[D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns)
+
 The existing musical tick cursor owns the global timeline, with four rows per
 quarter note and 96 ticks per row. The variable-rate player derives local row
 and loop from the absolute activation row and the selected entry row. Row

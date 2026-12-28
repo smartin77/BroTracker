@@ -192,9 +192,9 @@ Handheld visual approval remains pending.
 #### Future Pattern and channel Copy/Paste
 
 BTX will manage the clipboard and support copying and pasting a whole Pattern
-or one Pattern channel. Within a native Tune, the common configured length
-gives source and destination the same row range under
-[D0062](ARCHITECTURE_DECISIONS.md#d0062---uniform-pattern-length-within-a-tune).
+or one Pattern channel. Fixed 32-row native Patterns give source and destination
+the same row range under
+[D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns).
 Paste will preserve instrument identities and use the existing Pattern editing
 and ownership mechanisms when the destination is active, preserving realtime
 playback and protecting user data. Shortcuts, clipboard scope, cross-Tune
@@ -315,9 +315,13 @@ browsing a pending PAT target. Cross-screen return remains future work.
 
 PgUp/PgDn traverses the working Tune Pattern list as a continuous page sequence.
 Each 32-row Pattern contributes one page, and each 64-row Pattern contributes two.
-The current navigation supports mixed lengths. Future native Tune authoring
-will use one length selected in Project/Tune settings.
-[D0062](ARCHITECTURE_DECISIONS.md#d0062---uniform-pattern-length-within-a-tune)
+The current navigation supports mixed lengths. In the approved fixed-32
+design, each Pattern occupies one screen. PAT navigation selects the next
+or previous Pattern in the existing list. The header drops page suffixes
+and inverts the displayed PAT value in the playback-mode style only when
+that Pattern is actually playing. Browsing and acceptance alone leave the
+target unhighlighted.
+[D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns)
 Moving forward across a Pattern boundary enters its first page. Moving backward
 enters its last page. Both ends clamp. PAT navigation leaves POS unchanged.
 
@@ -579,12 +583,10 @@ preserves prior recoverable work. Project folders, sample collection/copies and
 project cache packaging remain deferred. See [ownership and proposals](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
 
 Project Settings is the future Left destination from Load/Save. It holds
-Project/Tune details and additional project properties, including one common
-32- or 64-row Pattern length for the native Tune. The 16-row setting remains
-deferred. Changing length will follow the approved split or empty-row
-extension policy. Conversion details and data protection remain part of the
-future settings design.
-[D0062](ARCHITECTURE_DECISIONS.md#d0062---uniform-pattern-length-within-a-tune)
+Project/Tune details and additional project properties. Native Projects and
+Tunes share the fixed 32-row Pattern geometry. Migration of older Tunes is a
+separate workflow that protects source data and retained sessions.
+[D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns)
 
 Keep the existing inactive New Project action in Load/Save for future creation and saving of a new
 empty project. Project creation and session activation details remain deferred.
