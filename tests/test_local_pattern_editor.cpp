@@ -23,8 +23,10 @@ TEST_CASE(TuneHeaderResolvesProjectThenAcceptedFilenameThenNewTune) {
     CHECK_EQ(ResolveTuneTitle({},"C:\\Tunes\\Restored.BTT"),"Restored.BTT");
     CHECK_EQ(ResolveTuneTitle({},"restored.btt"),"restored.btt");
     CHECK_EQ(ResolveTuneTitle({},{}),"new tune");
-    CHECK_EQ(ResolveTuneTitle({},{},true),"Tune unavailable");
-    CHECK_EQ(ResolveTuneTitle({},"Tunes/ordinary.btt",true),"ordinary.btt");
+    using BroTracker::TuneTitleState;
+    CHECK_EQ(ResolveTuneTitle({},{},TuneTitleState::Loading),"Loading...");
+    CHECK_EQ(ResolveTuneTitle({},{},TuneTitleState::Unavailable),"Tune unavailable");
+    CHECK_EQ(ResolveTuneTitle({},"Tunes/ordinary.btt",TuneTitleState::Unavailable),"ordinary.btt");
 }
 
 TEST_CASE(TuneHeaderUsesDocumentIdentityInDeviceAndBrowserModesWithoutChangingLayout) {
@@ -36,9 +38,12 @@ TEST_CASE(TuneHeaderUsesDocumentIdentityInDeviceAndBrowserModesWithoutChangingLa
     RenderMainScreen(first,tune,pattern,live,nullptr,host);
     host.load_save_screen=true;RenderMainScreen(browser,tune,pattern,live,nullptr,host);
     host.load_save_screen=false;RenderMainScreen(disconnected,tune,pattern,std::nullopt,nullptr,host);
+    Framebuffer browser_title(640,480);browser_title.Clear({16,16,16});
+    const auto& face=HostBitmap::SmallTerminus();
+    HostBitmap::Text(browser_title,face,43,8+face.ascent,"ordinary.btt",{255,255,255});
+    CHECK(PatternRenderReference::SameRect(browser,browser_title,43,8,195,13));
     for(unsigned y=9;y<17;++y)for(unsigned x=43;x<238;++x){
         const auto i=y*640+x;
-        CHECK(!std::memcmp(&first.PixelData()[i],&browser.PixelData()[i],sizeof(Color)));
         CHECK(!std::memcmp(&first.PixelData()[i],&disconnected.PixelData()[i],sizeof(Color)));
     }
     host.project_name="Active project";Framebuffer project(640,480),same(640,480);
@@ -109,7 +114,7 @@ TEST_CASE(SharedPATHeaderShowsAuthoritativePlayingInversion) {
             live->position.paused = state == 1;
             live->device_playing = state == 2;
             RenderMainScreen(actual, tune, pattern, live, nullptr, host);
-            PatternRenderReference::Header(expected, "Joes04.btt", "140.00", false, state == 2);
+            PatternRenderReference::Header(expected, "Joes04.btt", "140.00", false, state == 2,browser);
             CHECK(PatternRenderReference::SameRect(actual, expected, 0, 0, 640, 26));
         }
     }
@@ -123,8 +128,8 @@ TEST_CASE(BpmPendingIndicationChangesOnlyNumberColorAndClearsWithExistingState) 
     RenderMainScreen(fb, tune, preview, live);
     const Framebuffer white = fb;
     Framebuffer expected = white;
-    // BPM label at 447; its reserved six-cell value starts at 471. Only the value changes color.
-    DrawFixedText(expected, 471, 9, "125.05", Color{255, 160, 64});
+    // The reserved six-cell BPM value starts at 461.
+    DrawFixedText(expected, 461, 9, "125.05", Color{255, 160, 64});
     CHECK(std::memcmp(white.PixelData(), expected.PixelData(), 640 * 26 * sizeof(Color)) != 0);
 
     for (int indication = 0; indication < 2; ++indication) {
@@ -1030,12 +1035,13 @@ TEST_CASE(InstrumentModificationMarkerUsesActualRendererAndFrozenResolvedSlot) {
     CHECK(ResolvePatternDisplay(view).playback_highlight);
     RenderMainScreen(fb,tune,pattern,view,&editor,panel);
     const auto expect_marker=[&](const char* suffix) {
-        const auto face=HostBitmap::Bdf("assets/fonts/terminus/ter-u14n.bdf");
+        const auto& face=HostBitmap::SmallTerminus();
         Framebuffer expected(640,480);
         expected.Clear(Color{0,0,0});
         const Color ink{76,195,201};
-        HostBitmap::Text(expected,face,133,21,suffix,ink);
-        for(unsigned y=9;y<23;++y)for(unsigned x=133;x<190;++x) {
+        constexpr int marker_x=8+10*6+6+6+2*6+6+1+6;
+        HostBitmap::Text(expected,face,marker_x,9+face.ascent,suffix,ink);
+        for(unsigned y=9;y<23;++y)for(unsigned x=marker_x;x<190;++x) {
             const auto mask=[&](const Framebuffer& bitmap) {
                 const auto c=bitmap.PixelData()[y*640+x];
                 return c.r==ink.r && c.g==ink.g && c.b==ink.b;
@@ -1084,7 +1090,7 @@ TEST_CASE(InstrumentTuningDrawsFocusedFrameAndExteriorArrowsAtTheEndpoints) {
     panel.instrument_number=1;panel.instrument_identity="Sample";
     panel.instrument_focus=BringUpControls::FineTuneField;
     panel.instrument_tuning_editable=true;
-    const auto face=HostBitmap::Bdf("assets/fonts/terminus/ter-u14n.bdf");
+    const auto& face=HostBitmap::SmallTerminus();
     const int x=24+std::max(HostBitmap::Measure(face,"Root Note").width,HostBitmap::Measure(face,"Fine Tune").width);
     const int w=HostBitmap::Measure(face,"00").width;
     constexpr int y=90;

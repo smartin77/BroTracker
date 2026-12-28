@@ -13,14 +13,9 @@ inline void TextEntryOutline(Framebuffer& fb,FileBrowserBounds b,Color color,int
         if(inside(x,y,0) && !inside(x,y,1))fb.SetPixel(b.x+x,b.y+y,color);
     }
 }
-inline const HostBitmap::Face& TextEntryButtonFace(bool compact=false) {
-    static const auto bold=HostBitmap::Bdf("assets/fonts/terminus/ter-u14b.bdf");
-    static const auto small=HostBitmap::Bdf("assets/fonts/terminus/ter-u12n.bdf");
-    return compact?small:bold;
-}
 inline void DrawTextEntryButton(Framebuffer& fb,FileBrowserBounds b,const std::string& label,
-    bool selected,bool compact=false,bool enabled=true) {
-    const auto& face=TextEntryButtonFace(compact);
+    bool selected,bool enabled=true) {
+    const auto& face=HostBitmap::SmallTerminus();
     // Owner-selected fixed muted teal fills shared with the Name editor.
     constexpr Color button_default{0,40,40},button_focused{0,106,106};
     fb.FilledRectangle(b.x+1,b.y+1,b.width-2,b.height-2,selected?button_focused:button_default);
@@ -32,10 +27,8 @@ inline void DrawTextEntry(Framebuffer& fb,const TextEntry& edit,FileBrowserBound
     if(!edit.active)return;
     const Color cyan{0,255,255},orange{255,160,64},white{255,255,255},dim{96,96,96},bg{16,16,16};
     const auto layout=edit.Geometry(field,fb.Width(),fb.Height());
-    static const auto bold=HostBitmap::Bdf("assets/fonts/terminus/ter-u14b.bdf");
-    static const auto small=HostBitmap::Bdf("assets/fonts/terminus/ter-u12n.bdf");
-    const auto& face=layout.compact?small:bold;
-    const int cell=layout.compact?6:8;
+    const auto& face=HostBitmap::SmallTerminus();
+    const int cell=face.cell;
     fb.FilledRectangle(layout.bounds.x,layout.bounds.y,layout.bounds.width,layout.bounds.height,bg);
     for(std::size_t i=0;i<layout.keys.size();++i) {
         const auto& key=layout.keys[i];auto b=key.bounds;
@@ -43,7 +36,7 @@ inline void DrawTextEntry(Framebuffer& fb,const TextEntry& edit,FileBrowserBound
         const bool button=key.action==10 || key.action==11;
         const bool selected=i==edit.selected;
         if(button) {
-            DrawTextEntryButton(fb,b,key.label,selected,layout.compact,enabled);
+            DrawTextEntryButton(fb,b,key.label,selected,enabled);
             continue;
         } else {
             TextEntryOutline(fb,b,cyan,std::min(b.width,b.height)*15/100);
@@ -52,7 +45,7 @@ inline void DrawTextEntry(Framebuffer& fb,const TextEntry& edit,FileBrowserBound
         const auto label=key.action==2?(edit.lower?"abc/ABC":"ABC/abc"):key.label;
         HostBitmap::Text(fb,face,b.x+(b.width-HostBitmap::Measure(face,label).width)/2,b.y+(b.height-face.line)/2+face.ascent,label,enabled?white:dim);
     }
-    HostBitmap::Text(fb,small,layout.bounds.x+4,layout.bounds.y+layout.bounds.height-4,edit.error.empty()?"Tab: OK/Cancel | Enter: selected | Esc/B: Cancel":edit.error,white);
+    HostBitmap::Text(fb,face,layout.bounds.x+4,layout.bounds.y+layout.bounds.height-4,edit.error.empty()?"Tab: OK/Cancel | Enter: selected | Esc/B: Cancel":edit.error,white);
     fb.FilledRectangle(field.x+2,field.y+2,field.width-4,field.height-4,bg);
     const std::size_t columns=std::max(1,(field.width-12)/cell),offset=edit.Scroll(columns);
     HostBitmap::Text(fb,face,field.x+6,field.y+(field.height-face.line)/2+face.ascent,edit.draft.substr(offset,columns),white);

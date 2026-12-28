@@ -326,11 +326,44 @@ TEST_CASE(PatternHeaderReservesItsPageSuffixAndBrowsedCellsHaveNoPlaybackRibbon)
     host.browsed_pattern=&*target->device_pattern;
     host.browsed_page=32;
     RenderMainScreen(browsed,tune,unused,live,&editor,host);
-    // Mode and POS, and the fields to the left of PAT, retain their coordinates.
+    // Both sides of the PAT field stay anchored when the legacy suffix appears.
     CHECK(PatternRenderReference::SameRect(first,browsed,559,8,80,15));
-    CHECK(PatternRenderReference::SameRect(first,browsed,0,8,500,15));
+    CHECK(PatternRenderReference::SameRect(first,browsed,0,8,503,15));
     Glyph(browsed,0,0,false,"A-3",{255,255,255});
     CHECK(!PatternRenderReference::SameRect(first,browsed,519,8,28,15));
+}
+
+TEST_CASE(PatternHeaderInvertsVerifiedPlayingItemWithInsetAtOriginalCoordinates) {
+    CHECK(LoadUiFont("assets/fonts/brotracker.btf"));
+    auto live=PageView(64);
+    LocalPatternEditor editor;editor.Sync(live);
+    Tune tune; Pattern pattern;
+    HostPanelInformation host;
+    host.btt_pattern_id=2;
+    host.btt_displayed_pattern=303;
+    Framebuffer normal(640,480), active(640,480), inactive(640,480), expected(640,480);
+    live->device_playing=true;
+    RenderMainScreen(normal,tune,pattern,live,&editor,host); // Playing identity unknown.
+    live->playing_tune_pattern=2; // An ordinal match grants no inversion.
+    RenderMainScreen(inactive,tune,pattern,live,&editor,host);
+    CHECK(PatternRenderReference::SameRect(normal,inactive,0,0,640,26));
+    live->playing_tune_pattern=303;
+    RenderMainScreen(active,tune,pattern,live,&editor,host);
+    constexpr int item_x=503, item_width=52, mode_x=603;
+    constexpr Color inverse{76,195,201};
+    expected.FilledRectangle(item_x,3,item_width,20,inverse);
+    DrawFixedText(expected,item_x+6,9,"PAT:02a",{0,0,0});
+    CHECK(PatternRenderReference::SameRect(active,expected,item_x,3,item_width,20));
+    CHECK(PatternRenderReference::SameRect(active,normal,0,0,item_x,26));
+    CHECK(PatternRenderReference::SameRect(active,normal,item_x+item_width,0,640-item_x-item_width,26));
+    live->device_playing=false;
+    RenderMainScreen(inactive,tune,pattern,live,&editor,host);
+    CHECK(PatternRenderReference::SameRect(normal,inactive,0,0,mode_x,26));
+    for(int row : {1,2,23,24}) CHECK(PatternRenderReference::SameRect(active,inactive,0,row,640,1));
+    for(int row : {3,22})
+        CHECK(PatternRenderReference::Is(active.PixelData()[row*640+mode_x],inverse));
+    for(int x : {497,498,499,500,501,502,555,556,557,558,559,560,597,598,599,600,601,602})
+        CHECK(PatternRenderReference::Is(active.PixelData()[13*640+x],PatternRenderReference::background));
 }
 
 TEST_CASE(PatternActivationCursorRetainsRelativeRowAcrossDifferentLengths) {

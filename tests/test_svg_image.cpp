@@ -31,7 +31,7 @@ TEST_CASE(ExecutableAssetPathIsAbsoluteAndMissingIconDoesNotPreventWarningDrawin
     CHECK(RuntimeAssetsPath().is_absolute());
     TemporaryTestDirectory temp;const auto fonts=temp.Path()/"fonts/terminus";
     std::filesystem::create_directories(fonts);
-    for(const auto* file:{"ter-u14n.bdf","ter-u14b.bdf"})
+    for(const auto* file:{"ter-u12n.bdf"})
         std::filesystem::copy_file(std::filesystem::path("assets/fonts/terminus")/file,fonts/file);
     WarningRenderer warning(temp.Path());Framebuffer target(640,480);
     warning.Draw(target,"SD CARD UNAVAILABLE","The application cannot continue without an SD card.");

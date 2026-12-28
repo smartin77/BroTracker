@@ -4,7 +4,7 @@
 #include <cmath>
 // Host-only warning face choice. Native 6x12 deliberately uses Regular for both roles.
 enum class WarningFont { Terminus8x14, Terminus6x12 };
-constexpr WarningFont kWarningFont=WarningFont::Terminus8x14;
+constexpr WarningFont kWarningFont=WarningFont::Terminus6x12;
 class WarningRenderer {
 public:
     explicit WarningRenderer(const std::filesystem::path& assets="assets",WarningFont choice=kWarningFont) {

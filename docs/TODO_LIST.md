@@ -102,6 +102,8 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
   without row scrolling; playback-driven changes preserve cursor channel/field/screen row.
 * [x] Stopped/Paused arrows reveal adjacent pages; Windows PgUp/PgDn selects pages
   explicitly within the current Pattern, preserving relative cursor coordinates.
+* [ ] In the fixed-32 architecture, make PgUp/PgDn navigate between Patterns
+  during STOP as well as playback. Preserve D0054 Pause/Continue behavior.
 * [x] Remove Stopped/Paused ribbon; follow fresh, validated same-Pattern playback
   page boundaries and loop wrap. Capture musical edits at absolute coordinates.
 * [x] Cancel held value repetition on page changes until physical release/fresh press.
@@ -115,6 +117,9 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
 * [x] Record owner-confirmed physical acceptance of single-Pattern paging and editing.
 * [ ] Qualify platform-specific held-edit release barriers and JOES04 listening
   separately. Multi-Pattern and Tune playback acceptance remain open.
+* [ ] Investigate the owner's report that some expected JOES04 Samples are
+  inaudible. Check MOD conversion, Sample bindings, SD loading and playback.
+  The root cause is unconfirmed.
 * [x] Route fresh keyboard and mapped R2 presses through the continuous PAT
   page sequence and the contextual target and ownership workflow.
 * [x] Implement held PAT listing, release and pending-target display
@@ -279,7 +284,28 @@ Project/Module packaging and XM remain deferred. Reuse existing
   original framed connection. Keep the restart proof out of static RAM1.
 * [ ] Review Flash placement of other foreground-only protocol literals
   if a production link crosses another RAM1 vector-table alignment boundary.
-* [ ] Consider recovery of an unsaved, unowned live Tune separately.
+* [x] Approve explicit recovery from a verified checkpoint when ownership
+  adoption is unavailable. Follow D0064 for STOP, normal close and unsaved work.
+* [x] Qualify canceled-target checkpointing, explicit recovery and same-boot
+  reopen on Windows with a Teensy. Verify STOP saves a changed active PAT
+  and normal close reuses that checkpoint without uploading it again.
+* [x] Accept fast normal shutdown even when no Closing message is visible.
+  Keep closure gated by the actual shutdown workflow and set no minimum display duration.
+* [ ] Reclaim the RAM1 vector alignment step introduced by explicit checkpoint
+  recovery. The production link adds 244 bytes net read-only data and 780
+  bytes net padding. Disassembly shows a 308-byte RAM1 initializer for the
+  foreground recovery offer's local `CompleteSessionInfo`. Evaluate explicit
+  zeroing or fieldwise initialization and verify the emitted code and map.
+  Saving at least 47 net bytes before the vector table is estimated to
+  restore 1,024 linked RAM1 bytes. The two recovery status literals account
+  for 39 bytes of raw string payload and are secondary Flash candidates.
+* [ ] Evaluate compact storage for the staged recovery lineage only if RAM2
+  pressure warrants it. A binary 16-byte lineage in place of its 33-byte
+  text representation could save 17 payload bytes before alignment. Keep
+  validation and round-trip behavior and check linked savings. The offer
+  and loader already reside in RAM2 and share the existing loader buffers.
+* [ ] Review secondary automatic checkpoint triggers and storage frequency
+  after STOP and normal-close qualification.
 * [x] Verify the Windows position ribbon across a PAT handoff and on pause.
 * [x] Qualify Windows accelerated PAT browsing through target commit on JOES04.
   Keep an existing hold through verified handoff and service individual target
@@ -291,8 +317,15 @@ Project/Module packaging and XM remain deferred. Reuse existing
 * [ ] Qualify physical dArkOS controls and audible playback.
 * [ ] Update the MOD importer separately and defer 16-row migration until
   suitable playback-flow FX exist.
+* [x] Invert the PAT header item for the displayed, verified playing Pattern.
+  Keep both highlights 20 logical pixels high and reserve the legacy suffix column.
+* [x] Use equal header field gaps and match the PAT and mode highlight padding.
+* [x] Guard the interactive Windows BTX instance and preserve the last
+  restorable monitor coordinates on close.
+* [ ] Review dArkOS interactive instance handling if direct and Ports
+  launches need a common host-wide guard.
 * [ ] Simplify the native player and BTX navigation in stages. Remove paging
-  and page suffixes and invert PAT only for the displayed playing Pattern.
+  and page suffixes.
   Preserve four rows per quarter note, 384 PPQ, existing mixed-length
   behavior and regressions until migration. LPB remains deferred.
 * [ ] Measure linked memory and callback costs after fixed-32 simplification.

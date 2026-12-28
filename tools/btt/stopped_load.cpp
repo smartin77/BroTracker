@@ -759,6 +759,37 @@ bool StoppedLoad::CloseInput() noexcept {
     LoadWriteScope lease;
     return lease && input_.close();
 }
+#ifdef BTT_RAM_SESSION
+bool StoppedLoad::InspectCanonical(CompleteSessionInfo& info,uint32_t& stamp,unsigned& ordinal) noexcept {
+    if(Busy() || upload_owned_ || ExportActive() || PrivateCleanupPending())return false;
+    auto& reader=direct_files_[active_==0?1:0];
+    ReleaseDocument();
+    const auto result=reader.Open(kSessionPath,true,document_,work_,&info,&stamp);
+    ordinal=0;
+    if(result==PatternFileResult::Ok)for(unsigned i=0;i<document_.count;++i) {
+        const auto& entry=document_.entries[i];
+        if(std::memcmp(entry.type,"PATT",4))continue;
+        ++ordinal;
+        if(entry.id==info.pattern)break;
+    }
+    ReleaseDocument();
+    return reader.Close() && result==PatternFileResult::Ok;
+}
+bool StoppedLoad::BeginCanonical(uint32_t pattern,uint32_t stamp,bool ready) noexcept {
+    if(!pattern || PrivateCleanupPending() || !Begin("checkpoint-recovery",pattern,ready))return false;
+    canonical_recovery_=true;canonical_stamp_=stamp;return true;
+}
+bool StoppedLoad::FinishCanonical(WorkingSession& session) noexcept {
+    if(!canonical_recovery_)return false;
+    canonical_recovery_=false;
+    if(phase_!=LoadPhase::Complete)return false;
+    recovered_=owners_[active_].backing();
+    session_generation_=accepted_generation_;
+    session.view=canonical_view_;session.mute_mask=canonical_mute_;
+    session.RestoreLineage(canonical_lineage_);
+    return true;
+}
+#endif
 bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready,BttLoadIdentity request,const ExpectedArtifact* expected) noexcept {
     if(upload_owned_ || !ready || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || accepted_generation_==UINT32_MAX || SaveRecoveryPending() || !path || !ValidSamplePath(path))return false;
 #ifdef BTT_RAM_SESSION
@@ -784,6 +815,9 @@ bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready,Btt
 #endif
     staging_=active_==0?1:0;
     if(token_live_[staging_] || !owners_[staging_].CanDestroy() || input_.isOpen())return false;
+#ifdef BTT_RAM_SESSION
+    canonical_recovery_=false;
+#endif
     expected_artifact_=expected!=nullptr;expected_=expected?*expected:ExpectedArtifact{};
     definitions_.Reset(false);bindings_={};ReleaseDocument();sealed_.reset();UsePattern();
     new_tune_=new_session_pending_=false;
@@ -861,9 +895,17 @@ void StoppedLoad::Step(bool ready) noexcept {
             if(!empty_sources_[staging_].Reset(new_rows_,new_identity_,kDefaultTempo,work_)){Fail("new-tune-compose");return;}
             sealed_=ReaderOwner::Pin(empty_sources_[staging_]);
         }else {
-            const auto result=direct_files_[staging_].Open(path_,false,document_,work_);
+            CompleteSessionInfo info;uint32_t stamp=0;
+            const auto result=direct_files_[staging_].Open(canonical_recovery_?kSessionPath:path_,
+                canonical_recovery_,document_,work_,&info,&stamp);
             if(result!=PatternFileResult::Ok){Fail("input-validation-or-io");return;}
-            direct_sources_session_[staging_]=false;sealed_=document_.backing;ReleaseDocument();
+            if(canonical_recovery_) {
+                if(stamp!=canonical_stamp_ || info.pattern!=pattern_id_){Fail("checkpoint-changed");return;}
+                std::strcpy(path_,info.destination);
+                canonical_view_=info.view;canonical_mute_=info.mute;
+                std::memcpy(canonical_lineage_,info.lineage,sizeof(canonical_lineage_));
+            }
+            direct_sources_session_[staging_]=canonical_recovery_;sealed_=document_.backing;ReleaseDocument();
         }
         phase_=LoadPhase::Validate;return;
 #else

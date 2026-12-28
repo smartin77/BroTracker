@@ -38,7 +38,7 @@ TEST_CASE(TextEntryPlacementMeasuredLabelsAndFramePadding) {
         CHECK(layout.bounds.x+layout.bounds.width<=640);CHECK(layout.bounds.y+layout.bounds.height<=480);
         CHECK(layout.bounds.y>=field.y+field.height || layout.bounds.y+layout.bounds.height<=field.y);
         CHECK_EQ(layout.compact,field.y==220);
-        const auto face=HostBitmap::Bdf(layout.compact?"assets/fonts/terminus/ter-u12n.bdf":"assets/fonts/terminus/ter-u14b.bdf");
+        const auto& face=HostBitmap::SmallTerminus();
         for(std::size_t i=0;i<layout.keys.size();++i) {
             auto b=layout.keys[i].bounds;CHECK(HostBitmap::Measure(face,layout.keys[i].label).width<=b.width);
             for(std::size_t j=i+1;j<layout.keys.size();++j){auto c=layout.keys[j].bounds;
@@ -62,8 +62,8 @@ TEST_CASE(TextEntryCaretScrollAndAllFourFrameGapsRemainVisible) {
     CHECK_EQ(pixel(b.x+b.width+1,cy).g,160);CHECK_EQ(pixel(b.x+b.width,cy).r,16);
     CHECK_EQ(pixel(cx,b.y-2).g,160);CHECK_EQ(pixel(cx,b.y-1).r,16);
     CHECK_EQ(pixel(cx,b.y+b.height+1).g,160);CHECK_EQ(pixel(cx,b.y+b.height).r,16);
-    const auto offset=e.Scroll(9);CHECK_EQ(offset,72u);
-    CHECK_EQ(pixel(field.x+6+8*8,field.y+4).g,160);
+    const auto offset=e.Scroll(13);CHECK_EQ(offset,68u);
+    CHECK_EQ(pixel(field.x+6+12*6,field.y+4).g,160);
     e.caret=0;fb.Clear({16,16,16});DrawTextEntry(fb,e,field);CHECK_EQ(pixel(field.x+6,field.y+4).g,160);
 }
 

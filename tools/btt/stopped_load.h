@@ -168,6 +168,13 @@ private:
     char active_path_[kSamplePathMaximum+1]{};
     ExpectedArtifact expected_;
     bool expected_artifact_=false;
+#ifdef BTT_RAM_SESSION
+    bool canonical_recovery_=false;
+    uint32_t canonical_stamp_=0;
+    SessionView canonical_view_{};
+    uint8_t canonical_mute_=0;
+    char canonical_lineage_[kSessionLineageSize+1]{};
+#endif
     BttHandoff handoff_;
     uint32_t named_context_=0;
     uint32_t upload_context_=0;
@@ -359,6 +366,11 @@ public:
     // Only boot, before any audio callbacks/live owners. Music recovery succeeds
     // independently of playback admission; reason/PlaybackBlocked expose that gap.
     BTT_FLASHMEM("session_restore") PatternFileResult RestoreSession(const char*,WorkingSession&) noexcept;
+#ifdef BTT_RAM_SESSION
+    BTT_FLASHMEM("checkpoint_inspect") bool InspectCanonical(CompleteSessionInfo&,uint32_t&,unsigned&) noexcept;
+    BTT_FLASHMEM("checkpoint_begin") bool BeginCanonical(uint32_t,uint32_t,bool) noexcept;
+    BTT_FLASHMEM("checkpoint_finish") bool FinishCanonical(WorkingSession&) noexcept;
+#endif
     BTT_FLASHMEM("session_save") PatternFileResult Checkpoint(WorkingSession&,bool ready) noexcept;
     void BlockPlayback(const char* reason) noexcept {playback_blocked_=true;reason_=reason;}
     const char* active_path() const noexcept {return active_path_;}

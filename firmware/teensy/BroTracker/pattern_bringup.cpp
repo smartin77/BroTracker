@@ -406,6 +406,11 @@ namespace
     };
     static_assert(kMaximumTempo<=UINT16_MAX && kRealtimePatternChannelCapacity<=8);
     DMAMEM RestartProof g_restart;
+    struct RecoveryOffer {
+        Bulk::Id link{};
+        uint32_t context=0,edit=0,stamp=0,pattern=0;
+    };
+    DMAMEM RecoveryOffer g_recovery_offer;
     bool RestartDownload();
     void BindRestartWriter();
     void RestartDownloadFinished(bool);
@@ -572,6 +577,45 @@ namespace
         }
         return true;
     }
+    FLASHMEM bool RecoverCheckpointCommand(const char* line) {
+        static const char root[] PROGMEM="BTBTT1 RECOVER ";
+        static const char query[] PROGMEM="BTBTT1 RECOVER INFO 1";
+        static const char apply[] PROGMEM="BTBTT1 RECOVER APPLY 1 ";
+        static const char offer[] PROGMEM="BTBTT1 RECOVER OFFER 1 %lu %lu %lu %u %lu %lu ";
+        static const char rejected[] PROGMEM="BTBTT1 RECOVER REJECTED 1\n";
+        if(std::strncmp(line,root,sizeof(root)-1))return false;
+        const auto status=Snapshot();
+        const auto& link=g_link.State().LinkIdentity();
+        const bool ready=g_link.Framed() && g_protocol_connected && ContextProtected() &&
+            status.transport==PatternTransportState::Stopped && BulkSettled() && BttIdle() &&
+            !g_usb_targets.incoming.request && !g_usb_targets.accepted.request &&
+            !(g_restart.Released() && RestartCurrent());
+        uint32_t f[2]{};
+        if(ready && !std::strcmp(line,query)) {
+            CompleteSessionInfo info;uint32_t stamp=0;unsigned ordinal=0;
+            g_recovery_offer={};
+            if(g_btt_load.InspectCanonical(info,stamp,ordinal)) {
+                char reply[640];
+                const int n=std::snprintf(reply,sizeof(reply),offer,(unsigned long)status.pattern_context,
+                    (unsigned long)stamp,(unsigned long)info.pattern,ordinal,(unsigned long)info.bytes,(unsigned long)info.crc);
+                if(n>0 && n<int(sizeof(reply)-2) &&
+                   (info.destination[0]?EncodePathToken(info.destination,reply+n,sizeof(reply)-n-1):
+                       (std::strcpy(reply+n,"-"),true))) {
+                    std::strcat(reply,"\n");
+                    if(QueueLine(reply))g_recovery_offer={link,status.pattern_context,status.working_id,stamp,info.pattern};
+                    return true;
+                }
+            }
+        }else if(ready && SnapshotFields(line,std::strlen(line),apply,f,2)) {
+            const auto prior=g_recovery_offer;g_recovery_offer={};
+            if(prior.link==link && prior.context==status.pattern_context && prior.edit==status.working_id &&
+               f[0]==prior.context && f[1]==prior.stamp && g_btt_load.BeginCanonical(prior.pattern,prior.stamp,true)) {
+                g_restart.Invalidate();
+                return true; // Existing stopped-load STATUS reports completion or failure.
+            }
+        }
+        (void)QueueLine(rejected);return true;
+    }
 #endif
     struct LinkClock final:Bulk::Clock {uint32_t Micros()override{return micros();}} g_link_clock;
     extern "C" int brotracker_serial_try_write(const void*,uint32_t);
@@ -687,12 +731,14 @@ namespace
         if(advertise_snapshot) (void)QueueLine("BTAUDIO1 CAP 1\n");
         if(advertise_snapshot) {
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-            (void)QueueLine(ProductionBulkLink::Capable(g_identity.Facts().boot)?
+            static const char framed_caps[] PROGMEM=
                 "BTDEVICE1 CAP 1\nBTBULK1 CAP 1 512 4\nBTBULK1 DOWNLOADCAP 1 1 current\nBTBULK1 DIRECTCAP 1\nBTBULK1 CONTEXTSESSION 1\n"
 #if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
                 "BTBTT1 RESTARTCAP 1\n"
+                "BTBTT1 RECOVERCAP 1\n"
 #endif
-                :"BTDEVICE1 CAP 1\n");
+                ;
+            (void)QueueLine(ProductionBulkLink::Capable(g_identity.Facts().boot)?framed_caps:"BTDEVICE1 CAP 1\n");
 #else
             (void)QueueLine("BTDEVICE1 CAP 1\n");
 #endif
@@ -2024,7 +2070,7 @@ namespace
             }
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
 #if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
-            else if(RestartCommand(line)) {}
+            else if(RestartCommand(line) || RecoverCheckpointCommand(line)) {}
 #endif
             else if(BttCommandPolicy({line,used})==BttSerialDisposition::Reject) {
                 char reply[96];FormatBttSerialRejection({line,used},reply,sizeof(reply));(void)QueueLine(reply);
@@ -2654,7 +2700,24 @@ namespace
                 (void)QueueLine(reply);
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
                 if(btt_completed){
-                    if(applied.result==PatternPlayerStatus::Success && !g_btt_load.SameDocumentHandoff()) {
+                    bool recovered=false;
+#ifdef BTT_RAM_SESSION
+                    recovered=g_btt_load.FinishCanonical(g_session);
+                    if(recovered) {
+                        g_session_saved_valid=true;
+                        const auto status=Snapshot();
+                        if(status.next_mute_id && status.mute_mask!=g_session.mute_mask) {
+                            InterruptGuard guard;
+                            (void)g_control.SubmitMute(g_session.mute_mask,status.next_mute_id);
+                        }
+                        char reply[128];
+                        static const char format[] PROGMEM="BTSESSION1 LINEAGE 1 1 %s\nBTSESSION1 VIEW 1 %u %u %u %u\n";
+                        std::snprintf(reply,sizeof(reply),format,
+                            g_session.lineage,g_session.view.row,g_session.view.channel,g_session.view.field,g_session.view.header);
+                        (void)QueueLine(reply);
+                    }
+#endif
+                    if(!recovered && applied.result==PatternPlayerStatus::Success && !g_btt_load.SameDocumentHandoff()) {
                         // Ephemeral full tune has no legacy saved-session lineage.
                         // Leave the existing on-card session and recovery files alone.
                         g_session.RestoreLineage();g_session_saved_valid=false;
@@ -2900,6 +2963,7 @@ namespace
 #if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
         // The Teensy startup code does not clear DMAMEM.
         g_restart={};
+        g_recovery_offer={};
 #endif
         Serial.begin(115200);
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE

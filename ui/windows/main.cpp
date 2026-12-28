@@ -40,6 +40,14 @@ int ReportFailure(FILE* log, const std::string& detail, const std::string& log_p
 }
 int main(int argc, char* argv[]) try {
     if(const auto result=BttExportMode::Run(argc,argv))return *result;
+    // Keep the host-wide name alive through destruction of the CDC and audio workers.
+    SetLastError(ERROR_SUCCESS);
+    const auto instance_handle=CreateMutexExW(nullptr,L"Global\\BroTracker.Terminal.Interactive",0,SYNCHRONIZE);
+    const auto instance_error=GetLastError();
+    const std::unique_ptr<void,decltype(&CloseHandle)> instance(instance_handle,CloseHandle);
+    if(instance_error==ERROR_ALREADY_EXISTS || (!instance && instance_error==ERROR_ACCESS_DENIED))
+        return 0;
+    if(!instance)return ReportFailure(nullptr,"Could not reserve the BroTracker Terminal instance.", "");
     HostWarningPresentation warning_presentation(SDL_GetTicks());
     char* preference_path = SDL_GetPrefPath("BroTracker", "BroTracker Terminal");
     if (!preference_path) return ReportFailure(nullptr, std::string("No writable log location: ") + SDL_GetError(), "");

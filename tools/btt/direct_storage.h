@@ -36,7 +36,7 @@ public:
         if(!backend_.Close(file_)){uncertain_=true;return false;}return true;
     }
     BroTracker::PatternFileResult Open(const char* path,bool session,Document& doc,Workspace& work,
-                                      BroTracker::CompleteSessionInfo* info=nullptr) {
+                                      BroTracker::CompleteSessionInfo* info=nullptr,uint32_t* stamp=nullptr) {
         using R=BroTracker::PatternFileResult;
         if(!Close())return R::RecoveryRequired;
         bool present=false;const auto code=backend_.Probe(path,present);
@@ -53,6 +53,7 @@ public:
             if(bytes_<320)return R::Invalid;
             if(!backend_.Read(file_,0,work.block.data(),320))return R::Io;
             if(!BroTracker::DecodeCompleteSession(work.block.data(),decoded) || bytes_!=320+decoded.bytes)return R::Invalid;
+            if(stamp)*stamp=BroTracker::Bulk::Crc(0xffffffffu,work.block.data(),320)^0xffffffffu;
             base_=320;bytes_=decoded.bytes;
         }
         const auto result=Validate(ReaderOwner::Pin(*this),doc,work);

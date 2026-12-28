@@ -182,6 +182,39 @@ void BringUpSerial::BttReadbackFailed(uint32_t now){
     ++btt_readback_retries_;btt_readback_retry_pending_=true;btt_readback_retry_at_=now;
     Log("BTT pattern readback incomplete; fresh-ID read-only retry in 1000 ms; LOAD is not replayed");
 }
+bool BringUpSerial::SavedRecoveryAvailable() const {
+    return saved_recovery_cap_ && ProtectedTuneUnavailable() && btt_restore_hold_ && MidiRecoveryStopped();
+}
+bool BringUpSerial::BeginSavedRecovery(uint32_t now) {
+    if(!SavedRecoveryAvailable() || BttLoading() || !bulk_->Framed() || !btt_current_cap_)return false;
+    try {
+        std::random_device random;
+        btt_boot_request_={uint32_t(random())|1u,uint32_t(random())};
+    }catch(const std::exception&){return false;}
+    std::copy_n(device_facts_.boot,btt_restore_boot_.size(),btt_restore_boot_.begin());
+    saved_recovery_offer_={};saved_recovery_=true;
+    btt_at_=now;btt_status_pending_=btt_submitted_=false;btt_load_=BttLoad::RecoveryInfo;
+    return true;
+}
+bool BringUpSerial::ConfirmSavedRecovery(uint32_t now) {
+    if(btt_load_!=BttLoad::RecoveryConfirm || !SavedRecoveryAvailable() ||
+       !bulk_->Framed() || bulk_->LinkIdentity()!=saved_recovery_offer_.link)return false;
+    btt_at_=now;btt_load_=BttLoad::RecoveryApply;
+    return true;
+}
+void BringUpSerial::CancelSavedRecovery() {
+    if(btt_load_==BttLoad::RecoveryInfo || btt_load_==BttLoad::RecoveryConfirm)
+        FailBttLoad("Saved checkpoint recovery canceled; live Tune retained",true);
+}
+std::string BringUpSerial::SavedRecoveryText() const {
+    if(btt_load_==BttLoad::RecoveryInfo)return "Verifying saved checkpoint...";
+    if(btt_load_!=BttLoad::RecoveryConfirm)return file_status_;
+    const auto& offer=saved_recovery_offer_;
+    const auto name=offer.destination.empty()?std::string("Unnamed Tune"):
+        offer.destination.substr(offer.destination.find_last_of('/')+1);
+    return "Restore saved "+name+"\nPAT "+(offer.ordinal<10?"0":"")+std::to_string(offer.ordinal)+
+        "\n\nUnsaved live changes may be lost.\nEnter / A: OK, restore checkpoint\nEscape / B: Cancel, keep live Tune";
+}
 void BringUpSerial::FailBttLoad(const char* why,bool mismatch){
     if(tune_boot_proof_==TuneBootProof::Checking) tune_boot_proof_=TuneBootProof::Failed;
     if(btt_load_==BttLoad::PatternImport){
@@ -191,6 +224,7 @@ void BringUpSerial::FailBttLoad(const char* why,bool mismatch){
     BroTracker::HostLogf(log_,BroTracker::HostLogLevel::Debug,"Recovery attempt","operation=btt-load-or-restore result=%s elapsed_ms=%u deadline_ms=60000 decision=abandon-retain-host; no mutation replay",why,diagnostic_now_-btt_at_);
     btt_readonly_retry_=false;
     restart_restoring_=false;restart_read_={};
+    saved_recovery_=false;saved_recovery_offer_={};
     btt_readback_retry_pending_=false;
     if(BttPatternReadback())pattern_assembler_.Cancel();
     if(btt_restoring_ || btt_restore_pending_) {btt_restore_pending_=false;btt_restore_hold_=true;btt_restoring_=false;mismatch=true;}
@@ -261,6 +295,25 @@ bool BringUpSerial::BttLine(uint32_t now){
     const std::string_view line(line_,used_);
     if(PatternImportLine(line,now))return true;
     if(line=="BTBTT1 RESTARTCAP 1"){restart_cap_=connected_;return true;}
+    if(line=="BTBTT1 RECOVERCAP 1"){saved_recovery_cap_=connected_;return true;}
+    if(line=="BTBTT1 RECOVER REJECTED 1" && saved_recovery_) {
+        FailBttLoad("Saved checkpoint unavailable or device not settled",true);return true;
+    }
+    constexpr std::string_view recovery_offer="BTBTT1 RECOVER OFFER 1 ";
+    if(line.rfind(recovery_offer,0)==0 && btt_load_==BttLoad::RecoveryInfo && btt_status_pending_) {
+        std::istringstream input(std::string(line.substr(recovery_offer.size())));
+        auto& p=saved_recovery_offer_;std::string token,extra;
+        char path[BroTracker::kSamplePathMaximum+1]{};
+        const auto* state=pattern_target_.State();
+        if(!(input>>p.context>>p.stamp>>p.pattern>>p.ordinal>>p.bytes>>p.crc>>token) || input>>extra ||
+           !p.pattern || !p.ordinal || !p.bytes || !state || state->context!=p.context ||
+           (token!="-" && (!BroTracker::DecodePathToken(token.c_str(),path,sizeof(path),true) ||
+                           !BroTracker::ValidSamplePath(path)))) {
+            FailBttLoad("Invalid saved checkpoint offer",true);return true;
+        }
+        p.link=bulk_->LinkIdentity();p.destination=path;
+        btt_load_=BttLoad::RecoveryConfirm;btt_status_pending_=false;return true;
+    }
     if(line=="BTBTT1 RESTART RELEASED 1") {
         if(exit_requested_ && exit_phase_==ExitPhase::Releasing) {
             exit_phase_=ExitPhase::Saved;exit_done_=true;exit_status_="Session saved; restart ownership released.";
@@ -432,9 +485,16 @@ bool BringUpSerial::BttLine(uint32_t now){
             unsigned phase,pattern,bpm,omitted,retained;char reason[80];int n=0;
             if(std::sscanf(line_,"BTBTT1 STATE 1 %u %79s %u %u %u %u%n",&phase,reason,&pattern,&bpm,&omitted,&retained,&n)!=6 || line_[n]){FailBttLoad("Malformed BTT LOAD result",true);return true;}
             if(phase==11 && !std::strcmp(reason,"ok") && retained && pattern){
+                if(saved_recovery_) {
+                    const auto* active=pattern_target_.State();
+                    if(!active || active->protected_preview || active->context==saved_recovery_offer_.context) {
+                        btt_load_=BttLoad::RecoveryCheck;btt_poll_=now-1000;
+                        return true;
+                    }
+                }
                 btt_pattern_=pattern;btt_map_.fill(0);btt_map_offset_=0;btt_generation_=0;btt_status_pending_=false;btt_load_=BttLoad::Map;
                 std::strcpy(file_status_,"BTT loaded on device; receiving complete tune into host RAM");
-            }else if(phase==12)FailBttLoad(reason,btt_new_tune_);
+            }else if(phase==12)FailBttLoad(reason,btt_new_tune_ || saved_recovery_);
         }return true;
     }
     if(line.rfind("BTBTT1 MAP 1 ",0)==0){
@@ -480,6 +540,7 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
         bulk_->CancelDownload();FailBttLoad("BTT context boot identity changed; prior host draft retained",true);return;
     }
     if(btt_restoring_ && btt_load_==BttLoad::Readback && btt_restore_snapshot_.Tick(now)==BroTracker::SnapshotAssemblyStatus::Timeout){FailBttLoad("Current BTT readback timed out",true);return;}
+    if(btt_load_==BttLoad::RecoveryConfirm)return;
     if(now-btt_at_>=60000){CancelBttLoad();return;}
     if(btt_readonly_retry_) {
         if(now-btt_readonly_retry_at_<(restart_restoring_ && btt_load_==BttLoad::RestoreBaseline ? 1000u : 250u))return;
@@ -491,7 +552,25 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
         return;
     }
     auto queue=[&](const char* command){tx_size_=std::snprintf(tx_,sizeof(tx_),"%s\n",command);tx_offset_=0;tx_write_attempted_=false;btt_poll_=now;};
-    if(btt_load_==BttLoad::RestartProof){
+    if(btt_load_==BttLoad::RecoveryInfo){
+        if(!btt_status_pending_ || now-btt_poll_>=1000){queue("BTBTT1 RECOVER INFO 1");btt_status_pending_=true;}
+    }else if(btt_load_==BttLoad::RecoveryApply){
+        const auto& p=saved_recovery_offer_;
+        if(!bulk_->Framed() || bulk_->LinkIdentity()!=p.link || !SavedRecoveryAvailable()) {
+            FailBttLoad("Saved checkpoint recovery link or state changed",true);return;
+        }
+        char command[96];std::snprintf(command,sizeof(command),"BTBTT1 RECOVER APPLY 1 %u %u",p.context,p.stamp);
+        queue(command);btt_load_=BttLoad::Device;btt_submitted_=true;btt_pending_path_=p.destination;
+        btt_new_tune_=false;btt_digest_request_={};host_view_seen_=false;
+        btt_context_path_=p.destination;btt_boot_matched_=btt_restore_verified_=false;
+        btt_current_state_={};
+        std::strcpy(file_status_,"Restoring the confirmed canonical checkpoint...");
+    }else if(btt_load_==BttLoad::RecoveryCheck){
+        const auto* active=pattern_target_.State();
+        if(active && !active->protected_preview && active->context!=saved_recovery_offer_.context) {
+            btt_load_=BttLoad::Device;queue("BTBTT1 STATUS");
+        }else if(now-btt_poll_>=1000)queue("BTTARGET1 GET 1");
+    }else if(btt_load_==BttLoad::RestartProof){
         if(!bulk_->Framed()){
             if(!bulk_->Negotiate(device_facts_.boot,now))FailBttLoad("Restart link negotiation failed",true);
         }else if(!btt_status_pending_ || now-btt_poll_>=1000){queue("BTBTT1 RESTART GET 1");btt_status_pending_=true;}
@@ -552,6 +631,7 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
         if(bulk_->DownloadResult()==BttBulkTransport::Result::Ready){
             btt_received_=bulk_->TakeCandidate();btt_load_=BttLoad::Readback;
             pattern_assembler_.Clear();
+            if(saved_recovery_)btt_restoring_=true;
             if(btt_restoring_)btt_load_=BttLoad::RestoreBaseline;
             else {preview_.FileLoaded();preview_.Suspend(true);}
             btt_readback_retries_=0;
@@ -629,6 +709,7 @@ void BringUpSerial::ConfirmBttDigest(std::string_view reply,bool boot){
     if(!device_facts_valid_ || !(request==BroTracker::BttLoadIdentity{fields[0],fields[1]}) ||
        fields[2]!=btt_generation_ || fields[3]!=btt_pattern_){rejected();return;}
     if(boot && fields[4]==1 && fields[5]==0 && !btt_boot_matched_){
+        if(saved_recovery_){rejected();return;}
         if(!current && btt_current_cap_){
             btt_current_check_=true;btt_status_pending_=false;return;
         }
@@ -726,6 +807,10 @@ void BringUpSerial::VerifyBttDigest(uint32_t value,bool boot){
     }
 }
 void BringUpSerial::AdoptBtt(const btt::Document& document){
+    if(saved_recovery_ && (document.saved_bytes!=saved_recovery_offer_.bytes ||
+       document.whole_crc!=saved_recovery_offer_.crc || btt_pattern_!=saved_recovery_offer_.pattern)) {
+        FailBttLoad("Recovered Tune differs from confirmed checkpoint",true);return;
+    }
     if(tune_boot_proof_==TuneBootProof::Checking) {
         if(!btt_working_.SameTuneIdentity(document)) {
             FailBttLoad("Reboot Tune identity differs; prior host draft retained",true);
@@ -745,7 +830,7 @@ void BringUpSerial::AdoptBtt(const btt::Document& document){
     tune_activation_={};tune_target_={};tune_pending_={};tune_outgoing_={};tune_reconnect_=false;
     tune_reconciliation_={};tune_boot_proof_=TuneBootProof::None;
     btt_named_save_={};
-    if(!restored && !btt_new_tune_ && BroTracker::ValidBttTarget(btt_pending_path_))
+    if(!restored && !saved_recovery_ && !btt_new_tune_ && BroTracker::ValidBttTarget(btt_pending_path_))
         btt_named_save_={true,btt_pending_path_,btt_working_.Revision(),bytes,bulk_->VerifiedRawCrc(),crc};
     btt_received_.reset();btt_adopted_revision_=btt_working_.Revision();btt_destination_=btt_restoring_?btt_context_path_:btt_pending_path_;
     if(BroTracker::BttWorkReserved(btt_destination_))btt_destination_.clear();
@@ -774,6 +859,14 @@ void BringUpSerial::AdoptBtt(const btt::Document& document){
             Log("Verified canonical checkpoint adopted on the same boot");
         }
     }else {preview_session_=false;preview_.FileLoaded();}
+    if(saved_recovery_) {
+        checkpoint_revision_=btt_working_.Revision();checkpoint_lifetime_=btt_document_lifetime_;
+        checkpoint_pattern_=btt_pattern_;checkpoint_mute_=mute_.Mask();checkpoint_destination_=btt_destination_;
+        checkpoint_view_=restore_view_pending_?restored_view_:host_view_;host_checkpoint_failed_=false;
+        host_view_seen_=false;
+        saved_recovery_=false;saved_recovery_offer_={};
+        Log("Explicit canonical checkpoint recovery synchronized");
+    }
     preview_.Suspend(false);
     snapshot_requested_=true;snapshot_failed_=false;tempo_.Refresh();next_refresh_=true;collection_request_=true;collection_ready_=false;
     std::snprintf(file_status_,sizeof(file_status_),"BTT %s | pattern %u | host RAM",restored?"restored":"loaded",btt_pattern_);

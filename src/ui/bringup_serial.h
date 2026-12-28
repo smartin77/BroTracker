@@ -1,4 +1,5 @@
 #pragma once
+#include "document_title.h"
 #include "channel_meters.h"
 #include "bringup/btt_runtime_digest.h"
 #include "bringup/btt_target_protocol.h"
@@ -413,7 +414,12 @@ public:
     void ConfigureStartupFallback(unsigned rows) {startup_fallback_enabled_=true;startup_blank_rows_=rows;}
     bool RecoverRetainedWork(std::uint32_t now);
     bool AbandonedInstrumentVisit()const{return abandoned_visit_ && !visit_id_;}
-    bool RecoveryMenuAvailable()const{return AbandonedInstrumentVisit() || ReconnectRecoveryActionsAvailable() || PublicationReadbackRetryAvailable();}
+    bool RecoveryMenuAvailable()const{return SavedRecoveryAvailable() || AbandonedInstrumentVisit() || ReconnectRecoveryActionsAvailable() || PublicationReadbackRetryAvailable();}
+    bool SavedRecoveryAvailable() const;
+    bool BeginSavedRecovery(uint32_t);
+    bool ConfirmSavedRecovery(uint32_t);
+    void CancelSavedRecovery();
+    std::string SavedRecoveryText() const;
     bool StartupPatternReady() const {return startup_selection_enabled_ ? (startup_editor_ready_ || load_rejected_) : (!startup_configured_ || initial_sync_ready_);}
     enum class FileAction { None, Save, Load, Test, Session, Pattern, PatternSave };
     enum class PatternLoadState { Idle, Pending, Succeeded, Failed };
@@ -479,6 +485,7 @@ public:
         const auto* target=pattern_target_.State();
         return connected_ && target && target->protected_preview && !btt_working_.Ready();
     }
+    BroTracker::TuneTitleState TuneTitleStatus() const;
     bool BttModelDirty()const{return btt_working_.Ready() && btt_working_.Revision()!=btt_adopted_revision_;}
     bool BttMismatch()const{return btt_mismatch_;}
     bool BttLoadInProgress()const{return BttLoading();}
@@ -645,7 +652,7 @@ private:
     void TraceRejectionFlags();
     void TraceTxBegin();
     void TraceTxProgress(int);
-    enum class BttLoad {Idle,Waiting,Device,Map,Download,Digest,BootDigest,Readback,Context,RestoreBaseline,RestoreCheck,PatternImport,RestartProof,RestartClaim};
+    enum class BttLoad {Idle,Waiting,Device,Map,Download,Digest,BootDigest,Readback,Context,RestoreBaseline,RestoreCheck,PatternImport,RestartProof,RestartClaim,RecoveryInfo,RecoveryConfirm,RecoveryApply,RecoveryCheck};
     enum class PatternImport {Context,Read,Upload,Adopt,Wait};
     PatternImport pattern_import_phase_=PatternImport::Read;
     bool pattern_import_cap_=false;
@@ -684,6 +691,12 @@ private:
         BroTracker::Bulk::Id link{};
     } restart_read_;
     bool restart_cap_=false,restart_restoring_=false;
+    bool saved_recovery_cap_=false,saved_recovery_=false;
+    struct SavedRecoveryOffer {
+        BroTracker::Bulk::Id link{};
+        uint32_t context=0,stamp=0,pattern=0,ordinal=0,bytes=0,crc=0;
+        std::string destination;
+    } saved_recovery_offer_;
     uint32_t checkpoint_context_=0,checkpoint_edit_=0,checkpoint_crc_=0,exit_release_at_=0,btt_save_edit_=0;
     uint32_t checkpoint_tempo_id_=0,checkpoint_mute_next_=0;
 
@@ -699,7 +712,7 @@ private:
     uint64_t btt_document_lifetime_=0,btt_save_lifetime_=0;
     BroTracker::BttWorkingSnapshot btt_save_snapshot_;
     std::string btt_save_boot_;
-    bool direct_cap_=false,btt_save_session_=false,host_checkpoint_failed_=false;
+    bool direct_cap_=false,btt_save_session_=false,host_checkpoint_failed_=false,checkpoint_on_stop_=false;
     uint64_t checkpoint_revision_=0,checkpoint_lifetime_=0,checkpoint_observed_=0;
     uint32_t checkpoint_changed_at_=0;
     unsigned checkpoint_mute_=0,checkpoint_observed_mute_=0;

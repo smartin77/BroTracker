@@ -31,19 +31,25 @@ inline void Counter(Framebuffer& fb,const std::string& text) {
 }
 // Literal 640px anchors for the shared header and PAT indicator.
 inline void Header(Framebuffer& fb,const std::string& title,const std::string& tempo,
-                   bool pending=false,bool playing=false) {
+                   bool pending=false,bool playing=false,bool auxiliary=false) {
     fb.Clear(background);fb.Rectangle(0,0,640,26,{64,64,64});
-    DrawText(fb,7,9,"TUNE:",purple);
-    DrawClippedText(fb,43,9,443-43,title,{255,255,255});
-    DrawFixedText(fb,447,9,"BPM:",purple);
-    DrawFixedText(fb,471,9,tempo,pending?Color{255,160,64}:Color{255,255,255});
-    DrawFixedText(fb,513,9,"PAT:",purple);
-    DrawFixedText(fb,537,9,"01",{255,255,255});
-    DrawFixedText(fb,561,9,"POS:",purple);
-    DrawFixedText(fb,585,9,"01",{255,255,255});
+    const auto text=[&](int x,const std::string& value,Color color) {
+        if(auxiliary) {
+            const auto& face=HostBitmap::SmallTerminus();
+            HostBitmap::Text(fb,face,x,8+face.ascent,value,color);
+        }else DrawFixedText(fb,x,9,value,color);
+    };
+    if(auxiliary){text(7,"TUNE:",purple);text(43,title,{255,255,255});}
+    else {DrawText(fb,7,9,"TUNE:",purple);DrawClippedText(fb,43,9,433-43,title,{255,255,255});}
+    text(437,"BPM:",purple);
+    text(461,tempo,pending?Color{255,160,64}:Color{255,255,255});
+    text(509,"PAT:",purple);
+    text(533,"01",{255,255,255});
+    text(561,"POS:",purple);
+    text(585,"01",{255,255,255});
     const Color ink=playing?Color{0,0,0}:turquoise;
-    if(playing)fb.FilledRectangle(603,1,36,24,turquoise);
+    if(playing)fb.FilledRectangle(603,3,36,20,turquoise);
     for(int y=10;y<=16;++y)fb.HorizontalLine(609,612-std::abs(y-13),y,ink);
-    DrawFixedText(fb,617,9,"PAT",ink);
+    text(617,"PAT",ink);
 }
 }

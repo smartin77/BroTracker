@@ -51,9 +51,9 @@ constexpr unsigned kSampleBrowserLineHeight=18;
 constexpr unsigned SampleBrowserRows(unsigned height,unsigned header_lines=1) {
     return height>(header_lines+1)*kSampleBrowserLineHeight?(height-(header_lines+1)*kSampleBrowserLineHeight)/kSampleBrowserLineHeight:1;
 }
-// Terminus 14 is fixed-width with an eight-pixel cell.
+// Small Terminus uses a six-pixel cell.
 constexpr unsigned SampleBrowserColumns(int width) {
-    constexpr int cell_width=8;
+    constexpr int cell_width=6;
     return std::max(1,(width-8)/cell_width);
 }
 struct FileBrowserBounds {
@@ -104,7 +104,7 @@ inline FileBrowserBounds TuneSaveButtonBounds(bool ok) {
 }
 inline FileListArea PatternLoadListArea() {return FileBrowserListArea("/",LoadSaveBrowserBounds());}
 inline void DrawFileBrowser(Framebuffer& fb,FileListView view,const std::string& directory,const std::string& status,FileBrowserBounds bounds={}) {
-    static const auto face=HostBitmap::Bdf("assets/fonts/terminus/ter-u14n.bdf");
+    const auto& face=HostBitmap::SmallTerminus();
     constexpr Color text{225,225,225},highlight{153,153,153},ink{16,16,16},border{130,130,196};
     const auto area=FileBrowserListArea(directory,bounds);
     const auto columns=SampleBrowserColumns(bounds.width);

@@ -25,6 +25,9 @@ acceptance remains separate from automated input tests.
 
 ## Windows window placement
 
+Only one interactive Windows BTX instance can run on a host. A second launch
+exits before opening a window, log, audio stream or serial connection.
+
 Windows remembers the last normal window position on normal close. The next
 startup restores it on the same monitor before showing the window, retaining the
 existing window mode and 640×480 client size. Placement uses monitor interface
@@ -33,8 +36,8 @@ coordinates. Missing/ambiguous monitor identity, invalid preferences, or a windo
 that no longer fits wholly in that monitor's usable area use the existing centered
 default. Display rearrangement preserves the offsets where they still fit.
 
-Minimized, maximized and fullscreen geometry never replaces the remembered normal
-position. Movement updates memory only; one checked preference replacement happens
+Minimized, maximized, fullscreen and partially off-screen geometry never
+replaces the last restorable normal position. Movement updates memory only; one checked preference replacement happens
 on normal close. State is Windows-local `windows-window.state` under the same SDL
 per-user preference directory as the log, normally
 `%APPDATA%/BroTracker/BroTracker Terminal/`. It does not rewrite `config/config.ini`
@@ -135,9 +138,13 @@ Play Page/LIVE and unresolved policies. The approved future handheld R2
 direction mappings require physical availability and mapping verification.
 The controls table above describes implemented behavior.
 
-The approved fixed-32 PAT design removes page selection and page suffixes.
-PAT will identify the displayed Pattern and invert its value only while that
-Pattern is actually playing.
+The PAT header inverts its label and value while Teensy confirms playback of
+the displayed Pattern. Browsed targets, paused and stopped Patterns, and
+unverified playback use normal colors. Both highlights are 20 logical pixels
+high and preserve the original glyph positions. The PAT field reserves its
+legacy page-suffix column at either Pattern length.
+The fixed-32 simplification will
+remove page selection and page suffixes.
 [D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns)
 The [same-Pattern foundation notes](UI_SCREEN_MAP.md#current-implementation-differences)
 identify completed paging/following, paused ribbon removal, same-Pattern Continue
@@ -419,7 +426,7 @@ input consumes navigation and Save bindings; held controls must be released afte
 closing. B cancels even with other buttons held. Ctrl+X, Select+Start twice within 400 ms and window close
 discard the draft and preserve normal exit/session saving.
 
-The overlay uses Terminus 8x14 Bold and rounded turquoise key outlines, with a
+The overlay uses small Terminus 6x12 and rounded turquoise key outlines, with a
 square-cornered orange selected frame separated by one empty pixel. OK/Cancel
 use rectangular muted teal action buttons with white labels: default RGB
 (0,40,40), focused (0,106,106). Their fill distinguishes focus; neither receives

@@ -440,6 +440,7 @@ bool BringUpSerial::ContextCheckpointReady()const {
 bool BringUpSerial::StartDirectCheckpoint(uint32_t now) {
     if(!direct_cap_ || BttSaveInProgress() || !btt_working_.Ready() || !MidiRecoveryStopped() ||
        !FileIdle() || InstrumentVisitActive() || AbandonedInstrumentVisit() ||
+       tx_offset_!=tx_size_ || pending_!=Command::None || !bulk_->TransferAdmissionIdle() ||
        !mute_.Synchronized() || !tempo_.Synchronized())return false;
     const auto* state=pattern_target_.State();
     const bool contextual=state && state->protected_preview;
@@ -486,8 +487,10 @@ void BringUpSerial::ServiceHostCheckpoint(uint32_t now) {
     }
     const bool dirty=revision!=checkpoint_revision_ || checkpoint_lifetime_!=btt_document_lifetime_ || mask!=checkpoint_mute_ ||
         (HasOwnedContext() && tune_activation_.pattern!=checkpoint_pattern_);
-    if(dirty && !host_checkpoint_failed_ && uint32_t(now-checkpoint_changed_at_)>=1000 &&
+    if((checkpoint_on_stop_ || (dirty && uint32_t(now-checkpoint_changed_at_)>=1000)) &&
+       !host_checkpoint_failed_ && !session_save_uncertain_ &&
        !exit_requested_ && !UserActionsBlocked() && !FilePending() && !PatternListBusy() && (HasOwnedContext()?ContextCheckpointReady():BttSaveSettled())) {
-        save_view_=host_view_;(void)StartDirectCheckpoint(now);
+        save_view_=host_view_;
+        if(StartDirectCheckpoint(now))checkpoint_on_stop_=false;
     }
 }

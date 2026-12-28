@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include "document_title.h"
+
 #include "text_entry.h"
 #include "core/tune.h"
 #include "core/sample_tuning.h"
@@ -59,12 +61,13 @@ struct HostPanelInformation
     const BroTracker::SampleWaveformCache* sample_waveform = nullptr;
     bool waveform_deferred = false;
     uint32_t btt_pattern_id=0;
+    uint32_t btt_displayed_pattern=0; // Stable Tune Pattern ID, independent of display ordinal.
     unsigned btt_pattern_digits=2;
     const BroTracker::DevicePatternSnapshot* browsed_pattern=nullptr;
     unsigned browsed_page=0;
     uint32_t btt_tempo_hundredths=0;
     std::string_view project_name{},btt_destination{};
-    bool protected_tune_unavailable=false;
+    BroTracker::TuneTitleState tune_title_state=BroTracker::TuneTitleState::Normal;
 };
 
 void RenderMainScreen(

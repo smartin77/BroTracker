@@ -2226,9 +2226,11 @@ for BTX or USB. Preserve state-based handoff protection, realtime editing,
 voice continuation, authoritative Teensy timing and the paused-row replay
 contract in D0054. A fixed four-row lock remains outside this contract.
 
-PAT identifies the displayed Pattern. Invert its value using the existing
-playback-mode visual style only while the displayed Pattern is actually
+PAT identifies the displayed Pattern. Invert its label and value using the
+existing playback-mode colors only while the displayed Pattern is actually
 playing. An uncommitted browsed or accepted target has no playing inversion.
+Both highlights are 20 logical pixels high and vertically centered, with two
+logical pixels of the original header background at the top and bottom.
 Remove page suffixes when fixed-32 navigation is implemented.
 
 ### BTT and migration
@@ -2256,3 +2258,29 @@ of static DTCM and 223,552 bytes of static RAM2. The modeled reduction from
 shrinking nine eight-channel Pattern copies is 6,912 payload bytes of DTCM.
 That reduction remains an estimate until a fixed-32 build is linked. CPU,
 Flash, ITCM bank recovery and wider-channel feasibility remain unverified.
+
+## D0064 - Session persistence and explicit recovery
+
+Realtime playback and STOP keep priority. Use bounded foreground work and
+reuse existing buffers and transfer mechanisms. Avoid disproportionate
+memory, CPU, storage and protocol costs to guarantee preservation of
+uncheckpointed changes.
+
+STOP is the primary checkpoint trigger. Normal BTX shutdown is the secondary
+trigger. Closing during playback requests STOP first, waits for acknowledged
+settlement, reconciles the working state, confirms the checkpoint and releases
+ownership before exit. A still-valid, unchanged checkpoint is reused without an
+SD write or rollback rotation. Checkpoint work stays outside the audio callback.
+Other automatic triggers are secondary and can be optimized separately.
+
+System consistency and recoverability take precedence over guaranteed
+preservation of uncheckpointed work. Unexpected failures can lose unsaved
+changes. BTX must report unresolved normal shutdown and must never silently
+replace a live Tune. If ordinary ownership adoption is unavailable, an
+explicit recovery may replace the stopped live context with the verified
+canonical checkpoint. Show the saved Tune and PAT and warn about unsaved
+changes before OK or Cancel. Cancel keeps the live context. OK uses the
+existing stopped Tune admission and checked activation path.
+
+Preserve checkpoint integrity checks, canonical and rollback data, and
+unrelated ownership and mutation safeguards.

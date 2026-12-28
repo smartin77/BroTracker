@@ -422,6 +422,10 @@ void BringUpSerial::ServiceExit(std::uint32_t now) {
             if(exit_tempo_ && exit_tempo_!=tempo_.State().tempo)(void)tempo_.Request(exit_tempo_);
         }
         if(file_action_==FileAction::None) {
+            if(HasOwnedContext() && !ContextCheckpointReady()) {
+                exit_status_="Waiting for canceled targets and working Pattern to settle...";
+                return;
+            }
             if(!RequestFile(FileAction::Session,now,true)){FailExit(file_status_);return;}
         }
         if(file_action_!=FileAction::Session)return;
@@ -499,6 +503,8 @@ void BringUpSerial::Disconnect(const char* reason)
     direct_cap_=contextual_checkpoint_cap_=false;
     btt_context_cap_=btt_restore_pending_=btt_restore_offered_=btt_restore_hold_=false;
     restart_cap_=restart_restoring_=false;restart_read_={};checkpoint_context_=0;
+    saved_recovery_cap_=saved_recovery_=false;saved_recovery_offer_={};
+    checkpoint_on_stop_=false;
     btt_restoring_=false;btt_restore_readiness_=false;btt_private_pending_=true;btt_restore_dirty_=false;btt_restore_snapshot_.Clear();
     pattern_import_cap_=false;pattern_import_cancel_=0;pattern_import_snapshot_={};pattern_import_read_.Clear();
     btt_cap_=download_cap_=btt_digest_cap_=btt_boot_cap_=btt_current_cap_=false;btt_digest_request_={};btt_boot_request_={};
@@ -1004,6 +1010,20 @@ const char* BringUpSerial::AudioReadinessStatus() const
     return audio_status_;
 }
 
+BroTracker::TuneTitleState BringUpSerial::TuneTitleStatus() const
+{
+    using State=BroTracker::TuneTitleState;
+    if(!connected_ || btt_working_.Ready())return State::Normal;
+    const bool applying_checkpoint=saved_recovery_ && BttLoading() &&
+        btt_load_!=BttLoad::RecoveryInfo && btt_load_!=BttLoad::RecoveryConfirm;
+    const bool protected_context=ProtectedTuneUnavailable();
+    const bool discovering=btt_restore_pending_ &&
+        (!protected_context || (restart_cap_ && !btt_restore_survived_));
+    if(discovering || btt_restoring_ || applying_checkpoint)return State::Loading;
+    if(protected_context || btt_restore_hold_)return State::Unavailable;
+    return State::Normal;
+}
+
 const char* BringUpSerial::Status() const
 {
     if (!connected_)
@@ -1013,7 +1033,9 @@ const char* BringUpSerial::Status() const
         if (start_unconfirmed_) return "Waiting - START result unknown";
         return "Waiting for Teensy USB";
     }
-    if(ProtectedTuneUnavailable()) return "Live Tune context unavailable. Power-cycle Teensy to restore the saved session.";
+    const auto tune_status=TuneTitleStatus();
+    if(tune_status==BroTracker::TuneTitleState::Loading)return "Loading...";
+    if(tune_status==BroTracker::TuneTitleState::Unavailable)return "Live Tune context unavailable; see recovery status and log.";
     if(!AudioTransportReady()) return AudioReadinessStatus();
     if(!MidiDelayReady())return MidiDelayStatus();
     if(startup_failed_) return "SD startup pattern failed/uncertain - see log; no automatic retry";
@@ -1137,6 +1159,10 @@ std::optional<LivePlaybackView> BringUpSerial::PlaybackView(std::uint32_t now) c
         view.position.valid = false;
         view.position.tick = view.position.row = view.position.loop = 0;
     }
+    if(view.device_playing && view.position.valid && view.position.running && !view.position.paused &&
+       btt_working_.Ready() && !btt_mismatch_ && TuneEditorOwnsActivation() && active &&
+       (!active->protected_preview || active->pattern==tune_activation_.pattern))
+        view.playing_tune_pattern=tune_activation_.pattern;
     return view;
 }
 
@@ -1489,7 +1515,7 @@ void BringUpSerial::OnLine(std::uint32_t now)
     if(!std::strcmp(line_,"BTSESSION1 CAP 1")) {snapshot_metadata_supported_=connected_;return;}
     if(!std::strncmp(line_,"BTSESSION1 VIEW 1 ",17)) {
         unsigned r=0,c=0,f=0,h=0;int n=0;
-        if(connected_ && !host_view_seen_ && std::sscanf(line_,"BTSESSION1 VIEW 1 %u %u %u %u%n",&r,&c,&f,&h,&n)==4 && !line_[n] && r<64 && c<8 && f<2 && h<2) {
+        if(connected_ && (!host_view_seen_ || saved_recovery_) && std::sscanf(line_,"BTSESSION1 VIEW 1 %u %u %u %u%n",&r,&c,&f,&h,&n)==4 && !line_[n] && r<64 && c<8 && f<2 && h<2) {
             restored_view_={r,c,static_cast<EditField>(f),h!=0};restore_view_pending_=true;
         }return;
     }
@@ -1636,6 +1662,15 @@ void BringUpSerial::OnLine(std::uint32_t now)
         if(!connected_ || !pattern_target_.Response(std::string_view(line_,used_))) return;
         const auto* state=pattern_target_.State();
         if(!state) return;
+        const auto& outcome=pattern_target_.Latest();
+        if(outcome.phase==BroTracker::TargetPhase::Canceled && outcome.context==state->context &&
+           outcome.context==tune_activation_.activation.context) {
+            const auto canceled=[&](const TuneTarget& target) {
+                return target.request==outcome.request && target.pattern==outcome.pattern;
+            };
+            if(canceled(tune_target_))tune_target_={};
+            if(canceled(tune_pending_))tune_pending_={};
+        }
         if(!was_ready) pattern_target_.Refresh(); // OPEN supplies state. GET also supplies retained outcomes.
         const bool changed=!preview_.Contextual() || preview_.Context()!=state->context;
         if(changed) {
@@ -1804,6 +1839,9 @@ void BringUpSerial::OnLine(std::uint32_t now)
     }
     else if (std::strcmp(line_, "BTTEST1 STOPPED") == 0)
     {
+        if(!exit_requested_ && btt_working_.Ready() && (priority_stop_pending_ || pending_==Command::Stop)) {
+            checkpoint_on_stop_=true;host_checkpoint_failed_=false;
+        }
         if(priority_stop_pending_){priority_stop_pending_=priority_stop_queued_=false;stopped_=true;Log("Priority STOP acknowledged; retained TEXT ownership unchanged");}
         channel_meters_.Clear();
         midi_delay_.StopAcknowledged(now);

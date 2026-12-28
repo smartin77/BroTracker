@@ -140,7 +140,7 @@ Home | End | Delete | OK | Cancel
 ```
 
 `BS` is Backspace. Case affects letters only; no diacritics or Random action.
-The large keyboard uses Terminus 8x14 Bold, 28x24 character keys, 6px spacing
+The large keyboard uses small Terminus 6x12, 28x24 character keys, 6px spacing
 and a calculated 342x234 panel, with measured function widths. Keys have a 1px
 turquoise rounded outline (radius about 15% of the shorter side). The orange
 selected frame is rectangular with square corners and sits two pixels outside

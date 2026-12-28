@@ -296,6 +296,7 @@ void BringUpControls::ClickFileList(int x,int y,bool confirm,std::uint32_t now) 
     if(confirm)Request(BringUpAction::BrowserConfirm,"File browser double-click",now);
 }
 std::string BringUpControls::BrowserText()const {
+    if(recovery_screen_ && saved_recovery_screen_)return serial_.SavedRecoveryText();
     if(tune_save_confirm_)return std::string(tune_save_target_==serial_.BttDestination()?"Save Tune":"Save As")+
         "\n/"+tune_save_target_+"\n\nOK saves this Tune. Cancel keeps the draft.";
     if(replace_prompt_)return std::string(serial_.LiveEditSupported()?"Replace current Sample WAV?\nOld: ":"Replace saved Sample WAV?\nOld: ")+SavedInstrumentPath()+"\nNew: "+replacement_candidate_+(serial_.LiveEditSupported()?"\n\nEnter / A: prepare and apply\nEscape / B: keep current path":"\n\nEnter / A: stage replacement\nEscape / B: keep saved path");
@@ -672,7 +673,7 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
         Log(serial_.MidiDelayStatus());return;
     }
     if(load_save_screen_ && action==BringUpAction::ScreenLeft)action=BringUpAction::BrowserBack;
-    if(serial_.BttMismatch() && !serial_.AbandonedInstrumentVisit() && action==BringUpAction::ScreenLeft && !load_save_screen_ && serial_.MidiRecoveryStopped()) {
+    if(serial_.BttMismatch() && !serial_.SavedRecoveryAvailable() && !serial_.AbandonedInstrumentVisit() && action==BringUpAction::ScreenLeft && !load_save_screen_ && serial_.MidiRecoveryStopped()) {
         // Do not save an old host draft onto a different device document. Keep
         // the prior durable checkpoint; explicit file confirmation is still required.
         recovery_screen_=false;load_save_screen_=true;browser_initialized_=browser_confirm_=false;show_all_files_=false;
@@ -681,7 +682,18 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
     const bool recovery_available=serial_.RecoveryMenuAvailable();
     // Instrument owns Left for browsing; explicit recovery is entered from Pattern.
     if(action==BringUpAction::ScreenLeft && recovery_available && !load_save_screen_ && !instrument_screen_) {
+        saved_recovery_screen_=serial_.SavedRecoveryAvailable();
+        if(saved_recovery_screen_ && !serial_.BeginSavedRecovery(now))return;
         recovery_screen_=load_save_screen_=true;recovery_confirm_=false;return;
+    }
+    if(recovery_screen_ && saved_recovery_screen_) {
+        if(action==BringUpAction::BrowserConfirm) {
+            if(serial_.ConfirmSavedRecovery(now))saved_recovery_screen_=recovery_screen_=load_save_screen_=false;
+        }else if(action==BringUpAction::BrowserCancel || action==BringUpAction::BrowserBack || action==BringUpAction::ScreenRight) {
+            serial_.CancelSavedRecovery();
+            saved_recovery_screen_=recovery_screen_=load_save_screen_=false;
+        }
+        return;
     }
     if(recovery_screen_) {
         if(action==BringUpAction::BrowserCancel || action==BringUpAction::BrowserBack || action==BringUpAction::ScreenRight) {
@@ -1310,12 +1322,15 @@ void BringUpControls::EndPatternNavigation() noexcept {
 }
 
 void BringUpControls::DescribePattern(HostPanelInformation& panel) const {
-    panel.protected_tune_unavailable=serial_.ProtectedTuneUnavailable();
+    panel.tune_title_state=serial_.TuneTitleStatus();
     const auto& tune=serial_.WorkingTune();
     if(!tune.Ready()) return;
     const auto& patterns=tune.PatternList();
     const auto displayed=std::find(patterns.begin(),patterns.end(),DisplayedPatternPage().pattern);
-    if(displayed!=patterns.end()) panel.btt_pattern_id=static_cast<unsigned>(displayed-patterns.begin()+1);
+    if(displayed!=patterns.end()) {
+        panel.btt_pattern_id=static_cast<unsigned>(displayed-patterns.begin()+1);
+        panel.btt_displayed_pattern=*displayed;
+    }
     panel.btt_tempo_hundredths=tune.Bpm();
     unsigned digits=1;
     for(auto count=patterns.size();count>=10;count/=10) ++digits;

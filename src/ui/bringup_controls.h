@@ -144,7 +144,7 @@ private:
     void ConfigureBrowserFilter();
     void LoadSelected(std::uint32_t now);
     bool confirm_load_replace_=true,browser_confirm_=false,browser_loading_=false,browser_initialized_=false;
-    bool recovery_screen_=false,recovery_confirm_=false;
+    bool recovery_screen_=false,recovery_confirm_=false,saved_recovery_screen_=false;
     bool browser_saving_=false;
     unsigned browser_action_=4;
 

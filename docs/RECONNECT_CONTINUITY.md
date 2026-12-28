@@ -713,3 +713,25 @@ generation, activation, working and published edits, applied tempo and mute
 identities, and canonical checkpoint identity. A mutation that returns a
 visible setting to its prior value still changes its operation identity.
 Pending targets, unsettled state and a changed canonical backing block claim.
+
+While startup discovery or verified adoption is in progress, the Pattern
+header shows `Loading...`. It shows `Tune unavailable` after a failed restore
+or when the protected live context remains unresolved. The title returns to
+the accepted Tune name after adoption. Existing readiness and verification
+checks determine when the status changes.
+
+### Explicit saved checkpoint recovery
+
+[D0064](ARCHITECTURE_DECISIONS.md#d0064---session-persistence-and-explicit-recovery)
+sets the durability and resource priorities. After a fresh BTX is held for
+lack of release, the recovery menu can read the canonical checkpoint and show
+the saved Tune and PAT. The device validates the checkpoint before presenting
+the offer. Cancel leaves the protected live context unchanged. OK explicitly
+accepts possible loss of uncheckpointed work. The device checks the same
+framed connection, stopped activation and saved checkpoint again before
+using the stopped loader. Canonical and rollback files are kept in place.
+BTX verifies the restored BTT and working Pattern before enabling editing.
+
+STOP requests the primary checkpoint. Normal close waits for device settlement
+and reconciles canceled targets before its secondary checkpoint. It reuses an
+unchanged valid checkpoint. Neither trigger puts storage work on the audio path.

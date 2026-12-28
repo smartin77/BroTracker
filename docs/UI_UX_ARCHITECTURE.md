@@ -160,14 +160,18 @@ This principle should be considered when extending the UI in the future: **new U
 
 BroTracker uses a pseudo-text-mode visual language:
 
-- text is rendered using the BroTracker bitmap font;
+- Pattern text uses the compact BroTracker bitmap font and auxiliary text uses small Terminus;
 - lines and frames are rasterised directly onto the pixel grid;
 - no anti-aliasing is used;
 - repeated pattern content should remain static whenever possible;
 - during playback, only the elements that actually change need to be redrawn;
 - static frames and other unchanged UI elements should not be unnecessarily regenerated.
 
-The BroTracker bitmap font is part of the project assets and is rendered at native pixel resolution.
+The Pattern screen retains its approved compact BroTracker typography at
+native pixel resolution. BTX auxiliary screens, file and text-entry dialogs,
+warnings, recovery prompts and confirmations use the small Terminus 6 × 12
+face. Typography changes do not enlarge the Pattern screen or move its
+approved glyph positions.
 
 ## Current Host-Side Preview
 
