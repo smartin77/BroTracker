@@ -95,13 +95,23 @@ struct Endpoint {
 };
 // Callers may lower these limits; Tick clamps larger overrides to the proposal.
 struct Budget {unsigned wire=1024;uint32_t micros=100;};
+// Framing only. The pump retains ownership of TX suffixes, RX holding, credit
+// and all backend transitions. A decoder retains its frame view until Feed.
+struct Framing {
+    virtual unsigned EncodeFrame(const Header&,Payload,uint8_t*,unsigned)=0;
+    virtual Decoder::Event Feed(uint8_t,uint8_t*)=0;
+    virtual bool Received(Header&,Bytes&) const=0;
+    virtual unsigned Priority(uint8_t*,unsigned)=0;
+protected:
+    ~Framing()=default;
+};
 class Pump {
     struct Control {Header header{};std::array<uint8_t,80> body{};};
     static_assert(sizeof(Control)==128,"Two reviewed 128-byte control slots");
     std::array<Control,2> controls_{};
     Buffers* buffers_;
     uint8_t* text_;
-    uint16_t text_capacity_;
+    uint16_t text_capacity_, quantum_=kPayload;
     Id link_{},boot_{},id_{};
     uint64_t revision_=0;
     Decoder decoder_{};
@@ -125,12 +135,15 @@ class Pump {
     void DropText() noexcept;
     void CancelStep(Endpoint&,uint32_t);
     void Backend(Endpoint&,uint32_t);
-    void Build(Endpoint&,uint32_t);
+    void Build(Endpoint&,uint32_t,Framing*);
     void Transmitted(Endpoint&,uint32_t);
     bool Sender() const noexcept;
+    unsigned DataQuantum() const noexcept;
     void Progress(uint32_t) noexcept;
 public:
     Pump(Role,Buffers&,TextStorage&) noexcept;
+    Pump(Role role,Buffers& buffers) noexcept:buffers_(&buffers),text_(nullptr),text_capacity_(0),role_(role){}
+    bool BindBinary(const Id& boot,uint16_t quantum) noexcept;
     // The caller owns the receive workspace, including space for a trailing NUL.
     template<std::size_t N>
     Pump(Role role, Buffers& buffers, std::array<uint8_t, N>& text) noexcept
@@ -153,7 +166,7 @@ public:
     bool Cancel();
     bool Commit();
     bool TextFragment(Bytes); // No copied backlog; false means retry at boundary.
-    void Tick(Transport&,Endpoint&,Clock&,uint32_t now,Budget={});
+    void Tick(Transport&,Endpoint&,Clock&,uint32_t now,Budget={},Framing* = nullptr);
     Mode LinkMode()const noexcept{return mode_;}
     Phase OperationPhase()const noexcept{return phase_;}
     bool Active()const noexcept{return phase_!=Phase::Idle;}
@@ -167,6 +180,7 @@ public:
     uint32_t ProgressAt()const noexcept{return progress_;}
     unsigned Occupied()const noexcept{return count_;}
     unsigned PendingBytes()const noexcept{return tx_size_-tx_at_;}
+    bool WireIdle()const noexcept{return !tx_size_ && !control_count_;}
 };
 static_assert(sizeof(Pump)<=448,"Reviewed state plus control cap (host ABI only)");
 }

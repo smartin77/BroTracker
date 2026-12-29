@@ -106,8 +106,14 @@ tests and dArkOS build/package checks do not replace physical dArkOS qualificati
    targets, block readback, and state and receipt reconciliation in fixtures.
    Production CDC integration and timing qualification remain for cutover.
    [Binary USB wire contract](USB_APPLICATION_PROTOCOL.md#pattern-messages)
-4. Migrate BTT, session, storage, instrument and telemetry messages. Reuse bounded
-   BTT transfer and verification, and preserve SD and ownership gates.
+4. Migrate the remaining communication families while preserving SD and
+   ownership gates.
+   - **4A. Binary BTT transfer.** Shared pump and binary endpoints implemented
+     in fixtures. Production cutover and hardware qualification remain.
+   - **4B. Session and ownership.**
+   - **4C. Storage operations.**
+   - **4D. Instrument communication.**
+   - **4E. Transport and telemetry.**
 5. Optimize recovery and consolidate state requests. Measure same-boot adoption,
    recovery after a changed checkpoint and reboot recovery. Preserve D0064 STOP
    checkpoint priority, reuse unchanged checkpoints and require verified adoption.

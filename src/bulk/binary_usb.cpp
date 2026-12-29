@@ -41,6 +41,25 @@ bool PatternReply(Message message) {
         message == Message::PatternEvent || message == Message::PatternState || message == Message::PatternReceipt;
 }
 
+bool TransferSize(Message message, unsigned size) {
+    switch (message) {
+    case Message::TransferOpen: return size >= 73 && size <= 402;
+    case Message::TransferAccept: return size >= 60 && size <= 389;
+    case Message::TransferData: return size >= 21 && size <= Bulk::kPayload;
+    case Message::TransferWindow: return size == 28;
+    case Message::TransferEnd:
+    case Message::TransferVerified: return size == 24;
+    case Message::TransferCommit:
+    case Message::TransferCancel:
+    case Message::TransferCancelled: return size == 16;
+    case Message::TransferResult:
+    case Message::TransferError:
+    case Message::TransferStatus: return size == 52;
+    case Message::TransferKeepalive: return size == 21;
+    default: return false;
+    }
+}
+
 bool Valid(const Frame& frame) {
     const auto size = frame.body.size;
     if (frame.flags || (size && !frame.body.data) || size > Bulk::kPayload) return false;
@@ -60,8 +79,6 @@ bool Valid(const Frame& frame) {
     case Message::Result:
         return frame.request && frame.epoch && size == 17 &&
             ApplicationResult(Result(frame.body.data[16]));
-    case Message::TransferData:
-        return frame.request && frame.epoch && size >= 17;
     case Message::PatternBegin: return frame.request && frame.epoch && size == 44;
     case Message::PatternRead: return frame.request && frame.epoch && size == 29 && frame.body.data[28] <= 1;
     case Message::PatternCommit:
@@ -78,7 +95,7 @@ bool Valid(const Frame& frame) {
     case Message::PatternReceipt: return frame.request && frame.epoch && (size == 30 || size == 55);
     case Message::PatternState: return frame.request && frame.epoch && size == 54;
     default:
-        return false;
+        return frame.request && frame.epoch && TransferSize(frame.message, size);
     }
 }
 
@@ -116,6 +133,33 @@ unsigned Encode(const Frame& frame, uint8_t* wire, unsigned capacity) noexcept {
     for (uint8_t byte : header) if (!writer.Put(byte)) return 0;
     for (unsigned i = 0; i < frame.body.size; ++i)
         if (!writer.Put(frame.body.data[i])) return 0;
+    for (unsigned i = 0; i < kCrc; ++i)
+        if (!writer.Put(uint8_t(crc >> (8 * i)))) return 0;
+    return writer.Finish();
+}
+
+bool IsTransfer(Message message) noexcept {
+    return message == Message::TransferData ||
+        (message >= Message::TransferOpen && message <= Message::TransferKeepalive);
+}
+
+unsigned EncodeTransfer(Message message, RequestId request, uint32_t epoch, Bulk::Payload body,
+                        uint8_t* wire, unsigned capacity) noexcept {
+    if (!request || !epoch || !TransferSize(message, body.size) || !body.context || !body.byte ||
+        !wire || capacity < 2) return 0;
+    uint8_t header[kHeader]{uint8_t(message)};
+    Write(header + kRequestOffset, request, 4);
+    Write(header + kLengthOffset, body.size, 2);
+    Write(header + kEpochOffset, epoch, 4);
+    Bulk::Cobs::Writer writer(wire, capacity);
+    auto crc = Bulk::Crc(0xffffffffu, header, kHeader);
+    for (auto byte : header) if (!writer.Put(byte)) return 0;
+    for (unsigned i = 0; i < body.size; ++i) {
+        const auto byte = body.byte(body.context, i);
+        crc = Bulk::Crc(crc, &byte, 1);
+        if (!writer.Put(byte)) return 0;
+    }
+    crc ^= 0xffffffffu;
     for (unsigned i = 0; i < kCrc; ++i)
         if (!writer.Put(uint8_t(crc >> (8 * i)))) return 0;
     return writer.Finish();
@@ -341,6 +385,12 @@ Result Device::AdmitPattern(const Frame& frame) noexcept {
     if ((frame.message != Message::PatternBegin && frame.message != Message::PatternRead &&
          frame.message != Message::PatternQuery) ||
         !MatchPattern(frame)) return Result::Ignored;
+    return requests_.Admit(frame.request, false);
+}
+
+Result Device::AdmitTransfer(const Frame& frame) noexcept {
+    if (phase_ != Phase::Ready || frame.message != Message::TransferOpen || frame.epoch != epoch_ ||
+        !Valid(frame) || !MatchesBoot(frame, boot_)) return Result::Ignored;
     return requests_.Admit(frame.request, false);
 }
 

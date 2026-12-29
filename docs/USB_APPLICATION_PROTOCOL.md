@@ -47,18 +47,16 @@ budgets from the existing transport.
 | 04 | STATE_CONFIRMED | Device | 0 | Assigned | boot ID 16 bytes, echoed nonce u64 |
 | 10 | STOP | Host | Nonzero | Assigned | boot ID 16 bytes |
 | 60 | RESULT | Device | Echoed | Assigned | boot ID 16 bytes, result u8 |
-| C0 | TRANSFER_DATA | Transfer sender | Nonzero | Assigned | boot ID 16 bytes, 1–496 opaque bytes |
+| C0 | TRANSFER_DATA | Transfer sender | Nonzero | Assigned | boot ID 16 bytes, offset u32 and 1–492 native BTT bytes |
 
 IDs are hexadecimal. Allocation reserves `01–0f` for link control, `10–5f`
 for commands, `60–8f` for responses, `90–bf` for events and `c0–ef` for transfer
 records, with `00` and `f0–ff` reserved. This leaves 80 command IDs for families
 such as Pattern, transport, BTT, session, storage, instrument and diagnostics.
 Allocate records by meaning and direction when migrating each family.
-TRANSFER_DATA exercises the bounded codec and takes up to 512 payload bytes
-including its boot ID. Transfer dispatch, handle/offset, flow control and
-application completion belong to migration. The decoder recognizes only IDs in
-the table. Request zero is reserved for uncorrelated control and future
-unsolicited events.
+The [BTT transfer](#btt-transfer-messages) and [Pattern](#pattern-messages)
+tables define the application records. The decoder accepts defined IDs only.
+Request zero is reserved for uncorrelated control and unsolicited events.
 
 Result codes are `1 Accepted` (nonterminal), `2 Completed`, `3 Busy` (unadmitted),
 `4 Stale`, `5 OutcomeUnknown` and `6 Incompatible` (HELLO_REPLY only).
@@ -205,3 +203,66 @@ uses the 576-byte RX/TX areas and a borrowed transfer slot.
 The Pattern path is exercised through native devices and host fixtures.
 Production CDC dispatch and physical timing qualification follow the
 coordinated cutover.
+
+## BTT transfer messages
+
+A binary BTT link attaches after STATE_CONFIRMED. The existing bulk pump owns
+the four receive slots, cumulative credit, source/sink scheduling, partial
+writes, integrity verification and commit barrier. The byte stream carries one
+BTT object at a time. OPEN consumes a normal request ID. That ID serves as the
+connection-local transfer handle for every subsequent record in either
+direction. Every record validates the current nonzero epoch and starts with
+the 16-byte boot ID. OPEN alone carries the separate 16-byte application
+operation ID. A competing OPEN can receive a bounded Busy status on its own
+handle. It cannot rebind the active transfer. Retired
+handles and frames from a previous connection are ignored.
+
+| ID | Name | Additional bytes after the boot ID |
+| --- | --- | --- |
+| C0 | TRANSFER_DATA | offset u32 and 1–492 native BTT bytes |
+| C3 | TRANSFER_OPEN | direction u8, application operation ID 16 bytes, descriptor |
+| C4 | TRANSFER_ACCEPT | initial cumulative credit u32, descriptor |
+| C5 | TRANSFER_WINDOW | accepted u32, grant u32, staged u32 |
+| C6 | TRANSFER_END | total u32, raw CRC32 u32 |
+| C7 | TRANSFER_VERIFIED | total u32, raw CRC32 u32 |
+| C8 | TRANSFER_COMMIT | empty |
+| C9 | TRANSFER_RESULT | result u32, outcome record |
+| CA | TRANSFER_CANCEL | empty |
+| CB | TRANSFER_CANCELLED | empty |
+| CC | TRANSFER_ERROR | fault u32, outcome record |
+| CD | TRANSFER_STATUS | status u32, outcome record |
+| CE | TRANSFER_KEEPALIVE | staged u32, phase u8 |
+
+Fields are little-endian. Direction 0 downloads to the host and direction 1
+uploads to the device. Descriptors reuse the existing transfer descriptor
+encoding. It contains object and reserved u16, revision u64, total, raw CRC,
+BTT CRC, base-present, base length and base CRC u32, path length and reserved
+u16, and the bounded path bytes. Reserved fields are zero. The outcome record
+reuses accepted, staged, total, raw CRC and flags u32, object and path length
+u16, and revision u64. The binary fixture uses the fixed empty-path outcome
+record. Adapter-specific file paths and commit authorization retain their
+existing validation.
+
+DATA payload capacity is 492 native bytes and maximum credit is 1,968 bytes.
+DATA has consecutive byte offsets and uses 492 bytes per slot except the final
+short block. Credit advances after staging complete slots. WINDOW provides
+separate received and staged positions. Source and sink calls remain subject
+to the existing foreground step and byte budgets. Keepalive does not extend
+the progress deadline. The START/STOP transport workflow remains separate.
+STOP has the foundation priority slot, can pass stalled transfer credit and
+waits for an already-owned frame suffix or an earlier queued OPEN.
+
+END and VERIFIED bind the exact length and raw CRC. The sink independently
+validates native BTT and its stored CRC at the existing verification point.
+VERIFIED leaves uploads in private staging. An explicit commit request crosses
+the existing pump barrier only through an application adapter that permits
+commit. The wire confirmation confers no playback, ownership or persistence
+authority. Download finishes after VERIFIED. Unfinished transfer cleanup
+uses the existing Cancel/Abandoned callbacks. Failure can leave retained or
+unknown work, especially after commit has been sent. Recovery uses the
+durable application identity and its owner, with no automatic mutation replay.
+
+The binary adapter is used by native fixtures. Production retains its deployed
+CDC application path until coordinated cutover. Session ownership, checkpoint
+commands, storage admission and durable outcome queries are separate migration
+work.

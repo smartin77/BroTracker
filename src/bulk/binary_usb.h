@@ -18,7 +18,11 @@ enum class Message : uint8_t {
     Stop = 0x10, PatternBegin = 0x11, PatternCommit = 0x12, PatternRead = 0x13, PatternQuery = 0x14,
     Result = 0x60, PatternStatus = 0x61, PatternReadBegin = 0x62, PatternReadEnd = 0x63,
     PatternState = 0x64, PatternReceipt = 0x65,
-    PatternEvent = 0x90, TransferData = 0xc0, PatternBlock = 0xc1, PatternReadBlock = 0xc2
+    PatternEvent = 0x90, TransferData = 0xc0, PatternBlock = 0xc1, PatternReadBlock = 0xc2,
+    TransferOpen = 0xc3, TransferAccept = 0xc4, TransferWindow = 0xc5,
+    TransferEnd = 0xc6, TransferVerified = 0xc7, TransferCommit = 0xc8,
+    TransferResult = 0xc9, TransferCancel = 0xca, TransferCancelled = 0xcb,
+    TransferError = 0xcc, TransferStatus = 0xcd, TransferKeepalive = 0xce
 };
 enum class Result : uint8_t {
     Ignored = 0, Accepted, Completed, Busy, Stale, OutcomeUnknown, Incompatible
@@ -33,6 +37,9 @@ struct Frame {
 };
 
 unsigned Encode(const Frame&, uint8_t* wire, unsigned capacity) noexcept;
+unsigned EncodeTransfer(Message, RequestId, uint32_t epoch, Bulk::Payload,
+                        uint8_t* wire, unsigned capacity) noexcept;
+bool IsTransfer(Message) noexcept;
 
 // Use caller-owned storage of at least kDecoded bytes consistently until Reset
 // or a delimiter. A returned Frame borrows it until the next input byte.
@@ -91,6 +98,10 @@ public:
     bool StampPattern(Frame&) const noexcept;
     bool MatchPattern(const Frame&) const noexcept;
     bool FinishPattern(RequestId id) noexcept;
+    RequestId IssueTransfer() noexcept { return IssuePattern(); }
+    bool FinishTransfer(RequestId id) noexcept { return FinishPattern(id); }
+    uint32_t ReadyEpoch() const noexcept { return phase_ == Phase::Ready ? epoch_ : 0; }
+    const BootId& Boot() const noexcept { return boot_; }
     void Disconnect() noexcept;
     Phase phase() const noexcept { return phase_; }
 
@@ -120,6 +131,10 @@ public:
     bool OwnsPattern(const Frame&) const noexcept;
     bool FinishPattern(uint32_t epoch, RequestId id) noexcept;
     bool StampPattern(Frame&) const noexcept;
+    Result AdmitTransfer(const Frame&) noexcept;
+    bool FinishTransfer(uint32_t epoch, RequestId id) noexcept { return FinishPattern(epoch, id); }
+    uint32_t ReadyEpoch() const noexcept { return phase_ == Phase::Ready ? epoch_ : 0; }
+    const BootId& Boot() const noexcept { return boot_; }
     Phase phase() const noexcept { return phase_; }
 
 private:
