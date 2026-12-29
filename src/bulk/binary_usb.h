@@ -18,6 +18,7 @@ enum class Message : uint8_t {
     Stop = 0x10, PatternBegin = 0x11, PatternCommit = 0x12, PatternRead = 0x13, PatternQuery = 0x14,
     SessionCommand = 0x20, SessionReply = 0x66,
     StorageCommand = 0x30, StorageReply = 0x67,
+    InstrumentCommand = 0x40, InstrumentReply = 0x68,
     Result = 0x60, PatternStatus = 0x61, PatternReadBegin = 0x62, PatternReadEnd = 0x63,
     PatternState = 0x64, PatternReceipt = 0x65,
     PatternEvent = 0x90, TransferData = 0xc0, PatternBlock = 0xc1, PatternReadBlock = 0xc2,
@@ -107,7 +108,11 @@ public:
     bool StampSession(Frame&) const noexcept;
     bool MatchSession(const Frame&) const noexcept;
     bool StampStorage(Frame&) const noexcept;
+    bool StampInstrument(Frame&) const noexcept;
     bool MatchStorage(const Frame&) const noexcept;
+    bool MatchInstrument(const Frame&) const noexcept;
+    RequestId IssueInstrument() noexcept { return IssuePattern(); }
+    bool FinishInstrument(RequestId id) noexcept { return FinishPattern(id); }
     RequestId IssueStorage() noexcept { return IssuePattern(); }
     bool FinishStorage(RequestId id) noexcept { return FinishPattern(id); }
     uint32_t ReadyEpoch() const noexcept { return phase_ == Phase::Ready ? epoch_ : 0; }
@@ -145,10 +150,13 @@ public:
     bool FinishTransfer(uint32_t epoch, RequestId id) noexcept { return FinishPattern(epoch, id); }
     Result AdmitSession(const Frame&) noexcept;
     Result AdmitStorage(const Frame&) noexcept;
+    Result AdmitInstrument(const Frame&) noexcept;
+    bool FinishInstrument(uint32_t epoch, RequestId id) noexcept { return FinishPattern(epoch, id); }
     bool FinishStorage(uint32_t epoch, RequestId id) noexcept { return FinishPattern(epoch, id); }
     bool FinishSession(uint32_t epoch, RequestId id) noexcept { return FinishPattern(epoch, id); }
     bool StampSession(Frame&) const noexcept;
     bool StampStorage(Frame&) const noexcept;
+    bool StampInstrument(Frame&) const noexcept;
     uint32_t ReadyEpoch() const noexcept { return phase_ == Phase::Ready ? epoch_ : 0; }
     const BootId& Boot() const noexcept { return boot_; }
     Phase phase() const noexcept { return phase_; }

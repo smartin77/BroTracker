@@ -96,6 +96,8 @@ bool Valid(const Frame& frame) {
     case Message::PatternState: return frame.request && frame.epoch && size == 54;
     case Message::SessionCommand: return frame.request && frame.epoch && size >= 17 && size <= 29;
     case Message::SessionReply: return frame.request && frame.epoch && size >= 18 && size <= 297;
+    case Message::InstrumentCommand: return frame.request && frame.epoch && size >= 17;
+    case Message::InstrumentReply: return frame.request && frame.epoch && size >= 18;
     case Message::StorageCommand: return frame.request && frame.epoch && size >= 23 && size <= 309;
     case Message::StorageReply: return frame.request && frame.epoch && size >= 27;
     default:
@@ -442,6 +444,31 @@ Result Device::AdmitStorage(const Frame& frame) noexcept {
 bool Device::StampStorage(Frame& frame) const noexcept {
     return phase_ == Phase::Ready && frame.message == Message::StorageReply && frame.epoch == epoch_ &&
         requests_.Owns(frame.request) && Valid(frame) && MatchesBoot(frame, boot_);
+}
+
+bool Host::StampInstrument(Frame& frame) const noexcept {
+    if (phase_ != Phase::Ready || frame.message != Message::InstrumentCommand || (!requests_.Owns(frame.request) || requests_.OwnsPriority(frame.request)))
+        return false;
+    frame.epoch = epoch_;
+    return Valid(frame) && MatchesBoot(frame, boot_);
+}
+
+bool Host::MatchInstrument(const Frame& frame) const noexcept {
+    return phase_ == Phase::Ready && frame.message == Message::InstrumentReply &&
+        frame.epoch == epoch_ && requests_.Owns(frame.request) && !requests_.OwnsPriority(frame.request) &&
+        Valid(frame) && MatchesBoot(frame, boot_);
+}
+
+Result Device::AdmitInstrument(const Frame& frame) noexcept {
+    if (phase_ != Phase::Ready || frame.message != Message::InstrumentCommand ||
+        frame.epoch != epoch_ || !Valid(frame) || !MatchesBoot(frame, boot_)) return Result::Ignored;
+    return requests_.Admit(frame.request, false);
+}
+
+bool Device::StampInstrument(Frame& frame) const noexcept {
+    return phase_ == Phase::Ready && frame.message == Message::InstrumentReply && frame.epoch == epoch_ &&
+        requests_.Owns(frame.request) && !requests_.OwnsPriority(frame.request) &&
+        Valid(frame) && MatchesBoot(frame, boot_);
 }
 
 bool Device::OwnsPattern(const Frame& frame) const noexcept {

@@ -13,6 +13,7 @@ constexpr char kWaveformFingerprintCapability[] = "BTWAVE1 FPCAP 1";
 constexpr unsigned kWaveformPlayingBytes = 64;
 constexpr unsigned kWaveformIdleBytes = 768;
 constexpr unsigned kWaveformPlayingIntervalMs = 25;
+constexpr unsigned kWaveformResponseTimeoutMs = 12000;
 constexpr unsigned kWaveformLineCapacity = 2*kWaveformIdleBytes+40;
 
 // One hex DATA line and one credit per chunk. Budget maximum-width decimal

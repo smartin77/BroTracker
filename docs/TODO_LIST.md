@@ -124,7 +124,11 @@ tests and dArkOS build/package checks do not replace physical dArkOS qualificati
      standalone Pattern import. D0066 named backups remain recovery files.
      Reset-safe receipts, production cutover and hardware qualification
      remain deferred.
-   - **4D. Instrument communication.**
+   - **4D. Instrument communication.** Complete at the native fixture boundary.
+     Covers collection and parameter readback, stopped mutations, retained-Tune
+     visit ownership and rollback, Sample Browser audition, and cooperative
+     waveform scheduling into the BTX cache. Production cutover, hardware
+     qualification and deferred Instrument features remain open.
    - **4E. Transport and telemetry.**
 5. Optimize recovery and consolidate state requests. Measure same-boot adoption,
    recovery after a changed checkpoint and reboot recovery. Preserve D0064 STOP

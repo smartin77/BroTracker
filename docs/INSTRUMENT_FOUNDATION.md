@@ -757,3 +757,14 @@ where future zoom resolution permits it. Reuse the existing BTX waveform
 acquisition, cache and renderer, and keep waveform processing on BTX.
 Preserve Teensy's realtime playback and refill priority, bounded SD access
 and transport-dependent acquisition limits.
+
+### Binary USB fixtures
+
+The native binary fixtures use the existing Instrument collection and
+binding commits, SD preparation, retained Tune stable-ID map, visit
+rollback, and cooperative Sample Browser audition. They also connect the
+BTX waveform scheduler and cache to the bounded foreground PCM pull
+fixture. The production CDC handlers continue to use their current wire
+format. See the [binary USB Instrument messages](USB_APPLICATION_PROTOCOL.md#instrument-fixture-messages).
+
+Instrument-screen note audition remains separate deferred work.

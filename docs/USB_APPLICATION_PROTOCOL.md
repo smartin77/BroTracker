@@ -437,3 +437,84 @@ A checked error reports failure. Cancellation acknowledgment closes the
 transfer and does not imply that any already written bytes were restored.
 A missing result is unconfirmed and does not authorize replay. The named
 backup is a recovery artifact and does not establish a reset-safe receipt.
+
+## Instrument fixture messages
+
+Instrument commands (0x40) use an ordinary request slot. Replies (0x68)
+echo the request and epoch. Both payloads start with the 16-byte boot ID
+and a one-byte operation. Readback, waveform and audition replies then
+carry a status byte. Status values
+are 0 for OK, 1 for busy, 2 for stale, 3 for unavailable, and 4 for failed.
+Multi-byte fields are little-endian. The resource and WAV paths are raw
+validated relative path bytes whose length is given by the payload size.
+
+| Op | Command fields | Successful reply fields |
+| --- | --- | --- |
+| 0 Identity | slot u8 | slot u8, type u8, availability u8, resource path or a single hyphen |
+| 1 WaveOpen | slot u8, WAV path | transfer u32, token u32, frames u32, rate u32, channels u8, bits u8, file bytes u64, prefix digest u64, PCM offset u32, prefix bytes u32 |
+| 2 WaveNext | transfer u32, offset u32 | transfer u32, token u32, offset u32, PCM bytes |
+| 3 WaveResume | transfer u32, offset u32 | same as WaveNext |
+| 4 WaveRange | transfer u32, offset u32, byte limit u16 | same as WaveNext |
+| 5 WaveCancel | transfer u32 | transfer u32 |
+| 6 Parameters | slot u8 | slot u8, type u8, MIDI channel u8, Sample root u8, Sample fine tune u8 |
+| 7 AuditionStart | WAV path | target u32, detail u8 |
+| 8 AuditionCancel | target u32 | target u32, detail u8 |
+| 9 VisitBegin | visit fields below | visit fields, result u8 |
+| 10 VisitKeep | visit fields | visit fields, result u8 |
+| 11 VisitRestore | visit fields | visit fields, result u8 |
+| 12 VisitTune | visit fields | visit fields, result u8 |
+| 13 VisitReplace | visit fields and optional WAV path | visit fields, optional WAV path, result u8 |
+| 14 Collection | zeroed visit fields | zeroed visit fields, count u8 |
+| 15 Define | slot, type, optional WAV path in visit layout | echoed fields, result u8, count u8 |
+| 16 Relink | slot, Sample type, WAV path in visit layout | echoed fields, result u8, count u8 |
+| 17 Replace | slot, type, optional WAV path in visit layout | echoed fields, result u8, count u8 |
+| 18 VisitRecover | Tune generation, abandoned visit ID, requesting process | echoed fields, result u8 |
+
+Waveform errors include the transfer ID without PCM or metadata. The
+WaveOpen request ID names the transfer. Each credit and cancellation uses a
+fresh envelope request ID and carries the original transfer ID. The
+receiver matches the request, transfer, source token, byte offset and
+connection epoch before using a block. PCM blocks borrow the frame buffer.
+Stopped playback allows up to 480 native PCM bytes per block. The
+staged SD read writes directly to the existing packet scratch and clips
+the last block to complete PCM frames. Playback allows 64 bytes per 25 ms.
+Cancellation
+invalidates the pull state for the matching transfer and epoch. The
+independent STOP slot remains available during waveform credits.
+
+The AuditionStart request ID names the audition. A newer start retires
+the previous start when applied on the device. The host abandons the
+previous result when building its replacement command. AuditionCancel
+retires the named start on the device only when it matches the current
+start and epoch. The matching successful cancel response retires the
+host's start slot. Disconnect clears request ownership and cancels the
+device audition job.
+
+The fixed visit fields after the operation are Tune generation u32,
+visit ID u32, stable Instrument ID u32, four process identity u32 words,
+slot u8, Sample root u8, cents u8, Instrument type u8, and MIDI channel
+u8. Begin and Keep leave slot-specific fields zero. Restore, Tune and
+Replace require a stable ID for the slot. Replace carries a validated path
+for Sample. The reply echoes the original context and ends with the
+existing Instrument operation result code. The receiver checks the
+frozen command and the current Tune and stable ID before accepting it.
+
+
+The stopped mutations use the existing Instrument collection, WAV
+preparation and binding installation. Define requires the current trailing
+slot, and Relink requires an existing Sample definition. The owner
+supplies the stopped storage admission gate. Collection and stopped
+mutation replies use a count from 0 to 99.
+
+Retained visit operations use the stopped loader's accepted musical
+generation and stable Instrument map. The retained live replacement
+policy applies to an existing Sample with a Sample candidate. Escape
+restores the original binding and metadata before ending the visit.
+Recovery also requires confirmation that the original owner is absent.
+A lost result retires the request and leaves the outcome unknown. A
+later reply for that request cannot retroactively settle the operation.
+
+The binary waveform fixture uses BTX's existing overview/refinement
+scheduler, fingerprint hydration and PCM cache updates. One outstanding
+foreground credit waits for the caller's refill, control and TX gates.
+The waveform cursor advances after acceptance into TX.

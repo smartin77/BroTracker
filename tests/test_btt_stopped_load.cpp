@@ -1,5 +1,6 @@
 #include "test_framework.h"
 #include "bringup/binary_storage.h"
+#include "bringup/binary_instrument.h"
 #include "ui/binary_storage_host.h"
 #include "bringup/pattern_import_protocol.h"
 #include "ui/document_title.h"
@@ -6659,3 +6660,131 @@ TEST_CASE(BinaryNamedTuneInspectionUsesProductionValidator) {
     CHECK_EQ(load_client.pattern, fixture.load->AcceptedPattern());
     CHECK(host.FinishStorage(load_id));
 }
+
+#ifdef BTT_RAM_SESSION
+TEST_CASE(BinaryRetainedInstrumentVisitUsesLoaderIdentityAndFencesLostKeep) {
+    namespace Instrument = BinaryInstrument;
+    using Instrument::Operation;
+    Fixture f;
+    CHECK(f.Begin());
+    f.Ready();
+    f.Commit();
+    const auto tune = f.load->MusicalGeneration();
+    const auto stable = f.load->StableId(0);
+    if (!tune || !stable) { CHECK(false); return; }
+
+    struct Owner {
+        Fixture& f;
+        const auto& Definitions() const { return f.definitions; }
+        const auto& Bindings() const { return f.bindings; }
+        void VisitReady(const LiveInstrumentVisit& visit) {
+            f.producer.PinRollback(visit.OriginalBindings());
+        }
+        void VisitKept(bool changed) {
+            if (changed) f.load->AcceptInstrumentEdit();
+            f.producer.UnpinRollback();
+        }
+        unsigned EditTuning(LiveInstrumentVisit& visit, unsigned slot, SampleTuning tuning) {
+            const auto outcome = EditSampleTuning(f.definitions, f.bindings, slot, tuning,
+                [&](unsigned at, SampleTuning value) {
+                    return f.control.OutputPlayer().MidiPlayer().SetSampleTuning(at, value);
+                });
+            if (!outcome) visit.MarkEdited(slot, false);
+            return outcome;
+        }
+        bool Install(unsigned slot, const VariableRateSampleBinding* binding) {
+            auto& player = f.control.OutputPlayer().MidiPlayer();
+            return binding ? player.ReplaceLiveInstrumentBinding(*binding) : player.RemoveLiveInstrumentBinding(slot);
+        }
+        unsigned Restore(LiveInstrumentVisit& visit, unsigned slot) {
+            return visit.Restore(slot, f.definitions, f.bindings,
+                [&](unsigned at, const auto* binding) { return Install(at, binding); });
+        }
+        unsigned Recover(LiveInstrumentVisit& visit, unsigned id,
+                         const LiveInstrumentVisit::ProcessIdentity& process) {
+            const auto outcome = visit.RecoverAbandoned(id, process, f.definitions, f.bindings,
+                [&](unsigned at, const auto* binding) { return Install(at, binding); });
+            if (!outcome) f.producer.UnpinRollback();
+            return outcome;
+        }
+        unsigned Replace(LiveInstrumentVisit& visit, const InstrumentDefineRequest& request) {
+            VariableRateSampleBinding prepared;
+            prepared.type = InstrumentType::Sample;
+            prepared.sample_level_percent = 80;
+            if (f.producer.PreparePath(request.resource, prepared.sample) != InstrumentAvailability::Ready)
+                return 4;
+            auto& player = f.control.OutputPlayer().MidiPlayer();
+            const auto outcome = ReplaceInstrumentDefinition(f.definitions, f.bindings, request, prepared,
+                true, [&](const auto& binding) { return player.ReplaceLiveInstrumentBinding(binding); });
+            if (!outcome) {
+                visit.MarkEdited(request.expected);
+                f.producer.Publish(player);
+            }
+            return outcome;
+        }
+    } owner{f};
+    BinaryUsb::Host host;
+    BinaryUsb::BootId boot{};
+    boot.back() = 3;
+    BinaryUsb::Device device(boot);
+    BinaryUsb::Control hello, response, probe, confirmed, unused;
+    device.Connect();
+    if (!host.Start(3, hello) || !device.Receive(hello.View(), response) ||
+        !host.Receive(response.View(), probe) || !device.Receive(probe.View(), confirmed) ||
+        !host.Receive(confirmed.View(), unused)) { CHECK(false); return; }
+    const auto epoch = host.ReadyEpoch();
+    LiveInstrumentVisit visit;
+    Instrument::VisitScope scope;
+    Instrument::MutationReceipt receipt;
+    std::array<uint8_t, Bulk::kPayload> scratch{};
+    Instrument::Packet packet{scratch.data()};
+    auto apply = [&](const Instrument::VisitRequest& command, bool deliver = true, bool abandoned = false) {
+        const auto id = host.IssueInstrument();
+        Instrument::VisitRequest admitted;
+        if (!Instrument::WriteVisit(host, packet, id, command) ||
+            Instrument::AdmitVisit(device, packet.frame, admitted) != BinaryUsb::Result::Accepted) {
+            CHECK(false); return;
+        }
+        CHECK(receipt.Begin(host, id));
+        const auto outcome = Instrument::ApplyRetainedVisit(scope, admitted, true, *f.load, visit, owner, abandoned);
+        CHECK(Instrument::WriteVisitResult(device, packet, id, epoch, admitted, outcome));
+        CHECK(device.FinishInstrument(epoch, id));
+        if (deliver) CHECK(receipt.Receive(host, packet.frame, command, command.tune, command.stable));
+        else {
+            receipt.Lose(host);
+            CHECK(!receipt.Receive(host, packet.frame, command, command.tune, command.stable));
+            CHECK(!host.FinishInstrument(id));
+        }
+    };
+    const LiveInstrumentVisit::ProcessIdentity first{1,2,3,4}, second{1,2,3,5};
+    const std::string original = f.definitions.At(0)->resource;
+    DeviceSd::files["/Samples/b.wav"].bytes = Wav();
+    Instrument::VisitRequest replacement{Operation::VisitReplace, tune, 1, stable, first};
+    replacement.type = 1;
+    replacement.path = "Samples/b.wav";
+    apply({Operation::VisitBegin, tune, 1, 0, first});
+    apply(replacement);
+    CHECK_EQ(receipt.State(), Instrument::MutationOutcome::Applied);
+    apply({Operation::VisitRecover, tune, 1, 0, second});
+    CHECK_EQ(receipt.State(), Instrument::MutationOutcome::Rejected);
+    apply({Operation::VisitRestore, tune, 1, stable, first});
+    CHECK_EQ(receipt.State(), Instrument::MutationOutcome::Applied);
+    CHECK_EQ(std::string(f.definitions.At(0)->resource), original);
+    apply(replacement);
+    apply({Operation::VisitRecover, tune, 1, 0, second}, true, true);
+    CHECK_EQ(receipt.State(), Instrument::MutationOutcome::Applied);
+    CHECK_EQ(std::string(f.definitions.At(0)->resource), original);
+    apply({Operation::VisitBegin, tune, 2, 0, second});
+    replacement.visit = 2;
+    replacement.process = second;
+    apply(replacement);
+    apply({Operation::VisitKeep, tune, 2, 0, second}, false);
+    CHECK_EQ(receipt.State(), Instrument::MutationOutcome::Unknown);
+    CHECK_EQ(f.load->MusicalGeneration(), tune + 1);
+    CHECK_EQ(f.load->StableId(0), stable);
+    CHECK_EQ(std::string(f.definitions.At(0)->resource), "Samples/b.wav");
+    apply({Operation::VisitBegin, tune, 3, 0, second});
+    CHECK_EQ(receipt.State(), Instrument::MutationOutcome::Rejected);
+    CHECK(!visit.Active());
+}
+#endif

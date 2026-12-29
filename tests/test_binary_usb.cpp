@@ -1,6 +1,7 @@
 #include "test_framework.h"
 #include "bulk/binary_usb.h"
 #include "bringup/binary_storage.h"
+#include "bringup/binary_instrument.h"
 
 #include <algorithm>
 #include <limits>
@@ -559,4 +560,323 @@ TEST_CASE(BinaryUsbStorageFixedListReconcilesACompletePage) {
     CHECK_EQ(client.staging.next, 160u);
     CHECK_EQ(client.staging.count, 2u);
     CHECK_EQ(std::string_view(client.staging.names[1]), std::string_view("Two.btt"));
+}
+
+TEST_CASE(BinaryInstrumentIdentityAndWaveform) {
+    namespace Instrument = BroTracker::BinaryInstrument;
+    using Instrument::Operation;
+    Device device(Boot(7));
+    Exchange exchange;
+    exchange.Handshake(device, 77);
+    auto& host = exchange.host;
+    const auto epoch = host.ReadyEpoch();
+    std::array<uint8_t, BroTracker::Bulk::kPayload> payload{};
+    Instrument::Packet packet{payload.data()};
+    Instrument::Command parsed;
+    std::array<uint8_t, kWire> bytes{};
+    auto transmit = [&](Wire& wire) {
+        const auto size = Encode(packet.frame, bytes.data(), bytes.size());
+        Require(size && wire.Feed(bytes.data(), size) == WireEvent::Frame);
+        return size;
+    };
+    unsigned command_bytes = 0;
+    auto command = [&](Instrument::Command value) {
+        const auto id = host.IssueInstrument();
+        Require(Instrument::WriteCommand(host, packet, id, value));
+        command_bytes = transmit(exchange.to_device);
+        Require(Instrument::Admit(device, exchange.to_device.frame, parsed) == Result::Accepted);
+        return id;
+    };
+    auto finish = [&](RequestId id) {
+        Require(device.FinishInstrument(epoch, id));
+        Require(host.FinishInstrument(id));
+    };
+
+    auto id = command({Operation::Identity, 2});
+    CHECK_EQ(command_bytes, 36u);
+    BroTracker::InstrumentDefinitions definitions(false);
+    Require(definitions.Append(0, 3, nullptr));
+    Require(definitions.Append(1, 2, nullptr, 12));
+    Require(definitions.Append(2, 1, "Samples/Kick 1.wav", 0, {60, 23}));
+    const auto facts = BroTracker::InstrumentDefinitionFacts(2, definitions.At(2),
+        BroTracker::InstrumentAvailability::Ready);
+    Require(Instrument::WriteIdentity(device, packet, id, epoch, facts));
+    CHECK_EQ(transmit(exchange.to_host), 57u);
+    BroTracker::InstrumentFacts identity;
+    CHECK(!Instrument::ReadIdentity(host, exchange.to_host.frame, id, 3, identity));
+    Require(Instrument::ReadIdentity(host, exchange.to_host.frame, id, 2, identity));
+    CHECK(std::string_view(identity.resource) == facts.resource);
+    finish(id);
+
+    id = command({Operation::Parameters, 2});
+    CHECK_EQ(command_bytes, 36u);
+    const auto parameters = Instrument::ReadParameters(definitions, parsed.slot);
+    Require(Instrument::WriteParameters(device, packet, id, epoch, parameters));
+    CHECK_EQ(transmit(exchange.to_host), 41u);
+    Instrument::Parameters received;
+    Require(Instrument::ReadParameters(host, exchange.to_host.frame, id, 2, received));
+    CHECK(received.tuning == (BroTracker::SampleTuning{60, 23}));
+    finish(id);
+
+    id = command({Operation::Parameters, 1});
+    Require(Instrument::WriteParameters(device, packet, id, epoch,
+                                        Instrument::ReadParameters(definitions, parsed.slot)));
+    CHECK_EQ(transmit(exchange.to_host), 41u);
+    Require(Instrument::ReadParameters(host, exchange.to_host.frame, id, 1, received));
+    CHECK_EQ(received.midi_channel, 12u);
+    finish(id);
+
+    const auto transfer = command({Operation::WaveOpen, 2, 0, 0, 0, "Samples/Kick 1.wav"});
+    CHECK_EQ(command_bytes, 54u);
+    Instrument::WaveTransfer wave;
+    const BroTracker::WaveformSource source{42, 4096, 44100, 2, 16};
+    wave.Open(epoch, transfer, parsed.slot, source);
+    Instrument::WaveReply meta{Instrument::Status::Ok, transfer, source, {16428, 0x1122334455667788ull, 44, 4096}};
+    Require(Instrument::WriteWave(device, packet, transfer, epoch, Operation::WaveOpen, meta));
+    CHECK_EQ(transmit(exchange.to_host), 78u);
+    Instrument::WaveReply reply;
+    Require(Instrument::ReadWave(host, exchange.to_host.frame, transfer, Operation::WaveOpen,
+                                 transfer, {}, 0, 0, reply));
+    CHECK_EQ(reply.fingerprint.prefix_digest, meta.fingerprint.prefix_digest);
+    CHECK_EQ(reply.fingerprint.prefix_bytes, 4096u);
+    wave.Sent();
+    finish(transfer);
+
+    id = command({Operation::WaveRange, 0, transfer, 1024, 480});
+    CHECK_EQ(command_bytes, 45u);
+    CHECK(!wave.Credit(epoch + 1, parsed, source));
+    Require(wave.Credit(epoch, parsed, source));
+    CHECK_EQ(wave.ReadSize(epoch, source, true, 24), 0u);
+    CHECK_EQ(wave.ReadSize(epoch, source, true, 25), 64u);
+    CHECK_EQ(wave.ReadSize(epoch, source, false, 0), 480u);
+    for (unsigned i = 1; i < Requests::kNormal; ++i) {
+        const auto normal = host.IssueInstrument();
+        Require(Instrument::WriteCommand(host, packet, normal, {Operation::Identity, 2}));
+        CHECK(Instrument::Admit(device, packet.frame, parsed) == Result::Accepted);
+    }
+    CHECK_EQ(host.IssueInstrument(), 0u);
+    Control stop;
+    Require(host.Stop(stop));
+    CHECK(device.AdmitStop(exchange.to_device.Send(stop)) == Result::Accepted);
+
+    std::array<uint8_t, Instrument::kBlockBytes> pcm{};
+    for (unsigned i = 0; i < pcm.size(); ++i) pcm[i] = uint8_t(i * 13);
+    const Instrument::WaveReply block{Instrument::Status::Ok, transfer, source, {}, 1024, {pcm.data(), pcm.size()}};
+    Require(Instrument::WriteWave(device, packet, id, epoch, Operation::WaveRange, block));
+    const auto wire_size = transmit(exchange.to_host);
+    CHECK_EQ(wire_size, 529u);
+    CHECK(!Instrument::ReadWave(host, exchange.to_host.frame, id, Operation::WaveRange,
+                                transfer, source, 1028, 480, reply));
+    Require(Instrument::ReadWave(host, exchange.to_host.frame, id, Operation::WaveRange,
+                                 transfer, source, 1024, 480, reply));
+    CHECK(std::equal(pcm.begin(), pcm.end(), reply.pcm.data));
+    const auto stale = exchange.to_host.frame;
+    finish(id);
+    CHECK(!Instrument::ReadWave(host, stale, id, Operation::WaveRange, transfer, source, 1024, 480, reply));
+    bytes[10] ^= 1;
+    CHECK(exchange.to_host.Feed(bytes.data(), wire_size) != WireEvent::Frame);
+    wave.Sent(480);
+    id = command({Operation::WaveCancel, 0, transfer});
+    CHECK_EQ(command_bytes, 39u);
+    CHECK(wave.Cancel(epoch, parsed.transfer));
+    const Instrument::WaveReply cancelled{Instrument::Status::Ok, transfer};
+    Require(Instrument::WriteWave(device, packet, id, epoch, Operation::WaveCancel, cancelled));
+    CHECK_EQ(transmit(exchange.to_host), 40u);
+    Require(Instrument::ReadWave(host, exchange.to_host.frame, id, Operation::WaveCancel,
+                                 transfer, {}, 0, 0, reply));
+    CHECK_EQ(wave.ReadSize(epoch, source, false, 0), 0u);
+    finish(id);
+    host.Disconnect();
+    CHECK(!Instrument::ReadWave(host, stale, id, Operation::WaveRange, transfer, source, 1024, 480, reply));
+}
+
+TEST_CASE(BinaryAuditionRetiresReplacedCancelledAndDisconnectedRequests) {
+    namespace Instrument = BroTracker::BinaryInstrument;
+    using Instrument::Operation;
+    struct Audition {
+        RequestId active = 0, completed = 0;
+        bool Request(RequestId id, const char*, uint32_t) { active = id; return true; }
+        void CancelThrough(RequestId id) { if (active == id) Cancel(); }
+        void Cancel() { active = completed = 0; }
+        RequestId TakeResult(unsigned& result) {
+            result = 0;
+            const auto id = completed;
+            completed = 0;
+            return id;
+        }
+    } audition;
+    Device device(Boot(8));
+    Exchange exchange;
+    exchange.Handshake(device, 88);
+    auto& host = exchange.host;
+    Instrument::AuditionClient client;
+    Instrument::AuditionScope scope;
+    std::array<uint8_t, BroTracker::Bulk::kPayload> payload{};
+    Instrument::Packet packet{payload.data()};
+    Instrument::Command admitted;
+    auto start = [&] {
+        const auto id = host.IssueInstrument();
+        Require(client.Start(host, packet, id, {Operation::AuditionStart, 0, 0, 0, 0, "Samples/tone.wav"}));
+        Require(Instrument::Admit(device, packet.frame, admitted) == Result::Accepted);
+        Require(scope.Start(device, audition, host.ReadyEpoch(), id, admitted, 0) == Instrument::Status::Ok);
+        return id;
+    };
+    for (unsigned repeat = 0; repeat < 2 * Requests::kNormal; ++repeat) {
+        const auto previous = start();
+        const auto epoch = host.ReadyEpoch();
+        Require(Instrument::WriteAuditionResult(device, packet, previous, epoch, Operation::AuditionStart,
+                                                {Instrument::Status::Ok, previous}));
+        const auto saved = payload;
+        auto delayed = packet.frame;
+        delayed.body.data = saved.data();
+
+        const auto current = start();
+        CHECK(!device.FinishInstrument(epoch, previous));
+        CHECK(!host.FinishInstrument(previous));
+        Instrument::AuditionResult result;
+        CHECK(!client.Receive(host, delayed, previous, Operation::AuditionStart, previous, result));
+        CHECK_EQ(scope.Cancel(device, audition, epoch, previous), Instrument::Status::Stale);
+        CHECK_EQ(audition.active, current);
+
+        const auto cancel = host.IssueInstrument();
+        Require(Instrument::WriteCommand(host, packet, cancel, {Operation::AuditionCancel, 0, current}));
+        Require(Instrument::Admit(device, packet.frame, admitted) == Result::Accepted);
+        const auto status = scope.Cancel(device, audition, epoch, admitted.transfer);
+        CHECK_EQ(status, Instrument::Status::Ok);
+        Require(Instrument::WriteAuditionResult(device, packet, cancel, epoch, Operation::AuditionCancel,
+                                                {status, current}));
+        Require(client.Receive(host, packet.frame, cancel, Operation::AuditionCancel, current, result));
+        CHECK(device.FinishInstrument(epoch, cancel));
+        CHECK(!host.FinishInstrument(current));
+        CHECK(!device.FinishInstrument(epoch, current));
+        CHECK(!audition.active);
+    }
+    const auto old_target = start();
+    const auto epoch = host.ReadyEpoch();
+    const auto pending_cancel = host.IssueInstrument();
+    Require(Instrument::WriteCommand(host, packet, pending_cancel,
+                                     {Operation::AuditionCancel, 0, old_target}));
+    Require(Instrument::Admit(device, packet.frame, admitted) == Result::Accepted);
+    Require(scope.Cancel(device, audition, epoch, admitted.transfer) == Instrument::Status::Ok);
+    Require(Instrument::WriteAuditionResult(device, packet, pending_cancel, epoch,
+        Operation::AuditionCancel, {Instrument::Status::Ok, old_target}));
+    const auto saved_cancel = payload;
+    auto delayed_cancel = packet.frame;
+    delayed_cancel.body.data = saved_cancel.data();
+    CHECK(device.FinishInstrument(epoch, pending_cancel));
+    const auto next = start();
+    Instrument::AuditionResult ignored;
+    CHECK(!client.Receive(host, delayed_cancel, pending_cancel, Operation::AuditionCancel,
+                           old_target, ignored));
+    CHECK(!host.FinishInstrument(pending_cancel));
+    CHECK_EQ(audition.active, next);
+    const auto old_epoch = host.ReadyEpoch();
+    scope.Disconnect(audition);
+    client.Disconnect();
+    device.Disconnect();
+    host.Disconnect();
+    CHECK(!audition.active);
+    exchange.Handshake(device, 89);
+    const auto current = start();
+    CHECK_EQ(current, 1u);
+    CHECK(!scope.Matches(old_epoch, current));
+    CHECK(!device.FinishInstrument(old_epoch, current));
+}
+
+TEST_CASE(BinaryInstrumentVisitFencesStableSlotAndUsesExistingRollback) {
+    namespace Instrument = BroTracker::BinaryInstrument;
+    using Instrument::Operation;
+    using BroTracker::LiveInstrumentVisit;
+    struct Owner {
+        BroTracker::InstrumentDefinitions definitions{false};
+        BroTracker::VariableRateSampleBindings bindings{};
+        unsigned commits = 0;
+        const auto& Definitions() const { return definitions; }
+        const auto& Bindings() const { return bindings; }
+        void VisitReady(const LiveInstrumentVisit&) {}
+        void VisitKept(bool changed) { commits += changed; }
+        unsigned EditTuning(LiveInstrumentVisit& visit, unsigned slot, BroTracker::SampleTuning tuning) {
+            const auto result = BroTracker::EditSampleTuning(definitions, bindings, slot, tuning,
+                [](unsigned, BroTracker::SampleTuning) { return true; });
+            if (!result) visit.MarkEdited(slot, false);
+            return result;
+        }
+        unsigned Replace(LiveInstrumentVisit& visit, const BroTracker::InstrumentDefineRequest& request) {
+            const auto outcome = BroTracker::ReplaceInstrumentDefinition(definitions, bindings, request,
+                {}, true, [](const auto&) { return true; });
+            if (!outcome) visit.MarkEdited(request.expected);
+            return outcome;
+        }
+        unsigned Recover(LiveInstrumentVisit& visit, unsigned id,
+                         const LiveInstrumentVisit::ProcessIdentity& process) {
+            return visit.RecoverAbandoned(id, process, definitions, bindings,
+                                          [](unsigned, const auto*) { return true; });
+        }
+        unsigned Restore(LiveInstrumentVisit& visit, unsigned slot) {
+            return visit.Restore(slot, definitions, bindings, [](unsigned, const auto*) { return true; });
+        }
+    } owner;
+    Require(owner.definitions.Append(0, 1, "Samples/tone.wav", 0, {60, 0}));
+    Device device(Boot(9));
+    Exchange exchange;
+    exchange.Handshake(device, 90);
+    auto& host = exchange.host;
+    const auto epoch = host.ReadyEpoch();
+    LiveInstrumentVisit visit;
+    Instrument::VisitScope scope;
+    std::array<uint8_t, BroTracker::Bulk::kPayload> payload{};
+    Instrument::Packet packet{payload.data()};
+    auto exchange_visit = [&](const Instrument::VisitRequest& command, unsigned current_tune,
+                              unsigned current_stable) {
+        const auto id = host.IssueInstrument();
+        Require(Instrument::WriteVisit(host, packet, id, command));
+        Instrument::VisitRequest admitted;
+        Require(Instrument::AdmitVisit(device, packet.frame, admitted) == Result::Accepted);
+        const auto outcome = scope.Apply(admitted, current_tune, current_stable, true, visit, owner);
+        Require(Instrument::WriteVisitResult(device, packet, id, epoch, admitted, outcome));
+        unsigned result = 255;
+        CHECK(!Instrument::ReadVisitResult(host, packet.frame, id, command, command.tune + 1,
+                                           command.stable, result));
+        if (command.stable) {
+            CHECK(!Instrument::ReadVisitResult(host, packet.frame, id, command, command.tune,
+                                               command.stable + 1, result));
+        }
+        Require(Instrument::ReadVisitResult(host, packet.frame, id, command, command.tune,
+                                            command.stable, result));
+        CHECK(device.FinishInstrument(epoch, id));
+        CHECK(host.FinishInstrument(id));
+        CHECK(!Instrument::ReadVisitResult(host, packet.frame, id, command, command.tune,
+                                           command.stable, result));
+        return result;
+    };
+    const LiveInstrumentVisit::ProcessIdentity process{1, 2, 3, 4};
+    CHECK_EQ(exchange_visit({Operation::VisitBegin, 7, 11, 0, process}, 7, 0), 0u);
+    Instrument::VisitRequest edit{Operation::VisitTune, 7, 11, 100, process, 0, {62, 12}};
+    CHECK_EQ(exchange_visit(edit, 8, 100), 2u);
+    CHECK_EQ(exchange_visit(edit, 7, 101), 2u);
+    auto foreign = edit;
+    ++foreign.process.back();
+    CHECK_EQ(exchange_visit(foreign, 7, 100), 2u);
+    CHECK_EQ(owner.definitions.At(0)->tuning.root, 60u);
+    CHECK_EQ(exchange_visit(edit, 7, 100), 0u);
+    CHECK_EQ(owner.definitions.At(0)->tuning.root, 62u);
+    CHECK_EQ(exchange_visit({Operation::VisitRestore, 7, 11, 100, process}, 7, 100), 0u);
+    CHECK_EQ(owner.definitions.At(0)->tuning.root, 60u);
+    CHECK_EQ(exchange_visit({Operation::VisitKeep, 7, 11, 0, process}, 7, 0), 0u);
+    CHECK_EQ(owner.commits, 0u);
+
+    CHECK_EQ(exchange_visit({Operation::VisitBegin, 8, 11, 0, process}, 8, 0), 0u);
+    edit.tune = 8;
+    edit.stable = 101;
+    CHECK_EQ(exchange_visit(edit, 8, 101), 0u);
+    CHECK_EQ(exchange_visit({Operation::VisitKeep, 8, 11, 0, process}, 8, 0), 0u);
+    CHECK_EQ(owner.definitions.At(0)->tuning.root, 62u);
+    CHECK_EQ(owner.commits, 1u);
+    CHECK_EQ(exchange_visit({Operation::VisitBegin, 8, 12, 0, process}, 8, 0), 0u);
+    Instrument::VisitRequest replace{Operation::VisitReplace, 8, 12, 101, process};
+    replace.type = 2;
+    CHECK_EQ(exchange_visit(replace, 8, 101), 0u);
+    CHECK_EQ(owner.definitions.At(0)->type, BroTracker::InstrumentType::MIDI);
+    CHECK_EQ(exchange_visit({Operation::VisitRestore, 8, 12, 101, process}, 8, 101), 0u);
+    CHECK_EQ(owner.definitions.At(0)->type, BroTracker::InstrumentType::Sample);
 }

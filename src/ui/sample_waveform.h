@@ -95,6 +95,13 @@ public:
 
 private:
     enum class Phase { Idle, Get, Metadata, Fingerprint, Hydrate, Next, Data, Complete };
+    friend class BinaryWaveformClient;
+    struct Credit { uint32_t offset; unsigned limit; bool bounded; };
+    Credit PlanCredit(unsigned idle_limit) const;
+    void BeginMetadata(uint32_t id, bool fingerprint, uint32_t now);
+    void AcceptMetadata(const WaveformSource&);
+    void AcceptFingerprint(uint32_t token, const WaveformFingerprint&);
+    void AcceptData(uint32_t offset, const uint8_t* pcm, unsigned bytes);
     unsigned& Allowance(std::uint32_t token);
     void AdmitPlaying();
     void ScheduleData();
