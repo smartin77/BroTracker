@@ -102,8 +102,10 @@ tests and dArkOS build/package checks do not replace physical dArkOS qualificati
    message IDs, request lifecycle and priority STOP admission are implemented.
    Production message migration and cutover follow in the steps below.
    [Binary USB wire contract](USB_APPLICATION_PROTOCOL.md)
-3. Migrate Pattern communication, including block readback, sparse edits and
-   prepared targets. Preserve contextual validation and D0054 Pause/Continue.
+3. Implement binary Pattern publication, preview, sparse edits, prepared
+   targets, block readback, and state and receipt reconciliation in fixtures.
+   Production CDC integration and timing qualification remain for cutover.
+   [Binary USB wire contract](USB_APPLICATION_PROTOCOL.md#pattern-messages)
 4. Migrate BTT, session, storage, instrument and telemetry messages. Reuse bounded
    BTT transfer and verification, and preserve SD and ownership gates.
 5. Optimize recovery and consolidate state requests. Measure same-boot adoption,

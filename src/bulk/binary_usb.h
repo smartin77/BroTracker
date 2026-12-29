@@ -15,7 +15,10 @@ using BootId = Bulk::Id;
 using RequestId = uint32_t;
 enum class Message : uint8_t {
     Invalid = 0, Hello = 1, HelloReply = 2, StateProbe = 3, StateConfirmed = 4,
-    Stop = 0x10, Result = 0x60, TransferData = 0xc0
+    Stop = 0x10, PatternBegin = 0x11, PatternCommit = 0x12, PatternRead = 0x13, PatternQuery = 0x14,
+    Result = 0x60, PatternStatus = 0x61, PatternReadBegin = 0x62, PatternReadEnd = 0x63,
+    PatternState = 0x64, PatternReceipt = 0x65,
+    PatternEvent = 0x90, TransferData = 0xc0, PatternBlock = 0xc1, PatternReadBlock = 0xc2
 };
 enum class Result : uint8_t {
     Ignored = 0, Accepted, Completed, Busy, Stale, OutcomeUnknown, Incompatible
@@ -67,6 +70,8 @@ public:
     RequestId Issue(bool priority) noexcept;
     Result Admit(RequestId id, bool priority) noexcept;
     bool Observe(RequestId id, Result result) noexcept;
+    bool Owns(RequestId id) const noexcept;
+    bool OwnsPriority(RequestId id) const noexcept { return id && priority_ == id; }
     void Reset() noexcept { *this = {}; }
 
 private:
@@ -82,6 +87,10 @@ public:
     bool Start(uint64_t nonce, Control& hello) noexcept;
     bool Receive(const Frame&, Control& reply) noexcept;
     bool Stop(Control&) noexcept;
+    RequestId IssuePattern() noexcept;
+    bool StampPattern(Frame&) const noexcept;
+    bool MatchPattern(const Frame&) const noexcept;
+    bool FinishPattern(RequestId id) noexcept;
     void Disconnect() noexcept;
     Phase phase() const noexcept { return phase_; }
 
@@ -106,6 +115,11 @@ public:
     // Called after the result is owned by TX (or the adapter declares loss).
     bool ObserveStop(uint32_t epoch, RequestId id, Result result) noexcept;
     bool StopResult(uint32_t epoch, RequestId id, Result result, Control&) const noexcept;
+    bool MatchPattern(const Frame&) const noexcept;
+    Result AdmitPattern(const Frame&) noexcept;
+    bool OwnsPattern(const Frame&) const noexcept;
+    bool FinishPattern(uint32_t epoch, RequestId id) noexcept;
+    bool StampPattern(Frame&) const noexcept;
     Phase phase() const noexcept { return phase_; }
 
 private:

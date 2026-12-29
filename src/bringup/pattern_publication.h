@@ -104,7 +104,10 @@ namespace BroTracker
         // must block Accept and AcceptSparse until the final byte is consumed.
         const RealtimePattern& SnapshotSource() const noexcept { return staging_; }
         bool StageSnapshot(const RealtimePattern& source, const PatternSnapshotSender& sender) noexcept {
-            if (Busy() || sender.HasData()) return false;
+            return StageSnapshot(source, sender.HasData());
+        }
+        bool StageSnapshot(const RealtimePattern& source, bool snapshot_busy) noexcept {
+            if (Busy() || snapshot_busy) return false;
             staging_ = source;
             return true;
         }

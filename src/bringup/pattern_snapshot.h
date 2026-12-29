@@ -135,10 +135,15 @@ namespace BroTracker
         }
         SnapshotAssemblyStatus Accept(const char* line, std::size_t length, std::uint32_t now) noexcept
         {
+            SnapshotMessage message;
+            if (!ParseSnapshotMessage(line, length, message)) message.kind = SnapshotMessageKind::Error;
+            return Accept(message, now);
+        }
+        SnapshotAssemblyStatus Accept(const SnapshotMessage& message, std::uint32_t now) noexcept
+        {
             if (Tick(now) == SnapshotAssemblyStatus::Timeout) return SnapshotAssemblyStatus::Timeout;
             if (!active_) return SnapshotAssemblyStatus::Ignored;
-            SnapshotMessage message;
-            if (!ParseSnapshotMessage(line, length, message) || message.fields[0] != id_ || message.version != version_) return Reject();
+            if (message.fields[0] != id_ || message.version != version_) return Reject();
             const auto* f = message.fields;
             if (message.kind == SnapshotMessageKind::Begin)
             {

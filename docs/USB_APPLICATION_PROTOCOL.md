@@ -113,3 +113,95 @@ priority slot. Ignore out-of-scope STOP frames, including a stale boot or epoch.
 A device adapter must separately preserve priority dispatch, cancellation of
 deferred transport work, checkpoint sequencing and completion semantics. The
 foundation changes neither playback nor storage state.
+
+## Pattern messages
+
+All Pattern payloads start with the 16-byte boot ID. The table lists the bytes
+after that prefix, in wire order. Integers are unsigned and little-endian.
+A context stamp contains the activation, stable Pattern ID and applied edit
+revision, each u32. Pattern zero denotes the baseline when the target owner has
+no contextual Pattern. Application IDs retain the existing boot-scoped
+high-water marks.
+
+| ID | Name | Sender | Additional payload |
+| --- | --- | --- | --- |
+| 11 | PATTERN_BEGIN | Host | kind u8, rows u8, channels u8, entry u8, application ID u32, context stamp, tempo or sparse count u32, target stable ID u32 |
+| 12 | PATTERN_COMMIT | Host | complete-object hash u32 |
+| 13 | PATTERN_READ | Host | expected context stamp, view u8 |
+| 14 | PATTERN_QUERY | Host | application target ID u32, zero for coherent current state |
+| 61 | PATTERN_STATUS | Device | application ID u32, result u8, publication status u8 |
+| 62 | PATTERN_READ_BEGIN | Device | context stamp, rows u8, channels u8, tempo in hundredths u32, echoed view u8 |
+| 63 | PATTERN_READ_END | Device | complete snapshot hash u32 |
+| 64 | PATTERN_STATE | Device | context stamp, published ID u32, pending edit ID u32, pending target ID u32, pending stable Pattern ID u32, next publication ID u32, next preview ID u32, pending entry row u8, contextual-only u8 |
+| 65 | PATTERN_RECEIPT | Device | same fields as PATTERN_EVENT, or the compact historical DONE layout below |
+| 90 | PATTERN_EVENT | Device | phase u8, player status u8, application ID u32, stable Pattern ID u32, activation u32, replacement ID u32, outgoing edit ID u32, absolute tick u64, sample position u64, entry row u8 |
+| C1 | PATTERN_BLOCK | Host | first ordinal u16, packed cells |
+| C2 | PATTERN_READ_BLOCK | Device | first ordinal u16, packed full cells |
+
+The transfer begins with one admitted normal request. Its blocks and COMMIT
+carry that request ID and epoch. One read/query owns one normal request through
+its terminal reply. A command STATUS with Completed and publication status
+Ready reports that the transfer was queued for the audio owner. The application
+ID correlates audio notices. Unsolicited EVENT uses request zero. A RECEIPT
+echoes the query ID and carries the existing target outcome. A query of the
+currently accepted target returns ACCEPTED from the live target lease even
+after its original receipt leaves the bounded history. FIFO event
+delivery preserves outgoing edit before transition commitment. A state query
+returns Busy during unsettled reconciliation.
+
+Kind values are 0 publication, 1 full preview, 2 sparse preview and 3 prepared
+target. Full transfers use 16, 32 or 64 rows, 1–8 channels and implicit count
+rows × channels. Only publication may carry a nonzero tempo. A target carries
+a nonzero target stable ID and entry zero or 32 (entry 32 requires 64 rows).
+Other kinds set target stable ID and entry to zero. Sparse preview uses zero
+rows/channels, a u16 count in the low half of the tempo field and zero upper
+half. The sparse base revision must still match at COMMIT. A prepared target
+can coexist with outgoing edits and is revalidated by the production prepared
+plan and audio-owner handoff.
+
+Each block has at most 64 cells. Full triples are note, instrument and note-off
+timing, all u8, in row-major order. Sparse records are row and channel u8
+followed by the same triple. Sparse coordinates strictly increase. Ordinals
+start at zero and each block must continue exactly at the next ordinal.
+Full blocks use up to 210 payload bytes. Sparse blocks use up to 338.
+Existing validators enforce cell bounds, dimensions, coverage, timeouts and
+FNV-1a32 object integrity. Publication hashes the existing dimension header
+(and tempo where supplied) then cell triples. Sparse hashes the application
+ID, base revision and count then sparse records. Readback uses the existing
+version-2 snapshot hash including tempo.
+
+Event phases are 0 publication applied/rejected, 1 preview accepted/rejected,
+2 preview applied, 3 preview superseded, 4 outgoing preview, 5 target
+accepted/rejected, 6 target canceled/replaced and 7 transition committed.
+Player and publication statuses retain their existing numeric definitions.
+For a query, phase 7 (COMMITTED) reports the latest confirmed transition with
+its complete occurrence, including the resulting activation. Phase 8 (DONE)
+is a historical PATTERN_RECEIPT only. Its 30-byte payload consists of the boot
+ID, phase u8, success status u8, application ID u32, stable Pattern ID u32 and
+originating activation u32. It carries no occurrence fields. The host records
+DONE as feedback and leaves the active context, retained occurrence and editor
+handoff state unchanged. A query for an outcome outside the retained history
+and live leases uses OutcomeUnknown.
+
+Only transition commitment changes the target activation. The context stamp
+in authoritative state and verified readback remains required for editor owner
+reconciliation.
+
+The device borrows existing publication or preview staging for uploads.
+Readback takes the existing frozen copy into idle preview staging and holds
+its lease through the last block and hash. View 0 selects applied working
+cells and view 1 selects an existing pending preview. The stamp identifies
+the selected edit. Only applied readback qualifies for handoff verification.
+An activation or selected edit change during
+readback rejects the request. The host assembler promotes only a complete
+verified image. Existing application ownership checks govern handoff. The
+adapter invalidates verification on link loss and retires requests on terminal
+replies, timeout or disconnect. Disconnect and STOP discard unsubmitted work.
+Audio acknowledgements retire submitted storage and accepted target leases.
+The adapter supplies existing foreground admission and STOP dispatch and
+advances sender cursors only when it owns space for a frame. Serialization
+uses the 576-byte RX/TX areas and a borrowed transfer slot.
+
+The Pattern path is exercised through native devices and host fixtures.
+Production CDC dispatch and physical timing qualification follow the
+coordinated cutover.

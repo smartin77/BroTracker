@@ -146,45 +146,15 @@ public:
         if(Take(line,"STATE 1 ")) {
             TargetContext state;
             if(!Fields(line,state.context,state.pattern,state.published,state.working,state.pending_edit,
-                state.pending,state.pending_pattern,state.entry,state.next,state.protected_preview) ||
-                state.protected_preview>1 || (state.entry!=0 && state.entry!=32) ||
-                (state.pending==0)!=(state.pending_pattern==0) ||
-                (ready_ && state.context<state_.context)) return false;
-            if(Sending() && state.context!=request_.context) {
-                transfer_={}; request_.phase=TargetPhase::Unknown;
-            }
-            const bool opening=!ready_;
-            state_=state; ready_=opened_=settled_=true;
-            if(opening && request_.phase==TargetPhase::Unknown && request_.request && !query_)
-                Query(request_.request);
-            return true;
+                state.pending,state.pending_pattern,state.entry,state.next,state.protected_preview)) return false;
+            return AcceptState(state);
         }
         if(Take(line,"COMMITTED 1 ")) {
             TargetOccurrence value;
             value.target.phase=TargetPhase::Committed;
             if(!Fields(line,value.target.request,value.target.context,value.target.pattern,value.context,
-                value.entry,value.tick,value.sample,value.outgoing_edit) || !value.target.request ||
-                !value.target.pattern || !value.context || value.context-1!=value.target.context ||
-                (value.entry!=0 && value.entry!=32) ||
-                (value.target.request==request_.request && request_.pattern &&
-                    (value.target.context!=request_.context || value.target.pattern!=request_.pattern || value.entry!=entry_)) ||
-                (ready_ && value.target.request==state_.pending &&
-                    (value.target.context!=state_.context || value.target.pattern!=state_.pending_pattern || value.entry!=state_.entry)))
-                return false;
-            if(ready_ && state_.context==value.target.context) {
-                if(state_.pending && state_.pending!=value.target.request) Refresh();
-                if(Sending() && request_.context!=value.context) {
-                    transfer_={}; request_.phase=TargetPhase::Unknown;
-                }
-                settled_=false;
-                state_.context=value.context; state_.pattern=value.target.pattern;
-                state_.working=state_.pending_edit=state_.pending=state_.pending_pattern=state_.entry=0;
-                state_.protected_preview=1;
-                Refresh();
-            }
-            if(value.context>=occurrence_.context) occurrence_=value;
-            Record(value.target);
-            return true;
+                value.entry,value.tick,value.sample,value.outgoing_edit)) return false;
+            return AcceptOccurrence(value);
         }
         const auto split=line.find(' ');
         if(split==line.npos) return false;
@@ -198,23 +168,66 @@ public:
                 !Number(line,feedback.pattern) ||
                 (type.phase==TargetPhase::Replaced && !Number(line,feedback.replacement)) ||
                 !line.empty()) return false;
-            if(!feedback.request) {
-                if(type.phase==TargetPhase::NotOpen || type.phase==TargetPhase::Stale) {
-                    LoseState();
-                    opened_=false;
-                    return true;
-                }
-                return false;
-            }
-            if(type.phase==TargetPhase::Outgoing) {
-                if(ready_ && feedback.context==state_.context && feedback.pattern==state_.pattern)
-                    outgoing_=feedback;
-                return true;
-            }
-            Record(feedback);
-            return true;
+            return AcceptFeedback(feedback);
         }
         return false;
+    }
+
+    bool AcceptState(const TargetContext& state) {
+        if(state.protected_preview>1 || (state.entry!=0 && state.entry!=32) ||
+            (state.pending==0)!=(state.pending_pattern==0) ||
+            (ready_ && state.context<state_.context)) return false;
+        if(Sending() && state.context!=request_.context) {
+            transfer_={}; request_.phase=TargetPhase::Unknown;
+        }
+        const bool opening=!ready_;
+        state_=state; ready_=opened_=settled_=true;
+        if(opening && request_.phase==TargetPhase::Unknown && request_.request && !query_)
+            Query(request_.request);
+        return true;
+    }
+
+    bool AcceptOccurrence(const TargetOccurrence& value) {
+        if(!value.target.request ||
+            !value.target.pattern || !value.context || value.context-1!=value.target.context ||
+            (value.entry!=0 && value.entry!=32) ||
+            (value.target.request==request_.request && request_.pattern &&
+                (value.target.context!=request_.context || value.target.pattern!=request_.pattern || value.entry!=entry_)) ||
+            (ready_ && value.target.request==state_.pending &&
+                (value.target.context!=state_.context || value.target.pattern!=state_.pending_pattern || value.entry!=state_.entry)))
+            return false;
+        if(ready_ && state_.context==value.target.context) {
+            if(state_.pending && state_.pending!=value.target.request) Refresh();
+            if(Sending() && request_.context!=value.context) {
+                transfer_={}; request_.phase=TargetPhase::Unknown;
+            }
+            settled_=false;
+            state_.context=value.context; state_.pattern=value.target.pattern;
+            state_.working=state_.pending_edit=state_.pending=state_.pending_pattern=state_.entry=0;
+            state_.protected_preview=1;
+            Refresh();
+        }
+        if(value.context>=occurrence_.context) occurrence_=value;
+        Record(value.target);
+        return true;
+    }
+
+    bool AcceptFeedback(const TargetFeedback& feedback) {
+        if(!feedback.request) {
+            if(feedback.phase==TargetPhase::NotOpen || feedback.phase==TargetPhase::Stale) {
+                LoseState();
+                opened_=false;
+                return true;
+            }
+            return false;
+        }
+        if(feedback.phase==TargetPhase::Outgoing) {
+            if(ready_ && feedback.context==state_.context && feedback.pattern==state_.pattern)
+                outgoing_=feedback;
+            return true;
+        }
+        Record(feedback);
+        return true;
     }
 
 private:

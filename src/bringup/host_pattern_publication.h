@@ -96,17 +96,19 @@ namespace BroTracker {
             if(availability_ && std::strcmp(status_,reason ? reason : "")) { status_[0]=0; availability_=false; }
         }
         // Wrong identity/version/phase, duplicate and malformed responses are ignored.
+        bool Submitted(std::uint32_t id) noexcept {
+            if(phase_!=HostPublicationPhase::Waiting || id!=id_ || submitted_) return false;
+            submitted_=true; return true;
+        }
+        bool Applied(std::uint32_t id,std::uint32_t now) noexcept {
+            if(phase_!=HostPublicationPhase::Waiting || id!=id_ || !submitted_) return false;
+            phase_=HostPublicationPhase::Verifying; started_=now; Set("Publication verifying device readback"); return true;
+        }
         bool Response(const char* line,std::size_t length,std::uint32_t now) noexcept {
             if(!line || length>=kPatternSnapshotLineCapacity) return false;
             std::uint32_t f[2]{};
-            if (SnapshotFields(line,length,"BTPUBLISH1 SUBMITTED 1 ",f,1)) {
-                if(phase_!=HostPublicationPhase::Waiting || f[0]!=id_ || submitted_) return false;
-                submitted_=true; return true;
-            }
-            if (SnapshotFields(line,length,"BTPUBLISH1 APPLIED 1 ",f,1)) {
-                if(phase_!=HostPublicationPhase::Waiting || f[0]!=id_ || !submitted_) return false;
-                phase_=HostPublicationPhase::Verifying; started_=now; Set("Publication verifying device readback"); return true;
-            }
+            if (SnapshotFields(line,length,"BTPUBLISH1 SUBMITTED 1 ",f,1)) return Submitted(f[0]);
+            if (SnapshotFields(line,length,"BTPUBLISH1 APPLIED 1 ",f,1)) return Applied(f[0],now);
             if (SnapshotFields(line,length,"BTPUBLISH1 ERROR 1 ",f,2)) {
                 if((phase_!=HostPublicationPhase::Sending && phase_!=HostPublicationPhase::Waiting) ||
                     f[0]!=id_ || submitted_ || f[1]<2 || f[1]>11) return false;
