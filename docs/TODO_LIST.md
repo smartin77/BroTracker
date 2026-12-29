@@ -135,47 +135,30 @@ tests and dArkOS build/package checks do not replace physical dArkOS qualificati
      startup SD/WAV preparation and inspection. The shared-link regression
      covers partial TX, congestion, lifecycle and operation-result delivery.
      Production dispatcher integration remains part of the coordinated cutover.
-5. Optimize recovery and consolidate state requests. Measure same-boot adoption,
-   recovery after a changed checkpoint and reboot recovery. Preserve D0064 STOP
-   checkpoint priority, reuse unchanged checkpoints and require verified adoption.
-   Keep persistent BTX caching and cache-based ownership adoption deferred until
-   these simpler optimizations have been measured.
-   - Before cutover, replace the 32-bit connection epoch in the frame header
-     with a 64-bit Connection Session ID. Establish and verify it during the
-     handshake. It identifies the USB connection independently of the saved
-     Tune session and application ownership. Retain the full Boot ID for the
-     handshake, reboot detection, recovery and ownership verification.
-     Remove the repeated 16-byte Boot ID from ordinary application payloads.
-     Fence frames from older connections and boots before admission. Preserve
-     request correlation, integrity checking and the priority STOP slot.
-     The header grows from 12 to 16 bytes, for a net reduction of 12 decoded
-     bytes per ordinary frame with equivalent application data. The binary-only
-     cutover needs no compatibility with earlier wire versions.
-   - Evaluate the most payload the existing 576-byte RX and TX arrays can
-     carry. A 16-byte header, four-byte CRC and 552 payload bytes make
-     572 decoded bytes. The current COBS writer's worst case adds two
-     full-run codes, the initial code and the delimiter, fitting exactly
-     576 wire bytes. A 553-byte payload would require up to 577. Subtract
-     the four-byte BTT offset for 548 data bytes. The waveform block's
-     remaining 14-byte prefix leaves 538 bytes. Round down to a four-byte
-     boundary for 536 PCM bytes and retain the existing sample/frame
-     alignment rules. These numbers describe envelope capacity.
-   - The existing four 512-byte BTT slots have 2,048 bytes of storage.
-     Binary BTT currently grants four 492-byte blocks, or 1,968 bytes.
-     Four 548-byte blocks would require 2,192 bytes, 144 more than the
-     slots hold. The current pump copies one complete block per slot.
-     The 512-byte SD read/write and direct-write comparison paths also cap
-     individual operations. A 536-byte waveform block would require 550
-     bytes of payload staging with its remaining prefix. The current block
-     builder borrows 512-byte payload storage. Evaluate reuse and bounded
-     splitting or packing within the same storage before raising the cap. Retain the 512-byte payload cap if the larger
-     limit requires more Teensy RAM, permanent buffers, extra realtime
-     processing, or more than eight ITCM banks. Preserve audio refill,
-     playback timing, STOP priority, and the existing waveform playback
-     limit of 64 PCM bytes per 25 ms.
-   - Measure framed wire efficiency, CPU cost, stack and linked memory during
-     step 5. Prioritize Teensy realtime playback integrity, then low Teensy
-     resource consumption, then USB efficiency.
+5. **Complete at the native fixture boundary.** Optimize the binary protocol and session recovery.
+   - The native fixture uses the version 2.0 envelope with a 16-byte header
+     and a 64-bit Connection Session ID. Ordinary frames save 12 bytes for
+     equivalent application data. The handshake keeps the full Boot ID.
+   - The 576-byte buffers fit 552 payload bytes in the worst case. The four
+     512-byte BTT slots and 512-byte storage scratch cap BTT blocks at 512
+     bytes each and grant at 2,048 bytes. The 512-byte packet scratch fits
+     496 aligned PCM bytes after the 14-byte prefix. Playback permits up to
+     64 PCM bytes per 25 ms.
+   - RESTART supplies the released proof and persisted lineage together.
+     Production BTX reuses the validated download document during recovery.
+     It reuses verified Pattern and instrument state after CLAIM and checks
+     the raw CRC of the copied Tune.
+     Keep verified CLAIM, unchanged checkpoint reuse, and explicit
+     confirmation for recovery that replaces a live context.
+   - Retained the device-side Boot ID seeded sequence. Direct nonce reuse
+     would allow a replayed same-boot HELLO and STATE_PROBE to reestablish
+     an old connection ID. The replay regression covers the host and device
+     confirmation checks.
+   - Native fixtures measured changed-checkpoint activation and the
+     follow-on CDC editor-readiness path for both an updated checkpoint
+     and a reboot. Physical binary USB timing, realtime qualification
+     and the linked footprint of the binary dispatcher belong to cutover.
+     Persistent BTX caching remains deferred.
 6. Complete the coordinated binary-only cutover. Remove obsolete text commands,
    parsers, serializers, queues where redundant, fallback and compatibility-only
    negotiation. Keep readable diagnostics in host tools.

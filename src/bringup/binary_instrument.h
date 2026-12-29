@@ -13,7 +13,7 @@ using BinaryUsb::RequestId;
 
 enum class Operation : uint8_t { Identity, WaveOpen, WaveNext, WaveResume, WaveRange, WaveCancel, Parameters, AuditionStart, AuditionCancel, VisitBegin, VisitKeep, VisitRestore, VisitTune, VisitReplace, Collection, Define, Relink, Replace, VisitRecover };
 enum class Status : uint8_t { Ok, Busy, Stale, Unavailable, Failed };
-constexpr unsigned kBlockBytes = 480, kWaveBlockPrefix = 30;
+constexpr unsigned kBlockBytes = 496, kWaveBlockPrefix = 14;
 
 struct Command {
     Operation operation = Operation::Identity;
@@ -26,7 +26,7 @@ struct Command {
 
 bool WriteCommand(const BinaryUsb::Host&, Packet&, RequestId, const Command&) noexcept;
 BinaryUsb::Result Admit(BinaryUsb::Device&, const Frame&, Command&) noexcept;
-bool WriteIdentity(const BinaryUsb::Device&, Packet&, RequestId, uint32_t epoch,
+bool WriteIdentity(const BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch,
                    const InstrumentFacts&) noexcept;
 bool ReadIdentity(const BinaryUsb::Host&, const Frame&, RequestId, unsigned slot,
                   InstrumentFacts&) noexcept;
@@ -37,7 +37,7 @@ struct Parameters {
 };
 
 Parameters ReadParameters(const InstrumentDefinitions&, unsigned slot) noexcept;
-bool WriteParameters(const BinaryUsb::Device&, Packet&, RequestId, uint32_t epoch,
+bool WriteParameters(const BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch,
                      const Parameters&) noexcept;
 bool ReadParameters(const BinaryUsb::Host&, const Frame&, RequestId, unsigned slot,
                     Parameters&) noexcept;
@@ -51,7 +51,7 @@ struct WaveReply {
     Bulk::Bytes pcm{};
 };
 
-bool WriteWave(const BinaryUsb::Device&, Packet&, RequestId, uint32_t epoch, Operation,
+bool WriteWave(const BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch, Operation,
                const WaveReply&) noexcept;
 bool ReadWave(const BinaryUsb::Host&, const Frame&, RequestId, Operation, RequestId transfer,
               const WaveformSource& expected, uint32_t offset, unsigned limit, WaveReply&) noexcept;
@@ -60,18 +60,18 @@ bool ReadWave(const BinaryUsb::Host&, const Frame&, RequestId, Operation, Reques
 // foreground service gates. Transfer IDs are the request IDs of WaveOpen.
 class WaveTransfer {
 public:
-    void Open(uint32_t epoch, RequestId transfer, unsigned slot, const WaveformSource& source) noexcept;
-    bool Credit(uint32_t epoch, const Command&, const WaveformSource&) noexcept;
-    bool Cancel(uint32_t epoch, RequestId transfer) noexcept;
-    unsigned ReadSize(uint32_t epoch, const WaveformSource&, bool playing, uint32_t elapsed) const noexcept;
+    void Open(uint64_t epoch, RequestId transfer, unsigned slot, const WaveformSource& source) noexcept;
+    bool Credit(uint64_t epoch, const Command&, const WaveformSource&) noexcept;
+    bool Cancel(uint64_t epoch, RequestId transfer) noexcept;
+    unsigned ReadSize(uint64_t epoch, const WaveformSource&, bool playing, uint32_t elapsed) const noexcept;
     void Sent(unsigned bytes = 0) noexcept { pull_.Sent(bytes); }
     void Reset() noexcept { *this = {}; }
     const WaveformPull& Pull() const noexcept { return pull_; }
-    bool SameEpoch(uint32_t epoch) const noexcept { return epoch && epoch_ == epoch; }
+    bool SameEpoch(uint64_t epoch) const noexcept { return epoch && epoch_ == epoch; }
 
 private:
     WaveformPull pull_{};
-    uint32_t epoch_ = 0;
+    uint64_t epoch_ = 0;
 };
 
 struct AuditionResult {
@@ -80,7 +80,7 @@ struct AuditionResult {
     uint8_t detail = 0;
 };
 
-bool WriteAuditionResult(const BinaryUsb::Device&, Packet&, RequestId, uint32_t epoch,
+bool WriteAuditionResult(const BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch,
                          Operation, const AuditionResult&) noexcept;
 bool ReadAuditionResult(const BinaryUsb::Host&, const Frame&, RequestId, Operation,
                         RequestId target, AuditionResult&) noexcept;
@@ -90,7 +90,7 @@ bool ReadAuditionResult(const BinaryUsb::Host&, const Frame&, RequestId, Operati
 class AuditionScope {
 public:
     template<class Audition>
-    Status Start(Audition& audition, uint32_t epoch, RequestId id, const Command& command,
+    Status Start(Audition& audition, uint64_t epoch, RequestId id, const Command& command,
                  uint32_t now) {
         if (!epoch || !id || command.operation != Operation::AuditionStart ||
             !ValidSamplePath(command.path)) return Status::Failed;
@@ -103,7 +103,7 @@ public:
     }
 
     template<class Audition>
-    Status Start(BinaryUsb::Device& device, Audition& audition, uint32_t epoch, RequestId id,
+    Status Start(BinaryUsb::Device& device, Audition& audition, uint64_t epoch, RequestId id,
                  const Command& command, uint32_t now) {
         if (!epoch || device.ReadyEpoch() != epoch || (epoch_ == epoch && id <= id_))
             return Status::Stale;
@@ -114,7 +114,7 @@ public:
     }
 
     template<class Audition>
-    Status Cancel(BinaryUsb::Device& device, Audition& audition, uint32_t epoch, RequestId target) {
+    Status Cancel(BinaryUsb::Device& device, Audition& audition, uint64_t epoch, RequestId target) {
         if (device.ReadyEpoch() != epoch) return Status::Stale;
         const auto status = Cancel(audition, epoch, target);
         if (status == Status::Ok) device.FinishInstrument(epoch, target);
@@ -128,7 +128,7 @@ public:
     }
 
     template<class Audition>
-    Status Cancel(Audition& audition, uint32_t epoch, RequestId target) {
+    Status Cancel(Audition& audition, uint64_t epoch, RequestId target) {
         if (!Matches(epoch, target)) return Status::Stale;
         audition.CancelThrough(target);
         *this = {};
@@ -136,7 +136,7 @@ public:
     }
 
     template<class Audition>
-    bool TakeResult(Audition& audition, uint32_t epoch, AuditionResult& result) {
+    bool TakeResult(Audition& audition, uint64_t epoch, AuditionResult& result) {
         if (!id_ || epoch != epoch_) return false;
         unsigned detail = 0;
         if (audition.TakeResult(detail) != id_) return false;
@@ -144,12 +144,12 @@ public:
         return true;
     }
 
-    bool Matches(uint32_t epoch, RequestId target) const noexcept {
+    bool Matches(uint64_t epoch, RequestId target) const noexcept {
         return target && target == id_ && epoch == epoch_;
     }
 
 private:
-    uint32_t epoch_ = 0;
+    uint64_t epoch_ = 0;
     RequestId id_ = 0;
 };
 
@@ -164,7 +164,7 @@ public:
 
 private:
     RequestId current_ = 0;
-    uint32_t epoch_ = 0;
+    uint64_t epoch_ = 0;
 };
 
 struct VisitRequest {
@@ -179,7 +179,7 @@ struct VisitRequest {
 
 bool WriteVisit(const BinaryUsb::Host&, Packet&, RequestId, const VisitRequest&) noexcept;
 BinaryUsb::Result AdmitVisit(BinaryUsb::Device&, const Frame&, VisitRequest&) noexcept;
-bool WriteVisitResult(const BinaryUsb::Device&, Packet&, RequestId, uint32_t epoch,
+bool WriteVisitResult(const BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch,
                       const VisitRequest&, unsigned result, unsigned count = 0) noexcept;
 bool ReadVisitResult(const BinaryUsb::Host&, const Frame&, RequestId, const VisitRequest&,
                      uint32_t current_tune, uint32_t current_stable, unsigned& result,
@@ -219,7 +219,7 @@ public:
 
 private:
     RequestId id_ = 0;
-    uint32_t epoch_ = 0;
+    uint64_t epoch_ = 0;
     MutationOutcome state_ = MutationOutcome::Idle;
 };
 
@@ -357,7 +357,7 @@ enum class WaveStep { Pending, ReplyReady, Invalid };
 // the pull cursor. The caller calls Sent only after successful TX admission.
 template<class ReadPcm>
 WaveStep StageWaveBlock(const BinaryUsb::Device& device, Packet& packet, RequestId request,
-                        uint32_t epoch, Operation op, const WaveTransfer& wave,
+                        uint64_t epoch, Operation op, const WaveTransfer& wave,
                         const WaveformSource& current, bool playing, uint32_t elapsed,
                         ReadPcm&& read_pcm, unsigned& staged_bytes) {
     staged_bytes = 0;
@@ -386,7 +386,7 @@ WaveStep StageWaveBlock(const BinaryUsb::Device& device, Packet& packet, Request
 // refill/control/TX admission gate before an SD read can be attempted.
 class WaveForeground {
 public:
-    bool Submit(uint32_t epoch, RequestId id, const Command& command, const WaveformSource& current) {
+    bool Submit(uint64_t epoch, RequestId id, const Command& command, const WaveformSource& current) {
         if (pending_ || !id || !transfer_.Credit(epoch, command, current)) return false;
         epoch_ = epoch;
         pending_ = id;
@@ -418,7 +418,7 @@ public:
         return WaveStep::ReplyReady;
     }
 
-    bool Cancel(BinaryUsb::Device& device, uint32_t epoch, RequestId target) {
+    bool Cancel(BinaryUsb::Device& device, uint64_t epoch, RequestId target) {
         if (epoch != device.ReadyEpoch() || !transfer_.Cancel(epoch, target)) return false;
         if (pending_) device.FinishInstrument(epoch_, pending_);
         pending_ = 0;
@@ -431,7 +431,8 @@ public:
 private:
     WaveTransfer transfer_;
     RequestId pending_ = 0;
-    uint32_t epoch_ = 0, last_read_ = 0;
+    uint64_t epoch_ = 0;
+    uint32_t last_read_ = 0;
     Operation operation_ = Operation::WaveNext;
 };
 

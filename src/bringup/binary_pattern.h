@@ -37,19 +37,19 @@ struct Begin {
 struct Packet {
     uint8_t* data;
     Frame frame{};
-    uint8_t* Init(Message, RequestId, unsigned size, const BinaryUsb::BootId&) noexcept;
+    uint8_t* Init(Message, RequestId, unsigned size) noexcept;
 };
 
-void WriteBegin(Packet&, const BinaryUsb::BootId&, RequestId, const Begin&) noexcept;
-void WriteRead(Packet&, const BinaryUsb::BootId&, RequestId, Context, bool pending = false) noexcept;
-void WriteCommit(Packet&, const BinaryUsb::BootId&, RequestId, uint32_t hash) noexcept;
-void WriteStatus(Packet&, const BinaryUsb::BootId&, RequestId, uint32_t identity,
+void WriteBegin(Packet&, RequestId, const Begin&) noexcept;
+void WriteRead(Packet&, RequestId, Context, bool pending = false) noexcept;
+void WriteCommit(Packet&, RequestId, uint32_t hash) noexcept;
+void WriteStatus(Packet&, RequestId, uint32_t identity,
                  BinaryUsb::Result, PublicationStatus) noexcept;
 bool ReadStatus(const BinaryUsb::Host&, const Frame&, uint32_t identity,
                 BinaryUsb::Result&, PublicationStatus&) noexcept;
-unsigned WriteBlock(Packet&, const BinaryUsb::BootId&, RequestId, const RealtimePattern&,
+unsigned WriteBlock(Packet&, RequestId, const RealtimePattern&,
                     unsigned first, Message, uint32_t& hash) noexcept;
-bool WriteSparse(Packet&, const BinaryUsb::BootId&, RequestId, const SparsePreviewCell*,
+bool WriteSparse(Packet&, RequestId, const SparsePreviewCell*,
                  unsigned first, unsigned count, uint32_t& hash) noexcept;
 uint32_t BeginHash(const Begin&) noexcept;
 
@@ -60,7 +60,7 @@ struct Notice {
     VariableRatePatternTransition occurrence{};
     bool historical_done = false;
 };
-void WriteNotice(Packet&, const BinaryUsb::BootId&, const Notice&) noexcept;
+void WriteNotice(Packet&, const Notice&) noexcept;
 bool ReadNotice(const BinaryUsb::Host&, const Frame&, Notice&) noexcept;
 struct State {
     Context active;
@@ -69,8 +69,8 @@ struct State {
     uint8_t entry = 0;
     bool contextual = false;
 };
-void WriteQuery(Packet&, const BinaryUsb::BootId&, RequestId, uint32_t target) noexcept;
-bool AnswerQuery(const BinaryUsb::Device&, const Frame&, Packet&, const BinaryUsb::BootId&,
+void WriteQuery(Packet&, RequestId, uint32_t target) noexcept;
+bool AnswerQuery(const BinaryUsb::Device&, const Frame&, Packet&,
                  const PatternBringUpStatus&, const UsbPatternTargetState&, const PatternPreviewReadback&,
                  const PatternPublication&, const PatternPublication&) noexcept;
 bool ReadState(const BinaryUsb::Host&, const Frame&, State&) noexcept;
@@ -80,7 +80,7 @@ bool ReconcileState(HostPatternTarget&, const State&);
 class Reader {
 public:
     explicit Reader(PatternSnapshotAssembler& snapshots) : snapshots_(snapshots) {}
-    bool BeginRead(RequestId, Context, uint32_t now, bool pending = false) noexcept;
+    bool BeginRead(const BinaryUsb::Host&, RequestId, Context, uint32_t now, bool pending = false) noexcept;
     SnapshotAssemblyStatus Receive(const BinaryUsb::Host&, const Frame&, uint32_t now) noexcept;
     bool TimedOut(uint32_t now) noexcept { return snapshots_.Tick(now) == SnapshotAssemblyStatus::Timeout; }
     void Cancel() noexcept { request_ = 0; snapshots_.Cancel(); }
@@ -98,7 +98,7 @@ private:
     Context expected_{};
     Context verified_context_{};
     BinaryUsb::BootId verified_boot_{};
-    uint32_t verified_epoch_ = 0;
+    uint64_t verified_epoch_ = 0;
     uint16_t count_ = 0;
     bool verified_ = false, pending_ = false;
 };
@@ -126,7 +126,7 @@ private:
     PatternPublication& preview_;
     Begin begin_{};
     RequestId request_ = 0;
-    uint32_t epoch_ = 0;
+    uint64_t epoch_ = 0;
 };
 
 class Readback {
@@ -134,17 +134,18 @@ public:
     explicit Readback(PatternPublication& storage) : storage_(storage) {}
     PublicationStatus Open(const BinaryUsb::Device&, const Frame&, Context current, const PatternPreviewReadback&, uint32_t tempo,
                            uint32_t now, bool blocked) noexcept;
-    PublicationStatus Stage(RequestId, Context, const RealtimePattern&, uint32_t tempo, uint32_t now,
+    PublicationStatus Stage(RequestId, uint64_t epoch, Context, const RealtimePattern&, uint32_t tempo, uint32_t now,
                             bool blocked, bool pending = false) noexcept;
     // Produce at most one frame on a free TX turn. The owner calls only after
     // securing TX ownership, so backpressure cannot advance this cursor.
-    bool Next(Packet&, const BinaryUsb::BootId&, Context current, uint32_t pending_revision, uint32_t now) noexcept;
+    bool Next(Packet&, const BinaryUsb::Device&, Context current, uint32_t pending_revision, uint32_t now) noexcept;
     bool Active() const noexcept { return request_ != 0; }
     void Cancel() noexcept { request_ = 0; }
     RequestId request() const noexcept { return request_; }
 private:
     PatternPublication& storage_;
     Context stamp_{};
+    uint64_t epoch_ = 0;
     RequestId request_ = 0;
     uint32_t tempo_ = 0, started_ = 0, hash_ = 0;
     uint16_t first_ = 0;

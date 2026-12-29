@@ -179,14 +179,14 @@ Preparation StartupPreparation(const Prepared& source, std::string_view path) no
 // caller grants capacity after control and ownership traffic.
 class StartupReports {
 public:
-    bool Begin(uint32_t epoch) noexcept {
+    bool Begin(uint64_t epoch) noexcept {
         if (!epoch || epoch == epoch_) return false;
         epoch_ = epoch;
         index_ = 0;
         return true;
     }
 
-    bool Pending(uint32_t epoch, unsigned preparation_count, unsigned inspection_count) const noexcept {
+    bool Pending(uint64_t epoch, unsigned preparation_count, unsigned inspection_count) const noexcept {
         return epoch && epoch == epoch_ && index_ <= preparation_count + inspection_count;
     }
 
@@ -214,7 +214,7 @@ public:
     }
 
 private:
-    uint32_t epoch_ = 0;
+    uint64_t epoch_ = 0;
     unsigned index_ = 0;
 };
 
@@ -272,7 +272,7 @@ PatternRequestStatus Submit(Control& controller, const Command& command, uint32_
 class Completion {
 public:
     template<class Control>
-    bool Begin(Control& controller, uint32_t epoch, RequestId request,
+    bool Begin(Control& controller, uint64_t epoch, RequestId request,
                const Command& command, bool allowed) {
         if (request_ || !epoch || !request || command.operation > Operation::Gains) return false;
         epoch_ = epoch;
@@ -304,7 +304,8 @@ public:
     bool Pending() const noexcept { return request_ != 0; }
 
 private:
-    uint32_t epoch_ = 0, application_id_ = 0;
+    uint64_t epoch_ = 0;
+    uint32_t application_id_ = 0;
     RequestId request_ = 0;
     Operation operation_ = Operation::Query;
     PatternRequestStatus admission_ = PatternRequestStatus::Accepted;
@@ -357,7 +358,7 @@ public:
 
 private:
     enum class Phase : uint8_t { Idle, Queued, Submitted, Applied };
-    uint32_t epoch_ = 0;
+    uint64_t epoch_ = 0;
     RequestId request_ = 0;
     Phase phase_ = Phase::Idle;
     Result result_ = Result::Ignored;

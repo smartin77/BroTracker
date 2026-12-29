@@ -49,8 +49,8 @@ struct Storage {
     virtual bool CheckpointBacking(uint32_t crc) const noexcept=0;
     virtual bool InspectCanonical(CompleteSessionInfo&,uint32_t& stamp,unsigned& ordinal) noexcept=0;
     virtual bool BeginCanonical(uint32_t pattern,uint32_t stamp,bool ready) noexcept=0;
-    virtual void CorrelateRecovery(uint32_t epoch,RequestId) noexcept=0;
-    virtual Status RecoveryStatus(uint32_t epoch,RequestId) const noexcept=0;
+    virtual void CorrelateRecovery(uint64_t epoch,RequestId) noexcept=0;
+    virtual Status RecoveryStatus(uint64_t epoch,RequestId) const noexcept=0;
     virtual Status Integrity(bool boot,uint32_t generation,uint32_t pattern,uint32_t& digest) noexcept=0;
 protected:
     ~Storage()=default;

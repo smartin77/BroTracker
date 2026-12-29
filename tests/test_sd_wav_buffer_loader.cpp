@@ -414,7 +414,7 @@ TEST_CASE(BinaryForegroundSharesCongestedWireWithStartupDiagnosticsAndPrioritySt
     const BinaryPattern::Notice canceled{applied.request, applied.result, applied.publication_id,
         2, player.Snapshot().pattern_context};
     const auto offer_lifecycle = [&] {
-        BinaryPattern::WriteNotice(packet, device.Boot(), canceled);
+        BinaryPattern::WriteNotice(packet, canceled);
         return device.StampPattern(packet.frame) && enqueue(packet.frame);
     };
     const auto offer_completion = [&] {

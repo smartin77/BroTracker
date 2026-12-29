@@ -58,7 +58,7 @@ public:
     void CancelDownload();
     Result DownloadResult()const{return result_;}
     const char* DownloadError()const{return error_.c_str();}
-    btt::ReaderOwner TakeCandidate();
+    std::unique_ptr<const btt::Document> TakeVerifiedCandidate();
     bool Framed()const{return pump_.LinkMode()==BroTracker::Bulk::Mode::Framed;}
     bool TransferAdmissionIdle()const{return !pump_.Active() && !opening_ && !text_pending_;}
     const BroTracker::Bulk::Id& LinkIdentity()const{return pump_.LinkIdentity();}
@@ -93,7 +93,7 @@ private:
     uint32_t upload_length_=0,upload_raw_=0,upload_btt_=0;
     Result result_=Result::Idle;
     std::vector<uint8_t> bytes_;
-    btt::ReaderOwner candidate_;
+    std::unique_ptr<const btt::Document> candidate_;
     void Fail(const char*);
     void Append(const char*,unsigned);
     int Read(uint8_t* p,unsigned n)override{return driver_.Read(p,n);}

@@ -1,6 +1,6 @@
 # Binary USB application wire contract
 
-Version 1.0 is implemented in the shared foundation and exercised by native host
+Version 2.0 is implemented in the shared foundation and exercised by native host
 and device fixtures. Production BTX and Teensy still use the existing application
 link. The coordinated cutover will use the existing CDC interface and bounded
 foreground USB service. USB MIDI, USB audio and native file formats have their
@@ -14,22 +14,22 @@ Each zero-delimited COBS record decodes to one little-endian envelope.
 | Offset | Size | Field |
 | --- | ---: | --- |
 | 0 | 1 | Message ID |
-| 1 | 1 | Flags, zero in 1.0 |
+| 1 | 1 | Flags, zero in 2.0 |
 | 2 | 4 | Request ID |
 | 6 | 2 | Payload size |
-| 8 | 4 | Connection epoch |
-| 12 | 0–512 | Message-specific payload |
-| 12 + payload size | 4 | CRC32 over header and payload |
+| 8 | 8 | Connection Session ID |
+| 16 | 0–552 | Message-specific payload |
+| 16 + payload size | 4 | CRC32 over header and payload |
 
 CRC32 uses the same reflected CRC as the bulk link, initialized and finalized
-with XOR `0xffffffff`. The current minimum payload is 12 bytes. The cap allows
-528 decoded bytes and 532 wire bytes, including the delimiter and worst-case
+with XOR `0xffffffff`. An empty payload is valid for selected records. The envelope permits
+572 decoded bytes and 576 wire bytes, including the delimiter and worst-case
 COBS code bytes. Existing bulk RX and TX arrays each hold 576 bytes. The decoder
 keeps only incremental state and writes to caller-owned storage. The encoder
 writes directly to the wire buffer. Keep TX and source storage disjoint.
 
 Reject malformed COBS, bad CRC, reserved flags, unknown IDs, incorrect lengths
-and disallowed request/epoch combinations before dispatch. Drop an oversized or
+and disallowed request/connection ID combinations before dispatch. Drop an oversized or
 broken record through its delimiter. A missing delimiter can consume the next
 record as part of the damaged record. The following delimiter restores framing.
 Empty delimiters are legal synchronization boundaries. Frame views borrow the
@@ -39,20 +39,20 @@ budgets from the existing transport.
 
 ## Message IDs and payloads
 
-| ID | Name | Sender | Request | Epoch | Payload in wire order |
+| ID | Name | Sender | Request | Connection Session ID | Payload in wire order |
 | --- | --- | --- | --- | --- | --- |
 | 01 | HELLO | Host | 0 | 0 | major u16, minor u16, nonce u64 |
 | 02 | HELLO_REPLY | Device | 0 | Assigned or 0 on mismatch | major u16, minor u16, echoed nonce u64, boot ID 16 bytes, result u8 |
 | 03 | STATE_PROBE | Host | 0 | Assigned | boot ID 16 bytes |
 | 04 | STATE_CONFIRMED | Device | 0 | Assigned | boot ID 16 bytes, echoed nonce u64 |
-| 10 | STOP | Host | Nonzero | Assigned | boot ID 16 bytes |
-| 50 | TRANSPORT_COMMAND | Host | Nonzero | Assigned | boot ID, operation u8, typed argument |
-| 69 | TRANSPORT_REPLY | Device | Echoed | Assigned | boot ID, operation u8, typed terminal result |
-| 91 | TELEMETRY | Device | 0 | Assigned | boot ID, kind u8, typed values |
-| 92 | TRANSPORT_EVENT | Device | 0 | Assigned | boot ID, fault and MIDI output state |
-| 93 | STARTUP_REPORT | Device | 0 | Assigned | boot ID, kind u8, typed SD/WAV results |
-| 60 | RESULT | Device | Echoed | Assigned | boot ID 16 bytes, result u8 |
-| C0 | TRANSFER_DATA | Transfer sender | Nonzero | Assigned | boot ID 16 bytes, offset u32 and 1–492 native BTT bytes |
+| 10 | STOP | Host | Nonzero | Assigned | Empty |
+| 50 | TRANSPORT_COMMAND | Host | Nonzero | Assigned | operation u8, typed argument |
+| 69 | TRANSPORT_REPLY | Device | Echoed | Assigned | operation u8, typed terminal result |
+| 91 | TELEMETRY | Device | 0 | Assigned | kind u8, typed values |
+| 92 | TRANSPORT_EVENT | Device | 0 | Assigned | fault and MIDI output state |
+| 93 | STARTUP_REPORT | Device | 0 | Assigned | kind u8, typed SD/WAV results |
+| 60 | RESULT | Device | Echoed | Assigned | result u8 |
+| C0 | TRANSFER_DATA | Transfer sender | Nonzero | Assigned | offset u32 and 1–512 native BTT bytes |
 
 IDs are hexadecimal. Allocation reserves `01–0f` for link control, `10–5f`
 for commands, `60–8f` for responses, `90–bf` for events and `c0–ef` for transfer
@@ -71,35 +71,39 @@ using existing operation-specific identities and queries before any new attempt.
 
 ## Connection and request lifecycle
 
-1. Start directly in binary mode. On an adapter-confirmed physical open, flush
-   old RX and TX queues and partial frames. Create the device endpoint once per
-   boot with the platform's fresh nonzero boot identity. The endpoint allocates
-   a nonzero monotonic epoch on each physical open within that boot. The host
-   uses a fresh nonzero 64-bit nonce on each attempt. On timeout, close, flush
-   and reopen before retrying.
-2. The device replies with its version, echoed nonce, boot identity and epoch.
-   Version 1.0 requires an exact major and minor match. A peer using the fixed
-   HELLO layout receives Incompatible with epoch zero on mismatch. Future
-   additive minor revisions must explicitly define the compatible minor range
-   and keep the fixed handshake layout. A foreign or malformed layout receives
-   no reply.
-3. The host checks the echoed nonce and version and sends STATE_PROBE for the
-   reported boot and epoch. The matching STATE_CONFIRMED echoes the nonce and
-   enables host request issuance. This confirms link identity. A coherent
-   stopped-state snapshot and application ownership authorization are future
-   application work. The device ignores HELLO while confirming or ready.
-   Duplicate matching probes are read-only and can repeat confirmation.
-4. Admitted STOP and correlated RESULT validate both epoch and boot. Future
-   mutation-capable messages must also bind both identities before admission.
-   A reboot may reuse a numeric epoch. The boot ID prevents that collision from
-   authorizing delayed requests. Use physical disconnect/reset, independent of
-   packet content, to invalidate the link, reset the decoder and pending TX, and
-   retire connection-local requests. Epoch exhaustion refuses further opens
-   until a fresh boot identity is available. Link transitions leave live
-   ownership, activation, Pattern, checkpoint and durable operation identities
-   under their existing application rules.
+1. On a confirmed physical open, flush old RX and TX queues and partial frames.
+   Create the device endpoint once per boot with the platform's fresh nonzero
+   128-bit Boot ID. The device starts its connection sequence from the XOR of
+   the two little-endian 64-bit halves of that ID. It advances on each physical
+   open and skips zero. The host supplies a fresh nonzero 64-bit nonce on each
+   attempt. On timeout, close, flush and reopen before retrying.
+2. HELLO_REPLY echoes the nonce and carries the full Boot ID and assigned
+   Connection Session ID. Version 2.0 requires an exact version match. A peer
+   using this envelope receives Incompatible with ID zero on version mismatch.
+3. The host checks the version, nonce and nonzero Boot ID and sends STATE_PROBE
+   for that boot and connection. STATE_CONFIRMED returns the same Boot ID and
+   Connection Session ID and echoes the nonce. Only then may the host issue
+   application requests. The device ignores HELLO while confirming or ready.
+   Duplicate matching probes can repeat confirmation.
+4. Ordinary applications check the complete 64-bit Connection Session ID
+   before admitting work or accepting results. Disconnect retires pending TX,
+   decoder state and connection-local requests. Asynchronous operations retain
+   their original connection and request IDs. The full Boot ID remains
+   available to recovery and ownership checks. The connection ID is a stale
+   frame fence for the trusted CDC link. A collision between two specified
+   openings on independently seeded boots has probability approximately
+   1 in 2^64.
 
-Request IDs increase from 1 through 4,294,967,295 within an epoch. Submit new
+The device assigns the connection ID independently of the host nonce. Reusing
+the nonce directly would allow a recorded HELLO followed by its matching
+STATE_PROBE to reestablish the old identity on a same-boot reopen. The
+recorded probe would still carry the current full Boot ID. The device's
+sequence gives such a HELLO a new challenge and rejects its old probe and
+application frames. A replayed HELLO can still occupy the confirming phase
+until the adapter closes and reopens. This handshake is a freshness check
+on a trusted transport.
+
+Request IDs increase from 1 through 4,294,967,295 within a connection. Submit new
 requests in wire order. A priority STOP may bypass queued application work after admission.
 A scheduler that moves STOP ahead of unsent requests must assign IDs in final
 wire order or retire those skipped IDs. The tracker allows four outstanding
@@ -108,19 +112,18 @@ its slot until a terminal result. A new ordered ID consumed by Busy stays
 retired. The device rejects older or duplicate IDs as stale without executing
 them. The host ignores results for retired IDs and does not retransmit requests.
 On exhaustion, settle outstanding work or record uncertainty and establish a new
-connection before issuing new IDs. Pass the original epoch to result production
+connection before issuing new IDs. Pass the original connection ID to result production
 and retirement so a delayed callback cannot settle a new connection's request.
 
 STOP admission tests the identity and ordering checks and owns the dedicated
-priority slot. Ignore out-of-scope STOP frames, including a stale boot or epoch.
+priority slot. Ignore out-of-scope STOP frames, including a stale connection ID.
 A device adapter must separately preserve priority dispatch, cancellation of
 deferred transport work, checkpoint sequencing and completion semantics. The
 foundation changes neither playback nor storage state.
 
 ## Pattern messages
 
-All Pattern payloads start with the 16-byte boot ID. The table lists the bytes
-after that prefix, in wire order. Integers are unsigned and little-endian.
+The table lists the Pattern payload fields in wire order. Integers are unsigned and little-endian.
 A context stamp contains the activation, stable Pattern ID and applied edit
 revision, each u32. Pattern zero denotes the baseline when the target owner has
 no contextual Pattern. Application IDs retain the existing boot-scoped
@@ -142,7 +145,7 @@ high-water marks.
 | C2 | PATTERN_READ_BLOCK | Device | first ordinal u16, packed full cells |
 
 The transfer begins with one admitted normal request. Its blocks and COMMIT
-carry that request ID and epoch. One read/query owns one normal request through
+carry that request ID and connection ID. One read/query owns one normal request through
 its terminal reply. A command STATUS with Completed and publication status
 Ready reports that the transfer was queued for the audio owner. The application
 ID correlates audio notices. Unsolicited EVENT uses request zero. A RECEIPT
@@ -180,8 +183,7 @@ accepted/rejected, 6 target canceled/replaced and 7 transition committed.
 Player and publication statuses retain their existing numeric definitions.
 For a query, phase 7 (COMMITTED) reports the latest confirmed transition with
 its complete occurrence, including the resulting activation. Phase 8 (DONE)
-is a historical PATTERN_RECEIPT only. Its 30-byte payload consists of the boot
-ID, phase u8, success status u8, application ID u32, stable Pattern ID u32 and
+is a historical PATTERN_RECEIPT only. Its 14-byte payload consists of phase u8, success status u8, application ID u32, stable Pattern ID u32 and
 originating activation u32. It carries no occurrence fields. The host records
 DONE as feedback and leaves the active context, retained occurrence and editor
 handoff state unchanged. A query for an outcome outside the retained history
@@ -217,15 +219,14 @@ the four receive slots, cumulative credit, source/sink scheduling, partial
 writes, integrity verification and commit barrier. The byte stream carries one
 BTT object at a time. OPEN consumes a normal request ID. That ID serves as the
 connection-local transfer handle for every subsequent record in either
-direction. Every record validates the current nonzero epoch and starts with
-the 16-byte boot ID. OPEN alone carries the separate 16-byte application
+direction. Every record validates the current nonzero connection ID. OPEN alone carries the separate 16-byte application
 operation ID. A competing OPEN can receive a bounded Busy status on its own
 handle. It cannot rebind the active transfer. Retired
 handles and frames from a previous connection are ignored.
 
-| ID | Name | Additional bytes after the boot ID |
+| ID | Name | Payload |
 | --- | --- | --- |
-| C0 | TRANSFER_DATA | offset u32 and 1–492 native BTT bytes |
+| C0 | TRANSFER_DATA | offset u32 and 1–512 native BTT bytes |
 | C3 | TRANSFER_OPEN | direction u8, application operation ID 16 bytes, descriptor |
 | C4 | TRANSFER_ACCEPT | initial cumulative credit u32, descriptor |
 | C5 | TRANSFER_WINDOW | accepted u32, grant u32, staged u32 |
@@ -249,8 +250,8 @@ u16, and revision u64. The binary fixture uses the fixed empty-path outcome
 record. Adapter-specific file paths and commit authorization retain their
 existing validation.
 
-DATA payload capacity is 492 native bytes and maximum credit is 1,968 bytes.
-DATA has consecutive byte offsets and uses 492 bytes per slot except the final
+DATA payload capacity is 512 native bytes and maximum credit is 2,048 bytes.
+DATA has consecutive byte offsets and uses 512 bytes per slot except the final
 short block. Credit advances after staging complete slots. WINDOW provides
 separate received and staged positions. Source and sink calls remain subject
 to the existing foreground step and byte budgets. Keepalive does not extend
@@ -275,8 +276,7 @@ work.
 
 ## Session ownership and recovery
 
-Session commands use ID 20 and replies use ID 66. Both carry the 16-byte boot
-ID in the payload and a nonzero request ID and current epoch in the envelope.
+Session commands use ID 20 and replies use ID 66. Both carry a nonzero request ID and the current Connection Session ID in the envelope.
 A command then carries an operation u8 and the fields below. A reply echoes the
 operation as u8 followed by status u8, then any completed detail. Status values
 are 0 Rejected, 1 Completed, 2 Pending, 3 Busy, 4 OutcomeUnknown and 5 Diverged.
@@ -286,7 +286,7 @@ window.
 | Operation | Command fields | Completed detail after reply status |
 | --- | --- | --- |
 | 0 STATE | Empty | checkpoint summary, lineage 16 bytes, persisted u8 |
-| 1 RESTART | Empty | checkpoint summary |
+| 1 RESTART | Empty | checkpoint summary, lineage 16 bytes, persisted u8 |
 | 2 RELEASE | activation, edit, checkpoint BTT CRC (u32 each) | Empty |
 | 3 CLAIM | proof sequence u32 | Empty |
 | 4 RECOVERY_INFO | Empty | activation, offer stamp, stable Pattern, ordinal, bytes, BTT CRC (u32 each), then 0–255 raw destination bytes |
@@ -316,7 +316,9 @@ lease. An unchanged verified checkpoint may be released without a new
 transfer or rotating rollback files. STOP remains the primary checkpoint
 trigger, and normal close the secondary trigger.
 
-RESTART exposes a current released proof. A successful CLAIM needs a
+RESTART opens the read lease and supplies the current released proof and persisted
+lineage from one checked state view. A separate STATE request is unnecessary
+for a successful same-boot adoption. A successful CLAIM needs a
 checkpoint-bound download completed and verified on that reader's connection,
 and the existing device checks for the stopped activation and canonical
 checkpoint. BTX also verifies the native BTT and contextual Pattern readback
@@ -341,7 +343,7 @@ coordinated cutover.
 ## Storage browsing fixture
 
 Storage commands use message ID 30 and storage replies use ID 67 (hex).
-Both begin with the 16-byte boot identity and use the shared connection epoch,
+Both use the shared Connection Session ID,
 ordered request admission, and priority STOP slot.
 
 The command then carries operation (u8), FAT cursor (u32), flags (u8), path
@@ -376,7 +378,7 @@ The browser sender retains the existing completed page while a fragment is
 blocked. Only an accepted fragment advances the record index. The host
 assembles fragments into its staging page and publishes after the terminal
 fragment. Each fragment must echo the original page cursor, scan count,
-fallback and end-of-directory facts. A different request or epoch cannot
+fallback and end-of-directory facts. A different request or connection ID cannot
 complete the staged page.
 
 Operations 4 and 5 are SD status and a readiness wait. Both use a zero
@@ -386,8 +388,7 @@ readiness timeout. The wait uses the existing five-second readiness timer.
 A decision remains fixed while transmitting the reply.
 
 Operation 6 inspects a named Tune. The path is relative and must pass the
-existing named Tune target validator. The reply contains the boot ID,
-opcode, native target status (u8), size (u32), raw CRC (u32) and BTT CRC
+existing named Tune target validator. The reply contains the opcode, native target status (u8), size (u32), raw CRC (u32) and BTT CRC
 (u32). Only a validated target carries nonzero integrity facts.
 
 Operation 7 binds a named Tune on the checked staged-upload path. The
@@ -398,7 +399,7 @@ is the envelope request ID. Binding does not commit the upload.
 
 Operation 8 queries a retained staged-upload outcome by transfer operation
 ID (16 bytes). It has a zero cursor and no path or flags. Replies to
-operations 7 and 8 contain the boot ID, opcode, native commit state (u8),
+operations 7 and 8 contain the opcode, native commit state (u8),
 operation ID (16 bytes), original bind ID, size, raw CRC, BTT CRC, storage
 outcome and artifact mask (u32 each). An unknown outcome carries the
 queried operation ID and zero numeric facts. The codec and checked
@@ -408,7 +409,7 @@ production direct writer.
 Operations 9 and 10 are stopped named Tune Load and Load cancellation.
 Load carries a valid relative Tune path. Cancel carries the nonzero
 original Load request in the command cursor field and has no path or flags.
-The reply carries the boot ID, opcode (u8), load result (u8), target Load
+The reply carries the opcode (u8), load result (u8), target Load
 request (u32), and generation and selected Pattern (u32 each). Result
 values 0 through 4 are complete, rejected, failed, cancelled and outcome
 unknown. Only terminal Load completion carries the generation and Pattern.
@@ -418,12 +419,12 @@ The original Load reports cancellation after stopped-loader cleanup.
 Operation 11 reads a standalone Pattern through the checked storage
 adapter. It carries a relative Pattern path, zero cursor and zero flags.
 Success streams the existing binary Pattern readback family under the
-same request and selected context. A storage failure uses a 27-byte
-StorageReply payload with the boot ID, opcode, native Pattern file result
+same request and selected context. A storage failure uses an 11-byte
+StorageReply payload with the opcode, native Pattern file result
 (u8) and nine zero bytes. Operation 12 cancels an active Pattern file read.
 Its cursor carries the original read request and the path and flags are
 empty. Its reply uses the Load cancellation layout with zero generation and
-selected Pattern. A cancellation must match the running read and its epoch.
+selected Pattern. A cancellation must match the running read and its connection ID.
 The host can discard a prepared import before publication. Once submitted,
 the original Tune stays installed until a new current-connection readback
 request confirms the exact activation, Pattern, applied revision, cells,
@@ -446,8 +447,7 @@ backup is a recovery artifact and does not establish a reset-safe receipt.
 ## Instrument fixture messages
 
 Instrument commands (0x40) use an ordinary request slot. Replies (0x68)
-echo the request and epoch. Both payloads start with the 16-byte boot ID
-and a one-byte operation. Readback, waveform and audition replies then
+echo the request and connection ID. Both payloads start with a one-byte operation. Readback, waveform and audition replies then
 carry a status byte. Status values
 are 0 for OK, 1 for busy, 2 for stale, 3 for unavailable, and 4 for failed.
 Multi-byte fields are little-endian. The resource and WAV paths are raw
@@ -479,19 +479,19 @@ Waveform errors include the transfer ID without PCM or metadata. The
 WaveOpen request ID names the transfer. Each credit and cancellation uses a
 fresh envelope request ID and carries the original transfer ID. The
 receiver matches the request, transfer, source token, byte offset and
-connection epoch before using a block. PCM blocks borrow the frame buffer.
-Stopped playback allows up to 480 native PCM bytes per block. The
+connection ID before using a block. PCM blocks borrow the frame buffer.
+Stopped playback allows up to 496 native PCM bytes per block. The
 staged SD read writes directly to the existing packet scratch and clips
 the last block to complete PCM frames. Playback allows 64 bytes per 25 ms.
 Cancellation
-invalidates the pull state for the matching transfer and epoch. The
+invalidates the pull state for the matching transfer and connection ID. The
 independent STOP slot remains available during waveform credits.
 
 The AuditionStart request ID names the audition. A newer start retires
 the previous start when applied on the device. The host abandons the
 previous result when building its replacement command. AuditionCancel
 retires the named start on the device only when it matches the current
-start and epoch. The matching successful cancel response retires the
+start and connection ID. The matching successful cancel response retires the
 host's start slot. Disconnect clears request ownership and cancels the
 device audition job.
 
@@ -529,7 +529,7 @@ The waveform cursor advances after acceptance into TX.
 The transport fixtures call the existing audio-owner controller in the
 foreground. The production CDC dispatcher continues using its current
 exchanges until the coordinated cutover. Wire integers are unsigned
-little-endian. Every record below starts with the existing 16-byte boot ID.
+little-endian.
 
 | Operation | Value | Command argument |
 | --- | ---: | --- |
@@ -569,7 +569,7 @@ download, job, audio-memory and MIDI GET counters (u32), the packed MIDI
 output state (u8) and nine voice records (eight playback channels and audition).
 Each record has u32 position, underrun, EOF, minimum-readiness and hash fields
 and a u8 sample flag. The optional debug TX metrics append six u32 fields in
-BTSTREAM1 TX order when enabled. The boot ID also serves device identity.
+BTSTREAM1 TX order when enabled. The confirmed handshake supplies the Boot ID.
 
 | Telemetry kind | Values after kind | Production cadence |
 | --- | --- | --- |
@@ -600,7 +600,7 @@ The device queues these records from retained boot results after link
 confirmation. Each record owns a complete frame. Transport results and
 lifecycle/ownership traffic have priority over unstarted reports. The
 foreground cursor advances only when TX owns the frame and starts over on
-a new confirmed epoch. The producer uses the existing preparation and
+a new confirmed connection. The producer uses the existing preparation and
 inspection result objects. It needs no additional PCM, SD read or report
 buffer. The host can format readable diagnostics from the decoded fields.
 

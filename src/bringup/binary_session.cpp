@@ -9,7 +9,7 @@ uint32_t Read(const uint8_t* src, unsigned width=4) noexcept {
     for(unsigned i=0;i<width;++i)value|=uint32_t(src[i])<<(8*i);
     return value;
 }
-void Write(uint8_t* dst,uint32_t value,unsigned width=4) noexcept {
+void Write(uint8_t* dst,uint64_t value,unsigned width=4) noexcept {
     for(unsigned i=0;i<width;++i)dst[i]=uint8_t(value>>(8*i));
 }
 unsigned Fields(Operation op) noexcept {
@@ -22,10 +22,10 @@ unsigned Fields(Operation op) noexcept {
     return 4;
 }
 
-Bulk::Id ScopeId(uint32_t epoch) noexcept {
+Bulk::Id ScopeId(uint64_t epoch) noexcept {
     if(!epoch)return {};
     Bulk::Id scope{0x42,0x54,0x58,0x01};
-    Write(scope.data()+4,epoch);
+    Write(scope.data()+4,epoch,8);
     return scope;
 }
 
@@ -55,7 +55,7 @@ Bulk::Id Scope(const BinaryUsb::Device& device) noexcept {return ScopeId(device.
 bool WriteCommand(const BinaryUsb::Host& host,Packet& packet,RequestId id,Command cmd) noexcept {
     const auto count=Fields(cmd.operation);
     if(count>3)return false;
-    auto* p=packet.Init(BinaryUsb::Message::SessionCommand,id,17+4*count,host.Boot());
+    auto* p=packet.Init(BinaryUsb::Message::SessionCommand,id,1+4*count);
     p[0]=uint8_t(cmd.operation);
     const uint32_t fields[]{cmd.first,cmd.second,cmd.third};
     for(unsigned i=0;i<count;++i)Write(p+1+i*4,fields[i]);
@@ -64,13 +64,14 @@ bool WriteCommand(const BinaryUsb::Host& host,Packet& packet,RequestId id,Comman
 
 bool ReadReply(const BinaryUsb::Host& host,const Frame& frame,Operation expected,Reply& out) noexcept {
     if(!host.MatchSession(frame))return false;
-    const auto* p=frame.body.data+16;
+    const auto* p=frame.body.data;
     if(p[0]!=uint8_t(expected) || p[1]>uint8_t(Status::Diverged))return false;
-    const auto status=Status(p[1]);const unsigned size=frame.body.size-18;
+    const auto status=Status(p[1]);const unsigned size=frame.body.size-2;
     if(status==Status::Completed) {
         switch(expected) {
-        case Operation::State: if(size!=56 || p[57]>1)return false; break;
-        case Operation::Restart: if(size!=39)return false; break;
+        case Operation::State: case Operation::Restart:
+            if(size!=56 || p[57]>1 || (expected==Operation::Restart && !p[57]))return false;
+            break;
         case Operation::RecoveryInfo:
             if(size<24 || size>279 || std::memchr(p+26,0,size-24))return false;
             break;
@@ -86,7 +87,7 @@ bool ReadReply(const BinaryUsb::Host& host,const Frame& frame,Operation expected
 bool ReadCheckpoint(const Reply& reply,Checkpoint& cp) noexcept {
     if(reply.status!=Status::Completed ||
        (reply.operation!=Operation::State && reply.operation!=Operation::Restart))return false;
-    if(!reply.detail.data || reply.detail.size!=(reply.operation==Operation::State?56:39))return false;
+    if(!reply.detail.data || reply.detail.size!=56)return false;
     const auto* p=reply.detail.data;
     cp={{Read(p),Read(p+4),Read(p+8)},Read(p+12),Read(p+16),Read(p+20),
         Read(p+24),Read(p+28),Read(p+32),uint16_t(Read(p+36,2)),p[38]};
@@ -94,7 +95,8 @@ bool ReadCheckpoint(const Reply& reply,Checkpoint& cp) noexcept {
 }
 
 bool ReadLineage(const Reply& reply,Bulk::Id& id,bool& persisted) noexcept {
-    if(reply.operation!=Operation::State || reply.status!=Status::Completed ||
+    if((reply.operation!=Operation::State && reply.operation!=Operation::Restart) ||
+       reply.status!=Status::Completed ||
        !reply.detail.data || reply.detail.size!=56)return false;
     std::copy_n(reply.detail.data+39,id.size(),id.begin());
     persisted=bool(reply.detail.data[55]);return true;
@@ -126,11 +128,11 @@ bool CanReadCheckpoint(const StateView& state,const RestartProof& proof,const St
 
 bool Answer(BinaryUsb::Device& device,const Frame& frame,Packet& packet,const StateView& state,
             RestartProof& proof,RecoveryOffer& recovery,Storage& storage) noexcept {
-    if (frame.message!=BinaryUsb::Message::SessionCommand || !frame.body.data || frame.body.size<17) return false;
-    const auto* request=frame.body.data+16;
+    if (frame.message!=BinaryUsb::Message::SessionCommand || !frame.body.data || frame.body.size<1) return false;
+    const auto* request=frame.body.data;
     const auto operation=Operation(request[0]);
     const unsigned count=Fields(operation);
-    if(count>3 || frame.body.size!=17+4*count)return false;
+    if(count>3 || frame.body.size!=1+4*count)return false;
     const auto admitted=device.AdmitSession(frame);
     if(admitted==BinaryUsb::Result::Ignored || admitted==BinaryUsb::Result::Stale)return false;
     uint32_t args[3]{};
@@ -139,7 +141,7 @@ bool Answer(BinaryUsb::Device& device,const Frame& frame,Packet& packet,const St
     const auto id=frame.request;
     const auto scope=Scope(device);
     const auto result=[&](Status status,unsigned size=0) {
-        auto* p=packet.Init(BinaryUsb::Message::SessionReply,id,18+size,device.Boot());
+        auto* p=packet.Init(BinaryUsb::Message::SessionReply,id,2+size);
         packet.frame.epoch=epoch;
         p[0]=uint8_t(operation);p[1]=uint8_t(status);
         return p+2;
@@ -160,10 +162,13 @@ bool Answer(BinaryUsb::Device& device,const Frame& frame,Packet& packet,const St
         break;
     }
     case Operation::Restart:
-        if(state.settled && Current(state,proof,storage) && proof.Open(scope))
-            WriteCheckpoint(result(Status::Completed,39),{{proof.context,proof.pattern,proof.edit},
-                proof.Sequence(),proof.published,proof.generation,proof.bytes,proof.raw,proof.crc,proof.tempo,proof.mute});
-        else result(Status::Rejected);
+        if (state.settled && Current(state,proof,storage) &&
+            ValidSessionLineage(state.session.lineage) && proof.Open(scope)) {
+            auto* p=result(Status::Completed,56);
+            WriteCheckpoint(p,{{proof.context,proof.pattern,proof.edit},proof.Sequence(),proof.published,
+                proof.generation,proof.bytes,proof.raw,proof.crc,proof.tempo,proof.mute});
+            p[55]=WriteLineage(p+39,state.session);
+        } else result(Status::Rejected);
         break;
     case Operation::Release:
         result(proof.ReleaseChecked(scope,args[0],args[1],args[2],state.settled && Current(state,proof,storage))

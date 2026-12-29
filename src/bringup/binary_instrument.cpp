@@ -5,7 +5,7 @@ namespace BroTracker::BinaryInstrument {
 namespace {
 
 using BinaryUsb::Message;
-constexpr unsigned kPrefix = 17, kStatus = 18, kWave = 22, kMetadata = 60, kData = kWaveBlockPrefix;
+constexpr unsigned kPrefix = 1, kWave = 6, kMetadata = 44, kData = kWaveBlockPrefix;
 static_assert(kData + kBlockBytes <= Bulk::kPayload);
 
 uint64_t Read(const uint8_t* p, unsigned width = 4) noexcept {
@@ -53,38 +53,38 @@ bool ValidCommand(const Command& c) noexcept {
 unsigned CommandSize(const Command& c) noexcept {
     switch (c.operation) {
     case Operation::Identity:
-    case Operation::Parameters: return 18;
-    case Operation::WaveOpen: return 18 + unsigned(c.path.size());
+    case Operation::Parameters: return 2;
+    case Operation::WaveOpen: return 2 + unsigned(c.path.size());
     case Operation::WaveCancel:
-    case Operation::AuditionCancel: return 21;
-    case Operation::AuditionStart: return 17 + unsigned(c.path.size());
+    case Operation::AuditionCancel: return 5;
+    case Operation::AuditionStart: return 1 + unsigned(c.path.size());
     case Operation::WaveNext:
-    case Operation::WaveResume: return 25;
-    case Operation::WaveRange: return 27;
+    case Operation::WaveResume: return 9;
+    case Operation::WaveRange: return 11;
     default: return 0;
     }
 }
 
 bool Match(const BinaryUsb::Host& host, const Frame& frame, RequestId id, Operation op) noexcept {
-    return frame.request == id && host.MatchInstrument(frame) && frame.body.data[16] == uint8_t(op);
+    return frame.request == id && host.MatchInstrument(frame) && frame.body.data[0] == uint8_t(op);
 }
 
 }
 
 bool WriteCommand(const BinaryUsb::Host& host, Packet& packet, RequestId id, const Command& c) noexcept {
     if (!ValidCommand(c)) return false;
-    packet.Init(Message::InstrumentCommand, id, CommandSize(c), host.Boot());
+    packet.Init(Message::InstrumentCommand, id, CommandSize(c));
     auto* p = packet.data;
-    p[16] = uint8_t(c.operation);
+    p[0] = uint8_t(c.operation);
     if (c.operation <= Operation::WaveOpen || c.operation == Operation::Parameters) {
-        p[17] = c.slot;
-        if (!c.path.empty()) std::memcpy(p + 18, c.path.data(), c.path.size());
+        p[1] = c.slot;
+        if (!c.path.empty()) std::memcpy(p + 2, c.path.data(), c.path.size());
     } else if (c.operation == Operation::AuditionStart) {
-        std::memcpy(p + 17, c.path.data(), c.path.size());
+        std::memcpy(p + 1, c.path.data(), c.path.size());
     } else {
-        Write(p + 17, c.transfer);
-        if (c.operation != Operation::WaveCancel && c.operation != Operation::AuditionCancel) Write(p + 21, c.offset);
-        if (c.operation == Operation::WaveRange) Write(p + 25, c.count, 2);
+        Write(p + 1, c.transfer);
+        if (c.operation != Operation::WaveCancel && c.operation != Operation::AuditionCancel) Write(p + 5, c.offset);
+        if (c.operation == Operation::WaveRange) Write(p + 9, c.count, 2);
     }
     return host.StampInstrument(packet.frame);
 }
@@ -95,17 +95,17 @@ BinaryUsb::Result Admit(BinaryUsb::Device& device, const Frame& frame, Command& 
     if (frame.message != Message::InstrumentCommand || !frame.body.data ||
         size < kPrefix || size > Bulk::kPayload) return Result::Ignored;
     const auto* p = frame.body.data;
-    Command c{Operation(p[16])};
+    Command c{Operation(p[0])};
     switch (c.operation) {
     case Operation::Identity:
     case Operation::Parameters:
     case Operation::WaveOpen:
-        if (size < 18) return Result::Ignored;
-        c.slot = p[17];
-        c.path = {reinterpret_cast<const char*>(p + 18), std::size_t(size - 18)};
+        if (size < 2) return Result::Ignored;
+        c.slot = p[1];
+        c.path = {reinterpret_cast<const char*>(p + 2), std::size_t(size - 2)};
         break;
     case Operation::AuditionStart:
-        c.path = {reinterpret_cast<const char*>(p + 17), std::size_t(size - 17)};
+        c.path = {reinterpret_cast<const char*>(p + 1), std::size_t(size - 1)};
         break;
     case Operation::WaveRange:
     case Operation::WaveNext:
@@ -113,9 +113,9 @@ BinaryUsb::Result Admit(BinaryUsb::Device& device, const Frame& frame, Command& 
     case Operation::WaveCancel:
     case Operation::AuditionCancel:
         if (size != CommandSize(c)) return Result::Ignored;
-        c.transfer = uint32_t(Read(p + 17));
-        if (c.operation != Operation::WaveCancel && c.operation != Operation::AuditionCancel) c.offset = uint32_t(Read(p + 21));
-        if (c.operation == Operation::WaveRange) c.count = uint16_t(Read(p + 25, 2));
+        c.transfer = uint32_t(Read(p + 1));
+        if (c.operation != Operation::WaveCancel && c.operation != Operation::AuditionCancel) c.offset = uint32_t(Read(p + 5));
+        if (c.operation == Operation::WaveRange) c.count = uint16_t(Read(p + 9, 2));
         break;
     default: return Result::Ignored;
     }
@@ -125,34 +125,34 @@ BinaryUsb::Result Admit(BinaryUsb::Device& device, const Frame& frame, Command& 
     return result;
 }
 
-bool WriteIdentity(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint32_t epoch,
+bool WriteIdentity(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint64_t epoch,
                    const InstrumentFacts& facts) noexcept {
     if (!ValidInstrumentFacts(facts)) return false;
     const auto size = unsigned(std::strlen(facts.resource));
-    packet.Init(Message::InstrumentReply, id, 21 + size, device.Boot());
+    packet.Init(Message::InstrumentReply, id, 5 + size);
     auto* p = packet.data;
-    p[16] = uint8_t(Operation::Identity);
-    p[17] = uint8_t(Status::Ok);
-    p[18] = uint8_t(facts.id);
-    p[19] = uint8_t(facts.type);
-    p[20] = uint8_t(facts.availability);
-    std::memcpy(p + 21, facts.resource, size);
+    p[0] = uint8_t(Operation::Identity);
+    p[1] = uint8_t(Status::Ok);
+    p[2] = uint8_t(facts.id);
+    p[3] = uint8_t(facts.type);
+    p[4] = uint8_t(facts.availability);
+    std::memcpy(p + 5, facts.resource, size);
     packet.frame.epoch = epoch;
     return device.StampInstrument(packet.frame);
 }
 
 bool ReadIdentity(const BinaryUsb::Host& host, const Frame& frame, RequestId id, unsigned slot,
                   InstrumentFacts& out) noexcept {
-    if (!Match(host, frame, id, Operation::Identity) || frame.body.size < 22 ||
-        frame.body.size > 21 + kSamplePathMaximum) return false;
+    if (!Match(host, frame, id, Operation::Identity) || frame.body.size < 6 ||
+        frame.body.size > 5 + kSamplePathMaximum) return false;
     const auto* p = frame.body.data;
-    const auto size = frame.body.size - 21;
-    if (p[17] != uint8_t(Status::Ok) || p[18] != slot || std::memchr(p + 21, 0, size)) return false;
+    const auto size = frame.body.size - 5;
+    if (p[1] != uint8_t(Status::Ok) || p[2] != slot || std::memchr(p + 5, 0, size)) return false;
     InstrumentFacts facts{};
-    facts.id = p[18];
-    facts.type = p[19];
-    facts.availability = InstrumentAvailability(p[20]);
-    std::memcpy(facts.resource, p + 21, size);
+    facts.id = p[2];
+    facts.type = p[3];
+    facts.availability = InstrumentAvailability(p[4]);
+    std::memcpy(facts.resource, p + 5, size);
     if (!ValidInstrumentFacts(facts)) return false;
     out = facts;
     return true;
@@ -174,33 +174,33 @@ bool ValidParameters(const Parameters& p) noexcept {
 }
 }
 
-bool WriteParameters(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint32_t epoch,
+bool WriteParameters(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint64_t epoch,
                      const Parameters& value) noexcept {
     if (!ValidParameters(value)) return false;
-    packet.Init(Message::InstrumentReply, id, 23, device.Boot());
+    packet.Init(Message::InstrumentReply, id, 7);
     auto* p = packet.data;
-    p[16] = uint8_t(Operation::Parameters);
-    p[17] = uint8_t(Status::Ok);
-    p[18] = uint8_t(value.slot);
-    p[19] = uint8_t(value.type);
-    p[20] = uint8_t(value.midi_channel);
-    p[21] = uint8_t(value.tuning.root);
-    p[22] = uint8_t(value.tuning.cents);
+    p[0] = uint8_t(Operation::Parameters);
+    p[1] = uint8_t(Status::Ok);
+    p[2] = uint8_t(value.slot);
+    p[3] = uint8_t(value.type);
+    p[4] = uint8_t(value.midi_channel);
+    p[5] = uint8_t(value.tuning.root);
+    p[6] = uint8_t(value.tuning.cents);
     packet.frame.epoch = epoch;
     return device.StampInstrument(packet.frame);
 }
 
 bool ReadParameters(const BinaryUsb::Host& host, const Frame& frame, RequestId id, unsigned slot,
                     Parameters& out) noexcept {
-    if (!Match(host, frame, id, Operation::Parameters) || frame.body.size != 23) return false;
+    if (!Match(host, frame, id, Operation::Parameters) || frame.body.size != 7) return false;
     const auto* p = frame.body.data;
-    const Parameters value{p[18], p[19], p[20], {p[21], p[22]}};
-    if (p[17] != uint8_t(Status::Ok) || value.slot != slot || !ValidParameters(value)) return false;
+    const Parameters value{p[2], p[3], p[4], {p[5], p[6]}};
+    if (p[1] != uint8_t(Status::Ok) || value.slot != slot || !ValidParameters(value)) return false;
     out = value;
     return true;
 }
 
-bool WriteWave(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint32_t epoch,
+bool WriteWave(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint64_t epoch,
                Operation op, const WaveReply& reply) noexcept {
     if (op <= Operation::Identity || op > Operation::WaveCancel || !reply.transfer ||
         reply.status > Status::Failed) return false;
@@ -216,24 +216,24 @@ bool WriteWave(const BinaryUsb::Device& device, Packet& packet, RequestId id, ui
             WaveformReadBytes(reply.source, reply.offset, reply.pcm.size) != reply.pcm.size) return false;
         size = kData + reply.pcm.size;
     }
-    packet.Init(Message::InstrumentReply, id, size, device.Boot());
+    packet.Init(Message::InstrumentReply, id, size);
     auto* p = packet.data;
-    p[16] = uint8_t(op);
-    p[17] = uint8_t(reply.status);
-    Write(p + 18, reply.transfer);
+    p[0] = uint8_t(op);
+    p[1] = uint8_t(reply.status);
+    Write(p + 2, reply.transfer);
     if (size == kMetadata && op == Operation::WaveOpen) {
-        Write(p + 22, reply.source.token);
-        Write(p + 26, reply.source.frames);
-        Write(p + 30, reply.source.rate);
-        p[34] = uint8_t(reply.source.channels);
-        p[35] = uint8_t(reply.source.bits);
-        Write(p + 36, reply.fingerprint.file_bytes, 8);
-        Write(p + 44, reply.fingerprint.prefix_digest, 8);
-        Write(p + 52, reply.fingerprint.pcm_offset);
-        Write(p + 56, reply.fingerprint.prefix_bytes);
+        Write(p + 6, reply.source.token);
+        Write(p + 10, reply.source.frames);
+        Write(p + 14, reply.source.rate);
+        p[18] = uint8_t(reply.source.channels);
+        p[19] = uint8_t(reply.source.bits);
+        Write(p + 20, reply.fingerprint.file_bytes, 8);
+        Write(p + 28, reply.fingerprint.prefix_digest, 8);
+        Write(p + 36, reply.fingerprint.pcm_offset);
+        Write(p + 40, reply.fingerprint.prefix_bytes);
     } else if (size > kData) {
-        Write(p + 22, reply.source.token);
-        Write(p + 26, reply.offset);
+        Write(p + 6, reply.source.token);
+        Write(p + 10, reply.offset);
         if (p + kData != reply.pcm.data)
             std::memmove(p + kData, reply.pcm.data, reply.pcm.size);
     }
@@ -248,21 +248,21 @@ bool ReadWave(const BinaryUsb::Host& host, const Frame& frame, RequestId id, Ope
         !Match(host, frame, id, op) || frame.body.size < kWave) return false;
     const auto* p = frame.body.data;
     const auto size = frame.body.size;
-    if (p[17] > uint8_t(Status::Failed) || Read(p + 18) != transfer) return false;
-    WaveReply reply{Status(p[17]), transfer};
+    if (p[1] > uint8_t(Status::Failed) || Read(p + 2) != transfer) return false;
+    WaveReply reply{Status(p[1]), transfer};
     if (op == Operation::WaveOpen && transfer != id) return false;
     if (reply.status != Status::Ok || op == Operation::WaveCancel) {
         if (size != kWave) return false;
     } else if (op == Operation::WaveOpen) {
         if (size != kMetadata) return false;
-        reply.source = {uint32_t(Read(p + 22)), uint32_t(Read(p + 26)), uint32_t(Read(p + 30)), p[34], p[35]};
+        reply.source = {uint32_t(Read(p + 6)), uint32_t(Read(p + 10)), uint32_t(Read(p + 14)), p[18], p[19]};
         if (!ValidSource(reply.source)) return false;
-        reply.fingerprint = {Read(p + 36, 8), Read(p + 44, 8),
-                             uint32_t(Read(p + 52)), uint32_t(Read(p + 56))};
+        reply.fingerprint = {Read(p + 20, 8), Read(p + 28, 8),
+                             uint32_t(Read(p + 36)), uint32_t(Read(p + 40))};
         if (!ValidFingerprint(reply.source, reply.fingerprint)) return false;
     } else {
         if (size <= kData || size - kData > kBlockBytes || size - kData > limit ||
-            !ValidSource(source) || Read(p + 22) != source.token || Read(p + 26) != offset ||
+            !ValidSource(source) || Read(p + 6) != source.token || Read(p + 10) != offset ||
             WaveformReadBytes(source, offset, size - kData) != size - kData) return false;
         reply.source = source;
         reply.offset = offset;
@@ -283,24 +283,24 @@ bool ValidAuditionResult(Operation op, RequestId id, const AuditionResult& resul
 }
 }
 
-bool WriteAuditionResult(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint32_t epoch,
+bool WriteAuditionResult(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint64_t epoch,
                          Operation op, const AuditionResult& result) noexcept {
     if (!ValidAuditionResult(op, id, result)) return false;
-    packet.Init(Message::InstrumentReply, id, 23, device.Boot());
+    packet.Init(Message::InstrumentReply, id, 7);
     auto* p = packet.data;
-    p[16] = uint8_t(op);
-    p[17] = uint8_t(result.status);
-    Write(p + 18, result.target);
-    p[22] = result.detail;
+    p[0] = uint8_t(op);
+    p[1] = uint8_t(result.status);
+    Write(p + 2, result.target);
+    p[6] = result.detail;
     packet.frame.epoch = epoch;
     return device.StampInstrument(packet.frame);
 }
 
 bool ReadAuditionResult(const BinaryUsb::Host& host, const Frame& frame, RequestId id, Operation op,
                         RequestId target, AuditionResult& out) noexcept {
-    if (!Match(host, frame, id, op) || frame.body.size != 23) return false;
+    if (!Match(host, frame, id, op) || frame.body.size != 7) return false;
     const auto* p = frame.body.data;
-    const AuditionResult result{Status(p[17]), uint32_t(Read(p + 18)), p[22]};
+    const AuditionResult result{Status(p[1]), uint32_t(Read(p + 2)), p[6]};
     if (result.target != target || !ValidAuditionResult(op, id, result)) return false;
     out = result;
     return true;
@@ -332,7 +332,7 @@ bool AuditionClient::Receive(BinaryUsb::Host& host, const Frame& frame, RequestI
 }
 
 namespace {
-constexpr unsigned kVisitBytes = 50;
+constexpr unsigned kVisitBytes = 34;
 
 bool ValidVisit(const VisitRequest& command) noexcept {
     if (command.operation >= Operation::Collection && command.operation <= Operation::Replace) {
@@ -367,16 +367,16 @@ bool ValidVisit(const VisitRequest& command) noexcept {
 }
 
 void EncodeVisit(uint8_t* p, const VisitRequest& value) noexcept {
-    p[16] = uint8_t(value.operation);
-    Write(p + 17, value.tune);
-    Write(p + 21, value.visit);
-    Write(p + 25, value.stable);
-    for (unsigned i = 0; i < value.process.size(); ++i) Write(p + 29 + i * 4, value.process[i]);
-    p[45] = value.slot;
-    p[46] = uint8_t(value.tuning.root);
-    p[47] = uint8_t(value.tuning.cents);
-    p[48] = value.type;
-    p[49] = value.midi_channel;
+    p[0] = uint8_t(value.operation);
+    Write(p + 1, value.tune);
+    Write(p + 5, value.visit);
+    Write(p + 9, value.stable);
+    for (unsigned i = 0; i < value.process.size(); ++i) Write(p + 13 + i * 4, value.process[i]);
+    p[29] = value.slot;
+    p[30] = uint8_t(value.tuning.root);
+    p[31] = uint8_t(value.tuning.cents);
+    p[32] = value.type;
+    p[33] = value.midi_channel;
     if (!value.path.empty()) std::memmove(p + kVisitBytes, value.path.data(), value.path.size());
 }
 }
@@ -384,7 +384,7 @@ void EncodeVisit(uint8_t* p, const VisitRequest& value) noexcept {
 bool WriteVisit(const BinaryUsb::Host& host, Packet& packet, RequestId id,
                 const VisitRequest& value) noexcept {
     if (!ValidVisit(value)) return false;
-    packet.Init(Message::InstrumentCommand, id, kVisitBytes + unsigned(value.path.size()), host.Boot());
+    packet.Init(Message::InstrumentCommand, id, kVisitBytes + unsigned(value.path.size()));
     EncodeVisit(packet.data, value);
     return host.StampInstrument(packet.frame);
 }
@@ -394,13 +394,13 @@ BinaryUsb::Result AdmitVisit(BinaryUsb::Device& device, const Frame& frame, Visi
         frame.body.size > kVisitBytes + kSamplePathMaximum || !frame.body.data)
         return BinaryUsb::Result::Ignored;
     const auto* p = frame.body.data;
-    VisitRequest value{Operation(p[16]), uint32_t(Read(p + 17)), uint32_t(Read(p + 21)),
-                       uint32_t(Read(p + 25))};
-    for (unsigned i = 0; i < value.process.size(); ++i) value.process[i] = uint32_t(Read(p + 29 + i * 4));
-    value.slot = p[45];
-    value.tuning = {p[46], p[47]};
-    value.type = p[48];
-    value.midi_channel = p[49];
+    VisitRequest value{Operation(p[0]), uint32_t(Read(p + 1)), uint32_t(Read(p + 5)),
+                       uint32_t(Read(p + 9))};
+    for (unsigned i = 0; i < value.process.size(); ++i) value.process[i] = uint32_t(Read(p + 13 + i * 4));
+    value.slot = p[29];
+    value.tuning = {p[30], p[31]};
+    value.type = p[32];
+    value.midi_channel = p[33];
     value.path = {reinterpret_cast<const char*>(p + kVisitBytes), std::size_t(frame.body.size - kVisitBytes)};
     if (!ValidVisit(value)) return BinaryUsb::Result::Ignored;
     const auto result = device.AdmitInstrument(frame);
@@ -408,12 +408,12 @@ BinaryUsb::Result AdmitVisit(BinaryUsb::Device& device, const Frame& frame, Visi
     return result;
 }
 
-bool WriteVisitResult(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint32_t epoch,
+bool WriteVisitResult(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint64_t epoch,
                       const VisitRequest& value, unsigned result, unsigned count) noexcept {
     const bool stopped = value.operation >= Operation::Define && value.operation <= Operation::Replace;
     if (!ValidVisit(value) || count > 99 || result > (value.operation == Operation::Collection ? 99u : 9u)) return false;
     const auto size = kVisitBytes + unsigned(value.path.size());
-    packet.Init(Message::InstrumentReply, id, size + 1 + stopped, device.Boot());
+    packet.Init(Message::InstrumentReply, id, size + 1 + stopped);
     EncodeVisit(packet.data, value);
     packet.data[size] = uint8_t(result);
     if (stopped) packet.data[size + 1] = uint8_t(count);
@@ -436,7 +436,7 @@ bool ReadVisitResult(const BinaryUsb::Host& host, const Frame& frame, RequestId 
     const auto result_at = frame.body.size - 1 - stopped;
     const auto status = p[result_at];
     if (stopped && p[result_at + 1] > 99) return false;
-    if (std::memcmp(p + 16, copy + 16, kVisitBytes - 16) || status > (expected.operation == Operation::Collection ? 99 : 9) ||
+    if (std::memcmp(p, copy, kVisitBytes) || status > (expected.operation == Operation::Collection ? 99 : 9) ||
         (!expected.path.empty() && std::memcmp(p + kVisitBytes, expected.path.data(), expected.path.size())))
         return false;
     result = status;
@@ -444,14 +444,14 @@ bool ReadVisitResult(const BinaryUsb::Host& host, const Frame& frame, RequestId 
     return true;
 }
 
-void WaveTransfer::Open(uint32_t epoch, RequestId transfer, unsigned slot, const WaveformSource& source) noexcept {
+void WaveTransfer::Open(uint64_t epoch, RequestId transfer, unsigned slot, const WaveformSource& source) noexcept {
     Reset();
     if (!epoch || !transfer || slot >= 99) return;
     epoch_ = epoch;
     pull_.Begin(transfer, slot, ValidSource(source) ? source.token : 0);
 }
 
-bool WaveTransfer::Credit(uint32_t epoch, const Command& c, const WaveformSource& source) noexcept {
+bool WaveTransfer::Credit(uint64_t epoch, const Command& c, const WaveformSource& source) noexcept {
     if (!epoch || epoch != epoch_ || !ValidSource(source) || source.token != pull_.token ||
         !ValidCommand(c) || c.offset >= source.Bytes() || c.offset % source.Stride()) return false;
     switch (c.operation) {
@@ -462,13 +462,13 @@ bool WaveTransfer::Credit(uint32_t epoch, const Command& c, const WaveformSource
     }
 }
 
-bool WaveTransfer::Cancel(uint32_t epoch, RequestId transfer) noexcept {
+bool WaveTransfer::Cancel(uint64_t epoch, RequestId transfer) noexcept {
     if (!epoch || epoch != epoch_ || !transfer || pull_.id != transfer) return false;
     Reset();
     return true;
 }
 
-unsigned WaveTransfer::ReadSize(uint32_t epoch, const WaveformSource& source, bool playing,
+unsigned WaveTransfer::ReadSize(uint64_t epoch, const WaveformSource& source, bool playing,
                                 uint32_t elapsed) const noexcept {
     if (!epoch || epoch != epoch_ || pull_.pending != WaveformPull::Reply::Data ||
         !ValidSource(source) || source.token != pull_.token) return 0;

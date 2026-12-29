@@ -102,7 +102,8 @@ public:
 private:
     SampleWaveformTransfer& transfer_;
     BinaryUsb::RequestId pending_ = 0, selection_ = 0;
-    uint32_t epoch_ = 0, cancel_sent_at_ = 0;
+    uint64_t epoch_ = 0;
+    uint32_t cancel_sent_at_ = 0;
     BinaryInstrument::Operation operation_ = BinaryInstrument::Operation::WaveOpen;
 };
 

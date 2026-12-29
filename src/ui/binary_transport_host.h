@@ -35,7 +35,7 @@ public:
         if (stop_ && frame.message == BinaryUsb::Message::Result && frame.request == stop_) {
             BinaryUsb::Control unused;
             if (!host.Receive(frame, unused)) return false;
-            const auto code = Result(frame.body.data[16]);
+            const auto code = Result(frame.body.data[0]);
             if (code == Result::Accepted) return true;
             stop_ = 0;
             if (code == Result::Completed) {
@@ -81,7 +81,7 @@ public:
 private:
     Reply state_{};
     RequestId request_ = 0, stop_ = 0, stopped_through_ = 0;
-    uint32_t epoch_ = 0;
+    uint64_t epoch_ = 0;
     Operation operation_ = Operation::Query;
     bool uncertain_ = false;
 };

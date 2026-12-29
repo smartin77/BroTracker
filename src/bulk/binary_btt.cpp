@@ -41,7 +41,7 @@ struct Joined {
 };
 }
 
-uint32_t Link::Epoch() const noexcept {
+uint64_t Link::Epoch() const noexcept {
     return host_ ? host_->ReadyEpoch() : device_->ReadyEpoch();
 }
 
@@ -118,8 +118,8 @@ bool Link::Stop() {
         host_->Stop(priority_);
 }
 
-bool Link::CompleteStop(BinaryUsb::Result result) {
-    if (!device_ || !Current() || !stop_ ||
+bool Link::CompleteStop(StopToken token, BinaryUsb::Result result) {
+    if (!device_ || !Current() || !stop_ || token.epoch != epoch_ || token.request != stop_ ||
         priority_.message != Message::Invalid ||
         !device_->StopResult(epoch_, stop_, result, priority_)) return false;
     if (!device_->ObserveStop(epoch_, stop_, result)) {
@@ -133,9 +133,8 @@ bool Link::CompleteStop(BinaryUsb::Result result) {
 unsigned Link::Priority(uint8_t* wire, unsigned capacity) {
     if (priority_.message == Message::Invalid) {
         if (!busy_) return 0;
-        uint8_t body[52]{};
-        std::copy(Boot().begin(), Boot().end(), body);
-        Write32(body + 16, 9); // Existing bulk Busy status.
+        uint8_t body[36]{};
+        Write32(body, 9); // Existing bulk Busy status.
         const auto size = BinaryUsb::Encode({Message::TransferStatus, 0, busy_, epoch_,
             {body, sizeof(body)}}, wire, capacity);
         if (size) busy_ = 0;
@@ -154,9 +153,8 @@ unsigned Link::EncodeFrame(const Bulk::Header& header, Bulk::Payload payload,
     const auto record = std::find_if(std::begin(kRecords), std::end(kRecords),
         [&](Record item) { return item.kind == header.kind; });
     if (!handle_ || record == std::end(kRecords) || header.operation != operation_) return 0;
-    uint8_t prefix[33];
-    std::copy(Boot().begin(), Boot().end(), prefix);
-    unsigned size = 16;
+    uint8_t prefix[17];
+    unsigned size = 0;
     switch (header.kind) {
     case Kind::Open:
         prefix[size++] = uint8_t(header.flags);
@@ -187,8 +185,7 @@ Bulk::Decoder::Event Link::Feed(uint8_t byte, uint8_t* raw) {
     using Event = Bulk::Decoder::Event;
     const auto event = decoder_.Feed(byte, raw, received_);
     if (event != Event::Frame) return event;
-    if (received_.epoch != epoch_ || received_.body.size < 16 ||
-        !std::equal(Boot().begin(), Boot().end(), received_.body.data)) return Event::Empty;
+    if (received_.epoch != epoch_) return Event::Empty;
 
     if (received_.message == Message::Stop) {
         if (!device_ || device_->AdmitStop(received_) != BinaryUsb::Result::Accepted) return Event::Empty;
@@ -205,9 +202,9 @@ Bulk::Decoder::Event Link::Feed(uint8_t byte, uint8_t* raw) {
         // The existing pump owns one BTT object at a time. A second OPEN
         // cannot replace its binding, even if its handle is higher.
         if (!device_ || received_.request == handle_) return Event::Empty;
-        const auto* p = received_.body.data + 16;
+        const auto* p = received_.body.data;
         Bulk::Descriptor descriptor;
-        if (p[0] > 1 || !Bulk::ParseDescriptor({p + 17, uint16_t(received_.body.size - 33)}, descriptor) ||
+        if (p[0] > 1 || !Bulk::ParseDescriptor({p + 17, uint16_t(received_.body.size - 17)}, descriptor) ||
             (descriptor.object != 1 && descriptor.object != 3) ||
             std::all_of(p + 1, p + 17, [](uint8_t b) { return b == 0; }))
             return Event::Empty;
@@ -240,7 +237,7 @@ bool Link::Received(Bulk::Header& header, Bulk::Bytes& body) const {
     header.kind = record->kind;
     header.operation = operation_;
     header.flags = direction_;
-    const auto* p = received_.body.data + 16;
+    const auto* p = received_.body.data;
     switch (header.kind) {
     case Kind::Open: p += 17; break;
     case Kind::Data: header.offset = Read32(p); p += 4; break;

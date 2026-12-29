@@ -2,6 +2,7 @@
 
 #include "../../tools/btt/foundation.h"
 #include "bringup/pattern_file_store.h"
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -45,7 +46,7 @@ public:
 
     // Pass BttCandidateReceiver::Candidate() or BringUpSerial::BttCandidate().
     // Copy complete bytes, validate, then replace. Every failure preserves state.
-    btt::Result AdoptCandidate(const btt::ReaderOwner&);
+    btt::Result AdoptCandidate(const btt::ReaderOwner&, std::optional<uint32_t> expected_raw_crc = {});
     bool Ready() const noexcept {return bool(state_);}
     uint64_t Revision() const noexcept {return revision_;}
     uint64_t SnapshotRevision() const noexcept {return snapshot_revision_;}

@@ -11,10 +11,12 @@ namespace {
 using namespace BroTracker::BinaryUsb;
 using WireEvent = Decoder::Event;
 
-void Require(bool condition) {
+void Require(bool condition, int line) {
     CHECK(condition);
-    if (!condition) throw std::runtime_error("Binary USB fixture precondition");
+    if (!condition) throw std::runtime_error("Binary USB fixture precondition at line " + std::to_string(line));
 }
+
+#define Require(condition) Require((condition), __LINE__)
 
 BootId Boot(uint8_t tag) {
     BootId boot{};
@@ -81,33 +83,33 @@ TEST_CASE(BinaryUsbFrameSizes) {
     auto frame = wire.Send(hello);
     CHECK(frame.message == Message::Hello);
     CHECK_EQ(frame.body.size, 12);
-    const std::array<uint8_t, 24> expected{
-        1, 0, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8
+    const std::array<uint8_t, 28> expected{
+        1, 0, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8
     };
     CHECK(std::equal(expected.begin(), expected.end(), wire.raw.begin()));
 
-    std::array<uint8_t, 512> body{};
+    std::array<uint8_t, 516> body{};
     body.fill(0x55);
-    frame = {Message::TransferData, 0, 0x44332211u, 0x78563412u, {body.data(), 512}};
+    frame = {Message::TransferData, 0, 0x44332211u, 0xabcd123478563412ull, {body.data(), 516}};
     std::array<uint8_t, kWire + 1> bytes{};
     bytes.back() = 0xab;
     const auto size = Encode(frame, bytes.data(), kWire);
-    CHECK_EQ(size, kWire);
+    CHECK_EQ(size, 540u);
     CHECK_EQ(bytes.back(), 0xab);
     Require(size && wire.Feed(bytes.data(), size) == WireEvent::Frame);
     CHECK_EQ(wire.frame.request, 0x44332211u);
-    CHECK_EQ(wire.frame.epoch, 0x78563412u);
-    CHECK_EQ(wire.frame.body.size, 512);
-    const std::array<uint8_t, 12> max_header{0xc0, 0, 0x11, 0x22, 0x33, 0x44,
-                                             0, 2, 0x12, 0x34, 0x56, 0x78};
+    CHECK_EQ(wire.frame.epoch, 0xabcd123478563412ull);
+    CHECK_EQ(wire.frame.body.size, 516);
+    const std::array<uint8_t, 16> max_header{0xc0, 0, 0x11, 0x22, 0x33, 0x44,
+                                             4, 2, 0x12, 0x34, 0x56, 0x78, 0x34, 0x12, 0xcd, 0xab};
     CHECK(std::equal(max_header.begin(), max_header.end(), wire.raw.begin()));
-    CHECK_EQ(kDecoded, 528u);
-    CHECK_EQ(kWire, 532u);
+    CHECK_EQ(kDecoded, 572u);
+    CHECK_EQ(kWire, 576u);
     CHECK(std::equal(body.begin(), body.end(), wire.frame.body.data));
-    CHECK_EQ(Encode(frame, bytes.data(), kWire - 1), 0u);
-    frame.body.size = 513;
+    CHECK_EQ(Encode(frame, bytes.data(), size - 1), 0u);
+    frame.body.size = 517;
     CHECK_EQ(Encode(frame, bytes.data(), kWire), 0u);
-    frame.body.size = 16;
+    frame.body.size = 4;
     CHECK_EQ(Encode(frame, bytes.data(), kWire), 0u);
 }
 
@@ -165,7 +167,7 @@ TEST_CASE(BinaryUsbVersionAndNonceValidation) {
     Exchange link;
     Control hello, response, probe;
     Require(link.host.Start(1, hello));
-    hello.body[0] = 2;
+    hello.body[0] = 1;
     Require(device.Receive(link.to_device.Send(hello), response));
     CHECK_EQ(response.epoch, 0u);
     auto stale = response;
@@ -186,6 +188,7 @@ TEST_CASE(BinaryUsbVersionAndNonceValidation) {
     auto premature_stop = probe;
     premature_stop.message = Message::Stop;
     premature_stop.request = 1;
+    premature_stop.size = 0;
     CHECK(device.AdmitStop(link.to_device.Send(premature_stop)) == Result::Ignored);
     auto wrong_probe = probe;
     wrong_probe.body[15] = 2;
@@ -238,12 +241,57 @@ TEST_CASE(BinaryUsbStopAndConnectionLifecycle) {
     Device rebooted(Boot(2));
     link.Handshake(rebooted, 12);
     Require(link.host.Stop(other));
-    CHECK_EQ(other.epoch, stop.epoch); // Boot identity closes this collision.
+    CHECK(other.epoch != stop.epoch);
+    CHECK_EQ(uint32_t(other.epoch), uint32_t(stop.epoch));
     CHECK_EQ(other.request, stop.request);
     CHECK(rebooted.AdmitStop(link.to_device.Send(stop)) == Result::Ignored);
     Control unused;
     CHECK(!link.host.Receive(link.to_host.Send(reply), unused));
     CHECK(rebooted.AdmitStop(link.to_device.Send(other)) == Result::Accepted);
+
+    rebooted.Disconnect();
+    Exchange fresh_process;
+    fresh_process.Handshake(rebooted, 0xabcdef0000000013ull);
+    Control fresh_stop;
+    Require(fresh_process.host.Stop(fresh_stop));
+    CHECK(fresh_stop.epoch != other.epoch);
+    CHECK_EQ(fresh_stop.request, other.request);
+    CHECK(rebooted.AdmitStop(fresh_process.to_device.Send(other)) == Result::Ignored);
+    CHECK(rebooted.AdmitStop(fresh_process.to_device.Send(fresh_stop)) == Result::Accepted);
+}
+
+TEST_CASE(BinaryUsbReplayedHandshakeCannotReadyReopenedDevice) {
+    Exchange previous;
+    Device device(Boot(1));
+    previous.Handshake(device, 120);
+    const auto old_probe = previous.to_device.frame;
+    const auto old_confirmation = previous.to_host.frame;
+    Control old_hello, stop, reply;
+    Host original;
+    Require(original.Start(120, old_hello));
+    Require(previous.host.Stop(stop));
+
+    device.Disconnect();
+    device.Connect();
+    // A replayed HELLO can elicit a reply, but cannot replay the device challenge.
+    Wire replay;
+    Require(device.Receive(replay.Send(old_hello), reply));
+    CHECK(reply.epoch != stop.epoch);
+    Control new_probe;
+    Require(original.Receive(reply.View(), new_probe));
+    CHECK(!original.Receive(old_confirmation, reply));
+    CHECK(original.phase() == Phase::Confirming);
+    CHECK(!device.Receive(old_probe, reply));
+    CHECK(device.phase() == Phase::Confirming);
+    CHECK(device.AdmitStop(replay.Send(stop)) == Result::Ignored);
+    Require(device.Receive(new_probe.View(), reply));
+    Require(original.Receive(reply.View(), new_probe));
+
+    device.Disconnect();
+    Exchange fresh;
+    fresh.Handshake(device, 121);
+    CHECK(!fresh.host.Receive(old_confirmation, reply));
+    CHECK(device.AdmitStop(previous.to_device.Send(stop)) == Result::Ignored);
 }
 
 TEST_CASE(BinaryUsbRequestWindowAndWrap) {
@@ -311,7 +359,7 @@ TEST_CASE(BinaryUsbStorageBrowseWireAndPriorityStop) {
     const auto path = "/" + std::string(254, 'a');
     Storage::Query query{Storage::Operation::SampleBrowse, 32, false, false, path};
     Require(Storage::WriteQuery(link.host, packet, request, query));
-    CHECK_EQ(packet.frame.body.size, 278);
+    CHECK_EQ(packet.frame.body.size, 262);
     auto malformed = packet.frame;
     --malformed.body.size;
     Storage::Query decoded;
@@ -323,7 +371,7 @@ TEST_CASE(BinaryUsbStorageBrowseWireAndPriorityStop) {
     CHECK(Storage::Admit(device, packet.frame, decoded) == Result::Ignored);
     scratch[0] ^= 1;
     const auto count = Encode(packet.frame, bytes.data(), bytes.size());
-    CHECK_EQ(count, 297u);
+    CHECK_EQ(count, 285u);
     Require(count && link.to_device.Feed(bytes.data(), count) == WireEvent::Frame);
     Require(Storage::Admit(device, link.to_device.frame, decoded) == Result::Accepted);
     CHECK(decoded.directory == path);
@@ -352,7 +400,7 @@ TEST_CASE(BinaryUsbStorageBrowseWireAndPriorityStop) {
         auto& got = *static_cast<Receipt*>(context);
         std::array<uint8_t, kWire> wire{};
         const auto size = Encode(frame, wire.data(), wire.size());
-        CHECK_EQ(size, got.frames == 0 ? 301u : 326u);
+        CHECK_EQ(size, got.frames == 0 ? 289u : 314u);
         Storage::PageReader reader;
         if (!size || got.link.to_host.Feed(wire.data(), size) != WireEvent::Frame ||
             !reader.Open(got.link.host, got.link.to_host.frame, got.id, Storage::Operation::SampleBrowse))
@@ -593,7 +641,7 @@ TEST_CASE(BinaryInstrumentIdentityAndWaveform) {
     };
 
     auto id = command({Operation::Identity, 2});
-    CHECK_EQ(command_bytes, 36u);
+    CHECK_EQ(command_bytes, 24u);
     BroTracker::InstrumentDefinitions definitions(false);
     Require(definitions.Append(0, 3, nullptr));
     Require(definitions.Append(1, 2, nullptr, 12));
@@ -601,7 +649,7 @@ TEST_CASE(BinaryInstrumentIdentityAndWaveform) {
     const auto facts = BroTracker::InstrumentDefinitionFacts(2, definitions.At(2),
         BroTracker::InstrumentAvailability::Ready);
     Require(Instrument::WriteIdentity(device, packet, id, epoch, facts));
-    CHECK_EQ(transmit(exchange.to_host), 57u);
+    CHECK_EQ(transmit(exchange.to_host), 45u);
     BroTracker::InstrumentFacts identity;
     CHECK(!Instrument::ReadIdentity(host, exchange.to_host.frame, id, 3, identity));
     Require(Instrument::ReadIdentity(host, exchange.to_host.frame, id, 2, identity));
@@ -609,10 +657,10 @@ TEST_CASE(BinaryInstrumentIdentityAndWaveform) {
     finish(id);
 
     id = command({Operation::Parameters, 2});
-    CHECK_EQ(command_bytes, 36u);
+    CHECK_EQ(command_bytes, 24u);
     const auto parameters = Instrument::ReadParameters(definitions, parsed.slot);
     Require(Instrument::WriteParameters(device, packet, id, epoch, parameters));
-    CHECK_EQ(transmit(exchange.to_host), 41u);
+    CHECK_EQ(transmit(exchange.to_host), 29u);
     Instrument::Parameters received;
     Require(Instrument::ReadParameters(host, exchange.to_host.frame, id, 2, received));
     CHECK(received.tuning == (BroTracker::SampleTuning{60, 23}));
@@ -621,19 +669,19 @@ TEST_CASE(BinaryInstrumentIdentityAndWaveform) {
     id = command({Operation::Parameters, 1});
     Require(Instrument::WriteParameters(device, packet, id, epoch,
                                         Instrument::ReadParameters(definitions, parsed.slot)));
-    CHECK_EQ(transmit(exchange.to_host), 41u);
+    CHECK_EQ(transmit(exchange.to_host), 29u);
     Require(Instrument::ReadParameters(host, exchange.to_host.frame, id, 1, received));
     CHECK_EQ(received.midi_channel, 12u);
     finish(id);
 
     const auto transfer = command({Operation::WaveOpen, 2, 0, 0, 0, "Samples/Kick 1.wav"});
-    CHECK_EQ(command_bytes, 54u);
+    CHECK_EQ(command_bytes, 42u);
     Instrument::WaveTransfer wave;
     const BroTracker::WaveformSource source{42, 4096, 44100, 2, 16};
     wave.Open(epoch, transfer, parsed.slot, source);
     Instrument::WaveReply meta{Instrument::Status::Ok, transfer, source, {16428, 0x1122334455667788ull, 44, 4096}};
     Require(Instrument::WriteWave(device, packet, transfer, epoch, Operation::WaveOpen, meta));
-    CHECK_EQ(transmit(exchange.to_host), 78u);
+    CHECK_EQ(transmit(exchange.to_host), 66u);
     Instrument::WaveReply reply;
     Require(Instrument::ReadWave(host, exchange.to_host.frame, transfer, Operation::WaveOpen,
                                  transfer, {}, 0, 0, reply));
@@ -642,13 +690,13 @@ TEST_CASE(BinaryInstrumentIdentityAndWaveform) {
     wave.Sent();
     finish(transfer);
 
-    id = command({Operation::WaveRange, 0, transfer, 1024, 480});
-    CHECK_EQ(command_bytes, 45u);
+    id = command({Operation::WaveRange, 0, transfer, 1024, Instrument::kBlockBytes});
+    CHECK_EQ(command_bytes, 33u);
     CHECK(!wave.Credit(epoch + 1, parsed, source));
     Require(wave.Credit(epoch, parsed, source));
     CHECK_EQ(wave.ReadSize(epoch, source, true, 24), 0u);
     CHECK_EQ(wave.ReadSize(epoch, source, true, 25), 64u);
-    CHECK_EQ(wave.ReadSize(epoch, source, false, 0), 480u);
+    CHECK_EQ(wave.ReadSize(epoch, source, false, 0), Instrument::kBlockBytes);
     for (unsigned i = 1; i < Requests::kNormal; ++i) {
         const auto normal = host.IssueInstrument();
         Require(Instrument::WriteCommand(host, packet, normal, {Operation::Identity, 2}));
@@ -664,30 +712,48 @@ TEST_CASE(BinaryInstrumentIdentityAndWaveform) {
     const Instrument::WaveReply block{Instrument::Status::Ok, transfer, source, {}, 1024, {pcm.data(), pcm.size()}};
     Require(Instrument::WriteWave(device, packet, id, epoch, Operation::WaveRange, block));
     const auto wire_size = transmit(exchange.to_host);
-    CHECK_EQ(wire_size, 529u);
+    CHECK_EQ(wire_size, 533u);
     CHECK(!Instrument::ReadWave(host, exchange.to_host.frame, id, Operation::WaveRange,
                                 transfer, source, 1028, 480, reply));
     Require(Instrument::ReadWave(host, exchange.to_host.frame, id, Operation::WaveRange,
-                                 transfer, source, 1024, 480, reply));
+                                 transfer, source, 1024, Instrument::kBlockBytes, reply));
     CHECK(std::equal(pcm.begin(), pcm.end(), reply.pcm.data));
     const auto stale = exchange.to_host.frame;
     finish(id);
-    CHECK(!Instrument::ReadWave(host, stale, id, Operation::WaveRange, transfer, source, 1024, 480, reply));
+    CHECK(!Instrument::ReadWave(host, stale, id, Operation::WaveRange, transfer, source, 1024, Instrument::kBlockBytes, reply));
     bytes[10] ^= 1;
     CHECK(exchange.to_host.Feed(bytes.data(), wire_size) != WireEvent::Frame);
-    wave.Sent(480);
+    wave.Sent(Instrument::kBlockBytes);
+    constexpr unsigned tail_bytes = 12;
+    const auto tail_offset = uint32_t(source.Bytes()) - tail_bytes;
+    id = command({Operation::WaveRange, 0, transfer, tail_offset, tail_bytes});
+    Require(wave.Credit(epoch, parsed, source));
+    CHECK_EQ(wave.ReadSize(epoch, source, false, 0), tail_bytes);
+    auto tail = block;
+    tail.offset = tail_offset;
+    tail.pcm.size = tail_bytes - 1;
+    CHECK(!Instrument::WriteWave(device, packet, id, epoch, Operation::WaveRange, tail));
+    tail.pcm.size = tail_bytes;
+    Require(Instrument::WriteWave(device, packet, id, epoch, Operation::WaveRange, tail));
+    CHECK_EQ(transmit(exchange.to_host), 48u);
+    Require(Instrument::ReadWave(host, exchange.to_host.frame, id, Operation::WaveRange,
+                                 transfer, source, tail_offset, Instrument::kBlockBytes, reply));
+    CHECK_EQ(reply.pcm.size, tail_bytes);
+    CHECK(std::equal(pcm.begin(), pcm.begin() + tail_bytes, reply.pcm.data));
+    wave.Sent(tail_bytes);
+    finish(id);
     id = command({Operation::WaveCancel, 0, transfer});
-    CHECK_EQ(command_bytes, 39u);
+    CHECK_EQ(command_bytes, 27u);
     CHECK(wave.Cancel(epoch, parsed.transfer));
     const Instrument::WaveReply cancelled{Instrument::Status::Ok, transfer};
     Require(Instrument::WriteWave(device, packet, id, epoch, Operation::WaveCancel, cancelled));
-    CHECK_EQ(transmit(exchange.to_host), 40u);
+    CHECK_EQ(transmit(exchange.to_host), 28u);
     Require(Instrument::ReadWave(host, exchange.to_host.frame, id, Operation::WaveCancel,
                                  transfer, {}, 0, 0, reply));
     CHECK_EQ(wave.ReadSize(epoch, source, false, 0), 0u);
     finish(id);
     host.Disconnect();
-    CHECK(!Instrument::ReadWave(host, stale, id, Operation::WaveRange, transfer, source, 1024, 480, reply));
+    CHECK(!Instrument::ReadWave(host, stale, id, Operation::WaveRange, transfer, source, 1024, Instrument::kBlockBytes, reply));
 }
 
 TEST_CASE(BinaryAuditionRetiresReplacedCancelledAndDisconnectedRequests) {
@@ -882,18 +948,27 @@ TEST_CASE(BinaryInstrumentVisitFencesStableSlotAndUsesExistingRollback) {
 }
 
 TEST_CASE(BinaryUsbStepFiveEnvelopeFitsExistingCobsBuffers) {
-    // Evaluate the approved envelope geometry without introducing a second
-    // framing implementation or changing the running protocol.
-    constexpr unsigned header = 16, payload = 552;
+    constexpr unsigned header = kHeader, payload = kMaxPayload;
     constexpr unsigned decoded = header + payload + kCrc;
     constexpr auto capacity = BroTracker::Bulk::Buffers{}.tx.size();
     static_assert(decoded <= BroTracker::Bulk::Buffers{}.rx.size());
     static_assert(BroTracker::Bulk::Cobs::WireCapacity(decoded) == capacity);
     static_assert(BroTracker::Bulk::Cobs::WireCapacity(decoded + 1) == capacity + 1);
     static_assert(payload - 4 == 548);
-    static_assert((payload - (BroTracker::BinaryInstrument::kWaveBlockPrefix - BootId{}.size())) / 4 * 4 == 536);
+    static_assert((payload - (BroTracker::BinaryInstrument::kWaveBlockPrefix)) / 4 * 4 == 536);
     static_assert(4 * (payload - 4) > BroTracker::Bulk::kWindow);
     std::array<uint8_t, capacity> wire{};
+    std::array<uint8_t, payload + 1> body;
+    body.fill(1);
+    Frame frame{Message::InstrumentReply, 0, 0x01010101u, 0x0101010101010101ull, {body.data(), payload}};
+    CHECK_EQ(Encode(frame, wire.data(), capacity), capacity);
+    CHECK_EQ(Encode(frame, wire.data(), capacity - 1), 0u);
+    Require(Encode(frame, wire.data(), capacity) == capacity);
+    Wire receiver;
+    Require(receiver.Feed(wire.data(), capacity) == WireEvent::Frame);
+    CHECK_EQ(receiver.frame.body.size, payload);
+    frame.body.size++;
+    CHECK_EQ(Encode(frame, wire.data(), capacity), 0u);
     const auto encode_nonzero = [&](unsigned count) {
         BroTracker::Bulk::Cobs::Writer writer(wire.data(), wire.size());
         for (unsigned i = 0; i < count; ++i)

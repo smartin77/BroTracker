@@ -7,7 +7,7 @@ bool PatternImport::Begin(const BinaryUsb::Host& host, RequestId id, BinaryPatte
     if (request_ || result_ == ImportResult::Prepared || result_ == ImportResult::Applying ||
         result_ == ImportResult::Unknown || !host.ReadyEpoch() || !source ||
         !current.activation || !current.pattern || !current.revision ||
-        !reader_.BeginRead(id, current, now)) return false;
+        !reader_.BeginRead(host, id, current, now)) return false;
     boot_ = host.Boot();
     epoch_ = host.ReadyEpoch();
     context_ = current;
@@ -68,7 +68,7 @@ RequestId PatternImport::BeginVerification(BinaryUsb::Host& host, BinaryPattern:
     if (result_ != ImportResult::Applying || verification_ || !Connected(host)) return 0;
     const auto id = host.IssuePattern();
     if (!id) return 0;
-    if (!reader.BeginRead(id, {context_.activation, context_.pattern, applied_revision_}, now)) {
+    if (!reader.BeginRead(host, id, {context_.activation, context_.pattern, applied_revision_}, now)) {
         host.FinishPattern(id);
         return 0;
     }

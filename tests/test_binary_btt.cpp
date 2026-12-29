@@ -220,7 +220,7 @@ struct Pair {
         CHECK_EQ(he.finished, Outcome::Ok);
         CHECK_EQ(de.finished, Outcome::Ok);
     }
-    void Inject(Usb::Message kind, Usb::RequestId handle, uint32_t epoch, const std::vector<uint8_t>& body,
+    void Inject(Usb::Message kind, Usb::RequestId handle, uint64_t epoch, const std::vector<uint8_t>& body,
                 bool corrupt = false) {
         std::array<uint8_t, 576> wire{};
         const auto size = Usb::Encode({kind, 0, handle, epoch, {body.data(), uint16_t(body.size())}},
@@ -238,10 +238,10 @@ std::shared_ptr<Memory> RawObject(unsigned size) {
     return data;
 }
 
-std::vector<uint8_t> DataBody(const Pair& pair, unsigned count, uint32_t offset = 0) {
-    std::vector<uint8_t> bytes(pair.boot.begin(), pair.boot.end());
+std::vector<uint8_t> DataBody(unsigned count, uint32_t offset = 0) {
+    std::vector<uint8_t> bytes;
     for (unsigned i = 0; i < 4; ++i) bytes.push_back(uint8_t(offset >> (8 * i)));
-    bytes.resize(20 + count, 0xa5);
+    bytes.resize(4 + count, 0xa5);
     return bytes;
 }
 
@@ -323,7 +323,7 @@ TEST_CASE(BinaryBttQuantumAndFourSlotBackpressureKeepStopIndependent) {
 
     const auto competing = pair.host.IssueTransfer();
     REQUIRE(competing != 0);
-    std::vector<uint8_t> open(pair.boot.begin(), pair.boot.end());
+    std::vector<uint8_t> open;
     open.push_back(uint8_t(Direction::Upload));
     auto other_operation = pair.operation;
     ++other_operation[0];
@@ -339,7 +339,7 @@ TEST_CASE(BinaryBttQuantumAndFourSlotBackpressureKeepStopIndependent) {
         Usb::Frame status;
         if (status_decoder.Feed(byte, raw.data(), status) == Decoder::Event::Frame &&
             status.message == Usb::Message::TransferStatus && status.request == competing)
-            busy = status.body.data[16] == 9;
+            busy = status.body.data[0] == 9;
     }
     CHECK(busy);
     CHECK_EQ(pair.de.opens, 1u);
@@ -365,7 +365,9 @@ TEST_CASE(BinaryBttQuantumAndFourSlotBackpressureKeepStopIndependent) {
     CHECK_EQ(applied.request, PatternRequest::Stop);
     REQUIRE(applied.result == PatternPlayerStatus::Success);
     CHECK_EQ(control.Snapshot().transport, PatternTransportState::Stopped);
-    REQUIRE(pair.b.CompleteStop(Usb::Result::Completed));
+    const auto stop = pair.b.PendingStop();
+    CHECK(!pair.b.CompleteStop({stop.epoch ^ (uint64_t{1} << 32), stop.request}, Usb::Result::Completed));
+    REQUIRE(pair.b.CompleteStop(stop, Usb::Result::Completed));
     CHECK_EQ(pair.b.Transfer().Occupied(), 4u);
     pair.de.blocked = false;
     pair.Complete(Direction::Upload);
@@ -381,14 +383,16 @@ TEST_CASE(BinaryBttOpeningStopPreservesAdmissionOrderAndRetiredHandles) {
     const auto retired = pair.a.Handle();
     pair.Until([&]{return pair.de.stops == 1;});
     CHECK_EQ(pair.de.opens, 1u);
-    REQUIRE(pair.b.CompleteStop(Usb::Result::Completed));
+    const auto stop = pair.b.PendingStop();
+    CHECK(!pair.b.CompleteStop({stop.epoch ^ (uint64_t{1} << 32), stop.request}, Usb::Result::Completed));
+    REQUIRE(pair.b.CompleteStop(stop, Usb::Result::Completed));
     pair.Complete(Direction::Upload);
 
     pair.de.commits = 0;
     pair.Start(bytes, Direction::Upload);
     CHECK(pair.a.Handle() > retired);
     pair.Until([&]{return pair.b.Transfer().OperationPhase() == Phase::Receiving;});
-    const auto discarded = DataBody(pair, BinaryBtt::kData, 1);
+    const auto discarded = DataBody(BinaryBtt::kData, 1);
     pair.Inject(Usb::Message::TransferData, retired, pair.host.ReadyEpoch(), discarded);
     pair.Complete(Direction::Upload);
     CHECK(pair.de.sink->bytes == bytes->bytes);
@@ -402,16 +406,13 @@ TEST_CASE(BinaryBttRejectsStaleScopeAndMalformedData) {
         pair.hp.stalled = true;
         const auto handle = pair.a.Handle();
         const auto epoch = pair.host.ReadyEpoch();
-        auto body = DataBody(pair, BinaryBtt::kData);
-        body[0] ^= 0x80;
-        pair.Inject(Usb::Message::TransferData, handle, epoch, body);
-        body[0] ^= 0x80;
-        pair.Inject(Usb::Message::TransferData, handle, epoch + 1, body);
+        auto body = DataBody(BinaryBtt::kData);
+        pair.Inject(Usb::Message::TransferData, handle, epoch ^ (uint64_t{1} << 32), body);
         pair.Inject(Usb::Message::TransferData, handle + 1, epoch, body);
         for (unsigned i = 0; i < 8; ++i) pair.Tick();
         CHECK_EQ(pair.b.Transfer().Accepted(), 0u);
         CHECK_EQ(pair.b.Transfer().OperationPhase(), Phase::Receiving);
-        if (fault == 0) body[16] = 1; // Missing first ordinal.
+        if (fault == 0) body[0] = 1; // Missing first ordinal.
         if (fault == 1) body.pop_back(); // Valid CRC, invalid block length.
         pair.Inject(Usb::Message::TransferData, handle, epoch, body, fault == 2);
         if (fault == 3) pair.Inject(Usb::Message::TransferData, handle, epoch, body); // Duplicate.
@@ -500,7 +501,7 @@ TEST_CASE(BinaryBttMeasuresBulkWireUsingReferenceSizedObject) {
     const auto old_host = Measure(ab, false), old_device = Measure(ba, false);
     const auto new_host = Measure(binary.ab, true), new_device = Measure(binary.ba, true);
     CHECK_EQ(old_device.data, 187u);
-    CHECK_EQ(new_device.data, 194u);
+    CHECK_EQ(new_device.data, old_device.data);
     std::printf("95381-byte %s download, old: %u frames (%u DATA), %u bytes; binary: %u frames (%u DATA), %u bytes\n",
         actual ? "JOES04" : "synthetic",
         old_host.frames + old_device.frames, old_device.data, old_host.bytes + old_device.bytes,

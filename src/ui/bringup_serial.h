@@ -737,7 +737,7 @@ private:
     void FailBttSave(BttSaveState,const char*);
     void DisconnectBttSave();
     uint64_t btt_adopted_revision_=0;
-    btt::ReaderOwner btt_received_;
+    std::unique_ptr<const btt::Document> btt_received_;
     BttBulkTransport* bulk_=nullptr;
     bool btt_digest_cap_=false;
     BroTracker::BttLoadIdentity btt_digest_request_{};
@@ -749,6 +749,7 @@ private:
     void ConfirmBttDigest(std::string_view reply,bool boot);
     void VerifyBttDigest(uint32_t value,bool boot);
     void AdoptBtt(const btt::Document& document);
+    void InstallBtt(uint32_t bytes, uint32_t crc);
     unsigned btt_readback_retries_=0;
     uint32_t btt_readback_id_=0,btt_readback_retry_at_=0;
     bool btt_readback_retry_pending_=false;

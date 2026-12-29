@@ -44,13 +44,13 @@ TEST_CASE(BinaryPatternFileReadUsesCheckedSdAndExistingPatternFrames) {
     PatternPublication publication;
     BinaryPattern::Readback readback(publication);
     RealtimePattern scratch;
-    CHECK_EQ(Storage::OpenPatternFile(decoded,id,true,100,context,files,backend,scratch,readback),
+    CHECK_EQ(Storage::OpenPatternFile(decoded,id,device.ReadyEpoch(),true,100,context,files,backend,scratch,readback),
              PatternFileResult::Ok);
     PatternSnapshotAssembler snapshots;
     BinaryPattern::Reader reader(snapshots);
-    CHECK(reader.BeginRead(id,context,100));
+    CHECK(reader.BeginRead(host, id,context,100));
     for(unsigned i=0;i<16 && readback.Active();++i) {
-        CHECK(readback.Next(packet,device.Boot(),context,0,101+i));
+        CHECK(readback.Next(packet,device,context,0,101+i));
         CHECK(device.StampPattern(packet.frame));
         CHECK(reader.Receive(host,packet.frame,101+i)!=SnapshotAssemblyStatus::Rejected);
     }

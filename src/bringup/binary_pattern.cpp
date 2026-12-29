@@ -48,20 +48,18 @@ constexpr PatternRequest kEventPhases[]{PatternRequest::Replace, PatternRequest:
     PatternRequest::PreviewApplied, PatternRequest::PreviewSuperseded, PatternRequest::PreviewOutgoing,
     PatternRequest::Target, PatternRequest::TargetCanceled, PatternRequest::TransitionCommitted};
 constexpr uint8_t kHistoricalDone = 8;
-constexpr unsigned kHistoricalSize = 30;
+constexpr unsigned kHistoricalSize = 14;
 
 }
 
-uint8_t* Packet::Init(Message message, RequestId request, unsigned size,
-                      const BinaryUsb::BootId& boot) noexcept {
-    std::copy(boot.begin(), boot.end(), data);
+uint8_t* Packet::Init(Message message, RequestId request, unsigned size) noexcept {
     frame = {message, 0, request, 0, {data, uint16_t(size)}};
-    return data + boot.size();
+    return data;
 }
 
-void WriteBegin(Packet& packet, const BinaryUsb::BootId& boot, RequestId id,
+void WriteBegin(Packet& packet, RequestId id,
                 const Begin& begin) noexcept {
-    auto* p = packet.Init(Message::PatternBegin, id, 44, boot);
+    auto* p = packet.Init(Message::PatternBegin, id, 28);
     p[0] = uint8_t(begin.kind);
     p[1] = begin.rows;
     p[2] = begin.channels;
@@ -72,19 +70,19 @@ void WriteBegin(Packet& packet, const BinaryUsb::BootId& boot, RequestId id,
     Put(p + 24, begin.target_pattern);
 }
 
-void WriteRead(Packet& packet, const BinaryUsb::BootId& boot, RequestId id, Context context, bool pending) noexcept {
-    auto* p = packet.Init(Message::PatternRead, id, 29, boot);
+void WriteRead(Packet& packet, RequestId id, Context context, bool pending) noexcept {
+    auto* p = packet.Init(Message::PatternRead, id, 13);
     PutContext(p, context);
     p[12] = pending;
 }
 
-void WriteCommit(Packet& packet, const BinaryUsb::BootId& boot, RequestId id, uint32_t hash) noexcept {
-    Put(packet.Init(Message::PatternCommit, id, 20, boot), hash);
+void WriteCommit(Packet& packet, RequestId id, uint32_t hash) noexcept {
+    Put(packet.Init(Message::PatternCommit, id, 4), hash);
 }
 
-void WriteStatus(Packet& packet, const BinaryUsb::BootId& boot, RequestId id, uint32_t identity,
+void WriteStatus(Packet& packet, RequestId id, uint32_t identity,
                  BinaryUsb::Result result, PublicationStatus reason) noexcept {
-    auto* p = packet.Init(Message::PatternStatus, id, 22, boot);
+    auto* p = packet.Init(Message::PatternStatus, id, 6);
     Put(p, identity);
     p[4] = uint8_t(result);
     p[5] = uint8_t(reason);
@@ -93,7 +91,7 @@ void WriteStatus(Packet& packet, const BinaryUsb::BootId& boot, RequestId id, ui
 bool ReadStatus(const BinaryUsb::Host& host, const Frame& frame, uint32_t identity,
                 BinaryUsb::Result& result, PublicationStatus& reason) noexcept {
     if (frame.message != Message::PatternStatus || !host.MatchPattern(frame)) return false;
-    const auto* p = frame.body.data + 16;
+    const auto* p = frame.body.data;
     if (Get(p) != identity || p[4] < uint8_t(BinaryUsb::Result::Accepted) ||
         p[4] > uint8_t(BinaryUsb::Result::OutcomeUnknown) ||
         p[5] > unsigned(PublicationStatus::StaleBase)) return false;
@@ -109,14 +107,14 @@ uint32_t BeginHash(const Begin& begin) noexcept {
     return PublicationHeaderHash(begin.rows, begin.channels);
 }
 
-unsigned WriteBlock(Packet& packet, const BinaryUsb::BootId& boot, RequestId id,
+unsigned WriteBlock(Packet& packet, RequestId id,
                     const RealtimePattern& pattern, unsigned first, Message message,
                     uint32_t& hash) noexcept {
     const unsigned channels = pattern.active_channels;
     const unsigned total = pattern.active_rows * channels;
     if (!Geometry(pattern.active_rows, channels, true) || first >= total) return 0;
     const auto count = std::min(kCellsPerBlock, total - first);
-    auto* p = packet.Init(message, id, 18 + 3 * count, boot);
+    auto* p = packet.Init(message, id, 2 + 3 * count);
     Put(p, first, 2);
     p += 2;
     for (unsigned i = first; i < first + count; ++i) {
@@ -130,11 +128,11 @@ unsigned WriteBlock(Packet& packet, const BinaryUsb::BootId& boot, RequestId id,
     return count;
 }
 
-bool WriteSparse(Packet& packet, const BinaryUsb::BootId& boot, RequestId id,
+bool WriteSparse(Packet& packet, RequestId id,
                  const SparsePreviewCell* cells, unsigned first, unsigned count, uint32_t& hash) noexcept {
     if (!cells || !count || count > kCellsPerBlock || first >= kSparsePreviewCellCapacity ||
         count > kSparsePreviewCellCapacity - first) return false;
-    auto* p = packet.Init(Message::PatternBlock, id, 18 + 5 * count, boot);
+    auto* p = packet.Init(Message::PatternBlock, id, 2 + 5 * count);
     Put(p, first, 2);
     p += 2;
     for (unsigned i = 0; i < count; ++i) {
@@ -146,13 +144,13 @@ bool WriteSparse(Packet& packet, const BinaryUsb::BootId& boot, RequestId id,
     return true;
 }
 
-void WriteNotice(Packet& packet, const BinaryUsb::BootId& boot, const Notice& notice) noexcept {
+void WriteNotice(Packet& packet, const Notice& notice) noexcept {
     const auto phase = std::find(std::begin(kEventPhases), std::end(kEventPhases), notice.phase);
     if (notice.historical_done || phase == std::end(kEventPhases)) {
         packet.frame = {};
         return;
     }
-    auto* p = packet.Init(Message::PatternEvent, 0, 55, boot);
+    auto* p = packet.Init(Message::PatternEvent, 0, 39);
     p[0] = uint8_t(phase - std::begin(kEventPhases));
     p[1] = uint8_t(notice.result);
     Put(p + 2, notice.identity);
@@ -168,7 +166,7 @@ void WriteNotice(Packet& packet, const BinaryUsb::BootId& boot, const Notice& no
 bool ReadNotice(const BinaryUsb::Host& host, const Frame& frame, Notice& notice) noexcept {
     if ((frame.message != Message::PatternEvent && frame.message != Message::PatternReceipt) ||
         !host.MatchPattern(frame)) return false;
-    const auto* p = frame.body.data + 16;
+    const auto* p = frame.body.data;
     if (frame.body.size == kHistoricalSize) {
         if (p[0] != kHistoricalDone || p[1] != uint8_t(PatternPlayerStatus::Success) ||
             !Get(p + 2) || !Get(p + 6)) return false;
@@ -185,27 +183,26 @@ bool ReadNotice(const BinaryUsb::Host& host, const Frame& frame, Notice& notice)
     return true;
 }
 
-void WriteQuery(Packet& packet, const BinaryUsb::BootId& boot, RequestId id, uint32_t target) noexcept {
-    Put(packet.Init(Message::PatternQuery, id, 20, boot), target);
+void WriteQuery(Packet& packet, RequestId id, uint32_t target) noexcept {
+    Put(packet.Init(Message::PatternQuery, id, 4), target);
 }
 
-bool AnswerQuery(const BinaryUsb::Device& device, const Frame& frame, Packet& packet,
-    const BinaryUsb::BootId& boot, const PatternBringUpStatus& status, const UsbPatternTargetState& targets,
+bool AnswerQuery(const BinaryUsb::Device& device, const Frame& frame, Packet& packet, const PatternBringUpStatus& status, const UsbPatternTargetState& targets,
     const PatternPreviewReadback& working, const PatternPublication& publication,
     const PatternPublication& preview) noexcept {
     if (frame.message != Message::PatternQuery || !device.OwnsPattern(frame)) return false;
     const auto id = frame.request;
-    const auto identity = uint32_t(Get(frame.body.data + 16));
+    const auto identity = uint32_t(Get(frame.body.data));
     if (identity) {
         UsbPatternTargetState::Receipt receipt;
         const auto found = targets.QueryReceipt(identity, receipt);
         if (found == UsbPatternTargetState::Query::Unknown) {
             const auto staging = targets.Staging(publication) && targets.incoming.request == identity;
-            WriteStatus(packet, boot, id, identity, staging ? BinaryUsb::Result::Accepted : BinaryUsb::Result::OutcomeUnknown,
+            WriteStatus(packet, id, identity, staging ? BinaryUsb::Result::Accepted : BinaryUsb::Result::OutcomeUnknown,
                         staging ? PublicationStatus::Receiving : PublicationStatus::Identity);
         } else if (found == UsbPatternTargetState::Query::ReceiptOnly &&
                    receipt.phase == PatternRequest::TransitionCommitted) {
-            auto* p = packet.Init(Message::PatternReceipt, id, kHistoricalSize, boot);
+            auto* p = packet.Init(Message::PatternReceipt, id, kHistoricalSize);
             p[0] = kHistoricalDone;
             p[1] = uint8_t(receipt.result);
             Put(p + 2, identity);
@@ -213,23 +210,25 @@ bool AnswerQuery(const BinaryUsb::Device& device, const Frame& frame, Packet& pa
             Put(p + 10, receipt.target.context);
         } else {
             const auto committed = found == UsbPatternTargetState::Query::Committed;
-            WriteNotice(packet, boot, {receipt.phase, receipt.result, identity, receipt.target.pattern,
+            WriteNotice(packet, {receipt.phase, receipt.result, identity, receipt.target.pattern,
                 committed ? targets.committed_context : receipt.target.context, receipt.replacement_id,
                 committed ? targets.committed_outgoing_edit : 0,
                 committed ? targets.occurrence : VariableRatePatternTransition{}});
             packet.frame.message = Message::PatternReceipt;
             packet.frame.request = id;
         }
+        packet.frame.epoch = frame.epoch;
         return true;
     }
 
     if (status.pattern_context != targets.active_context ||
         status.pending_target_id != targets.accepted.request || status.working_id != working.working_id ||
         status.pending_preview_id != working.pending_id || status.published_id != working.published_id) {
-        WriteStatus(packet, boot, id, 0, BinaryUsb::Result::Busy, PublicationStatus::Busy);
+        WriteStatus(packet, id, 0, BinaryUsb::Result::Busy, PublicationStatus::Busy);
+        packet.frame.epoch = frame.epoch;
         return true;
     }
-    auto* p = packet.Init(Message::PatternState, id, 54, boot);
+    auto* p = packet.Init(Message::PatternState, id, 38);
     PutContext(p, {targets.active_context, targets.active_pattern, working.working_id});
     Put(p + 12, working.published_id);
     Put(p + 16, working.pending_id);
@@ -239,12 +238,13 @@ bool AnswerQuery(const BinaryUsb::Device& device, const Frame& frame, Packet& pa
     Put(p + 32, preview.NextIdentity());
     p[36] = targets.accepted.entry;
     p[37] = targets.contextual_only;
+    packet.frame.epoch = frame.epoch;
     return true;
 }
 
 bool ReadState(const BinaryUsb::Host& host, const Frame& frame, State& state) noexcept {
     if (frame.message != Message::PatternState || !host.MatchPattern(frame)) return false;
-    const auto* p = frame.body.data + 16;
+    const auto* p = frame.body.data;
     if ((p[36] != 0 && p[36] != 32) || p[37] > 1) return false;
     state = {GetContext(p), uint32_t(Get(p + 12)), uint32_t(Get(p + 16)), uint32_t(Get(p + 20)),
              uint32_t(Get(p + 24)), uint32_t(Get(p + 28)), uint32_t(Get(p + 32)), p[36], bool(p[37])};
@@ -286,12 +286,13 @@ bool ReconcileState(HostPatternTarget& target, const State& state) {
         state.entry, state.next_publication, state.contextual});
 }
 
-bool Reader::BeginRead(RequestId id, Context expected, uint32_t now, bool pending) noexcept {
-    if (request_ || !snapshots_.Request(id, now, 2)) return false;
+bool Reader::BeginRead(const BinaryUsb::Host& host, RequestId id, Context expected, uint32_t now, bool pending) noexcept {
+    if (request_ || !host.ReadyEpoch() || !snapshots_.Request(id, now, 2)) return false;
     request_ = id;
     expected_ = expected;
     count_ = 0;
-    verified_epoch_ = 0;
+    verified_epoch_ = host.ReadyEpoch();
+    verified_boot_ = host.Boot();
     verified_ = false;
     pending_ = pending;
     return true;
@@ -301,11 +302,8 @@ SnapshotAssemblyStatus Reader::Receive(const BinaryUsb::Host& host, const Frame&
                                        uint32_t now) noexcept {
     using Status = SnapshotAssemblyStatus;
     if (!request_ || frame.request != request_ || !host.MatchPattern(frame)) return Status::Ignored;
-    if (verified_epoch_ && (host.ReadyEpoch() != verified_epoch_ || host.Boot() != verified_boot_))
-        return Status::Ignored;
-    verified_boot_ = host.Boot();
-    verified_epoch_ = host.ReadyEpoch();
-    const auto* p = frame.body.data + 16;
+    if (host.ReadyEpoch() != verified_epoch_ || host.Boot() != verified_boot_) return Status::Ignored;
+    const auto* p = frame.body.data;
     SnapshotMessage value{2, SnapshotMessageKind::Error, {request_}};
     if (frame.message == Message::PatternReadBegin) {
         if (GetContext(p) == expected_ && Geometry(p[12], p[13], true) && bool(p[18]) == pending_) {
@@ -314,7 +312,7 @@ SnapshotAssemblyStatus Reader::Receive(const BinaryUsb::Host& host, const Frame&
         }
     } else if (frame.message == Message::PatternReadBlock) {
         const unsigned start = Get(p, 2);
-        for (unsigned i = 0; i < (frame.body.size - 18u) / 3; ++i) {
+        for (unsigned i = 0; i < (frame.body.size - 2u) / 3; ++i) {
             const auto* cell = p + 2 + i * 3;
             value = {2, SnapshotMessageKind::Cell, {request_, start + i, cell[0], cell[1], cell[2]}};
             const auto result = snapshots_.Accept(value, now);
@@ -342,7 +340,7 @@ PublicationStatus Receiver::Receive(const BinaryUsb::Device& device, const Frame
     const RealtimePattern& working, bool blocked, uint32_t now, Submit submit, void* owner) noexcept {
     using Status = PublicationStatus;
     if (!device.OwnsPattern(frame)) return Status::NotConnected;
-    const auto* p = frame.body.data + 16;
+    const auto* p = frame.body.data;
     if (frame.message == Message::PatternBegin) {
         if (request_ || blocked) return Status::Busy;
         const auto begin = GetBegin(p);
@@ -390,7 +388,7 @@ PublicationStatus Receiver::Receive(const BinaryUsb::Device& device, const Frame
     };
     if (frame.message == Message::PatternBlock) {
         const unsigned stride = sparse ? 5 : 3;
-        const unsigned first = Get(p, 2), bytes = frame.body.size - 18u, count = bytes / stride;
+        const unsigned first = Get(p, 2), bytes = frame.body.size - 2u, count = bytes / stride;
         if (!count || bytes % stride || count > kCellsPerBlock || first >= total || count > total - first) {
             Cancel();
             return Status::Cell;
@@ -444,21 +442,22 @@ PublicationStatus Readback::Open(const BinaryUsb::Device& device, const Frame& f
     Context current, const PatternPreviewReadback& working,
     uint32_t tempo, uint32_t now, bool blocked) noexcept {
     if (frame.message != Message::PatternRead || !device.OwnsPattern(frame)) return PublicationStatus::NotConnected;
-    const bool pending = frame.body.data[28];
+    const bool pending = frame.body.data[12];
     if (pending && !working.pending_id) return PublicationStatus::StaleBase;
     if (!pending && working.working_id != current.revision) return PublicationStatus::StaleBase;
     if (pending) current.revision = working.pending_id;
-    if (!(GetContext(frame.body.data + 16) == current)) return PublicationStatus::StaleBase;
+    if (!(GetContext(frame.body.data) == current)) return PublicationStatus::StaleBase;
     const auto& source = pending ? working.pending : working.working;
-    return Stage(frame.request, current, source, tempo, now, blocked, pending);
+    return Stage(frame.request, frame.epoch, current, source, tempo, now, blocked, pending);
 }
 
-PublicationStatus Readback::Stage(RequestId id, Context current, const RealtimePattern& source,
+PublicationStatus Readback::Stage(RequestId id, uint64_t epoch, Context current, const RealtimePattern& source,
                                    uint32_t tempo, uint32_t now, bool blocked, bool pending) noexcept {
-    if (!id) return PublicationStatus::NotConnected;
+    if (!id || !epoch) return PublicationStatus::NotConnected;
     if (!tempo || !Geometry(source.active_rows, source.active_channels, true)) return PublicationStatus::Dimensions;
     if (!storage_.StageSnapshot(source, Active() || blocked)) return PublicationStatus::SnapshotBusy;
     stamp_ = current;
+    epoch_ = epoch;
     request_ = id;
     tempo_ = tempo;
     started_ = now;
@@ -469,17 +468,21 @@ PublicationStatus Readback::Stage(RequestId id, Context current, const RealtimeP
     return PublicationStatus::Receiving;
 }
 
-bool Readback::Next(Packet& packet, const BinaryUsb::BootId& boot, Context current,
+bool Readback::Next(Packet& packet, const BinaryUsb::Device& device, Context current,
                     uint32_t pending_revision, uint32_t now) noexcept {
     if (!Active()) return false;
+    if (device.ReadyEpoch() != epoch_) {
+        Cancel();
+        return false;
+    }
     const auto& source = storage_.SnapshotSource();
     if (pending_) current.revision = pending_revision;
     if (!(current == stamp_) || now - started_ >= kPatternSnapshotTimeoutMs) {
-        WriteStatus(packet, boot, request_, 0, BinaryUsb::Result::Stale,
+        WriteStatus(packet, request_, 0, BinaryUsb::Result::Stale,
                     current == stamp_ ? PublicationStatus::Timeout : PublicationStatus::StaleBase);
         Cancel();
     } else if (!header_) {
-        auto* p = packet.Init(Message::PatternReadBegin, request_, 35, boot);
+        auto* p = packet.Init(Message::PatternReadBegin, request_, 19);
         PutContext(p, stamp_);
         p[12] = source.active_rows;
         p[13] = source.active_channels;
@@ -487,11 +490,12 @@ bool Readback::Next(Packet& packet, const BinaryUsb::BootId& boot, Context curre
         p[18] = pending_;
         header_ = true;
     } else if (first_ < unsigned(source.active_rows * source.active_channels)) {
-        first_ += WriteBlock(packet, boot, request_, source, first_, Message::PatternReadBlock, hash_);
+        first_ += WriteBlock(packet, request_, source, first_, Message::PatternReadBlock, hash_);
     } else {
-        Put(packet.Init(Message::PatternReadEnd, request_, 20, boot), hash_);
+        Put(packet.Init(Message::PatternReadEnd, request_, 4), hash_);
         Cancel();
     }
+    packet.frame.epoch = epoch_;
     return true;
 }
 

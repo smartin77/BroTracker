@@ -347,7 +347,7 @@ bool BringUpSerial::BttLine(uint32_t now){
         btt_status_pending_=false;btt_restore_verified_=true;btt_load_=BttLoad::Readback;
         return true;
     }
-    if(restart_restoring_ && btt_load_==BttLoad::Readback && line.rfind("BTPREVIEW2 ",0)==0) {
+    if(restart_restoring_ && !btt_restore_verified_ && btt_load_==BttLoad::Readback && line.rfind("BTPREVIEW2 ",0)==0) {
         uint32_t context=0,f[4]{};
         std::size_t length=used_;
         const auto* state=pattern_target_.State();
@@ -631,7 +631,7 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
     }else if(btt_load_==BttLoad::Download){
         if(bulk_->DownloadResult()==BttBulkTransport::Result::Failed){FailBttLoad(bulk_->DownloadError(),true);return;}
         if(bulk_->DownloadResult()==BttBulkTransport::Result::Ready){
-            btt_received_=bulk_->TakeCandidate();btt_load_=BttLoad::Readback;
+            btt_received_=bulk_->TakeVerifiedCandidate();btt_load_=BttLoad::Readback;
             pattern_assembler_.Clear();
             if(saved_recovery_)btt_restoring_=true;
             if(btt_restoring_)btt_load_=BttLoad::RestoreBaseline;
@@ -661,8 +661,21 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
         queue(command);btt_status_pending_=true;++btt_digest_polls_;
     }else if(btt_load_==BttLoad::Readback){
         const auto* snapshot=btt_restoring_?btt_restore_snapshot_.Snapshot():pattern_assembler_.Snapshot();if(!snapshot)return;
-        btt::Document document;btt::Workspace work;btt::Pattern pattern;
-        if(btt::Validate(btt_received_,document,work)!=btt::Result::Ok || btt::Materialize(document,btt_pattern_,pattern,work)!=btt::Result::Ok ||
+        // The pre-CLAIM readback verified the active Pattern and instrument map.
+        // Recheck the live scope and verify the bytes copied into host ownership.
+        if(restart_restoring_ && btt_restore_verified_) {
+            if(!RestartProofMatches() || !bulk_->Framed() || bulk_->LinkIdentity()!=restart_read_.link ||
+               !btt_received_ || btt_received_->saved_bytes!=restart_read_.bytes ||
+               bulk_->VerifiedRawCrc()!=restart_read_.raw) {
+                FailBttLoad("Restart checkpoint integrity or live context mismatch",true);return;
+            }
+            InstallBtt(restart_read_.bytes,restart_read_.crc);
+            return;
+        }
+        if(!btt_received_){FailBttLoad("Verified BTT candidate unavailable; prior host draft retained",true);return;}
+        const auto& document=*btt_received_;
+        btt::Workspace work;btt::Pattern pattern;
+        if(btt::Materialize(document,btt_pattern_,pattern,work)!=btt::Result::Ok ||
            pattern.rows!=snapshot->pattern.active_rows || pattern.channels!=snapshot->pattern.active_channels || document.bpm!=snapshot->tempo_hundredths){FailBttLoad("BTT/editor readback mismatch; prior host draft retained",true);return;}
         bool ended=false;for(unsigned i=0;i<99;++i){const auto id=btt_map_[i];if(!id){ended=true;continue;}
             if(ended || !btt::Find(document,"INST",id) || std::find(btt_map_.begin(),btt_map_.begin()+i,id)!=btt_map_.begin()+i){FailBttLoad("BTT instrument identity map invalid",true);return;}}
@@ -677,9 +690,7 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
                document.bpm!=restart_read_.bpm) {
                 FailBttLoad("Restart checkpoint integrity or live context mismatch",true);return;
             }
-            if(!btt_restore_verified_) {
-                btt_load_=BttLoad::RestartClaim;btt_status_pending_=false;btt_restore_retries_=0;return;
-            }
+            btt_load_=BttLoad::RestartClaim;btt_status_pending_=false;btt_restore_retries_=0;return;
         }else if(btt_restoring_ && !btt_restore_verified_){btt_load_=BttLoad::RestoreCheck;btt_status_pending_=false;return;}
         AdoptBtt(document);
     }
@@ -729,9 +740,10 @@ void BringUpSerial::ConfirmBttDigest(std::string_view reply,bool boot){
 }
 void BringUpSerial::VerifyBttDigest(uint32_t value,bool boot){
     const auto rejected=[&](){FailBttLoad("BTT runtime confirmation mismatch; prior host draft retained",true);};
-    btt::Document document;btt::Workspace work;btt::Pattern pattern;
-    if(btt::Validate(btt_received_,document,work)!=btt::Result::Ok ||
-       btt::Materialize(document,btt_pattern_,pattern,work)!=btt::Result::Ok ||
+    if(!btt_received_){rejected();return;}
+    const auto& document=*btt_received_;
+    btt::Workspace work;btt::Pattern pattern;
+    if(btt::Materialize(document,btt_pattern_,pattern,work)!=btt::Result::Ok ||
        !pattern.rows || pattern.rows>BroTracker::kRealtimePatternRowCapacity ||
        !pattern.channels || pattern.channels>BroTracker::kRealtimePatternChannelCapacity ||
        !BroTracker::ValidInteractiveTempo(document.bpm)){rejected();return;}
@@ -823,8 +835,13 @@ void BringUpSerial::AdoptBtt(const btt::Document& document){
         btt_restore_pending_=btt_restoring_=btt_restore_hold_=false;
         return;
     }
-    if(btt_working_.AdoptCandidate(btt_received_)!=btt::Result::Ok){FailBttLoad("Host BTT adoption failed; prior host draft retained",true);return;}
-    const auto bytes=document.saved_bytes,crc=document.whole_crc;
+    InstallBtt(document.saved_bytes,document.whole_crc);
+}
+void BringUpSerial::InstallBtt(uint32_t bytes,uint32_t crc){
+    const auto expected_raw=restart_restoring_?std::optional<uint32_t>{restart_read_.raw}:std::nullopt;
+    if(btt_working_.AdoptCandidate(btt_received_->backing,expected_raw)!=btt::Result::Ok){
+        FailBttLoad("Host BTT adoption failed; prior host draft retained",true);return;
+    }
     const bool restored=btt_restoring_;
     // A successful host replacement establishes a new document lifetime, even
     // when the tune ID or pathname matches. Failed loads never reach this point.

@@ -42,28 +42,28 @@ struct Entry {
 // The storage owner supplies the same stopped admission gate and scratch
 // used for a standalone Pattern read. Import into the Tune stays host-owned.
 template<class Files, class Backend>
-PatternFileResult OpenPatternFile(const Query& query, RequestId id, bool ready, uint32_t now,
+PatternFileResult OpenPatternFile(const Query& query, RequestId id, uint64_t epoch, bool ready, uint32_t now,
                                   BinaryPattern::Context current, Files& files, Backend& backend,
                                   RealtimePattern& scratch, BinaryPattern::Readback& readback) noexcept {
-    if (query.operation != Operation::ReadPatternFile || !id || !ValidPatternTarget(query.directory))
+    if (query.operation != Operation::ReadPatternFile || !id || !epoch || !ValidPatternTarget(query.directory))
         return PatternFileResult::Invalid;
     if (!ready || readback.Active()) return PatternFileResult::Busy;
     uint32_t tempo = 0;
     const auto result = files.LoadRelative(backend, query.directory, scratch, tempo);
     if (result != PatternFileResult::Ok) return result;
-    const auto staged = readback.Stage(id, current, scratch, tempo, now, false);
+    const auto staged = readback.Stage(id, epoch, current, scratch, tempo, now, false);
     return staged == PublicationStatus::Receiving ? PatternFileResult::Ok :
         staged == PublicationStatus::Dimensions ? PatternFileResult::Invalid : PatternFileResult::Busy;
 }
 
-bool WritePatternFileFailure(const BinaryUsb::Device&, Packet&, RequestId, uint32_t epoch,
+bool WritePatternFileFailure(const BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch,
                              PatternFileResult) noexcept;
 bool ReadPatternFileFailure(const BinaryUsb::Host&, const Frame&, RequestId,
                             PatternFileResult&) noexcept;
 
 bool WriteQuery(const BinaryUsb::Host&, Packet&, RequestId, const Query&) noexcept;
 BinaryUsb::Result Admit(BinaryUsb::Device&, const Frame&, Query&) noexcept;
-bool WritePage(const BinaryUsb::Device&, Packet&, RequestId, uint32_t epoch, Operation,
+bool WritePage(const BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch, Operation,
                const Page&, unsigned index, bool first, bool last) noexcept;
 bool Append(Packet&, const Entry&) noexcept;
 using SendFrame = bool (*)(void*, const Frame&);
@@ -71,7 +71,7 @@ enum class SendResult { Pending, Complete, Invalid };
 struct PageCursor {
     uint8_t index = 0;
     bool started = false, complete = false;
-    SendResult Step(BinaryUsb::Device&, Packet&, RequestId, uint32_t epoch, Operation, Page,
+    SendResult Step(BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch, Operation, Page,
                     const PatternDirectoryPage*, const WavBrowsePage*, SendFrame, void*) noexcept;
 };
 
@@ -98,7 +98,7 @@ public:
     ReceiveResult Receive(BinaryUsb::Host&, const Frame&, WavBrowsePage&, Status&) noexcept;
 private:
     RequestId request_ = 0;
-    uint32_t epoch_ = 0;
+    uint64_t epoch_ = 0;
     bool started_ = false;
 };
 
@@ -113,7 +113,7 @@ public:
     ReceiveResult Receive(BinaryUsb::Host&, const Frame&, PatternDirectoryPage&, Status&) noexcept;
 private:
     RequestId request_ = 0;
-    uint32_t epoch_ = 0;
+    uint64_t epoch_ = 0;
     Operation operation_ = Operation::PatternList;
     bool started_ = false;
 };
@@ -122,48 +122,48 @@ private:
 class Readiness {
 public:
     explicit Readiness(StorageReadyWait& wait) noexcept : wait_(wait) {}
-    bool Begin(Operation, RequestId, uint32_t epoch, uint32_t now) noexcept;
+    bool Begin(Operation, RequestId, uint64_t epoch, uint32_t now) noexcept;
     SendResult Step(BinaryUsb::Device&, Packet&, uint32_t now, bool available, bool ready,
                     SendFrame, void*) noexcept;
 private:
     StorageReadyWait& wait_;
     RequestId id_ = 0;
-    uint32_t epoch_ = 0;
+    uint64_t epoch_ = 0;
     Operation operation_ = Operation::SdStatus;
     Status status_ = Status::Busy;
     bool decided_ = false, waiting_ = false;
 };
 
-bool WriteInspection(const BinaryUsb::Device&, Packet&, RequestId, uint32_t epoch,
+bool WriteInspection(const BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch,
                      const BttTargetFacts&) noexcept;
 bool ReadInspection(const BinaryUsb::Host&, const Frame&, RequestId, BttTargetFacts&) noexcept;
-bool WriteNamedReply(const BinaryUsb::Device&, Packet&, RequestId, uint32_t epoch, Operation,
+bool WriteNamedReply(const BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch, Operation,
                      const BttCommitFacts&) noexcept;
 bool ReadNamedReply(const BinaryUsb::Host&, const Frame&, RequestId, Operation,
                     const Bulk::Id&, BttCommitFacts&) noexcept;
-bool WriteLoadReply(const BinaryUsb::Device&, Packet&, RequestId, uint32_t epoch, Operation,
+bool WriteLoadReply(const BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch, Operation,
                     LoadStatus, RequestId target, uint32_t generation, uint32_t pattern) noexcept;
 bool ReadLoadReply(const BinaryUsb::Host&, const Frame&, RequestId, Operation, LoadStatus&,
                    RequestId& target, uint32_t& generation, uint32_t& pattern) noexcept;
-LoadStatus CancelPatternRead(BinaryUsb::Device&, const Query&, uint32_t read_epoch,
+LoadStatus CancelPatternRead(BinaryUsb::Device&, const Query&, uint64_t read_epoch,
                              BinaryPattern::Readback&) noexcept;
 
 template<class Loader>
 class TuneLoad {
 public:
     explicit TuneLoad(Loader& loader) noexcept : loader_(loader) {}
-    bool Begin(const Query& query, RequestId id, uint32_t epoch, bool ready) noexcept {
+    bool Begin(const Query& query, RequestId id, uint64_t epoch, bool ready) noexcept {
         if (id_ || !id || !epoch || query.operation != Operation::LoadTune ||
             !ValidBttTarget(query.directory)) return false;
         char path[kSamplePathMaximum + 1]{};
         std::memcpy(path, query.directory.data(), query.directory.size());
         id_ = id;
         epoch_ = epoch;
-        admitted_ = loader_.Begin(path, 0, ready, {epoch, id});
+        admitted_ = loader_.Begin(path, 0, ready, {uint32_t(epoch >> 32), uint32_t(epoch)});
         cancelled_ = false;
         return true;
     }
-    LoadStatus Cancel(const Query& query, uint32_t epoch) noexcept {
+    LoadStatus Cancel(const Query& query, uint64_t epoch) noexcept {
         if (query.operation != Operation::CancelLoad || !admitted_ || epoch != epoch_ ||
             !id_ || query.offset != id_) return LoadStatus::OutcomeUnknown;
         using Phase = decltype(loader_.phase());
@@ -197,7 +197,7 @@ public:
 private:
     Loader& loader_;
     RequestId id_ = 0;
-    uint32_t epoch_ = 0;
+    uint64_t epoch_ = 0;
     bool admitted_ = false, cancelled_ = false;
 };
 
@@ -224,7 +224,7 @@ template<class Loader>
 class Inspection {
 public:
     explicit Inspection(Loader& loader) noexcept : loader_(loader) {}
-    bool Begin(const Query& query, RequestId id, uint32_t epoch, bool ready) noexcept {
+    bool Begin(const Query& query, RequestId id, uint64_t epoch, bool ready) noexcept {
         if (id_ || !id || !epoch || query.operation != Operation::InspectTune ||
             !ValidBttTarget(query.directory)) return false;
         char path[kSamplePathMaximum + 1]{};
@@ -254,7 +254,7 @@ public:
 private:
     Loader& loader_;
     RequestId id_ = 0;
-    uint32_t epoch_ = 0;
+    uint64_t epoch_ = 0;
     BttTargetStatus status_ = BttTargetStatus::Idle;
 };
 
@@ -276,7 +276,7 @@ template<class Job>
 class CooperativeBrowse {
 public:
     explicit CooperativeBrowse(Job& job) noexcept : job_(job) {}
-    bool Begin(const Query& query, RequestId id, uint32_t epoch, bool ready) noexcept {
+    bool Begin(const Query& query, RequestId id, uint64_t epoch, bool ready) noexcept {
         if (id_ || !id || !epoch || job_.Busy() || job_.Done() ||
             query.operation != Operation::SampleBrowse || !ValidWavDirectory(query.directory) ||
             query.offset % 32 || (query.fallback && query.offset)) return false;
@@ -319,7 +319,7 @@ private:
     Job& job_;
     PageCursor cursor_{};
     RequestId id_ = 0;
-    uint32_t epoch_ = 0;
+    uint64_t epoch_ = 0;
     bool running_ = false;
 };
 

@@ -100,7 +100,7 @@ struct BttWorkingTune::State {
 BttWorkingTune::BttWorkingTune()=default;
 BttWorkingTune::~BttWorkingTune()=default;
 
-btt::Result BttWorkingTune::AdoptCandidate(const btt::ReaderOwner& source) {
+btt::Result BttWorkingTune::AdoptCandidate(const btt::ReaderOwner& source, std::optional<uint32_t> expected_raw_crc) {
     if(!source)return btt::Result::Backing;
     if(source->size()<32)return btt::Result::Invalid;
     if(source->size()>kMaxBytes || revision_==UINT64_MAX)return btt::Result::Capacity;
@@ -112,8 +112,11 @@ btt::Result BttWorkingTune::AdoptCandidate(const btt::ReaderOwner& source) {
             at+=n;
         }
         auto candidate=std::make_unique<State>();btt::Workspace work;
-        auto result=btt::Validate(std::make_shared<RamReader>(std::move(bytes)),candidate->document,work);
+        uint32_t raw_crc=0;
+        auto result=btt::Validate(std::make_shared<RamReader>(std::move(bytes)),candidate->document,work,
+            {},expected_raw_crc?&raw_crc:nullptr);
         if(result!=btt::Result::Ok)return result;
+        if(expected_raw_crc && raw_crc!=*expected_raw_crc)return btt::Result::Invalid;
         const auto& d=candidate->document;
         auto& settings=candidate->settings;
         settings.bpm=d.bpm;settings.channels=d.channels;settings.next_instrument=d.next_instrument;

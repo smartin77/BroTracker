@@ -43,26 +43,26 @@ bool PatternReply(Message message) {
 
 bool TransferSize(Message message, unsigned size) {
     switch (message) {
-    case Message::TransferOpen: return size >= 73 && size <= 402;
-    case Message::TransferAccept: return size >= 60 && size <= 389;
-    case Message::TransferData: return size >= 21 && size <= Bulk::kPayload;
-    case Message::TransferWindow: return size == 28;
+    case Message::TransferOpen: return size >= 57 && size <= 386;
+    case Message::TransferAccept: return size >= 44 && size <= 373;
+    case Message::TransferData: return size >= 5 && size <= kBttDataPayload;
+    case Message::TransferWindow: return size == 12;
     case Message::TransferEnd:
-    case Message::TransferVerified: return size == 24;
+    case Message::TransferVerified: return size == 8;
     case Message::TransferCommit:
     case Message::TransferCancel:
-    case Message::TransferCancelled: return size == 16;
+    case Message::TransferCancelled: return size == 0;
     case Message::TransferResult:
     case Message::TransferError:
-    case Message::TransferStatus: return size == 52;
-    case Message::TransferKeepalive: return size == 21;
+    case Message::TransferStatus: return size == 36;
+    case Message::TransferKeepalive: return size == 5;
     default: return false;
     }
 }
 
 bool Valid(const Frame& frame) {
     const auto size = frame.body.size;
-    if (frame.flags || (size && !frame.body.data) || size > Bulk::kPayload) return false;
+    if (frame.flags || (size && !frame.body.data) || size > kMaxPayload) return false;
     switch (frame.message) {
     case Message::Hello:
         return !frame.request && !frame.epoch && size == 12 && Read(frame.body.data + 4, 8);
@@ -75,42 +75,42 @@ bool Valid(const Frame& frame) {
     case Message::StateConfirmed:
         return !frame.request && frame.epoch && size == 24;
     case Message::Stop:
-        return frame.request && frame.epoch && size == 16;
+        return frame.request && frame.epoch && size == 0;
     case Message::Result:
-        return frame.request && frame.epoch && size == 17 &&
-            ApplicationResult(Result(frame.body.data[16]));
-    case Message::PatternBegin: return frame.request && frame.epoch && size == 44;
-    case Message::PatternRead: return frame.request && frame.epoch && size == 29 && frame.body.data[28] <= 1;
+        return frame.request && frame.epoch && size == 1 &&
+            ApplicationResult(Result(frame.body.data[0]));
+    case Message::PatternBegin: return frame.request && frame.epoch && size == 28;
+    case Message::PatternRead: return frame.request && frame.epoch && size == 13 && frame.body.data[12] <= 1;
     case Message::PatternCommit:
     case Message::PatternQuery:
-    case Message::PatternReadEnd: return frame.request && frame.epoch && size == 20;
+    case Message::PatternReadEnd: return frame.request && frame.epoch && size == 4;
     case Message::PatternBlock:
     case Message::PatternReadBlock:
-        return frame.request && frame.epoch && size >= 21 &&
-            ((size - 18 <= 3 * 64 && (size - 18) % 3 == 0) ||
-             (frame.message == Message::PatternBlock && size - 18 <= 5 * 64 && (size - 18) % 5 == 0));
-    case Message::PatternStatus: return frame.request && frame.epoch && size == 22;
-    case Message::PatternReadBegin: return frame.request && frame.epoch && size == 35 && frame.body.data[34] <= 1;
-    case Message::PatternEvent: return !frame.request && frame.epoch && size == 55;
-    case Message::PatternReceipt: return frame.request && frame.epoch && (size == 30 || size == 55);
-    case Message::PatternState: return frame.request && frame.epoch && size == 54;
-    case Message::SessionCommand: return frame.request && frame.epoch && size >= 17 && size <= 29;
-    case Message::SessionReply: return frame.request && frame.epoch && size >= 18 && size <= 297;
-    case Message::InstrumentCommand: return frame.request && frame.epoch && size >= 17;
-    case Message::InstrumentReply: return frame.request && frame.epoch && size >= 18;
-    case Message::TransportCommand: return frame.request && frame.epoch && size >= 17 && size <= 41;
-    case Message::TransportReply: return frame.request && frame.epoch && size >= 18;
-    case Message::Telemetry: return !frame.request && frame.epoch && size >= 17;
-    case Message::StartupReport: return !frame.request && frame.epoch && size >= 26;
-    case Message::TransportEvent: return !frame.request && frame.epoch && size == 29;
-    case Message::StorageCommand: return frame.request && frame.epoch && size >= 23 && size <= 309;
-    case Message::StorageReply: return frame.request && frame.epoch && size >= 27;
+        return frame.request && frame.epoch && size >= 5 &&
+            ((size - 2 <= 3 * 64 && (size - 2) % 3 == 0) ||
+             (frame.message == Message::PatternBlock && size - 2 <= 5 * 64 && (size - 2) % 5 == 0));
+    case Message::PatternStatus: return frame.request && frame.epoch && size == 6;
+    case Message::PatternReadBegin: return frame.request && frame.epoch && size == 19 && frame.body.data[18] <= 1;
+    case Message::PatternEvent: return !frame.request && frame.epoch && size == 39;
+    case Message::PatternReceipt: return frame.request && frame.epoch && (size == 14 || size == 39);
+    case Message::PatternState: return frame.request && frame.epoch && size == 38;
+    case Message::SessionCommand: return frame.request && frame.epoch && size >= 1 && size <= 13;
+    case Message::SessionReply: return frame.request && frame.epoch && size >= 2 && size <= 281;
+    case Message::InstrumentCommand: return frame.request && frame.epoch && size >= 1;
+    case Message::InstrumentReply: return frame.request && frame.epoch && size >= 2;
+    case Message::TransportCommand: return frame.request && frame.epoch && size >= 1 && size <= 25;
+    case Message::TransportReply: return frame.request && frame.epoch && size >= 2;
+    case Message::Telemetry: return !frame.request && frame.epoch && size >= 1;
+    case Message::StartupReport: return !frame.request && frame.epoch && size >= 10;
+    case Message::TransportEvent: return !frame.request && frame.epoch && size == 13;
+    case Message::StorageCommand: return frame.request && frame.epoch && size >= 7 && size <= 293;
+    case Message::StorageReply: return frame.request && frame.epoch && size >= 11;
     default:
         return frame.request && frame.epoch && TransferSize(frame.message, size);
     }
 }
 
-void Init(Control& control, Message message, uint32_t epoch, uint16_t size,
+void Init(Control& control, Message message, ConnectionSessionId epoch, uint16_t size,
           RequestId request = 0) {
     control.message = message;
     control.epoch = epoch;
@@ -137,7 +137,7 @@ unsigned Encode(const Frame& frame, uint8_t* wire, unsigned capacity) noexcept {
     header[1] = frame.flags;
     Write(header + kRequestOffset, frame.request, 4);
     Write(header + kLengthOffset, frame.body.size, 2);
-    Write(header + kEpochOffset, frame.epoch, 4);
+    Write(header + kEpochOffset, frame.epoch, 8);
     Bulk::Cobs::Writer writer(wire, capacity);
     uint32_t crc = Bulk::Crc(0xffffffffu, header, kHeader);
     crc = Bulk::Crc(crc, frame.body.data, frame.body.size) ^ 0xffffffffu;
@@ -154,14 +154,14 @@ bool IsTransfer(Message message) noexcept {
         (message >= Message::TransferOpen && message <= Message::TransferKeepalive);
 }
 
-unsigned EncodeTransfer(Message message, RequestId request, uint32_t epoch, Bulk::Payload body,
+unsigned EncodeTransfer(Message message, RequestId request, ConnectionSessionId epoch, Bulk::Payload body,
                         uint8_t* wire, unsigned capacity) noexcept {
     if (!request || !epoch || !TransferSize(message, body.size) || !body.context || !body.byte ||
         !wire || capacity < 2) return 0;
     uint8_t header[kHeader]{uint8_t(message)};
     Write(header + kRequestOffset, request, 4);
     Write(header + kLengthOffset, body.size, 2);
-    Write(header + kEpochOffset, epoch, 4);
+    Write(header + kEpochOffset, epoch, 8);
     Bulk::Cobs::Writer writer(wire, capacity);
     auto crc = Bulk::Crc(0xffffffffu, header, kHeader);
     for (auto byte : header) if (!writer.Put(byte)) return 0;
@@ -202,7 +202,7 @@ Decoder::Event Decoder::Feed(uint8_t byte, uint8_t* raw, Frame& frame) noexcept 
         if (used_ == kHeader + size + kCrc &&
             (crc_ ^ 0xffffffffu) == Read(raw + used_ - kCrc, kCrc)) {
             const Frame candidate{Message(raw[0]), raw[1], RequestId(Read(raw + kRequestOffset, 4)),
-                                  uint32_t(Read(raw + kEpochOffset, 4)), {raw + kHeader, size}};
+                                  Read(raw + kEpochOffset, 8), {raw + kHeader, size}};
             if (Valid(candidate)) {
                 frame = candidate;
                 event = Event::Frame;
@@ -258,12 +258,12 @@ bool Host::StampPattern(Frame& frame) const noexcept {
     if (phase_ != Phase::Ready || !PatternCommand(frame.message) || !requests_.Owns(frame.request))
         return false;
     frame.epoch = epoch_;
-    return Valid(frame) && MatchesBoot(frame, boot_);
+    return Valid(frame);
 }
 
 bool Host::MatchPattern(const Frame& frame) const noexcept {
     return phase_ == Phase::Ready && frame.epoch == epoch_ && PatternReply(frame.message) &&
-        Valid(frame) && MatchesBoot(frame, boot_) &&
+        Valid(frame) &&
         (frame.message == Message::PatternEvent || requests_.Owns(frame.request));
 }
 
@@ -305,17 +305,16 @@ bool Host::Receive(const Frame& frame, Control& reply) noexcept {
         return true;
     }
     return phase_ == Phase::Ready && frame.message == Message::Result &&
-        frame.epoch == epoch_ && MatchesBoot(frame, boot_) &&
+        frame.epoch == epoch_ &&
         requests_.OwnsPriority(frame.request) &&
-        requests_.Observe(frame.request, Result(frame.body.data[16]));
+        requests_.Observe(frame.request, Result(frame.body.data[0]));
 }
 
 bool Host::Stop(Control& stop) noexcept {
     if (phase_ != Phase::Ready) return false;
     const RequestId request = requests_.Issue(true);
     if (!request) return false;
-    Init(stop, Message::Stop, epoch_, 16, request);
-    std::copy(boot_.begin(), boot_.end(), stop.body.begin());
+    Init(stop, Message::Stop, epoch_, 0, request);
     return true;
 }
 
@@ -327,7 +326,7 @@ bool Host::StampTransport(Frame& frame) const noexcept {
     if (!ReadyEpoch() || frame.message != Message::TransportCommand ||
         !requests_.Owns(frame.request) || requests_.OwnsPriority(frame.request)) return false;
     frame.epoch = epoch_;
-    return Valid(frame) && MatchesBoot(frame, boot_);
+    return Valid(frame);
 }
 
 bool Host::MatchTransport(const Frame& frame) const noexcept {
@@ -335,12 +334,12 @@ bool Host::MatchTransport(const Frame& frame) const noexcept {
     if (frame.message != Message::Telemetry && frame.message != Message::TransportEvent &&
         frame.message != Message::StartupReport && (frame.message != Message::TransportReply ||
         !requests_.Owns(frame.request) || requests_.OwnsPriority(frame.request))) return false;
-    return MatchesBoot(frame, boot_);
+    return true;
 }
 
 Result Device::AdmitTransport(const Frame& frame) noexcept {
     if (!ReadyEpoch() || frame.epoch != epoch_ || frame.message != Message::TransportCommand ||
-        !Valid(frame) || !MatchesBoot(frame, boot_)) return Result::Ignored;
+        !Valid(frame)) return Result::Ignored;
     return requests_.Admit(frame.request, false);
 }
 
@@ -350,7 +349,7 @@ bool Device::StampTransport(Frame& frame) const noexcept {
         frame.message != Message::StartupReport && (frame.message != Message::TransportReply ||
         !requests_.Owns(frame.request) || requests_.OwnsPriority(frame.request))) return false;
     frame.epoch = epoch_;
-    return Valid(frame) && MatchesBoot(frame, boot_);
+    return Valid(frame);
 }
 
 void Host::Disconnect() noexcept {
@@ -360,12 +359,14 @@ void Host::Disconnect() noexcept {
     requests_.Reset();
 }
 
+// The platform supplies fresh 128-bit hardware entropy once per Teensy boot.
+Device::Device(const BootId& boot) noexcept
+    : boot_(boot), epoch_(Read(boot.data(), 8) ^ Read(boot.data() + 8, 8)) {}
+
 void Device::Connect() noexcept {
-    if (phase_ == Phase::Closed && HasBoot(boot_) &&
-        epoch_ != std::numeric_limits<uint32_t>::max()) {
-        ++epoch_;
-        phase_ = Phase::Hello;
-    }
+    if (phase_ != Phase::Closed || !HasBoot(boot_)) return;
+    if (++epoch_ == 0) ++epoch_;
+    phase_ = Phase::Hello;
 }
 
 void Device::Disconnect() noexcept {
@@ -404,26 +405,25 @@ bool Device::Receive(const Frame& frame, Control& reply) noexcept {
 
 Result Device::AdmitStop(const Frame& frame) noexcept {
     if (phase_ != Phase::Ready || frame.message != Message::Stop || !Valid(frame) ||
-        frame.epoch != epoch_ || !MatchesBoot(frame, boot_)) return Result::Ignored;
+        frame.epoch != epoch_) return Result::Ignored;
     return requests_.Admit(frame.request, true);
 }
 
-bool Device::ObserveStop(uint32_t epoch, RequestId id, Result result) noexcept {
+bool Device::ObserveStop(ConnectionSessionId epoch, RequestId id, Result result) noexcept {
     return phase_ == Phase::Ready && epoch == epoch_ && requests_.OwnsPriority(id) &&
         requests_.Observe(id, result);
 }
 
-bool Device::StopResult(uint32_t epoch, RequestId id, Result result, Control& reply) const noexcept {
+bool Device::StopResult(ConnectionSessionId epoch, RequestId id, Result result, Control& reply) const noexcept {
     if (phase_ != Phase::Ready || epoch != epoch_ || !id || !ApplicationResult(result)) return false;
-    Init(reply, Message::Result, epoch_, 17, id);
-    std::copy(boot_.begin(), boot_.end(), reply.body.begin());
-    reply.body[16] = uint8_t(result);
+    Init(reply, Message::Result, epoch_, 1, id);
+    reply.body[0] = uint8_t(result);
     return true;
 }
 
 bool Device::MatchPattern(const Frame& frame) const noexcept {
     return phase_ == Phase::Ready && frame.epoch == epoch_ && PatternCommand(frame.message) &&
-        Valid(frame) && MatchesBoot(frame, boot_);
+        Valid(frame);
 }
 
 Result Device::AdmitPattern(const Frame& frame) noexcept {
@@ -435,7 +435,7 @@ Result Device::AdmitPattern(const Frame& frame) noexcept {
 
 Result Device::AdmitTransfer(const Frame& frame) noexcept {
     if (phase_ != Phase::Ready || frame.message != Message::TransferOpen || frame.epoch != epoch_ ||
-        !Valid(frame) || !MatchesBoot(frame, boot_)) return Result::Ignored;
+        !Valid(frame)) return Result::Ignored;
     return requests_.Admit(frame.request, false);
 }
 
@@ -443,86 +443,87 @@ bool Host::StampSession(Frame& frame) const noexcept {
     if (phase_ != Phase::Ready || frame.message != Message::SessionCommand || !requests_.Owns(frame.request))
         return false;
     frame.epoch = epoch_;
-    return Valid(frame) && MatchesBoot(frame, boot_);
+    return Valid(frame);
 }
 
 bool Host::MatchSession(const Frame& frame) const noexcept {
     return phase_ == Phase::Ready && frame.message == Message::SessionReply &&
-        frame.epoch == epoch_ && requests_.Owns(frame.request) && Valid(frame) && MatchesBoot(frame, boot_);
+        frame.epoch == epoch_ && requests_.Owns(frame.request) && Valid(frame);
 }
 
 Result Device::AdmitSession(const Frame& frame) noexcept {
     if (phase_ != Phase::Ready || frame.message != Message::SessionCommand ||
-        frame.epoch != epoch_ || !Valid(frame) || !MatchesBoot(frame, boot_)) return Result::Ignored;
+        frame.epoch != epoch_ || !Valid(frame)) return Result::Ignored;
     return requests_.Admit(frame.request, false);
 }
 
 bool Device::StampSession(Frame& frame) const noexcept {
     if (phase_ != Phase::Ready || frame.message != Message::SessionReply || frame.epoch != epoch_) return false;
-    return Valid(frame) && MatchesBoot(frame, boot_);
+    return Valid(frame);
 }
 
 bool Host::StampStorage(Frame& frame) const noexcept {
     if (phase_ != Phase::Ready || frame.message != Message::StorageCommand || !requests_.Owns(frame.request))
         return false;
     frame.epoch = epoch_;
-    return Valid(frame) && MatchesBoot(frame, boot_);
+    return Valid(frame);
 }
 
 bool Host::MatchStorage(const Frame& frame) const noexcept {
     return phase_ == Phase::Ready && frame.message == Message::StorageReply &&
-        frame.epoch == epoch_ && requests_.Owns(frame.request) && Valid(frame) && MatchesBoot(frame, boot_);
+        frame.epoch == epoch_ && requests_.Owns(frame.request) && Valid(frame);
 }
 
 Result Device::AdmitStorage(const Frame& frame) noexcept {
     if (phase_ != Phase::Ready || frame.message != Message::StorageCommand ||
-        frame.epoch != epoch_ || !Valid(frame) || !MatchesBoot(frame, boot_)) return Result::Ignored;
+        frame.epoch != epoch_ || !Valid(frame)) return Result::Ignored;
     return requests_.Admit(frame.request, false);
 }
 
 bool Device::StampStorage(Frame& frame) const noexcept {
     return phase_ == Phase::Ready && frame.message == Message::StorageReply && frame.epoch == epoch_ &&
-        requests_.Owns(frame.request) && Valid(frame) && MatchesBoot(frame, boot_);
+        requests_.Owns(frame.request) && Valid(frame);
 }
 
 bool Host::StampInstrument(Frame& frame) const noexcept {
     if (phase_ != Phase::Ready || frame.message != Message::InstrumentCommand || (!requests_.Owns(frame.request) || requests_.OwnsPriority(frame.request)))
         return false;
     frame.epoch = epoch_;
-    return Valid(frame) && MatchesBoot(frame, boot_);
+    return Valid(frame);
 }
 
 bool Host::MatchInstrument(const Frame& frame) const noexcept {
     return phase_ == Phase::Ready && frame.message == Message::InstrumentReply &&
         frame.epoch == epoch_ && requests_.Owns(frame.request) && !requests_.OwnsPriority(frame.request) &&
-        Valid(frame) && MatchesBoot(frame, boot_);
+        Valid(frame);
 }
 
 Result Device::AdmitInstrument(const Frame& frame) noexcept {
     if (phase_ != Phase::Ready || frame.message != Message::InstrumentCommand ||
-        frame.epoch != epoch_ || !Valid(frame) || !MatchesBoot(frame, boot_)) return Result::Ignored;
+        frame.epoch != epoch_ || !Valid(frame)) return Result::Ignored;
     return requests_.Admit(frame.request, false);
 }
 
 bool Device::StampInstrument(Frame& frame) const noexcept {
     return phase_ == Phase::Ready && frame.message == Message::InstrumentReply && frame.epoch == epoch_ &&
         requests_.Owns(frame.request) && !requests_.OwnsPriority(frame.request) &&
-        Valid(frame) && MatchesBoot(frame, boot_);
+        Valid(frame);
 }
 
 bool Device::OwnsPattern(const Frame& frame) const noexcept {
     return MatchPattern(frame) && requests_.Owns(frame.request);
 }
 
-bool Device::FinishPattern(uint32_t epoch, RequestId id) noexcept {
+bool Device::FinishPattern(ConnectionSessionId epoch, RequestId id) noexcept {
     return phase_ == Phase::Ready && epoch == epoch_ && requests_.Owns(id) &&
         requests_.Observe(id, Result::Completed);
 }
 
 bool Device::StampPattern(Frame& frame) const noexcept {
-    if (phase_ != Phase::Ready || !PatternReply(frame.message)) return false;
+    if (phase_ != Phase::Ready || !PatternReply(frame.message) ||
+        (frame.epoch && frame.epoch != epoch_)) return false;
     frame.epoch = epoch_;
-    return Valid(frame) && MatchesBoot(frame, boot_);
+    return Valid(frame);
 }
 
 }

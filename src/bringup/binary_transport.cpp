@@ -6,7 +6,7 @@
 namespace BroTracker::BinaryTransport {
 namespace {
 using BinaryUsb::Message;
-constexpr unsigned kPrefix = 17, kPosition = 26, kReply = kPrefix + 2 + kPosition + 10 + 24;
+constexpr unsigned kPrefix = 1, kPosition = 26, kReply = kPrefix + 2 + kPosition + 10 + 24;
 
 struct Writer {
     uint8_t* cursor;
@@ -111,7 +111,7 @@ bool GetPosition(Reader& in, Position& position) noexcept {
 
 bool WriteCommand(const BinaryUsb::Host& host, Packet& packet, RequestId id, const Command& command) noexcept {
     if (!Valid(command)) return false;
-    Writer out{packet.Init(Message::TransportCommand, id, CommandSize(command.operation), host.Boot())};
+    Writer out{packet.Init(Message::TransportCommand, id, CommandSize(command.operation))};
     out.Put(uint8_t(command.operation));
     switch (command.operation) {
     case Operation::Gains:
@@ -130,7 +130,7 @@ bool WriteCommand(const BinaryUsb::Host& host, Packet& packet, RequestId id, con
 Result Admit(BinaryUsb::Device& device, const Frame& frame, Command& command) noexcept {
     if (frame.message != Message::TransportCommand || !frame.body.data ||
         frame.body.size < kPrefix) return Result::Ignored;
-    Reader in{frame.body.data + 16};
+    Reader in{frame.body.data};
     Command next{Operation(in.Get())};
     if (frame.body.size != CommandSize(next.operation)) return Result::Ignored;
     switch (next.operation) {
@@ -157,7 +157,7 @@ Position FromSnapshot(const PatternBringUpStatus& state) noexcept {
 
 bool WritePosition(const BinaryUsb::Device& device, Packet& packet, const Position& position) noexcept {
     if (!Valid(position)) return false;
-    Writer out{packet.Init(Message::Telemetry, 0, kPrefix + kPosition, device.Boot())};
+    Writer out{packet.Init(Message::Telemetry, 0, kPrefix + kPosition)};
     out.Put(0);
     PutPosition(out, position);
     return device.StampTransport(packet.frame);
@@ -166,7 +166,7 @@ bool WritePosition(const BinaryUsb::Device& device, Packet& packet, const Positi
 bool ReadPosition(const BinaryUsb::Host& host, const Frame& frame, uint32_t activation,
                   uint64_t origin, unsigned entry, Position& position) noexcept {
     if (frame.message != Message::Telemetry || frame.body.size != kPrefix + kPosition ||
-        !host.MatchTransport(frame) || frame.body.data[16]) return false;
+        !host.MatchTransport(frame) || frame.body.data[0]) return false;
     Reader in{frame.body.data + kPrefix};
     Position next;
     if (!GetPosition(in, next) || next.activation != activation) return false;
@@ -178,7 +178,7 @@ bool ReadPosition(const BinaryUsb::Host& host, const Frame& frame, uint32_t acti
 }
 
 bool WriteMeter(const BinaryUsb::Device& device, Packet& packet, const Meter& meter) noexcept {
-    Writer out{packet.Init(Message::Telemetry, 0, kPrefix + 17, device.Boot())};
+    Writer out{packet.Init(Message::Telemetry, 0, kPrefix + 17)};
     out.Put(1);
     for (auto peak : meter.peaks) out.Put(peak, 2);
     out.Put(meter.midi_activity);
@@ -187,7 +187,7 @@ bool WriteMeter(const BinaryUsb::Device& device, Packet& packet, const Meter& me
 
 bool ReadMeter(const BinaryUsb::Host& host, const Frame& frame, Meter& meter) noexcept {
     if (frame.message != Message::Telemetry || frame.body.size != kPrefix + 17 ||
-        !host.MatchTransport(frame) || frame.body.data[16] != 1) return false;
+        !host.MatchTransport(frame) || frame.body.data[0] != 1) return false;
     Reader in{frame.body.data + kPrefix};
     for (auto& peak : meter.peaks) peak = uint16_t(in.Get(2));
     meter.midi_activity = uint8_t(in.Get());
@@ -195,7 +195,7 @@ bool ReadMeter(const BinaryUsb::Host& host, const Frame& frame, Meter& meter) no
 }
 
 bool WritePerformance(const BinaryUsb::Device& device, Packet& packet, const PatternPerformance& perf) noexcept {
-    Writer out{packet.Init(Message::Telemetry, 0, kPrefix + 24, device.Boot())};
+    Writer out{packet.Init(Message::Telemetry, 0, kPrefix + 24)};
     out.Put(2);
     for (auto count : {perf.callbacks, perf.steady_callbacks, perf.initialization_cycles,
                        perf.maximum_cycles, perf.over_budget, perf.budget_cycles}) out.Put(count, 4);
@@ -204,7 +204,7 @@ bool WritePerformance(const BinaryUsb::Device& device, Packet& packet, const Pat
 
 bool ReadPerformance(const BinaryUsb::Host& host, const Frame& frame, PatternPerformance& perf) noexcept {
     if (frame.message != Message::Telemetry || frame.body.size != kPrefix + 24 ||
-        !host.MatchTransport(frame) || frame.body.data[16] != 2) return false;
+        !host.MatchTransport(frame) || frame.body.data[0] != 2) return false;
     Reader in{frame.body.data + kPrefix};
     PatternPerformance next{uint32_t(in.Get(4)), uint32_t(in.Get(4)), uint32_t(in.Get(4)),
                             uint32_t(in.Get(4)), uint32_t(in.Get(4)), uint32_t(in.Get(4))};
@@ -216,7 +216,7 @@ bool ReadPerformance(const BinaryUsb::Host& host, const Frame& frame, PatternPer
 
 bool WriteDiagnostics(const BinaryUsb::Device& device, Packet& packet, RequestId id,
                       const Diagnostics& diagnostics) noexcept {
-    Writer out{packet.Init(Message::TransportReply, id, kDiagnostics + (diagnostics.tx_available ? kTxMetrics : 0), device.Boot())};
+    Writer out{packet.Init(Message::TransportReply, id, kDiagnostics + (diagnostics.tx_available ? kTxMetrics : 0))};
     out.Put(uint8_t(Operation::Diagnostics));
     for (auto member : kCounters) out.Put(diagnostics.*member, 4);
     out.Put(diagnostics.midi_output);
@@ -238,7 +238,7 @@ bool ReadDiagnostics(BinaryUsb::Host& host, const Frame& frame, RequestId id,
     if (frame.message != Message::TransportReply || frame.request != id ||
         (frame.body.size != kDiagnostics && frame.body.size != kDiagnostics + kTxMetrics) ||
         !host.MatchTransport(frame) ||
-        frame.body.data[16] != uint8_t(Operation::Diagnostics)) return false;
+        frame.body.data[0] != uint8_t(Operation::Diagnostics)) return false;
     Reader in{frame.body.data + kPrefix};
     Diagnostics next;
     for (auto member : kCounters) next.*member = uint32_t(in.Get(4));
@@ -293,7 +293,7 @@ AudioSelectionResult AudioResult(const char* error) noexcept {
 bool WriteDeviceStatus(const BinaryUsb::Device& device, Packet& packet, RequestId id, Operation operation,
                        const DeviceStatus& status) noexcept {
     if (!DeviceOperation(operation) || !Valid(status)) return false;
-    Writer out{packet.Init(Message::TransportReply, id, kDeviceStatus, device.Boot())};
+    Writer out{packet.Init(Message::TransportReply, id, kDeviceStatus)};
     out.Put(uint8_t(operation));
     for (unsigned i = 0; i < 10; ++i) out.Put(uint8_t(status.board[i]));
     out.Put(uint8_t(status.route));
@@ -310,7 +310,7 @@ bool ReadDeviceStatus(BinaryUsb::Host& host, const Frame& frame, RequestId id, O
                       DeviceStatus& status) noexcept {
     if (!DeviceOperation(operation) || frame.message != Message::TransportReply || frame.request != id ||
         frame.body.size != kDeviceStatus || !host.MatchTransport(frame) ||
-        frame.body.data[16] != uint8_t(operation)) return false;
+        frame.body.data[0] != uint8_t(operation)) return false;
     Reader in{frame.body.data + kPrefix};
     DeviceStatus next;
     for (unsigned i = 0; i < 10; ++i) next.board[i] = char(in.Get());
@@ -339,7 +339,7 @@ bool StartupFrame(const BinaryUsb::Host& host, const Frame& frame, StartupKind k
                   unsigned minimum, unsigned maximum) noexcept {
     return frame.message == Message::StartupReport && frame.body.size >= minimum &&
         frame.body.size <= maximum && host.MatchTransport(frame) &&
-        frame.body.data[16] == uint8_t(kind);
+        frame.body.data[0] == uint8_t(kind);
 }
 
 std::string_view StartupPath(const Frame& frame, unsigned prefix) noexcept {
@@ -354,7 +354,7 @@ bool WavStatusValid(uint8_t sd, WavBufferStatus wav) noexcept {
 bool WritePreparation(const BinaryUsb::Device& device, Packet& packet, const Preparation& report) noexcept {
     if ((!report.path.empty() && !ValidSamplePath(report.path)) ||
         !WavStatusValid(report.status, report.validation)) return false;
-    Writer out{packet.Init(Message::StartupReport, 0, kPreparationBytes + unsigned(report.path.size()), device.Boot())};
+    Writer out{packet.Init(Message::StartupReport, 0, kPreparationBytes + unsigned(report.path.size()))};
     out.Put(uint8_t(StartupKind::Preparation));
     out.Put(unsigned(report.attempted) | (unsigned(report.sd_ready) << 1) | (unsigned(report.checksum_valid) << 2));
     out.Put(report.status);
@@ -386,7 +386,7 @@ bool ReadPreparation(const BinaryUsb::Host& host, const Frame& frame, Preparatio
 
 bool WriteInspection(const BinaryUsb::Device& device, Packet& packet, const Inspection& report) noexcept {
     if (!ValidSamplePath(report.path) || !WavStatusValid(report.open_status, report.validation)) return false;
-    Writer out{packet.Init(Message::StartupReport, 0, kInspectionBytes + unsigned(report.path.size()), device.Boot())};
+    Writer out{packet.Init(Message::StartupReport, 0, kInspectionBytes + unsigned(report.path.size()))};
     out.Put(uint8_t(StartupKind::Inspection));
     const auto& m = report.metadata;
     out.Put(unsigned(m.file_known) | (unsigned(m.format_known) << 1) | (unsigned(m.data_known) << 2) |
@@ -433,7 +433,7 @@ bool ReadInspection(const BinaryUsb::Host& host, const Frame& frame, Inspection&
 
 bool WriteInspectionTotal(const BinaryUsb::Device& device, Packet& packet, const InspectionTotal& total) noexcept {
     if (!total.valid && total.bytes) return false;
-    Writer out{packet.Init(Message::StartupReport, 0, kTotalBytes, device.Boot())};
+    Writer out{packet.Init(Message::StartupReport, 0, kTotalBytes)};
     out.Put(uint8_t(StartupKind::Total));
     out.Put(total.valid);
     out.Put(total.bytes, 8);
@@ -451,7 +451,7 @@ bool ReadInspectionTotal(const BinaryUsb::Host& host, const Frame& frame, Inspec
 }
 
 bool WriteEvent(const BinaryUsb::Device& device, Packet& packet, const Event& event) noexcept {
-    Writer out{packet.Init(Message::TransportEvent, 0, 29, device.Boot())};
+    Writer out{packet.Init(Message::TransportEvent, 0, 13)};
     out.Put(event.failures, 4);
     out.Put(event.allocation_failures, 4);
     out.Put(uint8_t(event.fault));
@@ -465,7 +465,7 @@ bool WriteEvent(const BinaryUsb::Device& device, Packet& packet, const Event& ev
 
 bool ReadEvent(const BinaryUsb::Host& host, const Frame& frame, Event& event) noexcept {
     if (frame.message != Message::TransportEvent || !host.MatchTransport(frame)) return false;
-    Reader in{frame.body.data + 16};
+    Reader in{frame.body.data};
     const Event next{uint32_t(in.Get(4)), uint32_t(in.Get(4)), PatternFault(in.Get()),
         PatternFault(in.Get()), PatternPlayerStatus(in.Get()), uint8_t(in.Get())};
     if (in.Get() || next.fault > PatternFault::Allocation || next.last_fault > PatternFault::Allocation ||
@@ -483,7 +483,7 @@ Reply FromSnapshot(const PatternBringUpStatus& state, PatternRequestStatus admis
 bool WriteReply(const BinaryUsb::Device& device, Packet& packet, RequestId id, Operation operation,
                 const Reply& reply) noexcept {
     if (operation > Operation::Gains || !CommandSize(operation) || !Valid(reply.position)) return false;
-    Writer out{packet.Init(Message::TransportReply, id, kReply, device.Boot())};
+    Writer out{packet.Init(Message::TransportReply, id, kReply)};
     out.Put(uint8_t(operation));
     out.Put(uint8_t(reply.admission));
     out.Put(uint8_t(reply.application));
@@ -501,7 +501,7 @@ bool ReadReply(BinaryUsb::Host& host, const Frame& frame, RequestId id, Operatio
                Reply& reply) noexcept {
     if (frame.message != Message::TransportReply || frame.request != id ||
         frame.body.size != kReply || !host.MatchTransport(frame) ||
-        (operation > Operation::Gains || !CommandSize(operation)) || frame.body.data[16] != uint8_t(operation)) return false;
+        (operation > Operation::Gains || !CommandSize(operation)) || frame.body.data[0] != uint8_t(operation)) return false;
     Reader in{frame.body.data + kPrefix};
     Reply next;
     next.admission = PatternRequestStatus(in.Get());

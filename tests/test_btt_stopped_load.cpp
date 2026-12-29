@@ -2023,6 +2023,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     bool hold_commit_report=false;std::string held_commit_report,committed_context;
     std::vector<std::string> browser_files;bool hold_browser_pages=false;std::string held_browser_page;
     unsigned map_busy=0,context_busy=0;
+    unsigned host_wire_bytes=0, device_wire_bytes=0, dispatched_commands=0;
     Fixture& f;ExportPeer ascii;
     UsbPatternTargetState contextual_targets;
     bool contextual_cap=false, reject_target=false, drop_context_commit=false;
@@ -2282,6 +2283,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
     }
     void MuteState(){const auto state=f.control.Snapshot();ascii.rx+="BTMUTE1 STATE 1 "+std::to_string(state.applied_mute_id)+" "+std::to_string(state.next_mute_id)+" "+std::to_string(state.mute_mask)+"\n";}
     void Dispatch(const std::string& line){
+        ++dispatched_commands;
         if(ContextCommand(line))return;
         if(contextual_cap && (line=="BTTEST1 START" || line=="BTTEST1 CONTINUE" || line=="BTTEST1 PAUSE" || line=="BTTEST1 STOP")) {
             force_playing=line=="BTTEST1 START" || line=="BTTEST1 CONTINUE";
@@ -2572,6 +2574,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         if(write_stall)return 0;
         if(async_pending){const auto completed=async_pending;async_pending=0;return int(completed);}
         n=std::min(n,31u);
+        host_wire_bytes+=n;
         if(!owner.Legacy() && (upload_corrupt || upload_truncate)) {
             for(unsigned i=0;i<n;++i) {
                 upload_frame.push_back(uint8_t(p[i]));
@@ -2612,7 +2615,7 @@ struct BtxLoadPeer final:SerialTransport,ProductionBulkLink::Routing,bulk::Trans
         if(loading){if(f.load->phase()==LoadPhase::Ready){f.Commit();MuteState();handoff_schedule.Changed();if(f.load->NewSessionPending()){auto metadata=SessionMetadata();CHECK_EQ(f.load->CheckpointNew(metadata),PatternFileResult::Ok);}ascii.EnableEditing();loading=false;if(!drop_apply_notice)Status();drop_apply_notice=false;}else if(f.load->phase()==LoadPhase::Failed){loading=false;Status();}}
         owner.Service(*this,*this,now);
         if(!ascii.rx.empty()){const auto count=owner.Output(*this,reinterpret_cast<const uint8_t*>(ascii.rx.data()),std::min<unsigned>(512,ascii.rx.size()));ascii.rx.erase(0,count);}
-        n=std::min<unsigned>({n,37,unsigned(out.size())});if(n)std::memcpy(p,out.data(),n);out.erase(out.begin(),out.begin()+n);return int(n);
+        n=std::min<unsigned>({n,37,unsigned(out.size())});if(n)std::memcpy(p,out.data(),n);out.erase(out.begin(),out.begin()+n);device_wire_bytes+=n;return int(n);
     }
 };
 struct BtxApplication {
@@ -3705,6 +3708,42 @@ TEST_CASE(BtxBtt_boot_receipt_bypasses_reproduced_startup_baseline_gaps) {
             CHECK_EQ(BootCommands(host,"BTSTORE1 SAVE "),1u);
         }else CHECK(host.serial->UserActionsBlocked());
     }
+}
+
+namespace {
+void MeasureRestoredEditor(FreshContext& host, const RealtimePattern& expected, const char* scenario) {
+    unsigned framed_at=0, framed_host_bytes=0, framed_device_bytes=0, framed_commands=0;
+    for(unsigned i=0;i<5000;++i) {
+        const auto turn=host.now;
+        host.Pump(1);
+        if(!framed_at && host.peer->owner.Framed()) {
+            framed_at=turn;
+            framed_host_bytes=host.peer->host_wire_bytes;
+            framed_device_bytes=host.peer->device_wire_bytes;
+            framed_commands=host.peer->dispatched_commands;
+        }
+        if(!host.editor.Ready() || !host.serial->WorkingTune().Ready() || host.serial->UserActionsBlocked())continue;
+        CHECK(framed_at);
+        CHECK(SamePattern(*host.editor.Draft(),expected));
+        std::printf("%s CDC fixture: ready at %u logical ms (%u after framing), command lines %u (%u after framing), host/device bytes %u/%u (%u/%u after framing), BTT download acquisitions %u\n",
+            scenario,turn-1,turn-framed_at,host.peer->dispatched_commands,host.peer->dispatched_commands-framed_commands,
+            host.peer->host_wire_bytes,host.peer->device_wire_bytes,host.peer->host_wire_bytes-framed_host_bytes,
+            host.peer->device_wire_bytes-framed_device_bytes,host.peer->acquires);
+        return;
+    }
+    CHECK(false);
+}
+}
+
+TEST_CASE(BtxBtt_reboot_fixture_measures_verified_editor_readiness) {
+    Fixture f;
+    BootAuditSession(f);
+    FreshContext host(f);
+    host.peer->boot_cap=true;
+    host.peer->startup_gaps=true;
+    MeasureRestoredEditor(host,f.readback,"Reboot");
+    CHECK_EQ(host.peer->boot_queries,2u);
+    CHECK_EQ(host.peer->framed_baseline_reads,0u);
 }
 
 TEST_CASE(BtxBtt_boot_receipt_refuses_uncertain_proof_without_text_fallback_or_SAVE) {
@@ -5463,7 +5502,8 @@ struct BinarySessionFixture final:BS::Storage,btt::VerifiedBttUpload::Storage,bt
     PatternBringUpStatus live;
     SessionSaveSchedule schedule;
     bool saved=false, recovery_completed=false;
-    uint32_t recovery_epoch=0,recovery_request=0,now=1;
+    uint64_t recovery_epoch=0;
+    uint32_t recovery_request=0,now=1;
     BU::BootId boot{1};
     BU::Host host;
     BU::Device device{boot};
@@ -5476,6 +5516,7 @@ struct BinarySessionFixture final:BS::Storage,btt::VerifiedBttUpload::Storage,bt
     DownloadWire host_wire,device_wire;
     DownloadClock clock;
     BU::RequestId latest_request=0;
+    unsigned session_requests=0, encoded_bytes=0;
 
     explicit BinarySessionFixture(Fixture& f):fixture(f),load(*f.load) {
         live=f.control.Snapshot();
@@ -5504,6 +5545,7 @@ struct BinarySessionFixture final:BS::Storage,btt::VerifiedBttUpload::Storage,bt
     BU::Frame Wire(const BU::Frame& frame,Bulk::Buffers& buffer) {
         const auto size=BU::Encode(frame,buffer.tx.data(),buffer.tx.size());
         RequireSession(size>0);
+        encoded_bytes+=size;
         BU::Decoder decoder;BU::Frame output;
         for(unsigned i=0;i<size;++i) {
             const auto event=decoder.Feed(buffer.tx[i],buffer.rx.data(),output);
@@ -5512,6 +5554,7 @@ struct BinarySessionFixture final:BS::Storage,btt::VerifiedBttUpload::Storage,bt
         return output;
     }
     BS::Reply Request(BS::Command command,bool drop=false) {
+        ++session_requests;
         latest_request=host.IssueSession();
         RequireSession(BS::WriteCommand(host,packet,latest_request,command));
         const auto request=Wire(packet.frame,device_buffers);
@@ -5519,7 +5562,8 @@ struct BinarySessionFixture final:BS::Storage,btt::VerifiedBttUpload::Storage,bt
         BinaryPattern::Packet output{device_buffers.slots[3].data()};
         RequireSession(BS::Answer(device,request,output,State(),proof,recovery,*this));
         BS::Reply reply{command.operation,BS::Status::OutcomeUnknown,{}};
-        if(!drop)RequireSession(BS::ReadReply(host,Wire(output.frame,host_buffers),command.operation,reply));
+        const auto response=Wire(output.frame,host_buffers);
+        if(!drop)RequireSession(BS::ReadReply(host,response,command.operation,reply));
         RequireSession(host.FinishSession(latest_request));
         return reply;
     }
@@ -5541,10 +5585,10 @@ struct BinarySessionFixture final:BS::Storage,btt::VerifiedBttUpload::Storage,bt
     bool BeginCanonical(uint32_t pattern,uint32_t stamp,bool ready)noexcept override{
         return load.BeginCanonical(pattern,stamp,ready);
     }
-    void CorrelateRecovery(uint32_t epoch,BU::RequestId request)noexcept override{
+    void CorrelateRecovery(uint64_t epoch,BU::RequestId request)noexcept override{
         recovery_epoch=epoch;recovery_request=request;recovery_completed=false;
     }
-    BS::Status RecoveryStatus(uint32_t epoch,BU::RequestId request)const noexcept override{
+    BS::Status RecoveryStatus(uint64_t epoch,BU::RequestId request)const noexcept override{
         if(epoch!=recovery_epoch || request!=recovery_request)return BS::Status::OutcomeUnknown;
         if(recovery_completed)return BS::Status::Completed;
         if(load.phase()==LoadPhase::Failed || load.phase()==LoadPhase::Cleanup)return BS::Status::Rejected;
@@ -5602,8 +5646,8 @@ struct BinarySessionFixture final:BS::Storage,btt::VerifiedBttUpload::Storage,bt
         PatternSnapshotAssembler snapshots;
         BinaryPattern::Reader reader(snapshots);
         const auto id=host.IssuePattern();
-        RequireSession(reader.BeginRead(id,checkpoint.active,now));
-        BinaryPattern::WriteRead(packet,host.Boot(),id,checkpoint.active);
+        RequireSession(reader.BeginRead(host, id,checkpoint.active,now));
+        BinaryPattern::WriteRead(packet,id,checkpoint.active);
         RequireSession(host.StampPattern(packet.frame));
         const auto request=Wire(packet.frame,device_buffers);
         RequireSession(device.AdmitPattern(request)==BU::Result::Accepted);
@@ -5611,7 +5655,7 @@ struct BinarySessionFixture final:BS::Storage,btt::VerifiedBttUpload::Storage,bt
         RequireSession(sender.Open(device,request,active,applied,live.tempo,now,false)==PublicationStatus::Receiving);
         BinaryPattern::Packet output{device_buffers.slots[3].data()};
         while(sender.Active()) {
-            RequireSession(sender.Next(output,device.Boot(),active,0,now));
+            RequireSession(sender.Next(output,device,active,0,now));
             RequireSession(device.StampPattern(output.frame));
             const auto response=Wire(output.frame,host_buffers);
             CHECK_EQ(reader.Receive(host,response,now),sender.Active()?SnapshotAssemblyStatus::Receiving:
@@ -5793,7 +5837,7 @@ TEST_CASE(SessionRam_BinaryPatternImportReconcilesAfterCheckedApplication) {
         return id;
     };
     auto id=begin();
-    RequireSession(readback.Stage(id,context,imported,12000,wire.now,false)==PublicationStatus::Receiving);
+    RequireSession(readback.Stage(id,wire.device.ReadyEpoch(),context,imported,12000,wire.now,false)==PublicationStatus::Receiving);
     const auto cancel=wire.host.IssueStorage();
     RequireSession(Storage::WriteQuery(wire.host,wire.packet,cancel,{Storage::Operation::CancelPatternRead,host_import.ActiveRead()}));
     Storage::Query query;
@@ -5814,9 +5858,9 @@ TEST_CASE(SessionRam_BinaryPatternImportReconcilesAfterCheckedApplication) {
 
     const auto prepare=[&]() {
         const auto request=begin();
-        RequireSession(readback.Stage(request,context,imported,12000,wire.now,false)==PublicationStatus::Receiving);
+        RequireSession(readback.Stage(request,wire.device.ReadyEpoch(),context,imported,12000,wire.now,false)==PublicationStatus::Receiving);
         while(readback.Active()) {
-            RequireSession(readback.Next(reply,wire.device.Boot(),context,0,wire.now));
+            RequireSession(readback.Next(reply,wire.device,context,0,wire.now));
             RequireSession(wire.device.StampPattern(reply.frame));
             host_import.Receive(wire.host,wire.Wire(reply.frame,wire.host_buffers),wire.now,context,7,tune,slots,2);
         }
@@ -5834,12 +5878,12 @@ TEST_CASE(SessionRam_BinaryPatternImportReconcilesAfterCheckedApplication) {
     CHECK_EQ(host_import.Confirm(wire.host,applied,verified,7,tune),Storage::ImportResult::Applying);
     const auto verify_id=host_import.BeginVerification(wire.host,verified,wire.now);
     RequireSession(verify_id);
-    BinaryPattern::WriteRead(wire.packet,wire.host.Boot(),verify_id,applied);
+    BinaryPattern::WriteRead(wire.packet,verify_id,applied);
     RequireSession(wire.host.StampPattern(wire.packet.frame));
     RequireSession(wire.device.AdmitPattern(wire.Wire(wire.packet.frame,wire.device_buffers))==BU::Result::Accepted);
-    RequireSession(readback.Stage(verify_id,applied,imported,tempo,wire.now,false)==PublicationStatus::Receiving);
+    RequireSession(readback.Stage(verify_id,wire.device.ReadyEpoch(),applied,imported,tempo,wire.now,false)==PublicationStatus::Receiving);
     while(readback.Active()) {
-        RequireSession(readback.Next(reply,wire.device.Boot(),applied,0,wire.now));
+        RequireSession(readback.Next(reply,wire.device,applied,0,wire.now));
         RequireSession(wire.device.StampPattern(reply.frame));
         verified.Receive(wire.host,wire.Wire(reply.frame,wire.host_buffers),wire.now);
     }
@@ -5918,7 +5962,7 @@ TEST_CASE(SessionRam_BinaryContextualCheckpointReleaseAndClaim) {
     auto view=wire.State();
     BinaryPattern::Packet reply{wire.device_buffers.slots[3].data()};
     CHECK(!BS::Answer(wire.device,wire.Wire(stale,wire.device_buffers),reply,view,wire.proof,wire.recovery,wire));
-    wire.packet.data[0]^=0x80;
+    wire.packet.data[0]=0xff;
     CHECK(!BS::Answer(wire.device,wire.Wire(wire.packet.frame,wire.device_buffers),reply,view,wire.proof,wire.recovery,wire));
     RequireSession(wire.host.FinishSession(invalid));
     CHECK_EQ(wire.Request({BS::Operation::Release,41,8,info.crc}).status,BS::Status::Rejected);
@@ -5937,7 +5981,16 @@ TEST_CASE(SessionRam_BinaryContextualCheckpointReleaseAndClaim) {
     RequireSession(wire.host_transfer.Open({6},Bulk::Direction::Download,read,wire.peer,wire.now));
     for(unsigned i=0;i<3;++i)wire.Tick(wire.download);
     wire.Disconnect();wire.Connect(3);
-    RequireSession(BS::ReadCheckpoint(wire.Request({BS::Operation::Restart}),checkpoint));
+    const auto request_count=wire.session_requests;
+    const auto transmitted=wire.encoded_bytes;
+    const auto restart=wire.Request({BS::Operation::Restart});
+    RequireSession(BS::ReadCheckpoint(restart,checkpoint));
+    Bulk::Id restart_lineage;
+    bool restart_persisted=false;
+    RequireSession(BS::ReadLineage(restart,restart_lineage,restart_persisted));
+    CHECK(restart_persisted && restart_lineage==lineage);
+    CHECK_EQ(wire.session_requests-request_count,1u);
+    CHECK_EQ(wire.encoded_bytes-transmitted,103u);
     CHECK_EQ(wire.Request({BS::Operation::Claim,seq}).status,BS::Status::Rejected);
     RequireSession(wire.host_transfer.Open({7},Bulk::Direction::Download,read,wire.peer,wire.now));
     wire.Transfer(wire.download);
@@ -5978,6 +6031,8 @@ TEST_CASE(SessionRam_BinaryRecoveryOfferCancelAndCheckedActivation) {
     ++wire.live.working_id;
     CHECK_EQ(wire.Request({BS::Operation::RecoveryApply,42,offer.stamp}).status,BS::Status::Rejected);
     RequireSession(BS::ReadOffer(wire.Request({BS::Operation::RecoveryInfo}),offer));
+    const auto requests_before_change=wire.session_requests;
+    const auto bytes_before_change=wire.encoded_bytes;
     auto& changed=DeviceSd::files[kSessionPath].bytes;
     CompleteSessionInfo changed_info;
     RequireSession(DecodeCompleteSession(changed.data(),changed_info));
@@ -5992,21 +6047,33 @@ TEST_CASE(SessionRam_BinaryRecoveryOfferCancelAndCheckedActivation) {
     CHECK_EQ(wire.Request({BS::Operation::RecoveryStatus,apply}).status,BS::Status::Rejected);
     CHECK_EQ(f.load->MusicalGeneration(),generation);
     for(unsigned i=0;i<100 && f.load->Busy();++i)f.load->Step(true);
-    DeviceSd::files[kSessionPath].bytes=canonical;
+    const auto changed_canonical=changed;
     RequireSession(BS::ReadOffer(wire.Request({BS::Operation::RecoveryInfo}),offer));
     CHECK_EQ(wire.Request({BS::Operation::RecoveryApply,42,offer.stamp}).status,BS::Status::Pending);
     apply=wire.latest_request;
     CHECK_EQ(wire.Request({BS::Operation::RecoveryStatus,apply+1}).status,BS::Status::OutcomeUnknown);
-    f.Ready();f.Commit();
+    unsigned service_turns=0;
+    for(;service_turns<400 && f.load->phase()!=LoadPhase::Ready &&
+        f.load->phase()!=LoadPhase::Failed;++service_turns) f.Turn();
+    RequireSession(f.load->phase()==LoadPhase::Ready);
+    f.Commit();
     wire.recovery_completed=f.load->FinishCanonical(wire.metadata);
     RequireSession(wire.recovery_completed);
     CHECK_EQ(wire.Request({BS::Operation::RecoveryStatus,apply}).status,BS::Status::Completed);
     CHECK_EQ(f.load->MusicalGeneration(),generation+1);
-    CHECK_EQ(DeviceSd::files[kSessionPath].bytes,canonical);
+    CHECK_EQ(DeviceSd::files[kSessionPath].bytes,changed_canonical);
     CHECK_EQ(DeviceSd::files[kSessionPreviousPath].bytes,canonical);
+    std::printf("Changed checkpoint binary fixture: %u requests, %u wire bytes, %u loader turns after reconfirmed APPLY\n",
+        wire.session_requests-requests_before_change,wire.encoded_bytes-bytes_before_change,service_turns);
+    {
+        FreshContext host(f);
+        host.peer->handoff_metadata=wire.metadata;
+        MeasureRestoredEditor(host,f.readback,"Changed checkpoint follow-on");
+    }
     RestartSessionDevice(f);
     WorkingSession restored;
     CHECK_EQ(RestoreEither(f,restored),PatternFileResult::Ok);
+    CHECK_EQ(restored.view.row,changed_info.view.row);
     CHECK_EQ(std::string_view(restored.lineage),std::string_view(wire.metadata.lineage));
 }
 #endif

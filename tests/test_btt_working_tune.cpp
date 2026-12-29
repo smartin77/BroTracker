@@ -275,6 +275,12 @@ TEST_CASE(invalid_adoption_edits_and_capacity_failure_preserve_model_and_output)
     auto bytes=f::Envelope(Sections());BttWorkingTune model;Adopt(model,bytes);
     Require(model.EditCell(17,0,1,72,88003,0)==Result::Ok);Require(model.Snapshot(output)==Result::Ok);
     const auto previous=All(output.Document().backing);const auto revision=model.Revision();const auto saved=model.SnapshotRevision();
+    auto candidate=std::make_shared<Bytes>(bytes);
+    btt::Document checked;
+    btt::Workspace scratch;
+    uint32_t raw_crc=0;
+    Require(btt::Validate(candidate,checked,scratch,{},&raw_crc)==Result::Ok);
+    CHECK_EQ(model.AdoptCandidate(candidate,raw_crc^1u),Result::Invalid);
     auto invalid=std::make_shared<Bytes>(bytes);invalid->bytes.back()^=1;
     CHECK_EQ(model.AdoptCandidate(invalid),Result::Invalid);
     invalid->bytes=bytes;invalid->fail=true;CHECK_EQ(model.AdoptCandidate(invalid),Result::Io);
@@ -299,7 +305,7 @@ TEST_CASE(invalid_adoption_edits_and_capacity_failure_preserve_model_and_output)
     Require(model.ReadPattern(17,pattern)==Result::Ok);CHECK_EQ(pattern.At(1).note,72);
     Require(model.Snapshot(output)==Result::Ok);CHECK_EQ(All(output.Document().backing),previous);
     // A second successful explicit adoption resets edits/snapshot revision only then.
-    Adopt(model,bytes);CHECK_EQ(model.Revision(),revision+1);CHECK_EQ(model.SnapshotRevision(),0u);CHECK_EQ(model.Memory().edit_count,0u);
+    CHECK_EQ(model.AdoptCandidate(candidate,raw_crc),Result::Ok);CHECK_EQ(model.Revision(),revision+1);CHECK_EQ(model.SnapshotRevision(),0u);CHECK_EQ(model.Memory().edit_count,0u);
     CHECK_EQ(All(output.Document().backing),previous);
 }
 

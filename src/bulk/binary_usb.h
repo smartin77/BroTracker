@@ -5,14 +5,17 @@
 
 namespace BroTracker::BinaryUsb {
 
-constexpr uint16_t kMajor = 1, kMinor = 0;
-constexpr unsigned kHeader = 12, kCrc = 4;
-constexpr unsigned kDecoded = kHeader + Bulk::kPayload + kCrc;
+constexpr uint16_t kMajor = 2, kMinor = 0;
+constexpr unsigned kHeader = 16, kCrc = 4;
+constexpr unsigned kMaxPayload = 552;
+constexpr unsigned kBttDataPayload = 4 + Bulk::kPayload;
+constexpr unsigned kDecoded = kHeader + kMaxPayload + kCrc;
 constexpr unsigned kWire = Bulk::Cobs::WireCapacity(kDecoded);
 static_assert(kDecoded <= Bulk::Buffers{}.rx.size() && kWire <= Bulk::Buffers{}.tx.size());
 
 using BootId = Bulk::Id;
 using RequestId = uint32_t;
+using ConnectionSessionId = uint64_t;
 enum class Message : uint8_t {
     Invalid = 0, Hello = 1, HelloReply = 2, StateProbe = 3, StateConfirmed = 4,
     Stop = 0x10, PatternBegin = 0x11, PatternCommit = 0x12, PatternRead = 0x13, PatternQuery = 0x14,
@@ -36,12 +39,12 @@ struct Frame {
     Message message = Message::Invalid;
     uint8_t flags = 0;
     RequestId request = 0;
-    uint32_t epoch = 0;
+    ConnectionSessionId epoch = 0;
     Bulk::Bytes body{};
 };
 
 unsigned Encode(const Frame&, uint8_t* wire, unsigned capacity) noexcept;
-unsigned EncodeTransfer(Message, RequestId, uint32_t epoch, Bulk::Payload,
+unsigned EncodeTransfer(Message, RequestId, ConnectionSessionId epoch, Bulk::Payload,
                         uint8_t* wire, unsigned capacity) noexcept;
 bool IsTransfer(Message) noexcept;
 
@@ -63,7 +66,7 @@ private:
 struct Control {
     Message message = Message::Invalid;
     RequestId request = 0;
-    uint32_t epoch = 0;
+    ConnectionSessionId epoch = 0;
     uint16_t size = 0;
     std::array<uint8_t, 29> body{};
     Frame View() const noexcept {
@@ -119,7 +122,7 @@ public:
     bool FinishInstrument(RequestId id) noexcept { return FinishPattern(id); }
     RequestId IssueStorage() noexcept { return IssuePattern(); }
     bool FinishStorage(RequestId id) noexcept { return FinishPattern(id); }
-    uint32_t ReadyEpoch() const noexcept { return phase_ == Phase::Ready ? epoch_ : 0; }
+    ConnectionSessionId ReadyEpoch() const noexcept { return phase_ == Phase::Ready ? epoch_ : 0; }
     const BootId& Boot() const noexcept { return boot_; }
     void Disconnect() noexcept;
     Phase phase() const noexcept { return phase_; }
@@ -127,7 +130,7 @@ public:
 private:
     uint64_t nonce_ = 0;
     BootId boot_{};
-    uint32_t epoch_ = 0;
+    ConnectionSessionId epoch_ = 0;
     Phase phase_ = Phase::Closed;
     Requests requests_{};
 };
@@ -136,7 +139,7 @@ class Device {
 public:
     // Construct exactly once per real boot. The platform supplies its existing
     // fresh boot identity and signals physical link transitions out of band.
-    explicit Device(const BootId& boot) noexcept : boot_(boot) {}
+    explicit Device(const BootId& boot) noexcept;
     void Connect() noexcept;
     void Disconnect() noexcept;
     bool Receive(const Frame&, Control& reply) noexcept;
@@ -145,32 +148,32 @@ public:
     Result AdmitTransport(const Frame&) noexcept;
     bool StampTransport(Frame&) const noexcept;
     // Called after the result is owned by TX (or the adapter declares loss).
-    bool ObserveStop(uint32_t epoch, RequestId id, Result result) noexcept;
-    bool StopResult(uint32_t epoch, RequestId id, Result result, Control&) const noexcept;
+    bool ObserveStop(ConnectionSessionId epoch, RequestId id, Result result) noexcept;
+    bool StopResult(ConnectionSessionId epoch, RequestId id, Result result, Control&) const noexcept;
     bool MatchPattern(const Frame&) const noexcept;
     Result AdmitPattern(const Frame&) noexcept;
     bool OwnsPattern(const Frame&) const noexcept;
-    bool FinishPattern(uint32_t epoch, RequestId id) noexcept;
+    bool FinishPattern(ConnectionSessionId epoch, RequestId id) noexcept;
     bool StampPattern(Frame&) const noexcept;
     Result AdmitTransfer(const Frame&) noexcept;
-    bool FinishTransfer(uint32_t epoch, RequestId id) noexcept { return FinishPattern(epoch, id); }
+    bool FinishTransfer(ConnectionSessionId epoch, RequestId id) noexcept { return FinishPattern(epoch, id); }
     Result AdmitSession(const Frame&) noexcept;
     Result AdmitStorage(const Frame&) noexcept;
     Result AdmitInstrument(const Frame&) noexcept;
-    bool FinishInstrument(uint32_t epoch, RequestId id) noexcept { return FinishPattern(epoch, id); }
-    bool FinishStorage(uint32_t epoch, RequestId id) noexcept { return FinishPattern(epoch, id); }
-    bool FinishSession(uint32_t epoch, RequestId id) noexcept { return FinishPattern(epoch, id); }
+    bool FinishInstrument(ConnectionSessionId epoch, RequestId id) noexcept { return FinishPattern(epoch, id); }
+    bool FinishStorage(ConnectionSessionId epoch, RequestId id) noexcept { return FinishPattern(epoch, id); }
+    bool FinishSession(ConnectionSessionId epoch, RequestId id) noexcept { return FinishPattern(epoch, id); }
     bool StampSession(Frame&) const noexcept;
     bool StampStorage(Frame&) const noexcept;
     bool StampInstrument(Frame&) const noexcept;
-    uint32_t ReadyEpoch() const noexcept { return phase_ == Phase::Ready ? epoch_ : 0; }
+    ConnectionSessionId ReadyEpoch() const noexcept { return phase_ == Phase::Ready ? epoch_ : 0; }
     const BootId& Boot() const noexcept { return boot_; }
     Phase phase() const noexcept { return phase_; }
 
 private:
     BootId boot_;
     uint64_t nonce_ = 0;
-    uint32_t epoch_ = 0;
+    ConnectionSessionId epoch_ = 0;
     Phase phase_ = Phase::Closed;
     Requests requests_{};
 };

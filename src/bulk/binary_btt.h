@@ -5,8 +5,8 @@
 namespace BroTracker::BinaryBtt {
 
 // The envelope request is the connection-local transfer handle. DATA carries
-// only boot identity, byte offset and object bytes.
-constexpr unsigned kData = Bulk::kPayload - 16 - 4;
+// a byte offset and object bytes.
+constexpr unsigned kData = Bulk::kPayload;
 constexpr unsigned kCredit = 4 * kData;
 
 class Link final : private Bulk::Framing {
@@ -26,12 +26,17 @@ public:
     // all application authorization and may reject persistent commitment.
     bool Commit() { return Current() && pump_.Commit(); }
     bool Stop();
-    bool CompleteStop(BinaryUsb::Result);
+    struct StopToken {
+        uint64_t epoch;
+        BinaryUsb::RequestId request;
+    };
+    StopToken PendingStop() const noexcept { return {epoch_, stop_}; }
+    bool CompleteStop(StopToken, BinaryUsb::Result);
     BinaryUsb::RequestId Handle() const noexcept { return handle_; }
     const Bulk::Pump& Transfer() const noexcept { return pump_; }
 
 private:
-    uint32_t Epoch() const noexcept;
+    uint64_t Epoch() const noexcept;
     const BinaryUsb::BootId& Boot() const noexcept;
     bool Current() const noexcept;
     void Retire() noexcept;
@@ -48,7 +53,7 @@ private:
     BinaryUsb::Control priority_;
     Bulk::Id operation_{};
     BinaryUsb::RequestId handle_ = 0, stop_ = 0, busy_ = 0;
-    uint32_t epoch_ = 0;
+    uint64_t epoch_ = 0;
     uint16_t direction_ = 0;
     bool open_encoded_ = false;
 };

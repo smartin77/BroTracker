@@ -2314,3 +2314,25 @@ This uses one rename, with no staged payload, file copy, additional permanent
 buffer, automatic restoration, or version history. Pattern export remains a
 direct write without automatic backup. The canonical session and its existing
 single rollback remain independent.
+
+## D0067 - 64-bit binary USB connection identity
+
+Use the version 2.0 binary envelope with a 64-bit Connection Session ID and
+a 16-byte header. The device allocates a fresh ID on open from the sequence
+seeded by its hardware-generated Boot ID. The mutual handshake binds the
+connection ID to the full Boot ID and the host's attempt nonce. Ordinary
+payloads omit the Boot ID. Reboot detection and application ownership and
+recovery checks still use the full Boot ID where needed.
+
+The Connection Session ID identifies one CDC connection. Request retirement
+and asynchronous result delivery use the full ID alongside the 32-bit request
+ID. Saved Tune lineage, Pattern activation, transfer operation identity and
+restart ownership retain their own scopes. CRC, COBS and the dedicated STOP
+lane remain part of the link. Production switches only at the coordinated
+binary cutover.
+
+Keep the device-assigned sequence independently of the host nonce. A replayed
+HELLO would otherwise reproduce the old connection ID. Its recorded
+STATE_PROBE would then still match on the same boot. The device sequence
+uses the existing connection ID field, with no additional buffer, random
+read per open, or audio-path work.

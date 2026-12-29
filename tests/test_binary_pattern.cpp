@@ -149,7 +149,7 @@ struct Fixture {
     RequestId Open(const Begin& begin, PublicationStatus expected = PublicationStatus::Receiving) {
         const auto id = link.host.IssuePattern();
         Require(id != 0);
-        WriteBegin(link.packet, link.boot, id, begin);
+        WriteBegin(link.packet, id, begin);
         const auto command = link.Command();
         Require(link.device.AdmitPattern(command) == Usb::Result::Accepted);
         CHECK_EQ(Dispatch(command), expected);
@@ -157,17 +157,17 @@ struct Fixture {
         return id;
     }
 
-    void Finish(RequestId id, uint32_t epoch) {
+    void Finish(RequestId id, uint64_t epoch) {
         Require(link.device.FinishPattern(epoch, id));
         Require(link.host.FinishPattern(id));
     }
 
     PublicationStatus Commit(RequestId id, uint32_t identity, uint32_t hash) {
-        WriteCommit(link.packet, link.boot, id, hash);
+        WriteCommit(link.packet, id, hash);
         const auto command = link.Command();
         const auto result = Dispatch(command);
         const auto code = result == PublicationStatus::Ready ? Usb::Result::Completed : Usb::Result::Stale;
-        WriteStatus(link.packet, link.boot, id, identity, code, result);
+        WriteStatus(link.packet, id, identity, code, result);
         Usb::Result received;
         PublicationStatus reason;
         Require(ReadStatus(link.host, link.Reply(), identity, received, reason));
@@ -182,7 +182,7 @@ struct Fixture {
         auto hash = BeginHash(begin);
         unsigned first = 0;
         while (first < unsigned(pattern.active_rows * pattern.active_channels)) {
-            const auto count = WriteBlock(link.packet, link.boot, id, pattern, first, Message::PatternBlock, hash);
+            const auto count = WriteBlock(link.packet, id, pattern, first, Message::PatternBlock, hash);
             Require(count && Dispatch(link.Command()) == PublicationStatus::Receiving);
             first += count;
         }
@@ -233,7 +233,7 @@ struct Fixture {
             if (targets.latest.target.request == event.publication_id)
                 pattern = targets.latest.target.pattern;
         }
-        WriteNotice(link.packet, link.boot, {event.request, event.result, event.publication_id,
+        WriteNotice(link.packet, {event.request, event.result, event.publication_id,
             pattern, targets.active_context, event.replacement_id, targets.committed_outgoing_edit, event.transition});
         Notice notice;
         Require(ReadNotice(link.host, link.Reply(), notice));
@@ -253,8 +253,8 @@ struct Fixture {
         const auto id = link.host.IssuePattern();
         auto stamp = Stamp();
         if (pending) stamp.revision = working.pending_id;
-        Require(reader.BeginRead(id, stamp, now, pending));
-        WriteRead(link.packet, link.boot, id, stamp, pending);
+        Require(reader.BeginRead(link.host, id, stamp, now, pending));
+        WriteRead(link.packet, id, stamp, pending);
         const auto command = link.Command();
         Require(link.device.AdmitPattern(command) == Usb::Result::Accepted);
         Require(readback.Open(link.device, command, Stamp(), working, 12000, now, false) ==
@@ -266,7 +266,7 @@ struct Fixture {
             const auto id = readback.request();
             auto stamp = Stamp();
             if (stale) ++stamp.revision;
-            Require(readback.Next(link.packet, link.boot, stamp, working.pending_id, now));
+            Require(readback.Next(link.packet, link.device, stamp, working.pending_id, now));
             const auto reply = link.Reply();
             CHECK_EQ(reader.Receive(link.host, reply, now), readback.Active() ? SnapshotAssemblyStatus::Receiving :
                 stale ? SnapshotAssemblyStatus::Rejected : SnapshotAssemblyStatus::Complete);
@@ -287,10 +287,10 @@ struct Fixture {
 
     Frame Query(uint32_t target) {
         const auto id = link.host.IssuePattern();
-        WriteQuery(link.packet, link.boot, id, target);
+        WriteQuery(link.packet, id, target);
         const auto command = link.Command();
         Require(link.device.AdmitPattern(command) == Usb::Result::Accepted);
-        Require(AnswerQuery(link.device, command, link.packet, link.boot, control.Snapshot(),
+        Require(AnswerQuery(link.device, command, link.packet, control.Snapshot(),
                             targets, working, publication, preview));
         return link.Reply();
     }
@@ -321,7 +321,7 @@ TEST_CASE(BinaryPatternPublishesAndReadsEveryGeometry) {
         auto hash = BeginHash(begin);
         while (!host_publication.CommitLine()) {
             const auto first = host_publication.NextLineIndex() - 1;
-            const auto count = WriteBlock(f.link.packet, f.link.boot, id, host_publication.Frozen(),
+            const auto count = WriteBlock(f.link.packet, id, host_publication.Frozen(),
                                           first, Message::PatternBlock, hash);
             Require(count && f.Dispatch(f.link.Command()) == PublicationStatus::Receiving);
             for (unsigned i = 0; i < count; ++i) host_publication.LineComplete();
@@ -359,7 +359,7 @@ TEST_CASE(BinaryPatternSparseAndFailedTransfersLeaveVerifiedBaseline) {
                                     {3, 5, NOTE_OFF, 255, NoteOffTiming::Arrival}};
     auto hash = BeginHash(begin);
     auto id = f.Open(begin);
-    Require(WriteSparse(f.link.packet, f.link.boot, id, edits, 0, 2, hash));
+    Require(WriteSparse(f.link.packet, id, edits, 0, 2, hash));
     CHECK_EQ(f.Dispatch(f.link.Command()), PublicationStatus::Receiving);
     CHECK_EQ(f.Commit(id, 1, hash), PublicationStatus::Ready);
     f.Audio();
@@ -375,7 +375,7 @@ TEST_CASE(BinaryPatternSparseAndFailedTransfersLeaveVerifiedBaseline) {
     complete.identity = 3;
     id = f.Open(complete);
     hash = BeginHash(complete);
-    Require(WriteBlock(f.link.packet, f.link.boot, id, f.baseline, 64, Message::PatternBlock, hash) == 64);
+    Require(WriteBlock(f.link.packet, id, f.baseline, 64, Message::PatternBlock, hash) == 64);
     const auto out_of_order = f.link.Command();
     CHECK_EQ(f.Dispatch(out_of_order), PublicationStatus::Cell);
     f.Finish(id, out_of_order.epoch);
@@ -402,14 +402,11 @@ TEST_CASE(BinaryPatternTargetReplacementStopAndConnectionGates) {
     const auto partial = f.Full(Kind::Target, 13, pattern, 54);
     const auto id = f.Open(partial);
     auto hash = BeginHash(partial);
-    Require(WriteBlock(f.link.packet, f.link.boot, id, pattern, 0, Message::PatternBlock, hash) == 64);
+    Require(WriteBlock(f.link.packet, id, pattern, 0, Message::PatternBlock, hash) == 64);
     auto command = f.link.Command();
     auto stale = command;
-    ++stale.epoch;
+    stale.epoch ^= uint64_t{1} << 32;
     CHECK_EQ(f.Dispatch(stale), PublicationStatus::NotConnected);
-    f.link.buffers.rx[Usb::kHeader] ^= 0x80;
-    CHECK_EQ(f.Dispatch(command), PublicationStatus::NotConnected);
-    f.link.buffers.rx[Usb::kHeader] ^= 0x80;
     CHECK_EQ(f.Dispatch(command), PublicationStatus::Receiving);
 
     const auto encoded_size = Usb::Encode(f.link.packet.frame, f.link.buffers.tx.data(), f.link.buffers.tx.size());
@@ -436,7 +433,7 @@ TEST_CASE(BinaryPatternTargetReplacementStopAndConnectionGates) {
             CHECK_EQ(readiness.Step(f.link.device, f.link.packet, f.now, true, false,
                 write_storage, nullptr), Storage::SendResult::Pending);
         } else {
-            WriteRead(f.link.packet, f.link.boot, queued, f.Stamp());
+            WriteRead(f.link.packet, queued, f.Stamp());
             Require(f.link.device.AdmitPattern(f.link.Command()) == Usb::Result::Accepted);
         }
     }
@@ -492,7 +489,7 @@ TEST_CASE(BinaryPatternTargetReplacementStopAndConnectionGates) {
     auto pending = f.Full(Kind::Target, 14, pattern, 55);
     const auto old_id = f.Open(pending);
     auto pending_hash = BeginHash(pending);
-    Require(WriteBlock(f.link.packet, f.link.boot, old_id, pattern, 0, Message::PatternBlock, pending_hash) == 64);
+    Require(WriteBlock(f.link.packet, old_id, pattern, 0, Message::PatternBlock, pending_hash) == 64);
     auto old = f.link.Command();
     f.receiver.Cancel();
     f.link.device.Disconnect();
@@ -507,10 +504,10 @@ TEST_CASE(BinaryPatternPendingTargetOrdersOutgoingEditBeforeCommit) {
     Fixture f;
     HostPatternTarget host_target;
     const auto state_id = f.link.host.IssuePattern();
-    WriteQuery(f.link.packet, f.link.boot, state_id, 0);
+    WriteQuery(f.link.packet, state_id, 0);
     auto query_state = f.link.Command();
     Require(f.link.device.AdmitPattern(query_state) == Usb::Result::Accepted);
-    Require(AnswerQuery(f.link.device, query_state, f.link.packet, f.link.boot, f.control.Snapshot(),
+    Require(AnswerQuery(f.link.device, query_state, f.link.packet, f.control.Snapshot(),
                         f.targets, f.working, f.publication, f.preview));
     State initial;
     Require(ReadState(f.link.host, f.link.Reply(), initial));
@@ -570,10 +567,10 @@ TEST_CASE(BinaryPatternPendingTargetOrdersOutgoingEditBeforeCommit) {
     Same(f.snapshots.Snapshot()->pattern, next);
 
     const auto id = f.link.host.IssuePattern();
-    WriteQuery(f.link.packet, f.link.boot, id, 10);
+    WriteQuery(f.link.packet, id, 10);
     const auto query = f.link.Command();
     Require(f.link.device.AdmitPattern(query) == Usb::Result::Accepted);
-    Require(AnswerQuery(f.link.device, query, f.link.packet, f.link.boot, f.control.Snapshot(),
+    Require(AnswerQuery(f.link.device, query, f.link.packet, f.control.Snapshot(),
                         f.targets, f.working, f.publication, f.preview));
     Notice receipt;
     Require(ReadNotice(f.link.host, f.link.Reply(), receipt));
@@ -617,7 +614,7 @@ TEST_CASE(BinaryPatternHistoricalDoneCannotReconcileAsACommit) {
     auto reply = f.Query(10);
     Notice receipt;
     Require(ReadNotice(f.link.host, reply, receipt));
-    CHECK_EQ(reply.body.size, 30u);
+    CHECK_EQ(reply.body.size, 14u);
     CHECK(receipt.historical_done);
     CHECK_EQ(receipt.activation, 0u);
     CHECK_EQ(receipt.occurrence.absolute_tick, UINT64_MAX);
@@ -633,7 +630,7 @@ TEST_CASE(BinaryPatternHistoricalDoneCannotReconcileAsACommit) {
     f.QueryState(host_target);
     reply = f.Query(11);
     Require(ReadNotice(f.link.host, reply, receipt));
-    CHECK_EQ(reply.body.size, 55u);
+    CHECK_EQ(reply.body.size, 39u);
     CHECK(!receipt.historical_done);
     CHECK_EQ(receipt.activation, 2u);
     CHECK_EQ(receipt.occurrence.sample_position, f.Boundary(32));
@@ -849,7 +846,7 @@ TEST_CASE(BinaryTransportTempoQueryTimeoutAndTelemetryCadence) {
         Transport::Command received;
         const auto frame = f.link.Wire(f.link.packet.frame);
         auto stale = frame;
-        ++stale.epoch;
+        stale.epoch ^= uint64_t{1} << 32;
         CHECK_EQ(Transport::Admit(f.link.device, stale, received), Usb::Result::Ignored);
         Require(Transport::Admit(f.link.device, frame, received) == Usb::Result::Accepted);
         Require(completion.Begin(f.control, frame.epoch, id, received, true));

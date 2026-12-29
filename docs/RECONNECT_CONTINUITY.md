@@ -700,7 +700,9 @@ the claiming connection. Interrupted downloads leave the release available
 on a new connection. Successful claim consumes the release and binds the
 checkpoint to the new owner. The same framed connection can repeat the
 same CLAIM after a missing reply. The device acknowledges the existing
-claim only while the same proof still matches. BTX sends at most three
+claim only while the same proof still matches. BTX reuses the already verified active Pattern and
+instrument map after CLAIM, rechecks the live scope, and validates the copied
+Tune bytes against the checkpoint wire CRC. BTX sends at most three
 attempts, 250 ms apart, and holds the editor if it cannot confirm the
 outcome. Playback, a new checkpoint attempt, and re-release end claim
 replay eligibility. A normal unchanged close can release the same
@@ -738,7 +740,11 @@ unchanged valid checkpoint. Neither trigger puts storage work on the audio path.
 
 The [binary session fixture](USB_APPLICATION_PROTOCOL.md#session-ownership-and-recovery)
 uses the same restart lease, contextual checkpoint guard and canonical loader.
-Boot and epoch bind the wire exchange. The release proof and the completed
-download still govern adoption, and the checked loader still governs explicit
-recovery. Coordinated cutover will connect the binary messages to the
+The handshake verifies the full Boot ID and the 64-bit Connection Session ID.
+Ordinary frames carry only the connection identity in their header. A successful
+binary RESTART returns the released checkpoint proof and persisted lineage in
+one response. The reader still needs a verified download on its own connection
+and verified context before CLAIM. A fresh process obtains the data required to
+open a valid working Tune. A changed checkpoint or replacement of protected live
+context follows the existing explicitly confirmed recovery path. Coordinated cutover will connect the binary messages to the
 production CDC service.

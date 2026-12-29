@@ -2,7 +2,7 @@
 
 namespace BroTracker::BinaryStorage {
 namespace {
-constexpr unsigned kQuery = 23, kPage = 27, kBind = 41, kOutcome = 16, kNamedReply = 58;
+constexpr unsigned kQuery = 7, kPage = 11, kBind = 41, kOutcome = 16, kNamedReply = 42;
 
 uint32_t Read(const uint8_t* p, unsigned width = 4) noexcept {
     uint32_t value = 0;
@@ -61,12 +61,12 @@ bool ReadEntry(Bulk::Bytes& records, Entry& entry) noexcept {
 
 bool WriteQuery(const BinaryUsb::Host& host, Packet& packet, RequestId id, const Query& q) noexcept {
     if (!ValidQuery(q)) return false;
-    packet.Init(BinaryUsb::Message::StorageCommand, id, kQuery + q.directory.size() + Extra(q.operation), host.Boot());
+    packet.Init(BinaryUsb::Message::StorageCommand, id, kQuery + q.directory.size() + Extra(q.operation));
     auto* p = packet.data;
-    p[16] = uint8_t(q.operation);
-    Write(p + 17, q.offset);
-    p[21] = unsigned(q.fallback) | (unsigned(q.sample_metadata) << 1);
-    p[22] = uint8_t(q.directory.size());
+    p[0] = uint8_t(q.operation);
+    Write(p + 1, q.offset);
+    p[5] = unsigned(q.fallback) | (unsigned(q.sample_metadata) << 1);
+    p[6] = uint8_t(q.directory.size());
     if (!q.directory.empty()) std::memcpy(p + kQuery, q.directory.data(), q.directory.size());
     p += kQuery + q.directory.size();
     if (Extra(q.operation)) std::memcpy(p, q.named.operation.data(), kOutcome);
@@ -84,11 +84,11 @@ BinaryUsb::Result Admit(BinaryUsb::Device& device, const Frame& frame, Query& ou
         frame.body.size < kQuery || frame.body.size > kQuery + 245 + kBind)
         return BinaryUsb::Result::Ignored;
     const auto* p = frame.body.data;
-    const auto operation = Operation(p[16]);
-    if (p[21] > 3 || frame.body.size != kQuery + p[22] + Extra(operation)) return BinaryUsb::Result::Ignored;
-    Query query{operation, Read(p + 17), bool(p[21] & 1), bool(p[21] & 2),
-                {reinterpret_cast<const char*>(p + kQuery), p[22]}};
-    p += kQuery + p[22];
+    const auto operation = Operation(p[0]);
+    if (p[5] > 3 || frame.body.size != kQuery + p[6] + Extra(operation)) return BinaryUsb::Result::Ignored;
+    Query query{operation, Read(p + 1), bool(p[5] & 1), bool(p[5] & 2),
+                {reinterpret_cast<const char*>(p + kQuery), p[6]}};
+    p += kQuery + p[6];
     if (Extra(operation)) std::memcpy(query.named.operation.data(), p, kOutcome);
     if (operation == Operation::BindTune) {
         if (p[28] > 1) return BinaryUsb::Result::Ignored;
@@ -103,7 +103,7 @@ BinaryUsb::Result Admit(BinaryUsb::Device& device, const Frame& frame, Query& ou
     return result;
 }
 
-bool WritePage(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint32_t epoch,
+bool WritePage(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint64_t epoch,
                Operation operation, const Page& page, unsigned index, bool first, bool last) noexcept {
     if (operation > Operation::WaitReady || page.status > Status::Timeout ||
         page.scanned > 64 || page.fallback > 2 || index > kPatternListPageSize ||
@@ -111,17 +111,17 @@ bool WritePage(const BinaryUsb::Device& device, Packet& packet, RequestId id, ui
         (!page.directory.empty() && (!first || operation != Operation::SampleBrowse ||
                                      !ValidWavDirectory(page.directory))))
         return false;
-    packet.Init(BinaryUsb::Message::StorageReply, id, kPage + page.directory.size(), device.Boot());
+    packet.Init(BinaryUsb::Message::StorageReply, id, kPage + page.directory.size());
     packet.frame.epoch = epoch;
     auto* p = packet.data;
-    p[16] = uint8_t(operation);
-    p[17] = uint8_t(page.status);
-    Write(p + 18, page.next);
-    p[22] = page.scanned;
-    p[23] = page.fallback;
-    p[24] = unsigned(first) | (unsigned(last) << 1) | (unsigned(page.done) << 2);
-    p[25] = uint8_t(index);
-    p[26] = uint8_t(page.directory.size());
+    p[0] = uint8_t(operation);
+    p[1] = uint8_t(page.status);
+    Write(p + 2, page.next);
+    p[6] = page.scanned;
+    p[7] = page.fallback;
+    p[8] = unsigned(first) | (unsigned(last) << 1) | (unsigned(page.done) << 2);
+    p[9] = uint8_t(index);
+    p[10] = uint8_t(page.directory.size());
     if (!page.directory.empty()) std::memcpy(p + kPage, page.directory.data(), page.directory.size());
     return device.StampStorage(packet.frame);
 }
@@ -129,7 +129,7 @@ bool WritePage(const BinaryUsb::Device& device, Packet& packet, RequestId id, ui
 bool Append(Packet& packet, const Entry& entry) noexcept {
     if (packet.frame.message != BinaryUsb::Message::StorageReply ||
         packet.frame.body.size < kPage || packet.frame.body.data != packet.data ||
-        packet.data[17] != uint8_t(Status::Ok) ||
+        packet.data[1] != uint8_t(Status::Ok) ||
         !WavEntryName(entry.name) || (entry.directory && entry.facts.known) ||
         (entry.facts.known && entry.facts.status > WavBufferStatus::ChunkLimit))
         return false;
@@ -151,7 +151,7 @@ bool Append(Packet& packet, const Entry& entry) noexcept {
     return true;
 }
 
-SendResult PageCursor::Step(BinaryUsb::Device& device, Packet& packet, RequestId id, uint32_t epoch,
+SendResult PageCursor::Step(BinaryUsb::Device& device, Packet& packet, RequestId id, uint64_t epoch,
                             Operation operation, Page page, const PatternDirectoryPage* list,
                             const WavBrowsePage* browse, SendFrame send, void* context) noexcept {
     if (complete) return SendResult::Complete;
@@ -182,7 +182,7 @@ SendResult PageCursor::Step(BinaryUsb::Device& device, Packet& packet, RequestId
     }
     const bool last = next == count;
     if (!last && next == index && (started || page.directory.empty())) return SendResult::Invalid;
-    if (last) packet.data[24] |= 2;
+    if (last) packet.data[8] |= 2;
     if (!send(context, packet.frame)) return SendResult::Pending;
     started = true;
     index = uint8_t(next);
@@ -197,45 +197,45 @@ bool PageReader::Open(const BinaryUsb::Host& host, const Frame& frame, RequestId
     if (operation > Operation::WaitReady || frame.request != id || !host.MatchStorage(frame))
         return false;
     const auto* p = frame.body.data;
-    if (p[16] != uint8_t(operation) || p[17] > uint8_t(Status::Timeout) ||
-        p[22] > 64 || p[23] > 2 || p[24] > 7 || p[25] > kPatternListPageSize ||
-        frame.body.size < kPage + p[26])
+    if (p[0] != uint8_t(operation) || p[1] > uint8_t(Status::Timeout) ||
+        p[6] > 64 || p[7] > 2 || p[8] > 7 || p[9] > kPatternListPageSize ||
+        frame.body.size < kPage + p[10])
         return false;
-    const std::string_view directory{reinterpret_cast<const char*>(p + kPage), p[26]};
-    const bool is_first = p[24] & 1;
-    if (Read(p + 18) % 32 || (is_first && p[25])) return false;
+    const std::string_view directory{reinterpret_cast<const char*>(p + kPage), p[10]};
+    const bool is_first = p[8] & 1;
+    if (Read(p + 2) % 32 || (is_first && p[9])) return false;
     if (!directory.empty() && (!is_first || operation != Operation::SampleBrowse ||
                               !ValidWavDirectory(directory)))
         return false;
-    const auto start = kPage + p[26];
+    const auto start = kPage + p[10];
     Bulk::Bytes records{p + start, uint16_t(frame.body.size - start)};
     auto remaining = records;
     if (operation >= Operation::SdStatus &&
-        (records.size || Read(p + 18) || p[22] || p[23] || p[24] != 3 || p[25] || p[26]))
+        (records.size || Read(p + 2) || p[6] || p[7] || p[8] != 3 || p[9] || p[10]))
         return false;
-    unsigned count = p[25];
+    unsigned count = p[9];
     Entry entry;
-    if (p[17] != uint8_t(Status::Ok) && records.size) return false;
+    if (p[1] != uint8_t(Status::Ok) && records.size) return false;
     while (remaining.size) {
         if (++count > kPatternListPageSize || !ReadEntry(remaining, entry) ||
             (operation != Operation::SampleBrowse && (entry.directory || entry.facts.known)))
             return false;
     }
-    page = {Status(p[17]), Read(p + 18), p[22], p[23], bool(p[24] & 4), directory};
+    page = {Status(p[1]), Read(p + 2), p[6], p[7], bool(p[8] & 4), directory};
     first = is_first;
-    last = p[24] & 2;
-    index = p[25];
+    last = p[8] & 2;
+    index = p[9];
     records_ = records;
     return true;
 }
 
 bool PageReader::Next(Entry& entry) noexcept { return ReadEntry(records_, entry); }
 
-bool WriteInspection(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint32_t epoch,
+bool WriteInspection(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint64_t epoch,
                      const BttTargetFacts& facts) noexcept {
     if (facts.id != id || facts.status < BttTargetStatus::Absent || facts.status > BttTargetStatus::Rejected)
         return false;
-    auto* p = packet.Init(BinaryUsb::Message::StorageReply, id, 30, device.Boot());
+    auto* p = packet.Init(BinaryUsb::Message::StorageReply, id, 14);
     packet.frame.epoch = epoch;
     p[0] = uint8_t(Operation::InspectTune);
     p[1] = uint8_t(facts.status);
@@ -247,22 +247,22 @@ bool WriteInspection(const BinaryUsb::Device& device, Packet& packet, RequestId 
 }
 
 bool ReadInspection(const BinaryUsb::Host& host, const Frame& frame, RequestId id, BttTargetFacts& facts) noexcept {
-    if (frame.request != id || frame.body.size != 30 || !host.MatchStorage(frame)) return false;
+    if (frame.request != id || frame.body.size != 14 || !host.MatchStorage(frame)) return false;
     const auto* p = frame.body.data;
-    const auto status = BttTargetStatus(p[17]);
-    if (p[16] != uint8_t(Operation::InspectTune) || status < BttTargetStatus::Absent ||
+    const auto status = BttTargetStatus(p[1]);
+    if (p[0] != uint8_t(Operation::InspectTune) || status < BttTargetStatus::Absent ||
         status > BttTargetStatus::Rejected) return false;
-    const auto length = Read(p + 18), raw = Read(p + 22), btt = Read(p + 26);
+    const auto length = Read(p + 2), raw = Read(p + 6), btt = Read(p + 10);
     if (status == BttTargetStatus::Valid ? length < 32 || length > 1048576 : length || raw || btt)
         return false;
     facts = {id, status, length, raw, btt};
     return true;
 }
 
-bool WriteNamedReply(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint32_t epoch,
+bool WriteNamedReply(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint64_t epoch,
                      Operation operation, const BttCommitFacts& facts) noexcept {
     if (operation != Operation::BindTune && operation != Operation::TuneOutcome) return false;
-    auto* p = packet.Init(BinaryUsb::Message::StorageReply, id, kNamedReply, device.Boot());
+    auto* p = packet.Init(BinaryUsb::Message::StorageReply, id, kNamedReply);
     packet.frame.epoch = epoch;
     p[0] = uint8_t(operation);
     p[1] = uint8_t(facts.state);
@@ -277,7 +277,7 @@ bool ReadNamedReply(const BinaryUsb::Host& host, const Frame& frame, RequestId i
     if ((operation != Operation::BindTune && operation != Operation::TuneOutcome) ||
         frame.request != id || frame.body.size != kNamedReply || !host.MatchStorage(frame))
         return false;
-    const auto* p = frame.body.data + 16;
+    const auto* p = frame.body.data;
     const auto state = BttCommitState(p[1]);
     if (p[0] != uint8_t(operation) || state < BttCommitState::Bound || state > BttCommitState::Unconfirmed ||
         std::memcmp(p + 2, key.data(), kOutcome) || Read(p + 34) > 10 || Read(p + 38) > 31)
@@ -300,12 +300,12 @@ bool ReadNamedReply(const BinaryUsb::Host& host, const Frame& frame, RequestId i
     return true;
 }
 
-bool WriteLoadReply(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint32_t epoch,
+bool WriteLoadReply(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint64_t epoch,
                     Operation operation, LoadStatus status, RequestId target,
                     uint32_t generation, uint32_t pattern) noexcept {
     if ((operation != Operation::LoadTune && operation != Operation::CancelLoad && operation != Operation::CancelPatternRead) ||
         !target || status > LoadStatus::OutcomeUnknown) return false;
-    auto* p = packet.Init(BinaryUsb::Message::StorageReply, id, 30, device.Boot());
+    auto* p = packet.Init(BinaryUsb::Message::StorageReply, id, 14);
     packet.frame.epoch = epoch;
     p[0] = uint8_t(operation);
     p[1] = uint8_t(status);
@@ -318,8 +318,8 @@ bool WriteLoadReply(const BinaryUsb::Device& device, Packet& packet, RequestId i
 bool ReadLoadReply(const BinaryUsb::Host& host, const Frame& frame, RequestId id, Operation operation,
                    LoadStatus& status, RequestId& target, uint32_t& generation, uint32_t& pattern) noexcept {
     if ((operation != Operation::LoadTune && operation != Operation::CancelLoad && operation != Operation::CancelPatternRead) ||
-        frame.request != id || frame.body.size != 30 || !host.MatchStorage(frame)) return false;
-    const auto* p = frame.body.data + 16;
+        frame.request != id || frame.body.size != 14 || !host.MatchStorage(frame)) return false;
+    const auto* p = frame.body.data;
     const auto state = LoadStatus(p[1]);
     const auto resolved = Read(p + 2), revision = Read(p + 6), selected = Read(p + 10);
     if (p[0] != uint8_t(operation) || state > LoadStatus::OutcomeUnknown || !resolved) return false;
@@ -333,7 +333,7 @@ bool ReadLoadReply(const BinaryUsb::Host& host, const Frame& frame, RequestId id
     return true;
 }
 
-LoadStatus CancelPatternRead(BinaryUsb::Device& device, const Query& query, uint32_t read_epoch,
+LoadStatus CancelPatternRead(BinaryUsb::Device& device, const Query& query, uint64_t read_epoch,
                              BinaryPattern::Readback& readback) noexcept {
     if (query.operation != Operation::CancelPatternRead || !read_epoch || device.ReadyEpoch() != read_epoch ||
         !readback.Active() || readback.request() != query.offset ||
@@ -343,9 +343,9 @@ LoadStatus CancelPatternRead(BinaryUsb::Device& device, const Query& query, uint
 }
 
 bool WritePatternFileFailure(const BinaryUsb::Device& device, Packet& packet, RequestId id,
-                             uint32_t epoch, PatternFileResult result) noexcept {
+                             uint64_t epoch, PatternFileResult result) noexcept {
     if (result <= PatternFileResult::Ok || result > PatternFileResult::ResourceCapacity) return false;
-    auto* p = packet.Init(BinaryUsb::Message::StorageReply, id, 27, device.Boot());
+    auto* p = packet.Init(BinaryUsb::Message::StorageReply, id, 11);
     packet.frame.epoch = epoch;
     p[0] = uint8_t(Operation::ReadPatternFile);
     p[1] = uint8_t(result);
@@ -355,8 +355,8 @@ bool WritePatternFileFailure(const BinaryUsb::Device& device, Packet& packet, Re
 
 bool ReadPatternFileFailure(const BinaryUsb::Host& host, const Frame& frame, RequestId id,
                             PatternFileResult& result) noexcept {
-    if (frame.request != id || frame.body.size != 27 || !host.MatchStorage(frame)) return false;
-    const auto* p = frame.body.data + 16;
+    if (frame.request != id || frame.body.size != 11 || !host.MatchStorage(frame)) return false;
+    const auto* p = frame.body.data;
     const auto value = PatternFileResult(p[1]);
     if (p[0] != uint8_t(Operation::ReadPatternFile) || value <= PatternFileResult::Ok ||
         value > PatternFileResult::ResourceCapacity || Read(p + 2) || Read(p + 6) || p[10])
@@ -365,7 +365,7 @@ bool ReadPatternFileFailure(const BinaryUsb::Host& host, const Frame& frame, Req
     return true;
 }
 
-bool Readiness::Begin(Operation operation, RequestId id, uint32_t epoch, uint32_t now) noexcept {
+bool Readiness::Begin(Operation operation, RequestId id, uint64_t epoch, uint32_t now) noexcept {
     if (id_ || !id || !epoch || (operation != Operation::SdStatus && operation != Operation::WaitReady))
         return false;
     id_ = id;

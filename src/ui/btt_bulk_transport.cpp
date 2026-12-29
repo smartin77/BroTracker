@@ -187,8 +187,11 @@ int BttBulkTransport::Sink(uint32_t at,const uint8_t* p,unsigned n){
 Outcome BttBulkTransport::Verify(uint32_t total,uint32_t raw){
     if(total!=total_||offset_!=total_||total_!=bytes_.size()||(Crc(0xffffffffu,bytes_.data(),total_)^0xffffffffu)!=raw)return Outcome::Failed;
     try {
-        auto candidate=std::make_shared<Ram>(std::move(bytes_));btt::Document d;btt::Workspace work;
-        if(btt::Validate(candidate,d,work)!=btt::Result::Ok || d.whole_crc!=btt_crc_ || d.saved_bytes!=total_)return Outcome::Failed;
+        auto backing=std::make_shared<Ram>(std::move(bytes_));
+        auto candidate=std::make_unique<btt::Document>();
+        btt::Workspace work;
+        if(btt::Validate(std::move(backing),*candidate,work)!=btt::Result::Ok ||
+           candidate->whole_crc!=btt_crc_ || candidate->saved_bytes!=total_)return Outcome::Failed;
         candidate_=std::move(candidate);raw_crc_=raw;return Outcome::Ok;
     }catch(const std::exception&){Fail("Host BTT validation allocation failed");return Outcome::Failed;}
 }
@@ -228,7 +231,7 @@ void BttBulkTransport::Abandoned(){
     if(result_==Result::Pending || result_==Result::Verified)Fail("BTT transfer disconnected; prior host work retained");
 }
 void BttBulkTransport::CancelDownload(){if(result_!=Result::Pending)return;Fail("BTT LOAD cancelled; prior host work retained");if(pump_.Active())pump_.Cancel();else {lost_=true;native_->Close();}}
-btt::ReaderOwner BttBulkTransport::TakeCandidate(){if(result_!=Result::Ready)return {};result_=Result::Idle;return std::move(candidate_);}
+std::unique_ptr<const btt::Document> BttBulkTransport::TakeVerifiedCandidate(){if(result_!=Result::Ready)return {};result_=Result::Idle;return std::move(candidate_);}
 
 bool BttBulkTransport::Upload(BroTracker::BttWorkingSnapshot snapshot,const char* boot,uint32_t now) {
     if(!upload_cap_ || !snapshot || !snapshot.Revision() || pump_.Active() || opening_ || text_pending_ || !Parse(boot,boot_))return false;

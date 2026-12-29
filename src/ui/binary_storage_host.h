@@ -133,7 +133,7 @@ private:
     BinaryUsb::BootId boot_{};
     Bulk::Id operation_{};
     RequestId handle_ = 0;
-    uint32_t epoch_ = 0;
+    uint64_t epoch_ = 0;
     uint64_t lifetime_ = 0;
     std::string target_;
     std::vector<uint8_t> encoded_;
@@ -183,7 +183,8 @@ private:
     BttWorkingSnapshot snapshot_{};
     RequestId request_ = 0;
     RequestId verification_ = 0;
-    uint32_t epoch_ = 0, tempo_ = 0, applied_revision_ = 0, submitted_at_ = 0;
+    uint64_t epoch_ = 0;
+    uint32_t tempo_ = 0, applied_revision_ = 0, submitted_at_ = 0;
     uint64_t lifetime_ = 0, revision_ = 0;
     ImportResult result_ = ImportResult::Failed;
 };
