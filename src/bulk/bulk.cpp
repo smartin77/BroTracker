@@ -47,8 +47,10 @@ BROTRACKER_BULK_FLASH bool DescriptorValid(const Descriptor& d,bool download_req
     if(d.object==3) {
         if(download_request || !d.revision || d.total<24 || d.total>1048576 || d.base_present>1 ||
            !d.path.data || d.path.size<6 || d.path.size>329)return false;
-        if(d.path.data[0]=='S' || d.path.data[0]=='C')
-            return d.path.size==(d.path.data[0]=='S'?325u:329u) && !d.base_present && !d.base_length && !d.base_crc;
+        const auto selector=d.path.data[0];
+        const bool no_base=!d.base_present && !d.base_length && !d.base_crc;
+        if(selector=='S')return d.path.size==325u && no_base;
+        if(selector=='C')return d.path.size==329u && no_base;
         return
             ((d.path.data[0]=='T' && d.path.size<=251) || (d.path.data[0]=='P' && d.path.size<=261 && !d.base_present && !d.base_length && !d.base_crc)) &&
             d.path.data[d.path.size-1]==0 &&

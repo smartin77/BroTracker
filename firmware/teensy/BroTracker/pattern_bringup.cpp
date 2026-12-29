@@ -47,7 +47,7 @@ extern volatile uint8_t usb_configuration;
 #if defined(BROTRACKER_BTT_STOPPED_LOAD) && defined(BROTRACKER_PATTERN_VARIABLE_RATE) && defined(BROTRACKER_PATTERN_SD_PREPARE)
 #define BROTRACKER_USB_PATTERN_TARGET
 #include "bringup/pattern_target_usb.h"
-#include "bringup/checkpoint_restart_lease.h"
+#include "bringup/session_ownership.h"
 #include "bringup/pattern_target_block.h"
 #endif
 #include "bringup/pattern_gains.h"
@@ -398,21 +398,11 @@ namespace
         }
     } g_link_route;
 #if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
-    struct RestartProof : CheckpointRestartLease {
-        uint32_t context=0, pattern=0, edit=0, published=0, generation=0;
-        uint32_t bytes=0, raw=0, crc=0, tempo_id=0, mute_id=0;
-        uint16_t tempo=0;
-        uint8_t mute=0;
-    };
     static_assert(kMaximumTempo<=UINT16_MAX && kRealtimePatternChannelCapacity<=8);
     DMAMEM RestartProof g_restart;
-    struct RecoveryOffer {
-        Bulk::Id link{};
-        uint32_t context=0,edit=0,stamp=0,pattern=0;
-    };
     DMAMEM RecoveryOffer g_recovery_offer;
     bool RestartDownload();
-    void BindRestartWriter();
+    void BindRestartWriter(const Bulk::Descriptor&);
     void RestartDownloadFinished(bool);
 #endif
     struct DownloadProvider final:btt::CurrentBttDownload::Provider {
@@ -431,11 +421,7 @@ namespace
     btt::CurrentBttDownload g_download(g_download_provider);
 #if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
     BTT_FLASHMEM("context_checkpoint") bool ContextCheckpointMatches(const Bulk::Descriptor& d) {
-        if(!ContextProtected() || !d.path.data || d.path.size!=329 || d.path.data[0]!='C')return false;
-        const auto status=Snapshot();
-        const auto* path=d.path.data;
-        return status.working_id==g_working.working_id && status.mute_mask==path[33] &&
-            g_usb_targets.MatchesCheckpoint(status,PatternFileU32(path+1),PatternFileU32(path+21),PatternFileU32(path+325));
+        return BroTracker::ContextCheckpointMatches(d,Snapshot(),g_usb_targets,g_working.working_id,ContextProtected());
     }
 #endif
     struct UploadStorage final:btt::VerifiedBttUpload::Storage {
@@ -496,15 +482,7 @@ namespace
 #ifdef BROTRACKER_USB_PATTERN_TARGET
                 const auto& d=g_btt_load.DirectDescriptor();
                 if(g_session_saved_valid && d.path.data[0]=='C' && g_restart.Sequence()!=UINT32_MAX) {
-                    const auto status=Snapshot();
-                    g_restart.context=status.pattern_context;g_restart.pattern=g_usb_targets.active_pattern;
-                    g_restart.edit=status.working_id;g_restart.published=status.published_id;
-                    g_restart.generation=g_btt_load.MusicalGeneration();
-                    g_restart.bytes=d.total;g_restart.raw=d.raw_crc;g_restart.crc=d.btt_crc;
-                    g_restart.tempo=status.tempo;g_restart.tempo_id=status.applied_tempo_id;
-                    g_restart.mute=status.mute_mask;g_restart.mute_id=status.applied_mute_id;
-                    // Bound to the writer's actual framed connection below.
-                    BindRestartWriter();
+                    BindRestartWriter(d);
                 }
 #endif
             }
@@ -518,18 +496,16 @@ namespace
     ProductionBulkLink g_link(g_link_buffers,g_command_workspace,g_link_route,&g_download,&g_upload);
 #if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
     bool QueueLine(const char*);
-    FLASHMEM void BindRestartWriter(){g_restart.Saved(g_link.State().LinkIdentity());}
+    FLASHMEM void BindRestartWriter(const Bulk::Descriptor& d){
+        g_restart.Record(g_link.State().LinkIdentity(),d,Snapshot(),g_usb_targets,g_btt_load.MusicalGeneration());
+    }
     FLASHMEM void RestartDownloadFinished(bool ok){
         g_restart.DownloadFinished(g_link.State().LinkIdentity(),ok);
     }
     FLASHMEM bool RestartCurrent(){
         const auto status=Snapshot();
-        return g_restart.Valid() && g_session_saved_valid && g_session.lineage_persisted &&
-            g_restart.generation==g_btt_load.MusicalGeneration() && g_restart.published==status.published_id &&
-            g_restart.tempo==status.tempo && g_restart.tempo_id==status.applied_tempo_id &&
-            g_restart.mute==status.mute_mask && g_restart.mute_id==status.applied_mute_id &&
-            g_usb_targets.MatchesCheckpoint(status,g_restart.context,g_restart.pattern,g_restart.edit) &&
-            !g_usb_targets.incoming.request && g_btt_load.CheckpointBacking(g_restart.crc);
+        return g_restart.Matches(status,g_usb_targets,g_btt_load.MusicalGeneration(),g_session_saved_valid,
+                                 g_session.lineage_persisted) && g_btt_load.CheckpointBacking(g_restart.crc);
     }
     FLASHMEM bool RestartReading(){
         return g_link.Framed() && g_restart.Reading(g_link.State().LinkIdentity()) && RestartCurrent();
@@ -556,8 +532,7 @@ namespace
         uint32_t f[3]{};
         const bool ready=RestartCurrent() && BulkSettled() && BttIdle() && !g_btt_load.UploadOwned();
         if(SnapshotFields(line,size,release,f,3)) {
-            if(ready && g_restart.context==f[0] && g_restart.edit==f[1] && g_restart.crc==f[2] &&
-               g_restart.Release(link)) {
+            if(g_restart.ReleaseChecked(link,f[0],f[1],f[2],ready)) {
                 (void)QueueLine(released);
             }else (void)QueueLine(not_ready);
         }else if(!std::strcmp(line,get)) {
@@ -586,9 +561,8 @@ namespace
         if(std::strncmp(line,root,sizeof(root)-1))return false;
         const auto status=Snapshot();
         const auto& link=g_link.State().LinkIdentity();
-        const bool ready=g_link.Framed() && g_protocol_connected && ContextProtected() &&
-            status.transport==PatternTransportState::Stopped && BulkSettled() && BttIdle() &&
-            !g_usb_targets.incoming.request && !g_usb_targets.accepted.request &&
+        const bool ready=g_link.Framed() && g_protocol_connected &&
+            RecoveryReady(status,g_usb_targets,ContextProtected(),BulkSettled() && BttIdle(),false) &&
             !(g_restart.Released() && RestartCurrent());
         uint32_t f[2]{};
         if(ready && !std::strcmp(line,query)) {
@@ -607,12 +581,8 @@ namespace
                 }
             }
         }else if(ready && SnapshotFields(line,std::strlen(line),apply,f,2)) {
-            const auto prior=g_recovery_offer;g_recovery_offer={};
-            if(prior.link==link && prior.context==status.pattern_context && prior.edit==status.working_id &&
-               f[0]==prior.context && f[1]==prior.stamp && g_btt_load.BeginCanonical(prior.pattern,prior.stamp,true)) {
-                g_restart.Invalidate();
+            if(g_recovery_offer.Apply(g_btt_load,g_restart,link,status,f[0],f[1]))
                 return true; // Existing stopped-load STATUS reports completion or failure.
-            }
         }
         (void)QueueLine(rejected);return true;
     }

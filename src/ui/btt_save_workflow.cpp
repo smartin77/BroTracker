@@ -3,7 +3,7 @@
 #include <sstream>
 #include "../../tools/btt/standalone_pattern.h"
 #include "bringup/btt_pattern_export_protocol.h"
-#include "bringup/btt_session_format.h"
+#include "bringup/session_ownership.h"
 
 bool BringUpSerial::BttSaveLine(uint32_t now) {
     const std::string_view line(line_,used_);
@@ -405,11 +405,12 @@ bool BringUpSerial::StartDirectTransfer(uint32_t now) {
         std::strcpy(info.lineage,session_lineage_);std::strcpy(info.destination,btt_destination_.c_str());
         const bool contextual=HasOwnedContext();
         if(contextual && !ContextCheckpointReady())return false;
-        path.resize(contextual?329:325);path[0]=contextual?'C':'S';
-        if(!BroTracker::EncodeCompleteSession(info,path.data()+5))return false;
-        if(contextual)BroTracker::PatternFilePut32(path.data()+325,pattern_target_.State()->working);
+        path.resize(contextual?329:325);
+        if(!BroTracker::EncodeSessionCheckpoint(info,btt_save_context_,
+            contextual?pattern_target_.State()->working:0,contextual,path.data()))return false;
     }else {
         path.resize(6+btt_save_.target.size());path[0]=btt_save_export_?'P':'T';std::memcpy(path.data()+5,btt_save_.target.c_str(),btt_save_.target.size()+1);
+        BroTracker::PatternFilePut32(path.data()+1,btt_save_context_);
     }
     if(btt_save_export_) {
         btt::Pattern pattern;btt::Workspace work;BroTracker::RealtimePattern out;
@@ -419,7 +420,6 @@ bool BringUpSerial::StartDirectTransfer(uint32_t now) {
         if(BroTracker::EncodePatternFile(BroTracker::PatternFileKind::Development,out,d.bpm,pattern_bytes.data(),pattern_bytes.size(),n)!=BroTracker::PatternFileResult::Ok)return false;
         pattern_bytes.resize(n);
     }
-    BroTracker::PatternFilePut32(path.data()+1,btt_save_context_);
     if(!bulk_->UploadDirect(btt_save_snapshot_,btt_save_boot_.c_str(),now,std::move(path),btt_save_.base,std::move(pattern_bytes)))return false;
     if(btt_save_export_){btt_save_.length=bulk_->UploadLength();btt_save_.raw_crc=bulk_->UploadRawCrc();btt_save_.btt_crc=0;}
     btt_save_phase_=BttSavePhase::Upload;return true;

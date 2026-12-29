@@ -16,6 +16,7 @@ using RequestId = uint32_t;
 enum class Message : uint8_t {
     Invalid = 0, Hello = 1, HelloReply = 2, StateProbe = 3, StateConfirmed = 4,
     Stop = 0x10, PatternBegin = 0x11, PatternCommit = 0x12, PatternRead = 0x13, PatternQuery = 0x14,
+    SessionCommand = 0x20, SessionReply = 0x66,
     Result = 0x60, PatternStatus = 0x61, PatternReadBegin = 0x62, PatternReadEnd = 0x63,
     PatternState = 0x64, PatternReceipt = 0x65,
     PatternEvent = 0x90, TransferData = 0xc0, PatternBlock = 0xc1, PatternReadBlock = 0xc2,
@@ -100,6 +101,10 @@ public:
     bool FinishPattern(RequestId id) noexcept;
     RequestId IssueTransfer() noexcept { return IssuePattern(); }
     bool FinishTransfer(RequestId id) noexcept { return FinishPattern(id); }
+    RequestId IssueSession() noexcept { return IssuePattern(); }
+    bool FinishSession(RequestId id) noexcept { return FinishPattern(id); }
+    bool StampSession(Frame&) const noexcept;
+    bool MatchSession(const Frame&) const noexcept;
     uint32_t ReadyEpoch() const noexcept { return phase_ == Phase::Ready ? epoch_ : 0; }
     const BootId& Boot() const noexcept { return boot_; }
     void Disconnect() noexcept;
@@ -133,6 +138,9 @@ public:
     bool StampPattern(Frame&) const noexcept;
     Result AdmitTransfer(const Frame&) noexcept;
     bool FinishTransfer(uint32_t epoch, RequestId id) noexcept { return FinishPattern(epoch, id); }
+    Result AdmitSession(const Frame&) noexcept;
+    bool FinishSession(uint32_t epoch, RequestId id) noexcept { return FinishPattern(epoch, id); }
+    bool StampSession(Frame&) const noexcept;
     uint32_t ReadyEpoch() const noexcept { return phase_ == Phase::Ready ? epoch_ : 0; }
     const BootId& Boot() const noexcept { return boot_; }
     Phase phase() const noexcept { return phase_; }

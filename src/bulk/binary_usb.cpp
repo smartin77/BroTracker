@@ -94,6 +94,8 @@ bool Valid(const Frame& frame) {
     case Message::PatternEvent: return !frame.request && frame.epoch && size == 55;
     case Message::PatternReceipt: return frame.request && frame.epoch && (size == 30 || size == 55);
     case Message::PatternState: return frame.request && frame.epoch && size == 54;
+    case Message::SessionCommand: return frame.request && frame.epoch && size >= 17 && size <= 29;
+    case Message::SessionReply: return frame.request && frame.epoch && size >= 18 && size <= 297;
     default:
         return frame.request && frame.epoch && TransferSize(frame.message, size);
     }
@@ -392,6 +394,29 @@ Result Device::AdmitTransfer(const Frame& frame) noexcept {
     if (phase_ != Phase::Ready || frame.message != Message::TransferOpen || frame.epoch != epoch_ ||
         !Valid(frame) || !MatchesBoot(frame, boot_)) return Result::Ignored;
     return requests_.Admit(frame.request, false);
+}
+
+bool Host::StampSession(Frame& frame) const noexcept {
+    if (phase_ != Phase::Ready || frame.message != Message::SessionCommand || !requests_.Owns(frame.request))
+        return false;
+    frame.epoch = epoch_;
+    return Valid(frame) && MatchesBoot(frame, boot_);
+}
+
+bool Host::MatchSession(const Frame& frame) const noexcept {
+    return phase_ == Phase::Ready && frame.message == Message::SessionReply &&
+        frame.epoch == epoch_ && requests_.Owns(frame.request) && Valid(frame) && MatchesBoot(frame, boot_);
+}
+
+Result Device::AdmitSession(const Frame& frame) noexcept {
+    if (phase_ != Phase::Ready || frame.message != Message::SessionCommand ||
+        frame.epoch != epoch_ || !Valid(frame) || !MatchesBoot(frame, boot_)) return Result::Ignored;
+    return requests_.Admit(frame.request, false);
+}
+
+bool Device::StampSession(Frame& frame) const noexcept {
+    if (phase_ != Phase::Ready || frame.message != Message::SessionReply || frame.epoch != epoch_) return false;
+    return Valid(frame) && MatchesBoot(frame, boot_);
 }
 
 bool Device::OwnsPattern(const Frame& frame) const noexcept {

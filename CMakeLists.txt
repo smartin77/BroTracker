@@ -177,7 +177,7 @@ target_include_directories(BroTrackerBinaryBttTests PRIVATE tools/btt)
 target_link_libraries(BroTrackerBinaryBttTests PRIVATE BroTrackerBulk)
 add_test(NAME BroTrackerBinaryBttTests COMMAND BroTrackerBinaryBttTests)
 
-add_library(BroTrackerBinaryPattern STATIC src/bringup/binary_pattern.cpp)
+add_library(BroTrackerBinaryPattern STATIC src/bringup/binary_pattern.cpp src/bringup/binary_session.cpp)
 target_link_libraries(BroTrackerBinaryPattern PUBLIC BroTrackerBulk BroTrackerCore)
 add_executable(BroTrackerBinaryPatternTests tests/test_main.cpp tests/test_binary_pattern.cpp
     libraries/scheduler/src/musical_timing.cpp
@@ -556,7 +556,7 @@ add_executable(BroTrackerBttSessionRamTests tests/test_btt_session_main.cpp ${bt
 target_include_directories(BroTrackerBttSessionRamTests PRIVATE ${btt_work_includes})
 target_compile_definitions(BroTrackerBttSessionRamTests PRIVATE BROTRACKER_PATTERN_VARIABLE_RATE
     BTT_BACKING_DIRECTORY="/BroTracker" BTT_RAM_SESSION)
-target_link_libraries(BroTrackerBttSessionRamTests PRIVATE BroTrackerBringUp BroTrackerCore BroTrackerBulk)
+target_link_libraries(BroTrackerBttSessionRamTests PRIVATE BroTrackerBringUp BroTrackerCore BroTrackerBinaryPattern)
 if(BROTRACKER_SDL2_TARGET)
     target_link_libraries(BroTrackerBttSessionRamTests PRIVATE ${BROTRACKER_SDL2_TARGET})
     target_compile_definitions(BroTrackerBttSessionRamTests PRIVATE SDL_MAIN_HANDLED BROTRACKER_TEST_HOST_INPUT_ROUTING)

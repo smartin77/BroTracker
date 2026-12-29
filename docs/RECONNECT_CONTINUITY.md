@@ -735,3 +735,10 @@ BTX verifies the restored BTT and working Pattern before enabling editing.
 STOP requests the primary checkpoint. Normal close waits for device settlement
 and reconciles canceled targets before its secondary checkpoint. It reuses an
 unchanged valid checkpoint. Neither trigger puts storage work on the audio path.
+
+The [binary session fixture](USB_APPLICATION_PROTOCOL.md#session-ownership-and-recovery)
+uses the same restart lease, contextual checkpoint guard and canonical loader.
+Boot and epoch bind the wire exchange. The release proof and the completed
+download still govern adoption, and the checked loader still governs explicit
+recovery. Coordinated cutover will connect the binary messages to the
+production CDC service.

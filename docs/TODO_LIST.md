@@ -110,7 +110,9 @@ tests and dArkOS build/package checks do not replace physical dArkOS qualificati
    ownership gates.
    - **4A. Binary BTT transfer.** Shared pump and binary endpoints implemented
      in fixtures. Production cutover and hardware qualification remain.
-   - **4B. Session and ownership.**
+   - **4B. Session and ownership.** Typed session, checkpoint, restart and
+     recovery exchanges implemented for native fixtures. Coordinated CDC
+     integration and physical verification remain.
    - **4C. Storage operations.**
    - **4D. Instrument communication.**
    - **4E. Transport and telemetry.**

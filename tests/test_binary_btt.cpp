@@ -279,6 +279,26 @@ TEST_CASE(BinaryBttExactUploadAndDownloadWithSharedV1V2Validation) {
     }
 }
 
+TEST_CASE(BinaryBttAdmitsExactSessionDescriptorShapes) {
+    for (const bool contextual : {false, true}) {
+        Pair pair;
+        std::array<uint8_t, 329> path{};
+        path[0] = contextual ? 'C' : 'S';
+        Descriptor descriptor;
+        descriptor.object = 3;
+        descriptor.revision = 2;
+        descriptor.total = 955;
+        pair.he.source = RawObject(descriptor.total);
+        descriptor.path = {path.data(), uint16_t(contextual ? 325 : 329)};
+        CHECK(!pair.a.Open(pair.operation, Direction::Upload, descriptor, pair.he, pair.now));
+        CHECK_EQ(pair.he.opens, 0u);
+        descriptor.path.size = contextual ? 329 : 325;
+        CHECK(pair.a.Open(pair.operation, Direction::Upload, descriptor, pair.he, pair.now));
+        CHECK_EQ(pair.he.opens, 1u);
+        pair.a.Disconnect(pair.he);
+    }
+}
+
 TEST_CASE(BinaryBttQuantumAndFourSlotBackpressureKeepStopIndependent) {
     for (const auto size : {24u, BinaryBtt::kData, BinaryBtt::kData + 1}) {
         Pair pair;

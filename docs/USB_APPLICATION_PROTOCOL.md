@@ -266,3 +266,68 @@ The binary adapter is used by native fixtures. Production retains its deployed
 CDC application path until coordinated cutover. Session ownership, checkpoint
 commands, storage admission and durable outcome queries are separate migration
 work.
+
+## Session ownership and recovery
+
+Session commands use ID 20 and replies use ID 66. Both carry the 16-byte boot
+ID in the payload and a nonzero request ID and current epoch in the envelope.
+A command then carries an operation u8 and the fields below. A reply echoes the
+operation as u8 followed by status u8, then any completed detail. Status values
+are 0 Rejected, 1 Completed, 2 Pending, 3 Busy, 4 OutcomeUnknown and 5 Diverged.
+Numeric fields are little-endian. The session codec uses the normal request
+window.
+
+| Operation | Command fields | Completed detail after reply status |
+| --- | --- | --- |
+| 0 STATE | Empty | checkpoint summary, lineage 16 bytes, persisted u8 |
+| 1 RESTART | Empty | checkpoint summary |
+| 2 RELEASE | activation, edit, checkpoint BTT CRC (u32 each) | Empty |
+| 3 CLAIM | proof sequence u32 | Empty |
+| 4 RECOVERY_INFO | Empty | activation, offer stamp, stable Pattern, ordinal, bytes, BTT CRC (u32 each), then 0–255 raw destination bytes |
+| 5 RECOVERY_APPLY | activation, offer stamp (u32 each) | Empty. Successful admission returns Pending. |
+| 6 RECOVERY_STATUS | APPLY request ID u32 | Empty |
+| 7 CHECK_CURRENT | generation, stable Pattern (u32 each) | digest, published revision, working revision, published tempo, working tempo (u32 each) |
+| 8 CHECK_BOOT | generation, stable Pattern (u32 each) | same as CHECK_CURRENT |
+
+The checkpoint summary contains activation, stable Pattern, working edit,
+release proof sequence, published revision, generation, BTT byte length,
+raw CRC and native BTT CRC (all u32), followed by tempo in hundredths u16 and
+mute mask u8. STATE reports the live identity. A zero sequence indicates no
+current restart proof. The persisted lineage flag is independent of the
+release proof. Lineage bytes represent the same existing 32 hexadecimal
+digits used by BTSC. RECOVERY_STATUS is correlated to the submitted APPLY on
+its original connection. A later connection reconciles authoritative state.
+
+Contextual checkpoint preparation and commit reuse BTT transfer OPEN and
+COMMIT for object 3 and the existing 329-byte contextual descriptor. The
+descriptor contains C, activation u32, the exact 320-byte BTSC header, and
+working edit u32. The BTT body is native file data. The existing contextual
+guard validates stopped transport, active Pattern and edit, mute, and the
+absence of pending Pattern work. The storage adapter rechecks at commit.
+VERIFIED alone leaves private staging. A successful RESULT follows the
+existing checked commit and supplies the facts for a writer-bound restart
+lease. An unchanged verified checkpoint may be released without a new
+transfer or rotating rollback files. STOP remains the primary checkpoint
+trigger, and normal close the secondary trigger.
+
+RESTART exposes a current released proof. A successful CLAIM needs a
+checkpoint-bound download completed and verified on that reader's connection,
+and the existing device checks for the stopped activation and canonical
+checkpoint. BTX also verifies the native BTT and contextual Pattern readback
+before granting editor ownership. The original CLAIM and at most two retries
+are spaced by 250 ms. A binary retry uses a fresh envelope request ID on the
+same connection and the same proof sequence. The existing lease replays a
+successful identical claim without transferring ownership again. Connection
+loss or an unconfirmed outcome requires rechecking application state.
+
+RECOVERY_INFO prepares a checked offer for a stopped protected context.
+Cancel is a host decision with no mutation command. APPLY requires the same
+connection, activation, working edit and offer stamp, then enters the checked
+stopped loader. Recovery admission is distinct from authoritative completion.
+The loader reopens the canonical checkpoint and checks its stamp before
+activation. The existing recovery path preserves canonical and rollback data.
+
+Binary session exchanges use native fixtures. The existing production path
+uses the shared typed checkpoint, release and recovery checks through its
+deployed dispatcher. Binary CDC hookup and physical verification follow
+coordinated cutover.

@@ -5,6 +5,7 @@
 #include <random>
 #include "bringup/pattern_import_protocol.h"
 #include "bringup/pattern_target_usb.h"
+#include "bringup/session_ownership.h"
 
 bool BringUpSerial::RequestPatternImport(std::string_view path,uint32_t now) {
     if(!pattern_import_cap_ || (!direct_cap_ && !upload_cap_) || pattern_import_cancel_ || !BttSaveSettled() || UserActionsBlocked() ||
@@ -286,10 +287,9 @@ void BringUpSerial::StartBttRestore(uint32_t now){
 bool BringUpSerial::RestartProofMatches() const {
     const auto* state=pattern_target_.State();
     return device_facts_valid_ && !std::strcmp(device_facts_.boot,btt_restore_boot_.data()) &&
-        MidiRecoveryStopped() && pattern_target_.Settled() && state && state->protected_preview &&
-        state->context==restart_read_.context && state->pattern==restart_read_.pattern &&
-        state->working==restart_read_.edit && !state->pending && !state->pending_edit &&
-        session_lineage_persisted_ && mute_.Known() && mute_.Mask()==restart_read_.mute;
+        BroTracker::RestartHostContextMatches(state,MidiRecoveryStopped(),pattern_target_.Settled(),
+            session_lineage_persisted_,mute_.Known(),mute_.Mask(),restart_read_.context,
+            restart_read_.pattern,restart_read_.edit,restart_read_.mute);
 }
 bool BringUpSerial::BttLine(uint32_t now){
     const std::string_view line(line_,used_);
@@ -578,8 +578,8 @@ void BringUpSerial::ServiceBttLoad(uint32_t now){
         if(!bulk_->Framed() || bulk_->LinkIdentity()!=restart_read_.link || !RestartProofMatches()) {
             FailBttLoad("Restart claim identity changed",true);return;
         }
-        if(!btt_status_pending_ || now-btt_poll_>=250){
-            if(btt_restore_retries_==3) {
+        if(!btt_status_pending_ || now-btt_poll_>=BroTracker::kRestartClaimRetryMs){
+            if(btt_restore_retries_==BroTracker::kRestartClaimAttempts) {
                 FailBttLoad("Restart claim reply unconfirmed",true);return;
             }
             char command[96];std::snprintf(command,sizeof(command),"BTBTT1 RESTART CLAIM 1 %u",restart_read_.sequence);
