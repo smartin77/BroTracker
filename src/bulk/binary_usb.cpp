@@ -98,6 +98,11 @@ bool Valid(const Frame& frame) {
     case Message::SessionReply: return frame.request && frame.epoch && size >= 18 && size <= 297;
     case Message::InstrumentCommand: return frame.request && frame.epoch && size >= 17;
     case Message::InstrumentReply: return frame.request && frame.epoch && size >= 18;
+    case Message::TransportCommand: return frame.request && frame.epoch && size >= 17 && size <= 41;
+    case Message::TransportReply: return frame.request && frame.epoch && size >= 18;
+    case Message::Telemetry: return !frame.request && frame.epoch && size >= 17;
+    case Message::StartupReport: return !frame.request && frame.epoch && size >= 26;
+    case Message::TransportEvent: return !frame.request && frame.epoch && size == 29;
     case Message::StorageCommand: return frame.request && frame.epoch && size >= 23 && size <= 309;
     case Message::StorageReply: return frame.request && frame.epoch && size >= 27;
     default:
@@ -312,6 +317,40 @@ bool Host::Stop(Control& stop) noexcept {
     Init(stop, Message::Stop, epoch_, 16, request);
     std::copy(boot_.begin(), boot_.end(), stop.body.begin());
     return true;
+}
+
+bool Host::FinishStop(RequestId id) noexcept {
+    return requests_.OwnsPriority(id) && requests_.Observe(id, Result::OutcomeUnknown);
+}
+
+bool Host::StampTransport(Frame& frame) const noexcept {
+    if (!ReadyEpoch() || frame.message != Message::TransportCommand ||
+        !requests_.Owns(frame.request) || requests_.OwnsPriority(frame.request)) return false;
+    frame.epoch = epoch_;
+    return Valid(frame) && MatchesBoot(frame, boot_);
+}
+
+bool Host::MatchTransport(const Frame& frame) const noexcept {
+    if (!ReadyEpoch() || frame.epoch != epoch_ || !Valid(frame)) return false;
+    if (frame.message != Message::Telemetry && frame.message != Message::TransportEvent &&
+        frame.message != Message::StartupReport && (frame.message != Message::TransportReply ||
+        !requests_.Owns(frame.request) || requests_.OwnsPriority(frame.request))) return false;
+    return MatchesBoot(frame, boot_);
+}
+
+Result Device::AdmitTransport(const Frame& frame) noexcept {
+    if (!ReadyEpoch() || frame.epoch != epoch_ || frame.message != Message::TransportCommand ||
+        !Valid(frame) || !MatchesBoot(frame, boot_)) return Result::Ignored;
+    return requests_.Admit(frame.request, false);
+}
+
+bool Device::StampTransport(Frame& frame) const noexcept {
+    if (!ReadyEpoch()) return false;
+    if (frame.message != Message::Telemetry && frame.message != Message::TransportEvent &&
+        frame.message != Message::StartupReport && (frame.message != Message::TransportReply ||
+        !requests_.Owns(frame.request) || requests_.OwnsPriority(frame.request))) return false;
+    frame.epoch = epoch_;
+    return Valid(frame) && MatchesBoot(frame, boot_);
 }
 
 void Host::Disconnect() noexcept {

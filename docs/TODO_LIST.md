@@ -129,12 +129,53 @@ tests and dArkOS build/package checks do not replace physical dArkOS qualificati
      visit ownership and rollback, Sample Browser audition, and cooperative
      waveform scheduling into the BTX cache. Production cutover, hardware
      qualification and deferred Instrument features remain open.
-   - **4E. Transport and telemetry.**
+   - **4E. Transport and telemetry.** Complete at the native fixture boundary.
+     Includes transport commands and confirmed controls, priority STOP,
+     position, meters, performance, device and resource diagnostics, and
+     startup SD/WAV preparation and inspection. The shared-link regression
+     covers partial TX, congestion, lifecycle and operation-result delivery.
+     Production dispatcher integration remains part of the coordinated cutover.
 5. Optimize recovery and consolidate state requests. Measure same-boot adoption,
    recovery after a changed checkpoint and reboot recovery. Preserve D0064 STOP
    checkpoint priority, reuse unchanged checkpoints and require verified adoption.
    Keep persistent BTX caching and cache-based ownership adoption deferred until
    these simpler optimizations have been measured.
+   - Before cutover, replace the 32-bit connection epoch in the frame header
+     with a 64-bit Connection Session ID. Establish and verify it during the
+     handshake. It identifies the USB connection independently of the saved
+     Tune session and application ownership. Retain the full Boot ID for the
+     handshake, reboot detection, recovery and ownership verification.
+     Remove the repeated 16-byte Boot ID from ordinary application payloads.
+     Fence frames from older connections and boots before admission. Preserve
+     request correlation, integrity checking and the priority STOP slot.
+     The header grows from 12 to 16 bytes, for a net reduction of 12 decoded
+     bytes per ordinary frame with equivalent application data. The binary-only
+     cutover needs no compatibility with earlier wire versions.
+   - Evaluate the most payload the existing 576-byte RX and TX arrays can
+     carry. A 16-byte header, four-byte CRC and 552 payload bytes make
+     572 decoded bytes. The current COBS writer's worst case adds two
+     full-run codes, the initial code and the delimiter, fitting exactly
+     576 wire bytes. A 553-byte payload would require up to 577. Subtract
+     the four-byte BTT offset for 548 data bytes. The waveform block's
+     remaining 14-byte prefix leaves 538 bytes. Round down to a four-byte
+     boundary for 536 PCM bytes and retain the existing sample/frame
+     alignment rules. These numbers describe envelope capacity.
+   - The existing four 512-byte BTT slots have 2,048 bytes of storage.
+     Binary BTT currently grants four 492-byte blocks, or 1,968 bytes.
+     Four 548-byte blocks would require 2,192 bytes, 144 more than the
+     slots hold. The current pump copies one complete block per slot.
+     The 512-byte SD read/write and direct-write comparison paths also cap
+     individual operations. A 536-byte waveform block would require 550
+     bytes of payload staging with its remaining prefix. The current block
+     builder borrows 512-byte payload storage. Evaluate reuse and bounded
+     splitting or packing within the same storage before raising the cap. Retain the 512-byte payload cap if the larger
+     limit requires more Teensy RAM, permanent buffers, extra realtime
+     processing, or more than eight ITCM banks. Preserve audio refill,
+     playback timing, STOP priority, and the existing waveform playback
+     limit of 64 PCM bytes per 25 ms.
+   - Measure framed wire efficiency, CPU cost, stack and linked memory during
+     step 5. Prioritize Teensy realtime playback integrity, then low Teensy
+     resource consumption, then USB efficiency.
 6. Complete the coordinated binary-only cutover. Remove obsolete text commands,
    parsers, serializers, queues where redundant, fallback and compatibility-only
    negotiation. Keep readable diagnostics in host tools.

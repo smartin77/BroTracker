@@ -205,3 +205,11 @@ The existing detailed checklist follows (do not infer additional handheld passes
   acknowledged tempo. Reconnect must not start playback automatically.
 - Publish a changed tempo while stopped/paused, adjust it again, then Restore:
   Restore returns to that published tempo and pattern, not the fixture default.
+
+
+## Binary USB fixture
+
+The [transport fixture](USB_APPLICATION_PROTOCOL.md#transport-and-telemetry-fixtures)
+uses the same tempo range and audio settlement fields. A confirmed reply
+contains both applied and published tempo in hundredths of BPM. STOP
+continues to cancel pending tempo through the existing controller.

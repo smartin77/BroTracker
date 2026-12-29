@@ -46,6 +46,11 @@ budgets from the existing transport.
 | 03 | STATE_PROBE | Host | 0 | Assigned | boot ID 16 bytes |
 | 04 | STATE_CONFIRMED | Device | 0 | Assigned | boot ID 16 bytes, echoed nonce u64 |
 | 10 | STOP | Host | Nonzero | Assigned | boot ID 16 bytes |
+| 50 | TRANSPORT_COMMAND | Host | Nonzero | Assigned | boot ID, operation u8, typed argument |
+| 69 | TRANSPORT_REPLY | Device | Echoed | Assigned | boot ID, operation u8, typed terminal result |
+| 91 | TELEMETRY | Device | 0 | Assigned | boot ID, kind u8, typed values |
+| 92 | TRANSPORT_EVENT | Device | 0 | Assigned | boot ID, fault and MIDI output state |
+| 93 | STARTUP_REPORT | Device | 0 | Assigned | boot ID, kind u8, typed SD/WAV results |
 | 60 | RESULT | Device | Echoed | Assigned | boot ID 16 bytes, result u8 |
 | C0 | TRANSFER_DATA | Transfer sender | Nonzero | Assigned | boot ID 16 bytes, offset u32 and 1–492 native BTT bytes |
 
@@ -518,3 +523,95 @@ The binary waveform fixture uses BTX's existing overview/refinement
 scheduler, fingerprint hydration and PCM cache updates. One outstanding
 foreground credit waits for the caller's refill, control and TX gates.
 The waveform cursor advances after acceptance into TX.
+
+## Transport and telemetry fixtures
+
+The transport fixtures call the existing audio-owner controller in the
+foreground. The production CDC dispatcher continues using its current
+exchanges until the coordinated cutover. Wire integers are unsigned
+little-endian. Every record below starts with the existing 16-byte boot ID.
+
+| Operation | Value | Command argument |
+| --- | ---: | --- |
+| Query | 0 | Empty |
+| Start, Pause, Continue | 1, 2, 3 | Empty |
+| Tempo | 4 | u16 in hundredths of BPM |
+| Mute | 5 | u8 channel mask |
+| Volume | 6 | u8 percent |
+| Gains | 7 | Eight u24 Q16 values, including unity 65536 |
+| Diagnostics | 8 | Empty |
+| Device facts | 9 | Empty |
+| Audio selection | 10 | u8 route in bits 0 and 1, channel swap in bit 2 |
+| MIDI delay read, set | 11, 12 | Empty for read, u8 milliseconds for set |
+
+Operations 0 through 7 return the operation, u8 controller admission, u8 player
+result, position, u16 applied tempo, u16 published tempo, u32 current Q16
+volume, u8 mute mask, u8 volume percent and eight u24 channel gains. A
+foreground completion waits for the audio acknowledgement or the existing
+tempo/mute settlement snapshot. BTX can query confirmed state after a missing
+result. A late reply cannot complete a retired host request or reverse a
+newer acknowledged STOP.
+
+STOP remains 0x10 with the foundation's independent priority slot. It can
+be admitted with all normal slots occupied. The foreground retries a full
+controller FIFO and sends the terminal RESULT after consuming the audio
+acknowledgement. TX refusal retains the pending result. The driver routes
+Pattern cancellation/commit notices through the existing ownership flow
+and continues using the existing STOP checkpoint policy. The fixture
+exercises the original playback controller and audio acknowledgement path.
+
+Device facts and audio/MIDI delay replies contain the operation, ten
+NUL-padded board serial bytes, route, initialization, swap flag, packed MIDI
+output, requested delay in milliseconds, effective delay in milliseconds and
+an operation-specific condition (all u8 after the board serial).
+Diagnostics returns a correlated snapshot of the existing streaming, path,
+download, job, audio-memory and MIDI GET counters (u32), the packed MIDI
+output state (u8) and nine voice records (eight playback channels and audition).
+Each record has u32 position, underrun, EOF, minimum-readiness and hash fields
+and a u8 sample flag. The optional debug TX metrics append six u32 fields in
+BTSTREAM1 TX order when enabled. The boot ID also serves device identity.
+
+| Telemetry kind | Values after kind | Production cadence |
+| --- | --- | --- |
+| 0 | Position | 50 ms, also offered after state and lifecycle changes |
+| 1 | Eight u16 peaks and a u8 MIDI note activity mask | 40 ms with foreground headroom |
+| 2 | Six u32 cycle/callback counters in PERF order | 1 s, skip congested intervals |
+
+Position contains u32 activation, u8 transport, u8 fault, u8 validity, u64
+absolute tick, u64 loop index, u8 row, u8 rows and u8 channels. BTX checks
+the activation and the position relative to the origin and entry row
+from the existing Pattern lifecycle receipt. Outgoing activation samples
+cannot update the newly active Pattern. D0054 row replay still comes from
+the audio owner, including the loop identity. D0063 Pattern transitions
+and D0064 checkpoint priorities remain the controller and session owner's
+responsibility.
+
+Transport events carry u32 failures and allocation failures, u8 current
+and last fault, u8 player error, u8 packed MIDI output and a zero reserved
+byte. A producer advances its reported-state watermark when reliable TX
+owns the event. The periodic producer can sample again when admission
+opens. The caller grants the borrowed packet buffer and available TX
+capacity after servicing reliable control and Pattern/session ownership.
+
+
+### Startup diagnostics
+
+The device queues these records from retained boot results after link
+confirmation. Each record owns a complete frame. Transport results and
+lifecycle/ownership traffic have priority over unstarted reports. The
+foreground cursor advances only when TX owns the frame and starts over on
+a new confirmed epoch. The producer uses the existing preparation and
+inspection result objects. It needs no additional PCM, SD read or report
+buffer. The host can format readable diagnostics from the decoded fields.
+
+| Kind | Fields following the kind byte |
+| --- | --- |
+| 0 preparation and checksum | Flags u8 (attempted, SD ready, checksum valid in bits 0 through 2), SD result u8, WAV result u8, frames u64, sample rate u32, capacity u64, address u64, PCM checksum u32, optional validated sample path in the remaining bytes |
+| 1 inspection | Flags u8 (file size, format, data and duration known in bits 0 through 3, SD ready in bit 4), open result u8, WAV result u8, format u16, channels u16, bits u16, rate u32, file bytes u64, data bytes u64, frames u64, duration us u64, required PCM bytes u64, sample path in the remaining bytes |
+| 2 total | Valid u8, total required PCM bytes u64 |
+
+Two preparation records replace the paired WAVPREP/WAVHASH lines for the
+two development samples. Three inspection records and a total replace
+WAVMETA and WAVTOTAL. Invalid and partial WAV metadata preserve the same
+status and known-field flags. The records contain only diagnostic metadata
+and the existing PCM checksum.

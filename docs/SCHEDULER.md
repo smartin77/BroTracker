@@ -328,3 +328,9 @@ occurrence supplies both absolute tick and sample time.
 BTX target delivery and navigation, Tune order execution, outgoing-edit
 persistence in a multi-Pattern Tune, and physical timing and resource
 qualification remain open.
+
+
+The [binary transport fixture](USB_APPLICATION_PROTOCOL.md#transport-and-telemetry-fixtures)
+uses the audio owner's consumed position and the existing Pattern lifecycle
+origin. Reliable transport and lifecycle records take precedence over periodic
+telemetry and startup diagnostics at each complete frame boundary.

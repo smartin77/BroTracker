@@ -880,3 +880,38 @@ TEST_CASE(BinaryInstrumentVisitFencesStableSlotAndUsesExistingRollback) {
     CHECK_EQ(exchange_visit({Operation::VisitRestore, 8, 12, 101, process}, 8, 101), 0u);
     CHECK_EQ(owner.definitions.At(0)->type, BroTracker::InstrumentType::Sample);
 }
+
+TEST_CASE(BinaryUsbStepFiveEnvelopeFitsExistingCobsBuffers) {
+    // Evaluate the approved envelope geometry without introducing a second
+    // framing implementation or changing the running protocol.
+    constexpr unsigned header = 16, payload = 552;
+    constexpr unsigned decoded = header + payload + kCrc;
+    constexpr auto capacity = BroTracker::Bulk::Buffers{}.tx.size();
+    static_assert(decoded <= BroTracker::Bulk::Buffers{}.rx.size());
+    static_assert(BroTracker::Bulk::Cobs::WireCapacity(decoded) == capacity);
+    static_assert(BroTracker::Bulk::Cobs::WireCapacity(decoded + 1) == capacity + 1);
+    static_assert(payload - 4 == 548);
+    static_assert((payload - (BroTracker::BinaryInstrument::kWaveBlockPrefix - BootId{}.size())) / 4 * 4 == 536);
+    static_assert(4 * (payload - 4) > BroTracker::Bulk::kWindow);
+    std::array<uint8_t, capacity> wire{};
+    const auto encode_nonzero = [&](unsigned count) {
+        BroTracker::Bulk::Cobs::Writer writer(wire.data(), wire.size());
+        for (unsigned i = 0; i < count; ++i)
+            if (!writer.Put(1)) return 0u;
+        return writer.Finish();
+    };
+    CHECK_EQ(encode_nonzero(decoded), capacity);
+    CHECK_EQ(wire.back(), 0u);
+    CHECK_EQ(encode_nonzero(decoded + 1), 0u);
+
+    // Nonzero runs in the header and payload alone are sufficient to
+    // reach the bound, irrespective of zeros in the computed CRC.
+    std::array<uint8_t, header + payload> covered;
+    covered.fill(1);
+    const auto crc = BroTracker::Bulk::Crc(0xffffffffu, covered.data(), covered.size()) ^ 0xffffffffu;
+    BroTracker::Bulk::Cobs::Writer writer(wire.data(), wire.size());
+    for (auto byte : covered) CHECK(writer.Put(byte));
+    for (unsigned i = 0; i < kCrc; ++i) CHECK(writer.Put(uint8_t(crc >> (8 * i))));
+    CHECK_EQ(writer.Finish(), capacity);
+    CHECK_EQ(wire.back(), 0u);
+}

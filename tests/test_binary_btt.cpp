@@ -1,5 +1,7 @@
 #include "test_framework.h"
 #include "bulk/binary_btt.h"
+#include "bringup/pattern_control.h"
+#include "bringup/variable_rate_player_adapter.h"
 #include "btt_pattern_layout.h"
 #include "foundation.h"
 
@@ -344,8 +346,25 @@ TEST_CASE(BinaryBttQuantumAndFourSlotBackpressureKeepStopIndependent) {
     CHECK_EQ(pair.b.Transfer().Occupied(), 4u);
     REQUIRE(pair.host.FinishTransfer(competing));
 
+    BasicPatternBringUpControl<VariableRateBringUpPlayer, VariableRateSampleBindings, true> control;
+    RealtimePattern pattern;
+    VariableRateSampleBindings bindings;
+    REQUIRE(control.InitializeAudio(12500, 44100, pattern, bindings) == PatternPlayerStatus::Success);
+    REQUIRE(control.Submit(PatternRequest::Start) == PatternRequestStatus::Accepted);
+    int16_t samples[32]{};
+    control.AudioBlock(samples, 32, true);
+    PatternAppliedRequest applied;
+    REQUIRE(control.TakeApplied(applied));
+    REQUIRE(control.Snapshot().running);
+
     REQUIRE(pair.a.Stop());
     pair.Until([&]{return pair.de.stops == 1;});
+    REQUIRE(control.Submit(PatternRequest::Stop) == PatternRequestStatus::Accepted);
+    control.AudioBlock(samples, 32, true);
+    REQUIRE(control.TakeApplied(applied));
+    CHECK_EQ(applied.request, PatternRequest::Stop);
+    REQUIRE(applied.result == PatternPlayerStatus::Success);
+    CHECK_EQ(control.Snapshot().transport, PatternTransportState::Stopped);
     REQUIRE(pair.b.CompleteStop(Usb::Result::Completed));
     CHECK_EQ(pair.b.Transfer().Occupied(), 4u);
     pair.de.blocked = false;

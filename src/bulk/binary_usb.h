@@ -19,6 +19,7 @@ enum class Message : uint8_t {
     SessionCommand = 0x20, SessionReply = 0x66,
     StorageCommand = 0x30, StorageReply = 0x67,
     InstrumentCommand = 0x40, InstrumentReply = 0x68,
+    TransportCommand = 0x50, TransportReply = 0x69, Telemetry = 0x91, TransportEvent = 0x92, StartupReport = 0x93,
     Result = 0x60, PatternStatus = 0x61, PatternReadBegin = 0x62, PatternReadEnd = 0x63,
     PatternState = 0x64, PatternReceipt = 0x65,
     PatternEvent = 0x90, TransferData = 0xc0, PatternBlock = 0xc1, PatternReadBlock = 0xc2,
@@ -97,6 +98,9 @@ public:
     bool Start(uint64_t nonce, Control& hello) noexcept;
     bool Receive(const Frame&, Control& reply) noexcept;
     bool Stop(Control&) noexcept;
+    bool FinishStop(RequestId id) noexcept;
+    bool StampTransport(Frame&) const noexcept;
+    bool MatchTransport(const Frame&) const noexcept;
     RequestId IssuePattern() noexcept;
     bool StampPattern(Frame&) const noexcept;
     bool MatchPattern(const Frame&) const noexcept;
@@ -138,6 +142,8 @@ public:
     bool Receive(const Frame&, Control& reply) noexcept;
     // Ignored means no reply. Execute only an Accepted STOP, from the priority lane.
     Result AdmitStop(const Frame&) noexcept;
+    Result AdmitTransport(const Frame&) noexcept;
+    bool StampTransport(Frame&) const noexcept;
     // Called after the result is owned by TX (or the adapter declares loss).
     bool ObserveStop(uint32_t epoch, RequestId id, Result result) noexcept;
     bool StopResult(uint32_t epoch, RequestId id, Result result, Control&) const noexcept;
