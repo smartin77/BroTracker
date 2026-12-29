@@ -1,0 +1,119 @@
+#pragma once
+
+#include "bulk.h"
+#include "cobs.h"
+
+namespace BroTracker::BinaryUsb {
+
+constexpr uint16_t kMajor = 1, kMinor = 0;
+constexpr unsigned kHeader = 12, kCrc = 4;
+constexpr unsigned kDecoded = kHeader + Bulk::kPayload + kCrc;
+constexpr unsigned kWire = Bulk::Cobs::WireCapacity(kDecoded);
+static_assert(kDecoded <= Bulk::Buffers{}.rx.size() && kWire <= Bulk::Buffers{}.tx.size());
+
+using BootId = Bulk::Id;
+using RequestId = uint32_t;
+enum class Message : uint8_t {
+    Invalid = 0, Hello = 1, HelloReply = 2, StateProbe = 3, StateConfirmed = 4,
+    Stop = 0x10, Result = 0x60, TransferData = 0xc0
+};
+enum class Result : uint8_t {
+    Ignored = 0, Accepted, Completed, Busy, Stale, OutcomeUnknown, Incompatible
+};
+
+struct Frame {
+    Message message = Message::Invalid;
+    uint8_t flags = 0;
+    RequestId request = 0;
+    uint32_t epoch = 0;
+    Bulk::Bytes body{};
+};
+
+unsigned Encode(const Frame&, uint8_t* wire, unsigned capacity) noexcept;
+
+// Use caller-owned storage of at least kDecoded bytes consistently until Reset
+// or a delimiter. A returned Frame borrows it until the next input byte.
+struct Decoder {
+    using Event = Bulk::Decoder::Event;
+    Event Feed(uint8_t byte, uint8_t* decoded, Frame& frame) noexcept;
+    void Reset() noexcept { *this = {}; }
+
+private:
+    uint32_t crc_ = 0xffffffffu;
+    uint16_t used_ = 0, encoded_ = 0;
+    uint8_t remaining_ = 0, zero_ = 0, started_ = 0;
+    bool dropping_ = false;
+};
+
+// One caller-owned control reply. View() borrows this object's bytes.
+struct Control {
+    Message message = Message::Invalid;
+    RequestId request = 0;
+    uint32_t epoch = 0;
+    uint16_t size = 0;
+    std::array<uint8_t, 29> body{};
+    Frame View() const noexcept {
+        return size <= body.size() ? Frame{message, 0, request, epoch, {body.data(), size}} : Frame{};
+    }
+};
+
+enum class Phase : uint8_t { Closed, Hello, Confirming, Ready, Incompatible };
+
+// Both peers track ordered, never-reused IDs. The independent priority slot
+// remains available when all normal slots are owned.
+class Requests {
+public:
+    static constexpr unsigned kNormal = 4;
+    RequestId Issue(bool priority) noexcept;
+    Result Admit(RequestId id, bool priority) noexcept;
+    bool Observe(RequestId id, Result result) noexcept;
+    void Reset() noexcept { *this = {}; }
+
+private:
+    RequestId* Slot(bool priority) noexcept;
+    RequestId last_ = 0;
+    std::array<RequestId, kNormal> normal_{};
+    RequestId priority_ = 0;
+};
+
+class Host {
+public:
+    // The adapter supplies a fresh nonzero nonce for every physical attempt.
+    bool Start(uint64_t nonce, Control& hello) noexcept;
+    bool Receive(const Frame&, Control& reply) noexcept;
+    bool Stop(Control&) noexcept;
+    void Disconnect() noexcept;
+    Phase phase() const noexcept { return phase_; }
+
+private:
+    uint64_t nonce_ = 0;
+    BootId boot_{};
+    uint32_t epoch_ = 0;
+    Phase phase_ = Phase::Closed;
+    Requests requests_{};
+};
+
+class Device {
+public:
+    // Construct exactly once per real boot. The platform supplies its existing
+    // fresh boot identity and signals physical link transitions out of band.
+    explicit Device(const BootId& boot) noexcept : boot_(boot) {}
+    void Connect() noexcept;
+    void Disconnect() noexcept;
+    bool Receive(const Frame&, Control& reply) noexcept;
+    // Ignored means no reply. Execute only an Accepted STOP, from the priority lane.
+    Result AdmitStop(const Frame&) noexcept;
+    // Called after the result is owned by TX (or the adapter declares loss).
+    bool ObserveStop(uint32_t epoch, RequestId id, Result result) noexcept;
+    bool StopResult(uint32_t epoch, RequestId id, Result result, Control&) const noexcept;
+    Phase phase() const noexcept { return phase_; }
+
+private:
+    BootId boot_;
+    uint64_t nonce_ = 0;
+    uint32_t epoch_ = 0;
+    Phase phase_ = Phase::Closed;
+    Requests requests_{};
+};
+
+}

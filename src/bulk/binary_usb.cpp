@@ -1,0 +1,282 @@
+#include "binary_usb.h"
+
+#include <algorithm>
+#include <limits>
+
+namespace BroTracker::BinaryUsb {
+namespace {
+
+constexpr unsigned kRequestOffset = 2, kLengthOffset = 6, kEpochOffset = 8;
+
+uint64_t Read(const uint8_t* p, unsigned size) {
+    uint64_t value = 0;
+    for (unsigned i = 0; i < size; ++i) value |= uint64_t(p[i]) << (8 * i);
+    return value;
+}
+
+void Write(uint8_t* p, uint64_t value, unsigned size) {
+    for (unsigned i = 0; i < size; ++i) p[i] = uint8_t(value >> (8 * i));
+}
+
+bool HasBoot(const BootId& boot) {
+    return std::any_of(boot.begin(), boot.end(), [](uint8_t b) { return b != 0; });
+}
+
+bool MatchesBoot(const Frame& frame, const BootId& boot) {
+    return std::equal(boot.begin(), boot.end(), frame.body.data);
+}
+
+bool ApplicationResult(Result result) {
+    return result >= Result::Accepted && result <= Result::OutcomeUnknown;
+}
+
+bool Valid(const Frame& frame) {
+    const auto size = frame.body.size;
+    if (frame.flags || (size && !frame.body.data) || size > Bulk::kPayload) return false;
+    switch (frame.message) {
+    case Message::Hello:
+        return !frame.request && !frame.epoch && size == 12 && Read(frame.body.data + 4, 8);
+    case Message::HelloReply:
+        if (frame.request || size != 29 || !Read(frame.body.data + 4, 8)) return false;
+        if (frame.body.data[28] == uint8_t(Result::Completed)) return frame.epoch != 0;
+        return frame.body.data[28] == uint8_t(Result::Incompatible) && !frame.epoch;
+    case Message::StateProbe:
+        return !frame.request && frame.epoch && size == 16;
+    case Message::StateConfirmed:
+        return !frame.request && frame.epoch && size == 24;
+    case Message::Stop:
+        return frame.request && frame.epoch && size == 16;
+    case Message::Result:
+        return frame.request && frame.epoch && size == 17 &&
+            ApplicationResult(Result(frame.body.data[16]));
+    case Message::TransferData:
+        return frame.request && frame.epoch && size >= 17;
+    default:
+        return false;
+    }
+}
+
+void Init(Control& control, Message message, uint32_t epoch, uint16_t size,
+          RequestId request = 0) {
+    control.message = message;
+    control.epoch = epoch;
+    control.size = size;
+    control.request = request;
+}
+
+void VersionNonce(Control& control, uint64_t nonce) {
+    Write(control.body.data(), kMajor, 2);
+    Write(control.body.data() + 2, kMinor, 2);
+    Write(control.body.data() + 4, nonce, 8);
+}
+
+bool VersionMatches(const Frame& frame) {
+    return Read(frame.body.data, 2) == kMajor && Read(frame.body.data + 2, 2) == kMinor;
+}
+
+}
+
+unsigned Encode(const Frame& frame, uint8_t* wire, unsigned capacity) noexcept {
+    if (!wire || capacity < 2 || !Valid(frame)) return 0;
+    uint8_t header[kHeader];
+    header[0] = uint8_t(frame.message);
+    header[1] = frame.flags;
+    Write(header + kRequestOffset, frame.request, 4);
+    Write(header + kLengthOffset, frame.body.size, 2);
+    Write(header + kEpochOffset, frame.epoch, 4);
+    Bulk::Cobs::Writer writer(wire, capacity);
+    uint32_t crc = Bulk::Crc(0xffffffffu, header, kHeader);
+    crc = Bulk::Crc(crc, frame.body.data, frame.body.size) ^ 0xffffffffu;
+    for (uint8_t byte : header) if (!writer.Put(byte)) return 0;
+    for (unsigned i = 0; i < frame.body.size; ++i)
+        if (!writer.Put(frame.body.data[i])) return 0;
+    for (unsigned i = 0; i < kCrc; ++i)
+        if (!writer.Put(uint8_t(crc >> (8 * i)))) return 0;
+    return writer.Finish();
+}
+
+Decoder::Event Decoder::Feed(uint8_t byte, uint8_t* raw, Frame& frame) noexcept {
+    if (byte) {
+        if (dropping_ || ++encoded_ >= kWire) {
+            dropping_ = true;
+            return Event::More;
+        }
+        Bulk::Cobs::FeedNonzero(byte, remaining_, zero_, started_, [&](uint8_t value) {
+            if (used_ == kDecoded) {
+                dropping_ = true;
+                return;
+            }
+            raw[used_] = value;
+            if (used_ < kHeader || used_ < kHeader + Read(raw + kLengthOffset, 2))
+                crc_ = Bulk::Crc(crc_, &value, 1);
+            ++used_;
+        });
+        return Event::More;
+    }
+
+    auto event = Event::Invalid;
+    if (!started_ && !dropping_) event = Event::Empty;
+    else if (!dropping_ && !remaining_ && used_ >= kHeader + kCrc) {
+        const auto size = uint16_t(Read(raw + kLengthOffset, 2));
+        if (used_ == kHeader + size + kCrc &&
+            (crc_ ^ 0xffffffffu) == Read(raw + used_ - kCrc, kCrc)) {
+            const Frame candidate{Message(raw[0]), raw[1], RequestId(Read(raw + kRequestOffset, 4)),
+                                  uint32_t(Read(raw + kEpochOffset, 4)), {raw + kHeader, size}};
+            if (Valid(candidate)) {
+                frame = candidate;
+                event = Event::Frame;
+            }
+        }
+    }
+    Reset();
+    return event;
+}
+
+RequestId* Requests::Slot(bool priority) noexcept {
+    if (priority) return priority_ ? nullptr : &priority_;
+    const auto slot = std::find(normal_.begin(), normal_.end(), 0);
+    return slot == normal_.end() ? nullptr : slot;
+}
+
+RequestId Requests::Issue(bool priority) noexcept {
+    auto* slot = Slot(priority);
+    if (!slot || last_ == std::numeric_limits<RequestId>::max()) return 0;
+    return *slot = ++last_;
+}
+
+Result Requests::Admit(RequestId id, bool priority) noexcept {
+    if (id <= last_) return Result::Stale;
+    last_ = id;
+    auto* slot = Slot(priority);
+    if (!slot) return Result::Busy;
+    *slot = id;
+    return Result::Accepted;
+}
+
+bool Requests::Observe(RequestId id, Result result) noexcept {
+    if (!id || !ApplicationResult(result)) return false;
+    auto* slot = &priority_;
+    if (priority_ != id) {
+        const auto normal = std::find(normal_.begin(), normal_.end(), id);
+        if (normal == normal_.end()) return false;
+        slot = normal;
+    }
+    if (result != Result::Accepted) *slot = 0;
+    return true;
+}
+
+bool Host::Start(uint64_t nonce, Control& hello) noexcept {
+    if (phase_ != Phase::Closed || !nonce || nonce == nonce_) return false;
+    nonce_ = nonce;
+    phase_ = Phase::Hello;
+    Init(hello, Message::Hello, 0, 12);
+    VersionNonce(hello, nonce);
+    return true;
+}
+
+bool Host::Receive(const Frame& frame, Control& reply) noexcept {
+    reply.message = Message::Invalid;
+    if (!Valid(frame)) return false;
+    if (phase_ == Phase::Hello && frame.message == Message::HelloReply &&
+        Read(frame.body.data + 4, 8) == nonce_) {
+        if (frame.body.data[28] == uint8_t(Result::Incompatible)) {
+            phase_ = Phase::Incompatible;
+            return true;
+        }
+        if (!VersionMatches(frame)) return false;
+        std::copy_n(frame.body.data + 12, boot_.size(), boot_.begin());
+        if (!HasBoot(boot_)) return false;
+        epoch_ = frame.epoch;
+        phase_ = Phase::Confirming;
+        Init(reply, Message::StateProbe, epoch_, 16);
+        std::copy(boot_.begin(), boot_.end(), reply.body.begin());
+        return true;
+    }
+    if (phase_ == Phase::Confirming && frame.message == Message::StateConfirmed &&
+        frame.epoch == epoch_ && MatchesBoot(frame, boot_) &&
+        Read(frame.body.data + 16, 8) == nonce_) {
+        phase_ = Phase::Ready;
+        return true;
+    }
+    return phase_ == Phase::Ready && frame.message == Message::Result &&
+        frame.epoch == epoch_ && MatchesBoot(frame, boot_) &&
+        requests_.Observe(frame.request, Result(frame.body.data[16]));
+}
+
+bool Host::Stop(Control& stop) noexcept {
+    if (phase_ != Phase::Ready) return false;
+    const RequestId request = requests_.Issue(true);
+    if (!request) return false;
+    Init(stop, Message::Stop, epoch_, 16, request);
+    std::copy(boot_.begin(), boot_.end(), stop.body.begin());
+    return true;
+}
+
+void Host::Disconnect() noexcept {
+    // Retain the last nonce to catch immediate reuse by the adapter.
+    epoch_ = 0;
+    phase_ = Phase::Closed;
+    requests_.Reset();
+}
+
+void Device::Connect() noexcept {
+    if (phase_ == Phase::Closed && HasBoot(boot_) &&
+        epoch_ != std::numeric_limits<uint32_t>::max()) {
+        ++epoch_;
+        phase_ = Phase::Hello;
+    }
+}
+
+void Device::Disconnect() noexcept {
+    nonce_ = 0;
+    phase_ = Phase::Closed;
+    requests_.Reset();
+}
+
+bool Device::Receive(const Frame& frame, Control& reply) noexcept {
+    reply.message = Message::Invalid;
+    if (!Valid(frame)) return false;
+    if (frame.message == Message::Hello && phase_ == Phase::Hello) {
+        const auto nonce = Read(frame.body.data + 4, 8);
+        const bool compatible = VersionMatches(frame);
+        Init(reply, Message::HelloReply, compatible ? epoch_ : 0, 29);
+        VersionNonce(reply, nonce);
+        std::copy(boot_.begin(), boot_.end(), reply.body.begin() + 12);
+        reply.body[28] = uint8_t(compatible ? Result::Completed : Result::Incompatible);
+        if (compatible) {
+            nonce_ = nonce;
+            phase_ = Phase::Confirming;
+        }
+        return true;
+    }
+    if (frame.message == Message::StateProbe &&
+        (phase_ == Phase::Confirming || phase_ == Phase::Ready) &&
+        frame.epoch == epoch_ && MatchesBoot(frame, boot_)) {
+        Init(reply, Message::StateConfirmed, epoch_, 24);
+        std::copy(boot_.begin(), boot_.end(), reply.body.begin());
+        Write(reply.body.data() + 16, nonce_, 8);
+        phase_ = Phase::Ready;
+        return true;
+    }
+    return false;
+}
+
+Result Device::AdmitStop(const Frame& frame) noexcept {
+    if (phase_ != Phase::Ready || frame.message != Message::Stop || !Valid(frame) ||
+        frame.epoch != epoch_ || !MatchesBoot(frame, boot_)) return Result::Ignored;
+    return requests_.Admit(frame.request, true);
+}
+
+bool Device::ObserveStop(uint32_t epoch, RequestId id, Result result) noexcept {
+    return phase_ == Phase::Ready && epoch == epoch_ && requests_.Observe(id, result);
+}
+
+bool Device::StopResult(uint32_t epoch, RequestId id, Result result, Control& reply) const noexcept {
+    if (phase_ != Phase::Ready || epoch != epoch_ || !id || !ApplicationResult(result)) return false;
+    Init(reply, Message::Result, epoch_, 17, id);
+    std::copy(boot_.begin(), boot_.end(), reply.body.begin());
+    reply.body[16] = uint8_t(result);
+    return true;
+}
+
+}

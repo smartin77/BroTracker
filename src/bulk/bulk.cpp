@@ -1,4 +1,5 @@
 #include "bulk.h"
+#include "cobs.h"
 #include "bringup/btt_export_protocol.h"
 #include <algorithm>
 #include <cstring>
@@ -90,24 +91,14 @@ BROTRACKER_BULK_FLASH unsigned Encode(const Header& original,Payload p,uint8_t* 
     if(p.size>512 || (p.size && (!p.context || !p.byte)) || !out || capacity<2)return 0;
     Header h=original;h.length=p.size;
     if(h.version!=1 || uint8_t(h.kind)<1 || uint8_t(h.kind)>18 || h.reserved || h.flags>1)return 0;
-    unsigned at=1,code_at=0;uint8_t code=1;uint32_t crc=0xffffffffu;
-    const auto emit=[&](uint8_t b) {
-        if(!b) {out[code_at]=code;code_at=at;if(at>=capacity)return false;out[at++]=0;code=1;}
-        else {
-            if(at>=capacity)return false;
-            out[at++]=b;
-            if(++code==255){out[code_at]=code;code_at=at;if(at>=capacity)return false;out[at++]=0;code=1;}
-        }
-        return true;
-    };
+    Cobs::Writer writer(out,capacity);uint32_t crc=0xffffffffu;
     for(unsigned i=0;i<48u+p.size;++i) {
         const uint8_t b=i<48?HeaderByte(h,i):p.byte(p.context,i-48);
-        crc=Crc(crc,&b,1);if(!emit(b))return 0;
+        crc=Crc(crc,&b,1);if(!writer.Put(b))return 0;
     }
     crc^=0xffffffffu;
-    for(unsigned i=0;i<4;++i)if(!emit(uint8_t(crc>>(8*i))))return 0;
-    if(at>=capacity)return 0;
-    out[code_at]=code;out[at++]=0;return at;
+    for(unsigned i=0;i<4;++i)if(!writer.Put(uint8_t(crc>>(8*i))))return 0;
+    return writer.Finish();
 }
 BROTRACKER_BULK_FLASH void Decoder::Reset() noexcept {*this=Decoder{};}
 BROTRACKER_BULK_FLASH Decoder::Event Decoder::Feed(uint8_t b,uint8_t* raw) noexcept {
@@ -129,10 +120,7 @@ BROTRACKER_BULK_FLASH Decoder::Event Decoder::Feed(uint8_t b,uint8_t* raw) noexc
         if(used<48 || used<48+Le(raw+44,2))crc=Crc(crc,&value,1);
         ++used;
     };
-    if(!remaining) {
-        if(started && zero)append(0);
-        started=1;remaining=uint8_t(b-1);zero=b!=255;
-    } else {append(b);--remaining;}
+    Cobs::FeedNonzero(b,remaining,zero,started,append);
     return Event::More;
 }
 BROTRACKER_BULK_FLASH bool ParseDescriptor(Bytes bytes,Descriptor& d) noexcept {

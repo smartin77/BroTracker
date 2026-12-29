@@ -98,8 +98,10 @@ tests and dArkOS build/package checks do not replace physical dArkOS qualificati
    configured-port recognition fell from 969 ms to 42 ms, and median editor
    readiness from 3,394 ms to 2,755 ms. Normal logging also passed same-boot
    adoption on monitor 2. [Measurements](../_backyard/windows-btx-startup-optimization/REPORT.md)
-2. Establish the binary envelope, handshake and message IDs. Validate bounded
-   parsing, version mismatch, stale connection state, disconnect and priority STOP.
+2. **Foundation complete in native fixtures.** The binary envelope, handshake,
+   message IDs, request lifecycle and priority STOP admission are implemented.
+   Production message migration and cutover follow in the steps below.
+   [Binary USB wire contract](USB_APPLICATION_PROTOCOL.md)
 3. Migrate Pattern communication, including block readback, sparse edits and
    prepared targets. Preserve contextual validation and D0054 Pause/Continue.
 4. Migrate BTT, session, storage, instrument and telemetry messages. Reuse bounded
@@ -438,3 +440,8 @@ Project/Module packaging and XM remain deferred. Reuse existing
   mechanical compatibility before choosing parts. [Front panel](AUDIO_SHIELD_AMPLIFIER.md#future-front-panel-sourcing-and-wiring-investigation)
 * [ ] Move legacy AudioTestSource out of the production firmware tree while
   retaining its diagnostic build. [Testing](TESTING.md)
+* [ ] Review documentation hierarchy. Keep ordinary user-facing documentation
+  concise and accessible. Move detailed engineering, diagnostic and development
+  material to lower-level documents or appropriate subdirectories. Preserve
+  architecture decisions, references and technical evidence while removing
+  duplication between documentation levels.

@@ -2284,3 +2284,17 @@ existing stopped Tune admission and checked activation path.
 
 Preserve checkpoint integrity checks, canonical and rollback data, and
 unrelated ownership and mutation safeguards.
+
+## D0065 - Diagnostic logging and performance measurement
+
+Optional Debug logging may add measurable host processing and communication
+overhead. This cost is acceptable when users can disable Debug for normal
+operation. Diagnostics must preserve Teensy realtime playback and bounded
+work in realtime paths. Record the active logging level in performance results
+and compare equivalent logging configurations when reporting gains.
+
+The Windows startup measurements show lower editor-ready times in optimized
+normal-logging runs than in optimized Debug runs. The measured startup
+improvement uses matched Debug runs. The observed timings describe those
+test runs and do not set performance targets.
+[Windows startup measurements](../_backyard/windows-btx-startup-optimization/REPORT.md)

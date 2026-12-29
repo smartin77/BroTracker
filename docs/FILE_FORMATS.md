@@ -1,5 +1,9 @@
 # BroTracker File Formats
 
+The [binary USB application wire contract](USB_APPLICATION_PROTOCOL.md) describes
+the transport foundation for the coordinated cutover. Native file encodings and
+the currently deployed USB transfer protocol are described here.
+
 The [native instrument-file foundation](INSTRUMENT_FILE_FOUNDATION.md) is a focused
 draft for standalone presets and shared BTT definitions with engine-scoped
 parameters. It introduces no implemented format or change to existing BTT tags.
