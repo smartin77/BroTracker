@@ -234,6 +234,8 @@ public:
         const auto result=Checkpoint(metadata,ready);schedule.Completed(result);return result;
     }
     BTT_FLASHMEM("named_bind") bool BindNamed(std::string_view,const Bulk::Id&,const Bulk::Descriptor&,bool verified,bool ready,char*,unsigned) noexcept;
+    BTT_FLASHMEM("named_bind_checked") BttCommitFacts BindNamed(const BttCommitFacts&,const char*,
+        const Bulk::Id&,const Bulk::Descriptor&,bool verified,bool ready) noexcept;
     bool NamedBound()const noexcept{return named_.state==BttCommitState::Bound;}
     BTT_FLASHMEM("named_commit") Bulk::Outcome CommitNamed(bool ready) noexcept;
     BTT_FLASHMEM("named_step") void StepNamed(bool ready) noexcept;
@@ -242,6 +244,8 @@ public:
     BTT_FLASHMEM("target_begin") BttTargetStatus InspectTarget(uint32_t,const char*,bool ready) noexcept;
     bool TargetActive()const noexcept{return target_phase_!=0;}
     BttTargetFacts TargetFacts()const noexcept{return target_facts_;}
+    bool TargetReplyReady()const noexcept{return target_reply_;}
+    void ConsumeTargetReply() noexcept {target_reply_=false;if(target_phase_==6)target_phase_=0;}
     BTT_FLASHMEM("target_reply") unsigned TargetReply(char* out,unsigned capacity) noexcept;
     BTT_FLASHMEM("target_command") bool TargetCommand(std::string_view,bool ready,char*,unsigned) noexcept;
     explicit StoppedLoad(SdSampleStreaming& producer) noexcept:sources_(producer){}

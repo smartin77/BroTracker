@@ -96,6 +96,8 @@ bool Valid(const Frame& frame) {
     case Message::PatternState: return frame.request && frame.epoch && size == 54;
     case Message::SessionCommand: return frame.request && frame.epoch && size >= 17 && size <= 29;
     case Message::SessionReply: return frame.request && frame.epoch && size >= 18 && size <= 297;
+    case Message::StorageCommand: return frame.request && frame.epoch && size >= 23 && size <= 309;
+    case Message::StorageReply: return frame.request && frame.epoch && size >= 27;
     default:
         return frame.request && frame.epoch && TransferSize(frame.message, size);
     }
@@ -417,6 +419,29 @@ Result Device::AdmitSession(const Frame& frame) noexcept {
 bool Device::StampSession(Frame& frame) const noexcept {
     if (phase_ != Phase::Ready || frame.message != Message::SessionReply || frame.epoch != epoch_) return false;
     return Valid(frame) && MatchesBoot(frame, boot_);
+}
+
+bool Host::StampStorage(Frame& frame) const noexcept {
+    if (phase_ != Phase::Ready || frame.message != Message::StorageCommand || !requests_.Owns(frame.request))
+        return false;
+    frame.epoch = epoch_;
+    return Valid(frame) && MatchesBoot(frame, boot_);
+}
+
+bool Host::MatchStorage(const Frame& frame) const noexcept {
+    return phase_ == Phase::Ready && frame.message == Message::StorageReply &&
+        frame.epoch == epoch_ && requests_.Owns(frame.request) && Valid(frame) && MatchesBoot(frame, boot_);
+}
+
+Result Device::AdmitStorage(const Frame& frame) noexcept {
+    if (phase_ != Phase::Ready || frame.message != Message::StorageCommand ||
+        frame.epoch != epoch_ || !Valid(frame) || !MatchesBoot(frame, boot_)) return Result::Ignored;
+    return requests_.Admit(frame.request, false);
+}
+
+bool Device::StampStorage(Frame& frame) const noexcept {
+    return phase_ == Phase::Ready && frame.message == Message::StorageReply && frame.epoch == epoch_ &&
+        requests_.Owns(frame.request) && Valid(frame) && MatchesBoot(frame, boot_);
 }
 
 bool Device::OwnsPattern(const Frame& frame) const noexcept {

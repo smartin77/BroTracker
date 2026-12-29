@@ -9,8 +9,61 @@
 #include "bringup/variable_rate_player_adapter.h"
 #include "bringup/pattern_preview.h"
 #include "bringup/pattern_storage_protocol.h"
+#include "bringup/binary_storage.h"
 #include <array>
 using namespace BroTracker;
+
+TEST_CASE(BinaryPatternFileReadUsesCheckedSdAndExistingPatternFrames) {
+    namespace Storage=BinaryStorage;
+    FakePatternSd::Reset();
+    FakePatternSd::files["/"].directory=true;
+    SdPatternFiles backend;backend.ready=true;
+    PatternFileStore<SdPatternFiles> files;
+    auto source=MakeDevelopmentPattern();
+    source.cells[0][0].note=72;
+    CHECK_EQ(files.SaveRelative(backend,"Import.BTP",source,15500),PatternFileResult::Ok);
+    if(!FakePatternSd::files.count("/Import.BTP"))return;
+    const auto original=FakePatternSd::files.at("/Import.BTP").bytes;
+    BinaryUsb::Host host;
+    BinaryUsb::Device device(BinaryUsb::BootId{1});
+    BinaryUsb::Control hello,response,probe,confirmed,unused;
+    device.Connect();
+    CHECK(host.Start(1,hello));
+    CHECK(device.Receive(hello.View(),response));
+    CHECK(host.Receive(response.View(),probe));
+    CHECK(device.Receive(probe.View(),confirmed));
+    CHECK(host.Receive(confirmed.View(),unused));
+    std::array<uint8_t,Bulk::kPayload> bytes{};
+    Storage::Packet packet{bytes.data()};
+    const auto id=host.IssueStorage();
+    Storage::Query request{Storage::Operation::ReadPatternFile,0,false,false,"Import.BTP"};
+    CHECK(Storage::WriteQuery(host,packet,id,request));
+    Storage::Query decoded;
+    CHECK_EQ(Storage::Admit(device,packet.frame,decoded),BinaryUsb::Result::Accepted);
+    const BinaryPattern::Context context{1,2,3};
+    PatternPublication publication;
+    BinaryPattern::Readback readback(publication);
+    RealtimePattern scratch;
+    CHECK_EQ(Storage::OpenPatternFile(decoded,id,true,100,context,files,backend,scratch,readback),
+             PatternFileResult::Ok);
+    PatternSnapshotAssembler snapshots;
+    BinaryPattern::Reader reader(snapshots);
+    CHECK(reader.BeginRead(id,context,100));
+    for(unsigned i=0;i<16 && readback.Active();++i) {
+        CHECK(readback.Next(packet,device.Boot(),context,0,101+i));
+        CHECK(device.StampPattern(packet.frame));
+        CHECK(reader.Receive(host,packet.frame,101+i)!=SnapshotAssemblyStatus::Rejected);
+    }
+    const auto* received=reader.VerifiedFor(context);
+    CHECK(received);
+    if(received) {
+        CHECK_EQ(received->pattern.cells[0][0].note,72u);
+        CHECK_EQ(received->tempo_hundredths,15500u);
+    }
+    CHECK(device.FinishStorage(device.ReadyEpoch(),id));
+    CHECK(host.FinishStorage(id));
+    CHECK(FakePatternSd::files.at("/Import.BTP").bytes==original);
+}
 TEST_CASE(PatternExplicitDirectoriesRoundTripCheckedReplacementAndProtocol) {
     for(const char* target:{"root.btp","Songs/take.btdev","Songs/With Spaces/my take.BTP"}) {
         FakePatternSd::Reset();SdPatternFiles backend;backend.ready=true;PatternFileStore<SdPatternFiles> store;

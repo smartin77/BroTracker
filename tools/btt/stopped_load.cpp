@@ -30,7 +30,11 @@ bool StoppedLoad::ResumeDirectSource(bool completed) noexcept {
     const char* path=direct_saved_path_;
     bool session=direct_saved_session_;
     if(completed && direct_storage_.Session()){path=kSessionPath;session=true;}
-    else if(direct_storage_.Rotated() && BttPathEqual(path,kSessionPath))path=kSessionPreviousPath;
+    else if(direct_storage_.Rotated()) {
+        if(direct_storage_.Session() && BttPathEqual(path,kSessionPath))path=kSessionPreviousPath;
+        else if(!completed && !direct_storage_.Session() && BttPathEqual(path,direct_storage_.Target()) &&
+                !DirectStorage::NamedBackupPath(path,direct_saved_path_))return false;
+    }
     if(!*path)return true; // New Tune has its bounded empty-RAM source.
     CompleteSessionInfo info;
     const auto result=direct_files_[active_].Open(path,session,document_,work_,completed && direct_storage_.Session()?&info:nullptr);
@@ -49,7 +53,7 @@ bool StoppedLoad::BeginDirect(const Bulk::Descriptor& d,bool ready) noexcept {
     for(unsigned i=0;i<2;++i)if(int(i)!=active_ && !direct_files_[i].Close())return false;
     if(!PrepareDirectSource())return false;
     std::memcpy(direct_path_,d.path.data,d.path.size);direct_descriptor_=d;direct_descriptor_.path={direct_path_,d.path.size};
-    if(!direct_storage_.Begin(direct_descriptor_,document_,work_)) {
+    if(!direct_storage_.Begin(direct_descriptor_,document_,work_,direct_saved_path_)) {
         ReleaseDocument();(void)direct_storage_.Release();
         if(!ResumeDirectSource(false)){playback_blocked_=true;reason_="source-reconciliation-required";}
         return false;
@@ -264,20 +268,34 @@ bool StoppedLoad::BindNamed(std::string_view line,const Bulk::Id& operation,cons
     (void)line;(void)operation;(void)d;(void)verified;(void)ready;(void)reply;(void)capacity;return false;
 #else
     BttCommitFacts request;char path[256];if(!ParseBttBind(line,request,path,sizeof(path)))return false;
+    FormatBttCommit("BOUND",BindNamed(request,path,operation,d,verified,ready),path,reply,capacity);return true;
+#endif
+}
+BttCommitFacts StoppedLoad::BindNamed(const BttCommitFacts& facts,const char* path,const Bulk::Id& operation,
+                                     const Bulk::Descriptor& d,bool verified,bool ready) noexcept {
+    auto request=facts;
+#ifdef BTT_RAM_SESSION
+    (void)path;(void)operation;(void)d;(void)verified;(void)ready;
+    request.state=BttCommitState::Rejected;return request;
+#else
+    if(!path || !request.id || request.length<32 || request.length>1048576 ||
+       (request.present?(request.base_length<32 || request.base_length>1048576):
+        (request.base_length || request.base_raw || request.base_btt))) {
+        request.state=BttCommitState::Rejected;return request;
+    }
     if(request.id==named_.id && request.operation==named_.operation && !std::strcmp(path,path_) &&
        request.length==named_.length && request.raw==named_.raw && request.btt==named_.btt &&
        request.present==named_.present && request.base_length==named_.base_length && request.base_raw==named_.base_raw && request.base_btt==named_.base_btt) {
-        FormatBttCommit("BOUND",named_,path_,reply,capacity);return true;
+        return named_;
     }
     if(!ready || !verified || !upload_owned_ || upload_release_ || !sealed_ || !save_.CanDestroy() ||
        request.id<=named_last_ || !ValidBttTarget(path,BTT_BACKING_DIRECTORY) || request.operation!=operation ||
        request.length!=d.total || request.raw!=d.raw_crc || request.btt!=d.btt_crc || named_.state==BttCommitState::Bound) {
-        request.state=BttCommitState::Rejected;FormatBttCommit("BOUND",request,path,reply,capacity);return true;
+        request.state=BttCommitState::Rejected;return request;
     }
     ReleaseDocument(); // FsSave owns its own validation/comparison phases from here.
     named_=request;named_context_=accepted_generation_;named_.state=BttCommitState::Bound;named_last_=request.id;named_reply_=false;std::strcpy(path_,path);
-    FormatBttCommit("BOUND",named_,path_,reply,capacity);return true;
-
+    return named_;
 #endif
 }
 Bulk::Outcome StoppedLoad::CommitNamed(bool ready) noexcept {
@@ -362,9 +380,9 @@ void StoppedLoad::StepTarget(bool ready) noexcept {
 }
 unsigned StoppedLoad::TargetReply(char* out,unsigned capacity) noexcept {
     if(!target_reply_)return 0;
-    if(!target_facts_.id){target_reply_=false;if(target_phase_==6)target_phase_=0;return 0;}
+    if(!target_facts_.id){ConsumeTargetReply();return 0;}
     const auto n=FormatBttTargetReply(target_facts_,path_,out,capacity);
-    if(n){target_reply_=false;if(target_phase_==6)target_phase_=0;}return n;
+    if(n)ConsumeTargetReply();return n;
 }
 bool StoppedLoad::CanEdit(const RealtimePattern& p) const noexcept {
     if(upload_owned_ || !RetainsTune() || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || SaveRecoveryPending() || PlaybackBlocked() ||

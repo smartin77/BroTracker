@@ -126,7 +126,8 @@ class Pump {
     uint8_t flags_=0;
     uint16_t text_resume_=0; // 1+offset in validated RX TEXT; no extra frame copy.
     uint8_t text_pause_=0;
-    uint8_t recovery_=0; // Cancellation reply correlation and irreversible commit barrier.
+    static constexpr uint8_t kPeerError=4;
+    uint8_t recovery_=0; // Cancellation, commit barrier, and checked peer failure.
     bool Queue(Kind,const Id&,uint16_t,uint32_t=0,uint32_t=0,Bytes={});
     bool Status(Kind,const Id&,uint16_t,uint32_t);
     void Fail(Fault,uint32_t);
@@ -169,6 +170,7 @@ public:
     void Tick(Transport&,Endpoint&,Clock&,uint32_t now,Budget={},Framing* = nullptr);
     Mode LinkMode()const noexcept{return mode_;}
     Phase OperationPhase()const noexcept{return phase_;}
+    bool PeerError()const noexcept{return (recovery_&kPeerError)!=0;}
     bool Active()const noexcept{return phase_!=Phase::Idle;}
     const Id& Operation()const noexcept{return id_;}
     const Id& LinkIdentity()const noexcept{return link_;}

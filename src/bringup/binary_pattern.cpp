@@ -24,9 +24,10 @@ void PutContext(uint8_t* p, Context context) noexcept {
     Put(p + 8, context.revision);
 }
 
-bool Geometry(unsigned rows, unsigned channels) noexcept {
-    return (rows == 16 || rows == 32 || rows == 64) &&
-        channels && channels <= kRealtimePatternChannelCapacity;
+bool Geometry(unsigned rows, unsigned channels, bool variable_rows) noexcept {
+    const bool valid_rows = variable_rows ? rows && rows <= kRealtimePatternRowCapacity :
+        rows == 16 || rows == 32 || rows == 64;
+    return valid_rows && channels && channels <= kRealtimePatternChannelCapacity;
 }
 
 Begin GetBegin(const uint8_t* p) noexcept {
@@ -113,7 +114,7 @@ unsigned WriteBlock(Packet& packet, const BinaryUsb::BootId& boot, RequestId id,
                     uint32_t& hash) noexcept {
     const unsigned channels = pattern.active_channels;
     const unsigned total = pattern.active_rows * channels;
-    if (!Geometry(pattern.active_rows, channels) || first >= total) return 0;
+    if (!Geometry(pattern.active_rows, channels, true) || first >= total) return 0;
     const auto count = std::min(kCellsPerBlock, total - first);
     auto* p = packet.Init(message, id, 18 + 3 * count, boot);
     Put(p, first, 2);
@@ -290,6 +291,7 @@ bool Reader::BeginRead(RequestId id, Context expected, uint32_t now, bool pendin
     request_ = id;
     expected_ = expected;
     count_ = 0;
+    verified_epoch_ = 0;
     verified_ = false;
     pending_ = pending;
     return true;
@@ -299,10 +301,14 @@ SnapshotAssemblyStatus Reader::Receive(const BinaryUsb::Host& host, const Frame&
                                        uint32_t now) noexcept {
     using Status = SnapshotAssemblyStatus;
     if (!request_ || frame.request != request_ || !host.MatchPattern(frame)) return Status::Ignored;
+    if (verified_epoch_ && (host.ReadyEpoch() != verified_epoch_ || host.Boot() != verified_boot_))
+        return Status::Ignored;
+    verified_boot_ = host.Boot();
+    verified_epoch_ = host.ReadyEpoch();
     const auto* p = frame.body.data + 16;
     SnapshotMessage value{2, SnapshotMessageKind::Error, {request_}};
     if (frame.message == Message::PatternReadBegin) {
-        if (GetContext(p) == expected_ && Geometry(p[12], p[13]) && bool(p[18]) == pending_) {
+        if (GetContext(p) == expected_ && Geometry(p[12], p[13], true) && bool(p[18]) == pending_) {
             count_ = uint16_t(p[12] * p[13]);
             value = {2, SnapshotMessageKind::Begin, {request_, p[12], p[13], uint32_t(Get(p + 14)), count_}};
         }
@@ -346,7 +352,7 @@ PublicationStatus Receiver::Receive(const BinaryUsb::Device& device, const Frame
         if (begin.kind == Kind::Sparse) {
             if (begin.rows || begin.channels || begin.entry || Get(p + 22, 2))
                 return Status::Malformed;
-        } else if (!Geometry(begin.rows, begin.channels) ||
+        } else if (!Geometry(begin.rows, begin.channels, begin.kind == Kind::Publication) ||
                    (begin.entry && (begin.kind != Kind::Target || begin.entry != 32 || begin.rows != 64)) ||
                    (begin.tempo && begin.kind != Kind::Publication)) return Status::Dimensions;
         if ((begin.kind == Kind::Target && transport == PatternTransportState::Stopped) ||
@@ -444,10 +450,16 @@ PublicationStatus Readback::Open(const BinaryUsb::Device& device, const Frame& f
     if (pending) current.revision = working.pending_id;
     if (!(GetContext(frame.body.data + 16) == current)) return PublicationStatus::StaleBase;
     const auto& source = pending ? working.pending : working.working;
-    if (!tempo || !Geometry(source.active_rows, source.active_channels)) return PublicationStatus::Dimensions;
+    return Stage(frame.request, current, source, tempo, now, blocked, pending);
+}
+
+PublicationStatus Readback::Stage(RequestId id, Context current, const RealtimePattern& source,
+                                   uint32_t tempo, uint32_t now, bool blocked, bool pending) noexcept {
+    if (!id) return PublicationStatus::NotConnected;
+    if (!tempo || !Geometry(source.active_rows, source.active_channels, true)) return PublicationStatus::Dimensions;
     if (!storage_.StageSnapshot(source, Active() || blocked)) return PublicationStatus::SnapshotBusy;
     stamp_ = current;
-    request_ = frame.request;
+    request_ = id;
     tempo_ = tempo;
     started_ = now;
     first_ = 0;

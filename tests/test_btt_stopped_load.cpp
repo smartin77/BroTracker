@@ -1,4 +1,7 @@
 #include "test_framework.h"
+#include "bringup/binary_storage.h"
+#include "ui/binary_storage_host.h"
+#include "bringup/pattern_import_protocol.h"
 #include "ui/document_title.h"
 #include "stopped_load.h"
 #include "bulk_download.h"
@@ -5160,8 +5163,13 @@ Bulk::Descriptor DirectDescriptor(const BttWorkingSnapshot& snapshot,const std::
     desc.raw_crc=Bulk::Crc(0xffffffffu,bytes.data(),bytes.size())^0xffffffffu;
     desc.path={path.data(),uint16_t(path.size())};return desc;
 }
-bool WriteDirect(DirectStorage& storage,const BttWorkingSnapshot& snapshot,const std::vector<uint8_t>& path) {
-    btt::Document comparison;btt::Workspace work;const auto d=DirectDescriptor(snapshot,path);
+bool WriteDirect(DirectStorage& storage,const BttWorkingSnapshot& snapshot,const std::vector<uint8_t>& path,
+                 const std::vector<uint8_t>* baseline=nullptr) {
+    btt::Document comparison;btt::Workspace work;auto d=DirectDescriptor(snapshot,path);
+    if(baseline) {
+        d.base_present=true;d.base_length=baseline->size();
+        d.base_crc=Bulk::Crc(0xffffffffu,baseline->data(),baseline->size())^0xffffffffu;
+    }
     if(!storage.Begin(d,comparison,work))return false;
     const auto bytes=CandidateBytes(snapshot.Document().backing);
     for(unsigned at=0;at<bytes.size();) {
@@ -5407,12 +5415,18 @@ struct SessionHostEndpoint final:Bulk::Endpoint {
     Bulk::Descriptor offered;
     BO outcome=BO::Pending;
     bool verified=false;
+    BinaryStorage::NamedMutation* mutation=nullptr;
+    const BinaryUsb::Host* host=nullptr;
+    const BinaryBtt::Link* link=nullptr;
     bool Open(const Bulk::Descriptor& d,bool sending) override {
         bytes.clear();offered=d;outcome=BO::Pending;verified=false;
         return !sending || bool(source);
     }
     Bulk::Descriptor Describe() const override{return offered;}
-    bool Accepted(const Bulk::Descriptor& d) override {offered=d;return true;}
+    bool Accepted(const Bulk::Descriptor& d) override {
+        if(mutation && !mutation->Accepted(*host,*link,d))return false;
+        offered=d;return true;
+    }
     int Source(uint32_t at,uint8_t* out,unsigned n) override {return int(source->read(at,out,n));}
     int Sink(uint32_t at,const uint8_t* p,unsigned n) override {
         if(at!=bytes.size())return -1;bytes.insert(bytes.end(),p,p+n);return int(n);
@@ -5428,8 +5442,14 @@ struct SessionHostEndpoint final:Bulk::Endpoint {
     BO Cancel() override{bytes.clear();return BO::Ok;}
     void Stop() override{}
     void Text(Bulk::Bytes) override{CHECK(false);}
-    void Finished(BO result) override{outcome=result;}
-    void Abandoned() override{verified=false;}
+    void Finished(BO result) override{
+        outcome=result;
+        if(mutation)mutation->Finished(*host,*link,result);
+    }
+    void Abandoned() override{
+        verified=false;
+        if(mutation)mutation->Lost();
+    }
 };
 
 struct BinarySessionFixture final:BS::Storage,btt::VerifiedBttUpload::Storage,btt::CurrentBttDownload::Provider {
@@ -5536,11 +5556,17 @@ struct BinarySessionFixture final:BS::Storage,btt::VerifiedBttUpload::Storage,bt
         if(result==StoppedLoad::BootProof::Matched)return BS::Status::Completed;
         return result==StoppedLoad::BootProof::Diverged?BS::Status::Diverged:BS::Status::Rejected;
     }
-    bool Ready()override{return load.UploadOwned() && ContextCheckpointMatches(load.DirectDescriptor(),live,targets,live.working_id,true);}
+    bool DirectReady(const Bulk::Descriptor& desc) const {
+        if(!desc.path.data || !desc.path.size)return false;
+        if(desc.path.data[0]=='C')return ContextCheckpointMatches(desc,live,targets,live.working_id,true);
+        return !targets.contextual_only && fixture.control.StorageReady() &&
+            (desc.path.data[0]=='T' || desc.path.data[0]=='P');
+    }
+    bool Ready()override{return load.UploadOwned() && DirectReady(load.DirectDescriptor());}
     bool Begin()override{return false;}
     bool Begin(const Bulk::Descriptor& desc)override{
         proof.Invalidate();
-        return load.BeginDirect(desc,ContextCheckpointMatches(desc,live,targets,live.working_id,true));
+        return load.BeginDirect(desc,DirectReady(desc));
     }
     int Write(uint32_t at,const uint8_t* p,unsigned n)override{return load.WriteUpload(at,p,n);}
     bool Seal()override{return load.SealUpload();}
@@ -5552,7 +5578,7 @@ struct BinarySessionFixture final:BS::Storage,btt::VerifiedBttUpload::Storage,bt
     BO Commit()override{
         if(!Ready())return BO::Failed;
         const auto result=load.CommitDirect(&metadata);
-        if(result==BO::Ok) {
+        if(result==BO::Ok && load.DirectDescriptor().path.data[0]=='C') {
             saved=metadata.lineage_persisted;
             schedule.Completed(PatternFileResult::Ok);
             proof.Record(BS::Scope(device),load.DirectDescriptor(),live,targets,load.MusicalGeneration());
@@ -5596,6 +5622,247 @@ struct BinarySessionFixture final:BS::Storage,btt::VerifiedBttUpload::Storage,bt
         RequireSession(device.FinishPattern(request.epoch,id) && host.FinishPattern(id));
     }
 };
+}
+
+TEST_CASE(SessionRam_BinaryDirectNamedSaveAndPatternExport) {
+    Fixture fixture;
+    RequireSession(fixture.Begin());fixture.Ready();fixture.Commit();
+    BinarySessionFixture wire(fixture);
+    const auto snapshot=EditedSnapshot();
+    const auto original=Tune(), updated=CandidateBytes(snapshot.Document().backing);
+    DeviceSd::files["/export.btt"].bytes=original;
+    const std::string destination="export.btt";
+    std::vector<uint8_t> path(6+destination.size());
+    RequireSession(EncodeDirectFileTarget(false,destination,fixture.load->MusicalGeneration(),path.data(),path.size())!=0);
+    auto descriptor=DirectDescriptor(snapshot,path);
+    descriptor.base_present=true;
+    descriptor.base_length=original.size();
+    descriptor.base_crc=Bulk::Crc(0xffffffffu,original.data(),original.size())^0xffffffffu;
+    wire.peer.source=snapshot.Document().backing;
+    RequireSession(wire.host_transfer.Open({6},Bulk::Direction::Upload,descriptor,wire.peer,wire.now));
+    for(unsigned i=0;i<5000 && wire.host_transfer.Transfer().OperationPhase()!=Bulk::Phase::Retained;++i)
+        wire.Tick(wire.upload);
+    RequireSession(wire.host_transfer.Transfer().OperationPhase()==Bulk::Phase::Retained);
+    CHECK(DeviceSd::files.at("/export.btt").bytes==original);
+    CHECK(!DeviceSd::files.count("/export.btt.previous"));
+    wire.Disconnect();
+    wire.Connect(2);
+
+    wire.targets.contextual_only=false;
+    const auto commit=[&](Bulk::Id key,const Bulk::Descriptor& d) {
+        RequireSession(wire.host_transfer.Open(key,Bulk::Direction::Upload,d,wire.peer,wire.now));
+        for(unsigned i=0;i<5000 && wire.host_transfer.Transfer().OperationPhase()!=Bulk::Phase::Verified;++i)
+            wire.Tick(wire.upload);
+        RequireSession(wire.host_transfer.Transfer().OperationPhase()==Bulk::Phase::Verified);
+        RequireSession(wire.host_transfer.Commit());
+        wire.Transfer(wire.upload);
+        for(unsigned i=0;i<10 && wire.load.UploadOwned();++i)wire.Tick(wire.upload);
+        RequireSession(wire.peer.outcome==BO::Ok && !wire.load.UploadOwned());
+    };
+    const auto generation=fixture.load->MusicalGeneration();
+    commit({7},descriptor);
+    CHECK(DeviceSd::files.at("/export.btt").bytes==updated);
+    CHECK(DeviceSd::files.at("/export.btt.previous").bytes==original);
+    CHECK_EQ(fixture.load->MusicalGeneration(),generation);
+
+    RealtimePattern pattern=MakeDevelopmentPattern();
+    std::vector<uint8_t> pattern_bytes(kPatternFileCapacity);
+    size_t size=0;
+    RequireSession(EncodePatternFile(PatternFileKind::Development,pattern,15000,pattern_bytes.data(),
+                                    pattern_bytes.size(),size)==PatternFileResult::Ok);
+    pattern_bytes.resize(size);
+    path.resize(6+std::strlen("export.btp"));
+    RequireSession(EncodeDirectFileTarget(true,"export.btp",generation,path.data(),path.size())!=0);
+    descriptor={};descriptor.object=3;descriptor.revision=1;descriptor.total=size;
+    descriptor.raw_crc=Bulk::Crc(0xffffffffu,pattern_bytes.data(),pattern_bytes.size())^0xffffffffu;
+    descriptor.path={path.data(),uint16_t(path.size())};
+    wire.peer.source=std::make_shared<SavedBytes>(pattern_bytes);
+    commit({8},descriptor);
+    CHECK(DeviceSd::files.at("/export.btp").bytes==pattern_bytes);
+    CHECK(!DeviceSd::files.count("/export.btp.previous"));
+    CHECK_EQ(fixture.load->MusicalGeneration(),generation);
+}
+
+TEST_CASE(SessionRam_BinaryNamedHostReconcilesOnlyCorrelatedCompletion) {
+    namespace Storage=BinaryStorage;
+    Fixture fixture;
+    RequireSession(fixture.Begin());fixture.Ready();fixture.Commit();
+    BinarySessionFixture wire(fixture);
+    wire.targets.contextual_only=false;
+    const auto snapshot=EditedSnapshot();
+    wire.peer.source=snapshot.Document().backing;
+    Storage::NamedMutation mutation;
+    wire.peer.mutation=&mutation;
+    wire.peer.host=&wire.host;
+    wire.peer.link=&wire.host_transfer;
+    BringUpSerial::BttNamedSaveBaseline baseline;
+    std::string destination;
+    const auto start=[&](const char* path,Bulk::Id key,const std::vector<uint8_t>* base=nullptr,
+                         Bulk::Phase terminal=Bulk::Phase::Verified) {
+        std::vector<uint8_t> target(6+std::strlen(path));
+        RequireSession(EncodeDirectFileTarget(false,path,fixture.load->MusicalGeneration(),target.data(),target.size())!=0);
+        auto descriptor=DirectDescriptor(snapshot,target);
+        if(base) {
+            descriptor.base_present=true;
+            descriptor.base_length=base->size();
+            descriptor.base_crc=Bulk::Crc(0xffffffffu,base->data(),base->size())^0xffffffffu;
+        }
+        RequireSession(mutation.Begin(wire.host,wire.host_transfer,key,descriptor,7,wire.peer,wire.now));
+        for(unsigned i=0;i<5000 && wire.host_transfer.Transfer().OperationPhase()!=terminal;++i) {
+            wire.Tick(wire.upload);
+            mutation.Observe(wire.host,wire.host_transfer);
+        }
+        RequireSession(wire.host_transfer.Transfer().OperationPhase()==terminal);
+        CHECK_EQ(mutation.Result(),terminal==Bulk::Phase::Verified?Storage::MutationResult::Pending:
+            Storage::MutationResult::Failed);
+        CHECK(!mutation.ApplyBaseline(7,baseline,destination));
+    };
+    start("Saved.btt",{21});
+    RequireSession(mutation.Commit(wire.host,wire.host_transfer));
+    wire.Transfer(wire.upload);
+    CHECK_EQ(mutation.Result(),Storage::MutationResult::Saved);
+    CHECK(!mutation.ApplyBaseline(8,baseline,destination));
+    CHECK(mutation.ApplyBaseline(7,baseline,destination));
+    CHECK_EQ(destination,"Saved.btt");
+    CHECK_EQ(baseline.revision,snapshot.Revision());
+    while(wire.load.UploadOwned())wire.Tick(wire.upload);
+
+    start("Cancelled.btt",{22});
+    RequireSession(mutation.Cancel(wire.host,wire.host_transfer));
+    wire.Transfer(wire.upload);
+    CHECK_EQ(mutation.Result(),Storage::MutationResult::Cancelled);
+    CHECK(!mutation.ApplyBaseline(7,baseline,destination));
+    CHECK_EQ(destination,"Saved.btt");
+    while(wire.load.UploadOwned())wire.Tick(wire.upload);
+
+    const auto previous=Tune();
+    DeviceSd::files["/Unknown.btt"].bytes=previous;
+    start("Unknown.btt",{23},&previous);
+    RequireSession(mutation.Commit(wire.host,wire.host_transfer));
+    CHECK(!mutation.Cancel(wire.host,wire.host_transfer));
+    for(unsigned i=0;i<100 && (wire.device_transfer.Handle() || wire.load.UploadOwned());++i) {
+        wire.Tick(wire.upload);
+        wire.host_wire.in.clear();
+    }
+    CHECK(!wire.device_transfer.Handle());
+    CHECK(DeviceSd::files.at("/Unknown.btt.previous").bytes==previous);
+    CHECK(DeviceSd::files.at("/Unknown.btt").bytes==CandidateBytes(snapshot.Document().backing));
+    wire.Disconnect();
+    mutation.Lost();
+    CHECK_EQ(mutation.Result(),Storage::MutationResult::Unknown);
+    CHECK(!mutation.ApplyBaseline(7,baseline,destination));
+    CHECK_EQ(destination,"Saved.btt");
+    wire.Connect(2);
+    CHECK(mutation.AcknowledgeUnknown());
+    DeviceSd::fail_write_path="/Failed.btt";
+    start("Failed.btt",{24},nullptr,Bulk::Phase::Retained);
+    DeviceSd::fail_write_path.clear();
+    CHECK_EQ(mutation.Result(),Storage::MutationResult::Failed);
+    CHECK(!mutation.ApplyBaseline(7,baseline,destination));
+    CHECK_EQ(destination,"Saved.btt");
+}
+
+TEST_CASE(SessionRam_BinaryPatternImportReconcilesAfterCheckedApplication) {
+    namespace Storage=BinaryStorage;
+    Fixture fixture;
+    RequireSession(fixture.Begin());fixture.Ready();fixture.Commit();
+    BinarySessionFixture wire(fixture);
+    BttWorkingTune tune;
+    RequireSession(tune.AdoptCandidate(std::make_shared<SavedBytes>(Tune()))==btt::Result::Ok);
+    BttWorkingSnapshot frozen;
+    RequireSession(tune.Snapshot(frozen)==btt::Result::Ok);
+    const BinaryPattern::Context context{42,303,8};
+    const uint32_t slots[]{22,11};
+    const auto revision=tune.Revision();
+    const auto tempo=tune.Bpm();
+    std::vector<uint8_t> unrelated;
+    RequireSession(tune.OriginalSection("PATT",101,unrelated)==btt::Result::Ok);
+    PatternSnapshotAssembler snapshots;
+    Storage::PatternImport host_import(snapshots);
+    BinaryPattern::Readback readback(fixture.publication);
+    BinaryPattern::Packet reply{wire.device_buffers.slots[3].data()};
+    auto imported=fixture.readback;
+    imported.cells[0][0].note=71;
+    const auto begin=[&]() {
+        const auto id=wire.host.IssueStorage();
+        RequireSession(host_import.Begin(wire.host,id,context,wire.now,7,frozen));
+        RequireSession(Storage::WriteQuery(wire.host,wire.packet,id,{Storage::Operation::ReadPatternFile,0,false,false,"Import.btp"}));
+        Storage::Query decoded;
+        RequireSession(Storage::Admit(wire.device,wire.Wire(wire.packet.frame,wire.device_buffers),decoded)==BU::Result::Accepted);
+        return id;
+    };
+    auto id=begin();
+    RequireSession(readback.Stage(id,context,imported,12000,wire.now,false)==PublicationStatus::Receiving);
+    const auto cancel=wire.host.IssueStorage();
+    RequireSession(Storage::WriteQuery(wire.host,wire.packet,cancel,{Storage::Operation::CancelPatternRead,host_import.ActiveRead()}));
+    Storage::Query query;
+    RequireSession(Storage::Admit(wire.device,wire.Wire(wire.packet.frame,wire.device_buffers),query)==BU::Result::Accepted);
+    const auto cancelled=Storage::CancelPatternRead(wire.device,query,wire.host.ReadyEpoch(),readback);
+    CHECK_EQ(cancelled,Storage::LoadStatus::Complete);
+    RequireSession(wire.device.FinishStorage(wire.device.ReadyEpoch(),cancel));
+    RequireSession(wire.host.FinishStorage(cancel));
+    CHECK(host_import.Cancel(wire.host));
+    CHECK_EQ(tune.Revision(),revision);
+
+    id=begin();
+    RequireSession(Storage::WritePatternFileFailure(wire.device,reply,id,wire.host.ReadyEpoch(),PatternFileResult::Io));
+    CHECK_EQ(host_import.Receive(wire.host,wire.Wire(reply.frame,wire.host_buffers),wire.now,context,7,tune,slots,2),
+             Storage::ImportResult::Failed);
+    RequireSession(wire.device.FinishStorage(wire.device.ReadyEpoch(),id));
+    CHECK_EQ(tune.Revision(),revision);
+
+    const auto prepare=[&]() {
+        const auto request=begin();
+        RequireSession(readback.Stage(request,context,imported,12000,wire.now,false)==PublicationStatus::Receiving);
+        while(readback.Active()) {
+            RequireSession(readback.Next(reply,wire.device.Boot(),context,0,wire.now));
+            RequireSession(wire.device.StampPattern(reply.frame));
+            host_import.Receive(wire.host,wire.Wire(reply.frame,wire.host_buffers),wire.now,context,7,tune,slots,2);
+        }
+        RequireSession(wire.device.FinishStorage(wire.device.ReadyEpoch(),request));
+        RequireSession(host_import.Candidate());
+    };
+    prepare();
+    CHECK_EQ(tune.Revision(),revision);
+    CHECK(!host_import.Submitted(wire.host,context,9,8,revision,wire.now));
+    RequireSession(host_import.Submitted(wire.host,context,9,7,revision,wire.now));
+    CHECK(!host_import.Cancel(wire.host));
+    PatternSnapshotAssembler verified_snapshots;
+    BinaryPattern::Reader verified(verified_snapshots);
+    const BinaryPattern::Context applied{42,303,9};
+    CHECK_EQ(host_import.Confirm(wire.host,applied,verified,7,tune),Storage::ImportResult::Applying);
+    const auto verify_id=host_import.BeginVerification(wire.host,verified,wire.now);
+    RequireSession(verify_id);
+    BinaryPattern::WriteRead(wire.packet,wire.host.Boot(),verify_id,applied);
+    RequireSession(wire.host.StampPattern(wire.packet.frame));
+    RequireSession(wire.device.AdmitPattern(wire.Wire(wire.packet.frame,wire.device_buffers))==BU::Result::Accepted);
+    RequireSession(readback.Stage(verify_id,applied,imported,tempo,wire.now,false)==PublicationStatus::Receiving);
+    while(readback.Active()) {
+        RequireSession(readback.Next(reply,wire.device.Boot(),applied,0,wire.now));
+        RequireSession(wire.device.StampPattern(reply.frame));
+        verified.Receive(wire.host,wire.Wire(reply.frame,wire.host_buffers),wire.now);
+    }
+    RequireSession(wire.device.FinishPattern(wire.device.ReadyEpoch(),verify_id));
+    CHECK_EQ(host_import.Confirm(wire.host,{42,303,10},verified,7,tune),Storage::ImportResult::Applying);
+    CHECK_EQ(host_import.Confirm(wire.host,applied,verified,7,tune),Storage::ImportResult::Applied);
+    btt::Pattern result;
+    RequireSession(tune.ReadPattern(303,result)==btt::Result::Ok);
+    CHECK_EQ(result.At(0).note,71u);
+    CHECK_EQ(tune.Bpm(),tempo);
+    std::vector<uint8_t> retained;
+    RequireSession(tune.OriginalSection("PATT",101,retained)==btt::Result::Ok);
+    CHECK(retained==unrelated);
+
+    RequireSession(tune.Snapshot(frozen)==btt::Result::Ok);
+    const auto applied_revision=tune.Revision();
+    imported.cells[0][0].note=72;
+    prepare();
+    RequireSession(host_import.Submitted(wire.host,context,11,7,applied_revision,wire.now));
+    host_import.Tick(wire.host,wire.now+kPatternPublicationTimeoutMs);
+    CHECK_EQ(host_import.Result(),Storage::ImportResult::Unknown);
+    CHECK(!host_import.Cancel(wire.host));
+    RequireSession(tune.ReadPattern(303,result)==btt::Result::Ok);
+    CHECK_EQ(result.At(0).note,71u);
 }
 
 TEST_CASE(SessionRam_BinaryContextualCheckpointReleaseAndClaim) {
@@ -6015,6 +6282,54 @@ TEST_CASE(SessionRam_failed_Pattern_overwrite_is_explicit_and_has_no_siblings) {
     CHECK(DeviceSd::files["/broken.btp"].bytes.empty());CHECK(!DeviceSd::files.count("/broken.btp.candidate"));CHECK(!DeviceSd::files.count("/broken.btp.previous"));NoWorkingFiles();
 }
 
+TEST_CASE(SessionRam_direct_named_overwrite_rotates_one_checked_backup) {
+    Fixture fixture;
+    const auto snapshot=EditedSnapshot();
+    const auto original=Tune(), updated=CandidateBytes(snapshot.Document().backing);
+    const char target[]="/named.btt", backup[]="/named.btt.previous";
+    std::vector<uint8_t> path(5+sizeof(target)-1);
+    CHECK_EQ(EncodeDirectFileTarget(false,target+1,0,path.data(),path.size()),path.size());
+    DeviceSd::files[target].bytes=original;
+    DeviceSd::files[backup].bytes=updated;
+    DeviceSd::fail_rename=DeviceSd::rename_calls+1;
+    {
+        DirectStorage storage;
+        CHECK(!WriteDirect(storage,snapshot,path,&original));
+        CHECK(DeviceSd::files.at(target).bytes==original);
+    }
+    DeviceSd::fail_rename=0;
+    {
+        DirectStorage storage;
+        DeviceSd::fail_write_path=target;
+        CHECK(!WriteDirect(storage,snapshot,path,&original));
+        CHECK(storage.Release());
+        DeviceSd::fail_write_path.clear();
+        CHECK(DeviceSd::files.at(backup).bytes==original);
+        CHECK(DeviceSd::files.at(target).bytes.empty());
+    }
+    {
+        DirectStorage storage;
+        const auto renames=DeviceSd::rename_calls;
+        CHECK(!WriteDirect(storage,snapshot,path,&original));
+        CHECK_EQ(DeviceSd::rename_calls,renames);
+        CHECK(DeviceSd::files.at(backup).bytes==original);
+    }
+    DeviceSd::files.erase(target); // Explicit recovery clears the incomplete destination.
+    {
+        DirectStorage storage;
+        CHECK(WriteDirect(storage,snapshot,path));
+        CHECK(DeviceSd::files.at(target).bytes==updated);
+        CHECK(DeviceSd::files.at(backup).bytes==original);
+    }
+    {
+        DirectStorage storage;
+        CHECK(WriteDirect(storage,snapshot,path,&updated));
+        CHECK(DeviceSd::files.at(target).bytes==updated);
+        CHECK(DeviceSd::files.at(backup).bytes==updated);
+    }
+    NoWorkingFiles();
+}
+
 TEST_CASE(SessionRam_repeated_New_uses_virtual_empty_source_without_payload_writes) {
     Fixture f;const auto writes=DeviceSd::write_calls;
     CHECK(!f.load->BeginNew(16,"0123456789abcdef0123456789abcdef",true));
@@ -6245,4 +6560,102 @@ TEST_CASE(SessionRam_audition_preserves_retained_tune_and_sample_assignment) {
         CHECK(DeviceSd::files["/Tunes/test.btt"].bytes==original);
         CHECK_EQ(DeviceSd::writes.size(),writes);
     }
+}
+
+TEST_CASE(BinaryNamedTuneInspectionUsesProductionValidator) {
+    namespace Storage = BinaryStorage;
+    using BinaryUsb::Control;
+    Fixture fixture;
+    const auto bytes = Tune();
+    DeviceSd::files["/My Folder/a_tune.btt"].bytes = bytes;
+    const auto original_files = DeviceSd::files;
+
+    BinaryUsb::Host host;
+    BinaryUsb::BootId boot{};
+    boot.back() = 1;
+    BinaryUsb::Device device(boot);
+    Control hello, response, probe, confirmed, unused;
+    device.Connect();
+    CHECK(host.Start(1, hello));
+    CHECK(device.Receive(hello.View(), response));
+    CHECK(host.Receive(response.View(), probe));
+    CHECK(device.Receive(probe.View(), confirmed));
+    CHECK(host.Receive(confirmed.View(), unused));
+
+    std::array<uint8_t, Bulk::kPayload> scratch{};
+    Storage::Packet packet{scratch.data()};
+    const auto id = host.IssueStorage();
+    Storage::Query request{Storage::Operation::InspectTune, 0, false, false, "My Folder/a_tune.btt"};
+    CHECK(Storage::WriteQuery(host, packet, id, request));
+    Storage::Query decoded;
+    CHECK(Storage::Admit(device, packet.frame, decoded) == BinaryUsb::Result::Accepted);
+    Storage::Inspection<StoppedLoad> inspection(*fixture.load);
+    CHECK(inspection.Begin(decoded, id, device.ReadyEpoch(), true));
+
+    struct Client {
+        BinaryUsb::Host& host;
+        BinaryUsb::RequestId id;
+        BttTargetFacts facts{};
+        bool room = false;
+    } client{host, id};
+    const auto send = [](void* context, const BinaryUsb::Frame& frame) {
+        auto& client = *static_cast<Client*>(context);
+        return client.room && Storage::ReadInspection(client.host, frame, client.id, client.facts);
+    };
+    for (unsigned i = 0; i < 1000 && !fixture.load->TargetReplyReady(); ++i) {
+        fixture.Turn();
+        CHECK(inspection.Step(device, packet, send, &client) == Storage::SendResult::Pending);
+    }
+    CHECK(fixture.load->TargetReplyReady());
+    client.room = true;
+    CHECK(inspection.Step(device, packet, send, &client) == Storage::SendResult::Complete);
+    CHECK(client.facts.status == BttTargetStatus::Valid);
+    CHECK_EQ(client.facts.length, bytes.size());
+    CHECK_EQ(client.facts.raw_crc, BttExportCrc(0xffffffffu, bytes.data(), bytes.size()) ^ 0xffffffffu);
+    CHECK(!fixture.load->TargetActive());
+    CHECK(host.FinishStorage(id));
+    CHECK_EQ(DeviceSd::files.size(), original_files.size());
+    CHECK(DeviceSd::files.at("/My Folder/a_tune.btt").bytes == bytes);
+
+    Storage::TuneLoad<StoppedLoad> load(*fixture.load);
+    struct LoadClient {
+        BinaryUsb::Host& host;
+        Storage::LoadStatus status = Storage::LoadStatus::OutcomeUnknown;
+        uint32_t generation = 0, pattern = 0;
+    } load_client{host};
+    const auto load_reply = [](void* context, const BinaryUsb::Frame& frame) {
+        auto& client = *static_cast<LoadClient*>(context);
+        BinaryUsb::RequestId target = 0;
+        return Storage::ReadLoadReply(client.host, frame, frame.request, Storage::Operation::LoadTune,
+                                      client.status, target, client.generation, client.pattern);
+    };
+    request.operation = Storage::Operation::LoadTune;
+    auto load_id = host.IssueStorage();
+    CHECK(Storage::WriteQuery(host, packet, load_id, request));
+    CHECK(Storage::Admit(device, packet.frame, decoded) == BinaryUsb::Result::Accepted);
+    CHECK(load.Begin(decoded, load_id, device.ReadyEpoch(), true));
+    const auto cancellation = host.IssueStorage();
+    CHECK(Storage::WriteQuery(host, packet, cancellation, {Storage::Operation::CancelLoad, load_id}));
+    CHECK(Storage::Admit(device, packet.frame, decoded) == BinaryUsb::Result::Accepted);
+    CHECK(load.Cancel(decoded, device.ReadyEpoch()) == Storage::LoadStatus::Complete);
+    CHECK(device.FinishStorage(device.ReadyEpoch(), cancellation));
+    CHECK(host.FinishStorage(cancellation));
+    fixture.Turn();
+    CHECK(load.Step(device, packet, load_reply, &load_client) == Storage::SendResult::Complete);
+    CHECK(load_client.status == Storage::LoadStatus::Cancelled);
+    CHECK(host.FinishStorage(load_id));
+
+    load_id = host.IssueStorage();
+    CHECK(Storage::WriteQuery(host, packet, load_id, request));
+    CHECK(Storage::Admit(device, packet.frame, decoded) == BinaryUsb::Result::Accepted);
+    CHECK(load.Begin(decoded, load_id, device.ReadyEpoch(), true));
+    fixture.Ready();
+    CHECK(load.Step(device, packet, load_reply, &load_client) == Storage::SendResult::Pending);
+    fixture.Commit();
+    for (unsigned i = 0; i < 1000 && fixture.load->phase() != LoadPhase::Complete; ++i) fixture.Turn();
+    CHECK(load.Step(device, packet, load_reply, &load_client) == Storage::SendResult::Complete);
+    CHECK(load_client.status == Storage::LoadStatus::Complete);
+    CHECK_EQ(load_client.generation, fixture.load->MusicalGeneration());
+    CHECK_EQ(load_client.pattern, fixture.load->AcceptedPattern());
+    CHECK(host.FinishStorage(load_id));
 }

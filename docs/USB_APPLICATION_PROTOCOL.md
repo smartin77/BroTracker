@@ -148,8 +148,9 @@ delivery preserves outgoing edit before transition commitment. A state query
 returns Busy during unsettled reconciliation.
 
 Kind values are 0 publication, 1 full preview, 2 sparse preview and 3 prepared
-target. Full transfers use 16, 32 or 64 rows, 1–8 channels and implicit count
-rows × channels. Only publication may carry a nonzero tempo. A target carries
+target. Full previews and targets use 16, 32 or 64 rows. Stopped publication
+and readback accept the native file range of 1–64 rows. All use 1–8 channels
+and implicit count rows × channels. Only publication may carry a nonzero tempo. A target carries
 a nonzero target stable ID and entry zero or 32 (entry 32 requires 64 rows).
 Other kinds set target stable ID and entry to zero. Sparse preview uses zero
 rows/channels, a u16 count in the low half of the tempo field and zero upper
@@ -331,3 +332,108 @@ Binary session exchanges use native fixtures. The existing production path
 uses the shared typed checkpoint, release and recovery checks through its
 deployed dispatcher. Binary CDC hookup and physical verification follow
 coordinated cutover.
+
+## Storage browsing fixture
+
+Storage commands use message ID 30 and storage replies use ID 67 (hex).
+Both begin with the 16-byte boot identity and use the shared connection epoch,
+ordered request admission, and priority STOP slot.
+
+The command then carries operation (u8), FAT cursor (u32), flags (u8), path
+length (u8), and exactly that many path bytes. Operations 0 through 3 are
+Pattern list, Tune list, fixed Sample list, and Sample browse. The first
+three require empty paths and zero flags. Sample browse uses the existing
+absolute FAT path validator, up to 255 bytes, without escaping or a NUL
+terminator. Flag bit 0 requests parent fallback at cursor zero. Bit 1
+selects Sample filtering and WAV metadata. The cursor is an opaque byte
+position and must be 32-byte aligned.
+
+A reply then carries operation (u8), status (u8), next cursor (u32),
+scanned count (u8), fallback reason (u8), flags (u8), first record index
+(u8), directory length (u8), directory bytes, and packed records. Status
+values 0 through 5 mean OK, busy, missing, I/O error, not a directory,
+and invalid path. Flag bits 0 through 2 mark first frame, last frame, and
+end of directory, respectively. The resolved directory appears only in
+the first fragment of a Sample browse page. The caller treats a page as
+complete after its last fragment and may use that page's next cursor for
+a new request even when the page contains zero records.
+
+Each record carries kind (u8), name length (u8), and basename bytes.
+Kinds 0, 1, and 2 mean file, directory, and file with WAV facts. WAV
+facts occupy 11 bytes in order: validator status (u8), sample rate (u32),
+format (u16), channel count (u16), and bits per sample (u16). Names use
+the existing directory-entry validation. Integer fields are little-endian.
+A page contains at most eight entries and uses the existing bounded
+scanners. A frame groups contiguous records until another would exceed
+the 512-byte payload. There is no separate per-entry request.
+
+The browser sender retains the existing completed page while a fragment is
+blocked. Only an accepted fragment advances the record index. The host
+assembles fragments into its staging page and publishes after the terminal
+fragment. Each fragment must echo the original page cursor, scan count,
+fallback and end-of-directory facts. A different request or epoch cannot
+complete the staged page.
+
+Operations 4 and 5 are SD status and a readiness wait. Both use a zero
+cursor, no path and no command flags. A reply is a single empty page with
+first and last set. Additional statuses 6 and 7 mean SD unavailable and
+readiness timeout. The wait uses the existing five-second readiness timer.
+A decision remains fixed while transmitting the reply.
+
+Operation 6 inspects a named Tune. The path is relative and must pass the
+existing named Tune target validator. The reply contains the boot ID,
+opcode, native target status (u8), size (u32), raw CRC (u32) and BTT CRC
+(u32). Only a validated target carries nonzero integrity facts.
+
+Operation 7 binds a named Tune on the checked staged-upload path. The
+command appends the transfer operation ID (16 bytes), size, raw CRC and
+BTT CRC (u32 each), expected-present (u8), and expected base size, raw CRC
+and BTT CRC (u32 each) after the relative target path. Its bind identity
+is the envelope request ID. Binding does not commit the upload.
+
+Operation 8 queries a retained staged-upload outcome by transfer operation
+ID (16 bytes). It has a zero cursor and no path or flags. Replies to
+operations 7 and 8 contain the boot ID, opcode, native commit state (u8),
+operation ID (16 bytes), original bind ID, size, raw CRC, BTT CRC, storage
+outcome and artifact mask (u32 each). An unknown outcome carries the
+queried operation ID and zero numeric facts. The codec and checked
+staged-upload adapter do not add reset-safe save receipts or replace the
+production direct writer.
+
+Operations 9 and 10 are stopped named Tune Load and Load cancellation.
+Load carries a valid relative Tune path. Cancel carries the nonzero
+original Load request in the command cursor field and has no path or flags.
+The reply carries the boot ID, opcode (u8), load result (u8), target Load
+request (u32), and generation and selected Pattern (u32 each). Result
+values 0 through 4 are complete, rejected, failed, cancelled and outcome
+unknown. Only terminal Load completion carries the generation and Pattern.
+A successful cancellation acknowledgement means cancellation was admitted.
+The original Load reports cancellation after stopped-loader cleanup.
+
+Operation 11 reads a standalone Pattern through the checked storage
+adapter. It carries a relative Pattern path, zero cursor and zero flags.
+Success streams the existing binary Pattern readback family under the
+same request and selected context. A storage failure uses a 27-byte
+StorageReply payload with the boot ID, opcode, native Pattern file result
+(u8) and nine zero bytes. Operation 12 cancels an active Pattern file read.
+Its cursor carries the original read request and the path and flags are
+empty. Its reply uses the Load cancellation layout with zero generation and
+selected Pattern. A cancellation must match the running read and its epoch.
+The host can discard a prepared import before publication. Once submitted,
+the original Tune stays installed until a new current-connection readback
+request confirms the exact activation, Pattern, applied revision, cells,
+and destination Tune tempo. A lost or expired application result is unknown.
+
+The primary direct-write flow uses object-3 BTT destinations with selector
+T for named Tune Save and Save As and P for standalone Pattern export.
+The selector is followed by the stopped context generation (u32) and the
+NUL-terminated relative destination. T retains the checked base fields and
+the single previous named BTT backup. P has zero base fields and no
+automatic backup. Transfer completion is correlated by the existing binary
+BTT handle and operation identifier. The host checks ACCEPT against the
+frozen descriptor and updates the named baseline and destination only after
+a checked successful completion for the original document lifetime.
+A checked error reports failure. Cancellation acknowledgment closes the
+transfer and does not imply that any already written bytes were restored.
+A missing result is unconfirmed and does not authorize replay. The named
+backup is a recovery artifact and does not establish a reset-safe receipt.

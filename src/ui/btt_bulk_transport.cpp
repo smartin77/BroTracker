@@ -170,9 +170,7 @@ Descriptor BttBulkTransport::Describe()const {
 bool BttBulkTransport::Accepted(const Descriptor& d){
     if(uploading_ && direct_upload_) {
         const auto expected=Describe();
-        return d.object==3 && d.revision==expected.revision && d.total==expected.total && d.raw_crc==expected.raw_crc &&
-            d.btt_crc==expected.btt_crc && d.base_present==expected.base_present && d.base_length==expected.base_length &&
-            d.base_crc==expected.base_crc && d.path.size==expected.path.size && !std::memcmp(d.path.data,expected.path.data,d.path.size);
+        return BroTracker::SameDirectDescriptor(expected,d);
     }
     if(uploading_)return d.object==1 && d.revision==upload_revision_ && d.total==upload_length_ &&
         d.raw_crc==upload_raw_ && d.btt_crc==upload_btt_ && !d.base_present && !d.base_length && !d.base_crc &&

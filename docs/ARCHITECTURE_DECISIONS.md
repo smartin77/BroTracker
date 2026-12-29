@@ -2298,3 +2298,19 @@ normal-logging runs than in optimized Debug runs. The measured startup
 improvement uses matched Debug runs. The observed timings describe those
 test runs and do not set performance targets.
 [Windows startup measurements](../_backyard/windows-btx-startup-optimization/REPORT.md)
+
+## D0066 - Direct named Tune Save with one backup
+
+The owner approved one previous valid version for a named BTT Save or Save As
+overwrite. After validating the existing destination against the expected
+baseline, Teensy retires any validated older backup and renames the current
+file to the same path with `.previous` appended. It opens the destination
+for direct writing only after the rename succeeds. A failed write leaves the
+backup intact. An incomplete destination cannot replace the backup on retry.
+An unreadable or invalid backup blocks rotation so that an unrelated or
+uncertain file is preserved.
+
+This uses one rename, with no staged payload, file copy, additional permanent
+buffer, automatic restoration, or version history. Pattern export remains a
+direct write without automatic backup. The canonical session and its existing
+single rollback remain independent.

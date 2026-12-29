@@ -1,4 +1,5 @@
 #include "bringup_serial.h"
+#include "binary_storage_host.h"
 #include <sstream>
 #include <algorithm>
 #include <charconv>
@@ -95,10 +96,11 @@ void BringUpSerial::ServicePatternImport(uint32_t now) {
         if(pattern_import_read_.Tick(now)==BroTracker::SnapshotAssemblyStatus::Timeout){FailBttLoad("Pattern read timed out; current Tune retained",false);return;}
         const auto* read=pattern_import_read_.Snapshot();if(!read)return;
         BroTracker::BttWorkingTune candidate;
-        if(candidate.AdoptCandidate(pattern_import_snapshot_.Document().backing)!=btt::Result::Ok) {
+        const auto imported=BroTracker::ComposePatternImport(candidate,pattern_import_snapshot_,btt_pattern_,
+            read->pattern,btt_map_.data(),unsigned(btt_map_.size()));
+        if(!candidate.Ready()) {
             FailBttLoad("Pattern import allocation/validation failed; current Tune retained",false);return;
         }
-        const auto imported=candidate.ImportPattern(btt_pattern_,read->pattern,btt_map_.data(),unsigned(btt_map_.size()));
         if(imported!=btt::Result::Ok) {
             FailBttLoad(imported==btt::Result::Unsupported?"Pattern channel count differs from destination Tune; current Tune retained":
                 imported==btt::Result::Capacity?"Pattern import allocation failed; current Tune retained":

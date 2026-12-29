@@ -10,6 +10,14 @@ struct BttCommitFacts {
     BttCommitState state=BttCommitState::Idle;
     uint32_t outcome=0,artifacts=0;
 };
+inline bool SameDirectDescriptor(const Bulk::Descriptor& expected,const Bulk::Descriptor& received) noexcept {
+    return expected.object==3 && received.object==3 && received.revision==expected.revision &&
+        received.total==expected.total && received.raw_crc==expected.raw_crc && received.btt_crc==expected.btt_crc &&
+        received.base_present==expected.base_present && received.base_length==expected.base_length &&
+        received.base_crc==expected.base_crc && received.path.size==expected.path.size &&
+        received.path.size && received.path.data && expected.path.data &&
+        !std::memcmp(received.path.data,expected.path.data,received.path.size);
+}
 BTT_FLASHMEM("named_id") inline bool BttCommitId(std::string_view s,Bulk::Id& id) {
     if(s.size()!=32)return false;bool nonzero=false;
     for(unsigned i=0;i<16;++i){unsigned v=0;for(unsigned j=0;j<2;++j){const char c=s[2*i+j];if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return false;v=v*16+(c<='9'?c-'0':c-'a'+10);}id[i]=uint8_t(v);nonzero|=v!=0;}return nonzero;

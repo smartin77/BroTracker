@@ -10,6 +10,7 @@
 #include "bringup/instrument_commit.h"
 #include "bringup/working_session.h"
 #include "bringup/live_instrument_visit.h"
+#include "bringup/binary_storage.h"
 #include "firmware/teensy/BroTracker/sd_wav_browse_job.h"
 #include "firmware/teensy/BroTracker/sd_pattern_storage.h"
 #include <array>
@@ -1526,4 +1527,78 @@ TEST_CASE(DisconnectedVisitRetiresOnlyUntouchedOrSuccessfullyRestoredRollback) {
     CHECK(!visit.RetireUnedited());
     CHECK_EQ(visit.Restore(0,definitions,bindings,[](unsigned,const auto*){return true;}),0u);
     CHECK(visit.RetireUnedited());CHECK(!visit.Active());
+}
+
+TEST_CASE(BinaryCooperativeBrowserRetainsPageAcrossTxBackpressure) {
+    namespace Storage = BinaryStorage;
+    using BinaryUsb::Control;
+    Fixture fixture;
+    const auto directory = "/" + std::string(240, 'd');
+    FakePatternSd::files[directory].directory = true;
+    const auto entry = std::string(255, 'e');
+    FakePatternSd::files[directory + "/" + entry].directory = true;
+    FakePatternSd::files[directory + "/tone.wav"].bytes = PickerWav(16);
+
+    BinaryUsb::Host host;
+    BinaryUsb::BootId boot{};
+    boot.back() = 1;
+    BinaryUsb::Device device(boot);
+    Control hello, response, probe, confirmed, unused;
+    device.Connect();
+    CHECK(host.Start(1, hello));
+    CHECK(device.Receive(hello.View(), response));
+    CHECK(host.Receive(response.View(), probe));
+    CHECK(device.Receive(probe.View(), confirmed));
+    CHECK(host.Receive(confirmed.View(), unused));
+
+    SdWavBrowseJob job;
+    Storage::CooperativeBrowse<SdWavBrowseJob> browser(job);
+    Storage::BrowseReceiver reader;
+    std::array<uint8_t, Bulk::kPayload> scratch{};
+    Storage::Packet packet{scratch.data()};
+    const auto id = host.IssueStorage();
+    reader.Begin(host, id);
+    Storage::Query request{Storage::Operation::SampleBrowse, 0, false, false, directory};
+    CHECK(Storage::WriteQuery(host, packet, id, request));
+    Storage::Query decoded;
+    CHECK(Storage::Admit(device, packet.frame, decoded) == BinaryUsb::Result::Accepted);
+    CHECK(browser.Begin(decoded, id, device.ReadyEpoch(), true));
+
+    struct Client {
+        BinaryUsb::Host& host;
+        Storage::BrowseReceiver& reader;
+        WavBrowsePage staging{};
+        Storage::Status status = Storage::Status::Io;
+        unsigned sent = 0;
+        bool blocked = true;
+    } client{host, reader};
+    const auto send = [](void* context, const BinaryUsb::Frame& frame) {
+        auto& client = *static_cast<Client*>(context);
+        if (client.blocked) return false;
+        client.blocked = true;
+        const auto result = client.reader.Receive(client.host, frame, client.staging, client.status);
+        CHECK(result == (client.sent++ ? Storage::ReceiveResult::Complete : Storage::ReceiveResult::Pending));
+        return true;
+    };
+    for (unsigned i = 0; i < 100 && !job.Done(); ++i)
+        CHECK(browser.Step(device, packet, send, &client) == Storage::SendResult::Pending);
+    CHECK(job.Done());
+    const auto cursor = job.Page().next;
+    CHECK(browser.Step(device, packet, send, &client) == Storage::SendResult::Pending);
+    client.blocked = false;
+    CHECK(browser.Step(device, packet, send, &client) == Storage::SendResult::Pending);
+    CHECK(browser.Step(device, packet, send, &client) == Storage::SendResult::Pending);
+    CHECK(job.Done());
+    CHECK_EQ(job.Page().next, cursor);
+    CHECK_EQ(client.sent, 1u);
+    client.blocked = false;
+    CHECK(browser.Step(device, packet, send, &client) == Storage::SendResult::Complete);
+    CHECK(!job.Done());
+    CHECK_EQ(client.sent, 2u);
+    CHECK(client.status == Storage::Status::Ok);
+    CHECK_EQ(std::string(client.staging.directory), directory);
+    CHECK_EQ(client.staging.count, 2u);
+    CHECK_EQ(std::string(client.staging.entries[0].name), entry);
+    CHECK_EQ(std::string(client.staging.entries[1].name), std::string("tone.wav"));
+    ReadReleased();
 }

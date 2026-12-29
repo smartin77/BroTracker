@@ -82,16 +82,23 @@ public:
     explicit Reader(PatternSnapshotAssembler& snapshots) : snapshots_(snapshots) {}
     bool BeginRead(RequestId, Context, uint32_t now, bool pending = false) noexcept;
     SnapshotAssemblyStatus Receive(const BinaryUsb::Host&, const Frame&, uint32_t now) noexcept;
+    bool TimedOut(uint32_t now) noexcept { return snapshots_.Tick(now) == SnapshotAssemblyStatus::Timeout; }
     void Cancel() noexcept { request_ = 0; snapshots_.Cancel(); }
     void Disconnect() noexcept { Cancel(); verified_ = false; }
     const DevicePatternSnapshot* VerifiedFor(Context current) const noexcept {
         return verified_ && current == verified_context_ ? snapshots_.Snapshot() : nullptr;
+    }
+    const DevicePatternSnapshot* VerifiedFor(const BinaryUsb::Host& host, Context current) const noexcept {
+        return host.ReadyEpoch() == verified_epoch_ && host.Boot() == verified_boot_ ?
+            VerifiedFor(current) : nullptr;
     }
 private:
     PatternSnapshotAssembler& snapshots_;
     RequestId request_ = 0;
     Context expected_{};
     Context verified_context_{};
+    BinaryUsb::BootId verified_boot_{};
+    uint32_t verified_epoch_ = 0;
     uint16_t count_ = 0;
     bool verified_ = false, pending_ = false;
 };
@@ -127,6 +134,8 @@ public:
     explicit Readback(PatternPublication& storage) : storage_(storage) {}
     PublicationStatus Open(const BinaryUsb::Device&, const Frame&, Context current, const PatternPreviewReadback&, uint32_t tempo,
                            uint32_t now, bool blocked) noexcept;
+    PublicationStatus Stage(RequestId, Context, const RealtimePattern&, uint32_t tempo, uint32_t now,
+                            bool blocked, bool pending = false) noexcept;
     // Produce at most one frame on a free TX turn. The owner calls only after
     // securing TX ownership, so backpressure cannot advance this cursor.
     bool Next(Packet&, const BinaryUsb::BootId&, Context current, uint32_t pending_revision, uint32_t now) noexcept;

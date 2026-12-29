@@ -1,8 +1,10 @@
 #include "bringup_serial.h"
+#include "binary_storage_host.h"
 #include <algorithm>
 #include <sstream>
 #include "../../tools/btt/standalone_pattern.h"
 #include "bringup/btt_pattern_export_protocol.h"
+#include "bringup/pattern_import_protocol.h"
 #include "bringup/session_ownership.h"
 
 bool BringUpSerial::BttSaveLine(uint32_t now) {
@@ -220,8 +222,9 @@ void BringUpSerial::FinishBttSave(BttSaveState state,const char* why) {
             else FailExit(why);
         }
     }
-    if(!btt_save_session_ && !btt_save_export_ && (state==BttSaveState::Saved || btt_save_.file_saved) && btt_save_snapshot_ &&
-       btt_save_lifetime_==btt_document_lifetime_) {
+    if(!btt_save_session_ && !btt_save_export_ && btt_save_snapshot_ &&
+       BroTracker::CanApplyNamedSave(state==BttSaveState::Saved || btt_save_.file_saved,
+                                    btt_save_lifetime_,btt_document_lifetime_)) {
         btt_named_save_={true,btt_save_.target,btt_save_.revision,
             btt_save_.length,btt_save_.raw_crc,btt_save_.btt_crc};
         // Accept the BTX named target only for this frozen document's confirmed
@@ -409,8 +412,9 @@ bool BringUpSerial::StartDirectTransfer(uint32_t now) {
         if(!BroTracker::EncodeSessionCheckpoint(info,btt_save_context_,
             contextual?pattern_target_.State()->working:0,contextual,path.data()))return false;
     }else {
-        path.resize(6+btt_save_.target.size());path[0]=btt_save_export_?'P':'T';std::memcpy(path.data()+5,btt_save_.target.c_str(),btt_save_.target.size()+1);
-        BroTracker::PatternFilePut32(path.data()+1,btt_save_context_);
+        path.resize(6+btt_save_.target.size());
+        if(!BroTracker::EncodeDirectFileTarget(btt_save_export_,btt_save_.target,btt_save_context_,
+                                               path.data(),unsigned(path.size())))return false;
     }
     if(btt_save_export_) {
         btt::Pattern pattern;btt::Workspace work;BroTracker::RealtimePattern out;

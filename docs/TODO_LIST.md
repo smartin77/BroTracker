@@ -4,6 +4,11 @@ Working checklist. Checked items record the stated scope. Native tests, deployed
 
 ## Recent completed work
 
+* [ ] Qualify the single named BTT backup on physical SD, including rename
+  and write interruption. Pattern export and canonical session storage keep
+  their existing policies.
+  [D0066](ARCHITECTURE_DECISIONS.md#d0066---direct-named-tune-save-with-one-backup)
+
 * [x] Deliver complete BTX Tune Save/Save As, selected Pattern export and shared
   Load/Save controls. Scoped Windows save/reload/reconnect/restart checks passed.
   Broader navigation, listening and fault acceptance remain open.
@@ -113,7 +118,12 @@ tests and dArkOS build/package checks do not replace physical dArkOS qualificati
    - **4B. Session and ownership.** Typed session, checkpoint, restart and
      recovery exchanges implemented for native fixtures. Coordinated CDC
      integration and physical verification remain.
-   - **4C. Storage operations.**
+   - **4C. Storage operations.** Binary storage exchanges and BTX
+     reconciliation implemented in native fixtures, including named
+     direct-write completion, failure and cancellation, and checked
+     standalone Pattern import. D0066 named backups remain recovery files.
+     Reset-safe receipts, production cutover and hardware qualification
+     remain deferred.
    - **4D. Instrument communication.**
    - **4E. Transport and telemetry.**
 5. Optimize recovery and consolidate state requests. Measure same-boot adoption,

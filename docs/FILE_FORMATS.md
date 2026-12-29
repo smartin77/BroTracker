@@ -72,9 +72,16 @@ created. Startup/reconnect adoption does not write an equivalent representation.
 Named Tune Save/Save As writes the frozen validated BTX snapshot directly to the
 chosen `.btt`; Pattern export transfers only selected BTDP bytes directly to
 `.btp`. Neither forces a session checkpoint or named-file playback handoff.
-Overwrites are non-atomic and may leave an incomplete target; recovery uses the
-last successfully saved session. Coalesced stopped checkpoints and normal-exit
-persistence remain independent. Playback-time persistence is not implemented.
+Named Tune overwrites validate the expected baseline and rename the valid
+destination to its single `.previous` sibling (for example
+`Tune.btt.previous`) before writing the new file. A failed rotation leaves
+the current destination untouched. An interrupted write may leave an
+incomplete destination alongside the previous valid Tune. A retry against
+an incomplete destination fails baseline validation and leaves the backup
+available for explicit recovery. A newly created Tune has no prior version
+to back up. Pattern export writes directly without creating a backup.
+Coalesced stopped checkpoints and normal-exit persistence remain independent.
+Playback-time persistence is not implemented.
 
 Save As changes the host's named destination first. A later independent session
 checkpoint persists that destination and updates device `CONTEXT` from the

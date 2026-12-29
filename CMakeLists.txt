@@ -26,6 +26,7 @@ add_library(BroTrackerBringUp STATIC src/ui/bringup_serial.cpp src/ui/bringup_co
 target_sources(BroTrackerBringUp PRIVATE src/ui/btt_working_tune.cpp)
 target_sources(BroTrackerBringUp PRIVATE src/ui/btt_bulk_transport.cpp)
 target_sources(BroTrackerBringUp PRIVATE src/ui/btt_load_workflow.cpp)
+target_sources(BroTrackerBringUp PRIVATE src/ui/binary_storage_host.cpp)
 target_sources(BroTrackerBringUp PRIVATE src/ui/btt_save_workflow.cpp)
 
 # Isolated, device-suitable native codec/pump. No production serial linkage.
@@ -177,7 +178,8 @@ target_include_directories(BroTrackerBinaryBttTests PRIVATE tools/btt)
 target_link_libraries(BroTrackerBinaryBttTests PRIVATE BroTrackerBulk)
 add_test(NAME BroTrackerBinaryBttTests COMMAND BroTrackerBinaryBttTests)
 
-add_library(BroTrackerBinaryPattern STATIC src/bringup/binary_pattern.cpp src/bringup/binary_session.cpp)
+add_library(BroTrackerBinaryPattern STATIC src/bringup/binary_pattern.cpp src/bringup/binary_session.cpp src/bringup/binary_storage.cpp)
+target_link_libraries(BroTrackerBinaryUsbTests PRIVATE BroTrackerBinaryPattern)
 target_link_libraries(BroTrackerBinaryPattern PUBLIC BroTrackerBulk BroTrackerCore)
 add_executable(BroTrackerBinaryPatternTests tests/test_main.cpp tests/test_binary_pattern.cpp
     libraries/scheduler/src/musical_timing.cpp
@@ -412,7 +414,7 @@ add_executable(BroTrackerSdWavTests tests/test_main.cpp tests/test_sd_wav_buffer
 target_include_directories(BroTrackerSdWavTests PRIVATE tests/stubs/sd src tests
     libraries/sd_access/src libraries/scheduler/src ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME BroTrackerSdWavTests COMMAND BroTrackerSdWavTests)
-target_link_libraries(BroTrackerSdWavTests PRIVATE BroTrackerBringUp)
+target_link_libraries(BroTrackerSdWavTests PRIVATE BroTrackerBringUp BroTrackerBinaryPattern)
 
 # Developer-only BTT bridge against the real producer and singleton path pool.
 add_executable(BroTrackerBttSdSourceTests tests/test_btt_sd_source.cpp
@@ -528,7 +530,7 @@ target_include_directories(BroTrackerBttStoppedLoadTests PRIVATE tests/stubs/btt
 target_compile_definitions(BroTrackerBttStoppedLoadTests PRIVATE BROTRACKER_PATTERN_VARIABLE_RATE
     BTT_BACKING_DIRECTORY="/BroTracker/.btt-load")
 target_sources(BroTrackerBttStoppedLoadTests PRIVATE src/ui/serial_unavailable.cpp)
-target_link_libraries(BroTrackerBttStoppedLoadTests PRIVATE BroTrackerBringUp BroTrackerCore BroTrackerBulk)
+target_link_libraries(BroTrackerBttStoppedLoadTests PRIVATE BroTrackerBringUp BroTrackerCore BroTrackerBinaryPattern)
 if(BROTRACKER_SDL2_TARGET)
     target_link_libraries(BroTrackerBttStoppedLoadTests PRIVATE ${BROTRACKER_SDL2_TARGET})
     target_compile_definitions(BroTrackerBttStoppedLoadTests PRIVATE SDL_MAIN_HANDLED BROTRACKER_TEST_HOST_INPUT_ROUTING)

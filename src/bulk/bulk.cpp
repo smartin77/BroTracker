@@ -380,7 +380,7 @@ BROTRACKER_BULK_FLASH void Pump::Dispatch(const Header& h,Bytes body,Endpoint& e
            Le(body.data+4,4)>Le(body.data,4) || Le(body.data,4)>Le(body.data+8,4))return;
         if((h.kind==Kind::Status && h.value>9) || (h.kind==Kind::Error && (h.value<1 || h.value>9)))return;
         if(h.kind==Kind::Status)return; // Busy/QUERY cannot fail or rebind active work.
-        if(h.kind==Kind::Error){phase_=Phase::Retained;return;}
+        if(h.kind==Kind::Error){recovery_|=kPeerError;phase_=Phase::Retained;return;}
         if(h.value!=5 || phase_!=Phase::AwaitResult || Le(body.data+8,4)!=total_ || Le(body.data+12,4)!=raw_ ||
            Le(body.data,4)!=total_ || Le(body.data+4,4)!=total_ || Le(body.data+20,2)!=object_ ||
            (uint64_t(Le(body.data+24,4))|(uint64_t(Le(body.data+28,4))<<32))!=revision_)return;
