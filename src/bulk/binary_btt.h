@@ -19,6 +19,9 @@ public:
         // False retains the decoded frame in the wire RX buffer. The callback
         // must leave it untouched and perform no request side effects on refusal.
         virtual bool Receive(const BinaryUsb::Frame&) = 0;
+        // Retire a staged multipart request whose continuation was refused.
+        // Submitted operations must remain owned by their completion paths.
+        virtual bool RejectContinuation(const BinaryUsb::Frame&) { return false; }
         // A pending frame borrows application storage until Queued returns.
         virtual bool Next(BinaryUsb::Frame&) = 0;
         virtual void Queued(const BinaryUsb::Frame&) = 0;
@@ -48,6 +51,8 @@ public:
               void* context = nullptr);
     StopToken PendingStop() const noexcept { return {epoch_, stop_}; }
     bool CompleteStop(StopToken, BinaryUsb::Result);
+    // The device owner calls this after retiring a staged Pattern on STOP.
+    void ReportRejectedPattern(BinaryUsb::RequestId id) noexcept { rejected_pattern_ = id; }
     BinaryUsb::RequestId Handle() const noexcept { return handle_; }
     const Bulk::Pump& Transfer() const noexcept { return pump_; }
 
@@ -75,6 +80,7 @@ private:
     BinaryUsb::Control priority_;
     Bulk::Id operation_{};
     BinaryUsb::RequestId handle_ = 0, stop_ = 0, busy_ = 0;
+    BinaryUsb::RequestId rejected_first_ = 0, rejected_last_ = 0, rejected_pattern_ = 0;
     uint64_t epoch_ = 0;
     uint16_t direction_ = 0;
     uint32_t opening_at_ = 0;

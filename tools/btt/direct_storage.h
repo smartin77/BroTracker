@@ -36,7 +36,8 @@ public:
         if(!backend_.Close(file_)){uncertain_=true;return false;}return true;
     }
     BroTracker::PatternFileResult Open(const char* path,bool session,Document& doc,Workspace& work,
-                                      BroTracker::CompleteSessionInfo* info=nullptr,uint32_t* stamp=nullptr) {
+                                      BroTracker::CompleteSessionInfo* info=nullptr,uint32_t* stamp=nullptr,
+                                      uint32_t* raw_crc=nullptr) {
         using R=BroTracker::PatternFileResult;
         if(!Close())return R::RecoveryRequired;
         bool present=false;const auto code=backend_.Probe(path,present);
@@ -56,7 +57,7 @@ public:
             if(stamp)*stamp=BroTracker::Bulk::Crc(0xffffffffu,work.block.data(),320)^0xffffffffu;
             base_=320;bytes_=decoded.bytes;
         }
-        const auto result=Validate(ReaderOwner::Pin(*this),doc,work);
+        const auto result=Validate(ReaderOwner::Pin(*this),doc,work,{},raw_crc);
         if(result!=Result::Ok)return result==Result::Io || result==Result::Backing?R::Io:R::Invalid;
         if(session && (doc.saved_bytes!=decoded.bytes || doc.whole_crc!=decoded.crc || !Find(doc,"PATT",decoded.pattern)))return R::Invalid;
         if(info)*info=decoded;
@@ -119,8 +120,8 @@ class DirectStorage {
                                                           Document& scratch,Workspace& work,
                                                           const char* retained) {
         using R=BroTracker::PatternFileResult;
-        auto result=file_.Open(target_,false,scratch,work);uint32_t raw=0;
-        if(result==R::Ok && Validate(scratch.backing,scratch,work,{},&raw)!=Result::Ok)result=R::Io;
+        uint32_t raw=0;
+        const auto result=file_.Open(target_,false,scratch,work,nullptr,nullptr,&raw);
         const bool match=d.base_present?result==R::Ok && scratch.saved_bytes==d.base_length && raw==d.base_crc:
             result==R::Missing;
         scratch.backing.reset();scratch.accepted=false;
@@ -130,12 +131,12 @@ class DirectStorage {
         char backup[256];
         if(!NamedBackupPath(target_,backup) || (retained && BroTracker::BttPathEqual(retained,backup)))
             return false;
-        result=file_.Open(backup,false,scratch,work);
+        const auto backup_result=file_.Open(backup,false,scratch,work);
         scratch.backing.reset();scratch.accepted=false;
         if(!file_.Close())return false;
-        if(result==R::Ok) {
+        if(backup_result==R::Ok) {
             if(!backend_.Remove(backup))return false;
-        }else if(result!=R::Missing)return false;
+        }else if(backup_result!=R::Missing)return false;
         rotated_=backend_.RenameNew(target_,backup);
         return rotated_;
     }

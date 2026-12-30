@@ -1,0 +1,27 @@
+﻿{
+  "production": [
+    ["Flash including headers", 400000, 377852, 363516],
+    ["ITCM code", 262144, 244604, 244220],
+    ["Static DTCM", 262144, 117088, 99648],
+    ["Static RAM2", 524288, 223744, 223744]
+  ],
+  "dtcm_savings": [14336, 3104],
+  "midi": {"observations": [[0, 16], [25, 16], [82, 24], [160, 40]], "original": 1024, "final": 128},
+  "notice": [6376, 3272],
+  "btt": [
+    ["Read calls on existing target", 150, "reads", 144, 72],
+    ["Read volume on existing target", 7000, "B", 6624, 3312],
+    ["Median OPEN to ACCEPT", 50, "ms", 24.303, 17.309],
+    ["Median OPEN to successful RESULT", 50, "ms", 47.698, 40.785]
+  ],
+  "memory": [262144, 244220, 99648, 32, 16372, 146092, 223744, 1536, 299008],
+  "ram2": [
+    ["Sample streaming", 143360],
+    ["BTT load/save coordinator", 43208],
+    ["CDC core RX + TX", 12288],
+    ["Legacy session scratch", 10509],
+    ["Link buffers", 3200],
+    ["AudioStream block pool", 2080]
+  ],
+  "callback": [155482, 1741496]
+}

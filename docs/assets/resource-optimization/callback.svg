@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="217" viewBox="0 0 940 217" role="img">
+<title>Observed Pattern source callback</title><desc>Step 7I mixed probe. Maximum in captured PERF snapshots, not a worst-case bound.</desc>
+<rect width="100%" height="100%" fill="#0D1117"/>
+<rect x="12" y="12" width="916" height="193" rx="12" fill="#161B22" stroke="#30363D"/>
+<g font-family="system-ui, sans-serif">
+<text x="32" y="43" font-size="26" fill="#F0F6FC" font-weight="700">Observed Pattern source callback</text>
+<text x="32" y="72" font-size="15" fill="#8B949E" font-weight="400">Step 7I mixed probe. Maximum in captured PERF snapshots, not a worst-case bound.</text>
+<text x="32" y="110" font-size="18" fill="#F0F6FC" font-weight="700">Elapsed cycles within a single callback budget</text>
+<text x="32" y="138" font-size="17" fill="#F0F6FC" font-weight="400">Captured maximum</text>
+<rect x="320" y="124" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="124" width="37.498" height="15" fill="#A78BFA"/>
+<text x="756" y="138" font-size="17" fill="#F0F6FC" font-weight="700">155,482 cycles</text>
+<text x="32" y="166" font-size="17" fill="#F0F6FC" font-weight="400">Callback budget</text>
+<rect x="320" y="152" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="152" width="420.000" height="15" fill="#64748B"/>
+<text x="756" y="166" font-size="17" fill="#F0F6FC" font-weight="700">1,741,496 cycles</text>
+<text x="320" y="190" font-size="13" fill="#8B949E" font-weight="400">0</text>
+<text x="663" y="190" font-size="13" fill="#8B949E" font-weight="400">1,741,496 cycles</text>
+</g></svg>

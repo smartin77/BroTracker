@@ -6479,6 +6479,8 @@ TEST_CASE(SessionRam_binary_BTX_stop_and_close_checkpoint_the_verified_boot_tune
             unsigned named_commits = 0;
             LiveInstrumentVisit visit;
             bool drop_keep_reply = false;
+            unsigned refused_volumes = 0;
+            bool refuse_volume = false;
 
             Peer(BinarySessionFixture& state, btt::CurrentBttDownload& source)
                 : session(state), download(source) {
@@ -6520,6 +6522,19 @@ TEST_CASE(SessionRam_binary_BTX_stop_and_close_checkpoint_the_verified_boot_tune
                         RequireSession(transport::WriteDeviceStatus(device, packet, id, command.operation, status));
                     } else if (command.operation >= transport::Operation::Tempo &&
                                command.operation <= transport::Operation::Gains) {
+                        if (command.operation == transport::Operation::Volume && refuse_volume) {
+                            refuse_volume = false;
+                            ++refused_volumes;
+                            uint8_t body[4];
+                            for (unsigned i = 0; i < 4; ++i) body[i] = uint8_t(id >> (8 * i));
+                            std::array<uint8_t, BU::kWire> encoded{};
+                            const auto size = BU::Encode({Message::ApplicationBusy, 0, id, frame.epoch,
+                                {body, 4}}, encoded.data(), encoded.size());
+                            RequireSession(size != 0);
+                            wire.out.insert(wire.out.end(), encoded.begin(), encoded.begin() + size);
+                            device.FinishPattern(frame.epoch, id);
+                            return true;
+                        }
                         RequireSession(settings.Begin(session.fixture.control,frame.epoch,id,command,true));
                         return true;
                     } else {
@@ -6763,6 +6778,13 @@ TEST_CASE(SessionRam_binary_BTX_stop_and_close_checkpoint_the_verified_boot_tune
         CHECK_EQ(peer.claimed, contextual && !recover ? 1u : 0u);
         if (!contextual) {
             for (unsigned i=0; i<80 && !serial.VolumeAvailable(); ++i) turn();
+            if (!lose_keep) {
+                peer.refuse_volume = true;
+                CHECK(serial.StepVolume(-1));
+                for (unsigned i = 0; i < 80; ++i) turn();
+                CHECK_EQ(peer.refused_volumes, 1u);
+                CHECK_EQ(session.live.volume_percent, 100u);
+            }
             CHECK(serial.StepVolume(-1));
             for (unsigned i=0; i<80 && std::strcmp(serial.VolumeStatus(),"Vol 95%"); ++i) turn();
             CHECK(std::strcmp(serial.VolumeStatus(),"Vol 95%")==0);
@@ -7069,6 +7091,85 @@ TEST_CASE(SessionRam_failed_Pattern_overwrite_is_explicit_and_has_no_siblings) {
     DeviceSd::files["/broken.btp"].bytes=bytes;CHECK(storage.Begin(d,comparison,work));DeviceSd::fail_write_path="/broken.btp";
     CHECK_EQ(storage.Write(0,bytes.data(),bytes.size()),-1);CHECK(!storage.Verified());DeviceSd::fail_write_path.clear();CHECK(storage.Release());
     CHECK(DeviceSd::files["/broken.btp"].bytes.empty());CHECK(!DeviceSd::files.count("/broken.btp.candidate"));CHECK(!DeviceSd::files.count("/broken.btp.previous"));NoWorkingFiles();
+}
+
+TEST_CASE(SessionRam_direct_named_overwrite_reads_one_checked_baseline) {
+    Fixture fixture;
+    const auto snapshot=EditedSnapshot();
+    const auto original=Tune();
+    const char target[]="/named-counted.btt", backup[]="/named-counted.btt.previous";
+    std::vector<uint8_t> path(5+sizeof(target)-1);
+    RequireSession(EncodeDirectFileTarget(false,target+1,0,path.data(),path.size())==path.size());
+    auto descriptor=DirectDescriptor(snapshot,path);
+    descriptor.base_present=true;
+    descriptor.base_length=original.size();
+    descriptor.base_crc=Bulk::Crc(0xffffffffu,original.data(),original.size())^0xffffffffu;
+    btt::Document comparison;
+    btt::Workspace work;
+
+    DeviceSd::files[target].bytes=original;
+    DirectFile reader;
+    RequireSession(reader.Open(target,false,comparison,work)==PatternFileResult::Ok);
+    comparison.backing.reset();
+    RequireSession(reader.Close());
+    const auto single=DeviceSd::files.at(target);
+    RequireSession(single.reads>0 && single.read_bytes>=original.size());
+
+    for (unsigned failure=0;failure<4;++failure) {
+        auto rejected=descriptor;
+        auto damaged=original;
+        if(failure==0)rejected.base_crc^=1;
+        if(failure==1)damaged.back()^=1;
+        if(failure==2)damaged.pop_back();
+        if(failure==3)DeviceSd::short_read=512;
+        DeviceSd::files[target]={false,damaged};
+        DeviceSd::files[backup]={false,original};
+        const auto renames=DeviceSd::rename_calls;
+        const auto writes=DeviceSd::write_calls;
+        DirectStorage storage;
+        const auto accepted=storage.Begin(rejected,comparison,work);
+        DeviceSd::short_read=0;
+        CHECK(!accepted);
+        CHECK_EQ(DeviceSd::rename_calls,renames);
+        CHECK_EQ(DeviceSd::write_calls,writes);
+        CHECK(DeviceSd::files.at(target).bytes==damaged);
+        CHECK(DeviceSd::files.at(backup).bytes==original);
+    }
+
+    DeviceSd::files[target]={false,original};
+    DeviceSd::files.erase(backup);
+    DirectStorage storage;
+    RequireSession(storage.Begin(descriptor,comparison,work));
+    const auto& rotated=DeviceSd::files.at(backup);
+    std::printf("Named overwrite, %zu-byte fixture: single validation %u reads / %zu bytes; admission %u reads / %zu bytes\n",
+        original.size(),single.reads,single.read_bytes,rotated.reads,rotated.read_bytes);
+    CHECK_EQ(rotated.reads,single.reads);
+    CHECK_EQ(rotated.read_bytes,single.read_bytes);
+    CHECK(rotated.bytes==original);
+
+    const auto updated=CandidateBytes(snapshot.Document().backing);
+    for(size_t at=0;at<updated.size();at+=512) {
+        const auto count=std::min<size_t>(512,updated.size()-at);
+        RequireSession(storage.Write(at,updated.data()+at,count)==int(count));
+    }
+    RequireSession(storage.Seal());
+    uint32_t raw=0xffffffffu;
+    for(size_t at=0;at<updated.size();at+=512)
+        RequireSession(storage.RawStep(at,std::min<size_t>(512,updated.size()-at),raw,work));
+    CHECK_EQ(raw^0xffffffffu,descriptor.raw_crc);
+    auto& output=DeviceSd::files.at(target);
+    CHECK_EQ(output.read_bytes,updated.size());
+    RequireSession(storage.ValidateBody(comparison,work));
+    CHECK(storage.Release());
+    CHECK(output.bytes==updated);
+
+    const auto verified_reads=output.reads;
+    const auto verified_bytes=output.read_bytes;
+    RequireSession(reader.Open(target,false,comparison,work)==PatternFileResult::Ok);
+    comparison.backing.reset();
+    RequireSession(reader.Close());
+    CHECK_EQ(verified_reads,(updated.size()+511)/512+2*(output.reads-verified_reads));
+    CHECK_EQ(verified_bytes,updated.size()+2*(output.read_bytes-verified_bytes));
 }
 
 TEST_CASE(SessionRam_direct_named_overwrite_rotates_one_checked_backup) {

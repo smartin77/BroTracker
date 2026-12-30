@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="574" viewBox="0 0 940 574" role="img">
+<title>Teensy production resource comparison</title><desc>Step 7A and final 7H production links. Byte scales are local to each resource.</desc>
+<rect width="100%" height="100%" fill="#0D1117"/>
+<rect x="12" y="12" width="916" height="550" rx="12" fill="#161B22" stroke="#30363D"/>
+<g font-family="system-ui, sans-serif">
+<text x="32" y="43" font-size="26" fill="#F0F6FC" font-weight="700">Teensy production resource comparison</text>
+<text x="32" y="72" font-size="15" fill="#8B949E" font-weight="400">Step 7A and final 7H production links. Byte scales are local to each resource.</text>
+<text x="32" y="110" font-size="18" fill="#F0F6FC" font-weight="700">Flash including headers</text>
+<text x="32" y="138" font-size="17" fill="#F0F6FC" font-weight="400">Step 7A</text>
+<rect x="320" y="124" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="124" width="396.745" height="15" fill="#64748B"/>
+<text x="756" y="138" font-size="17" fill="#F0F6FC" font-weight="700">377,852 B</text>
+<text x="32" y="166" font-size="17" fill="#F0F6FC" font-weight="400">Final 7H</text>
+<rect x="320" y="152" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="152" width="381.692" height="15" fill="#2DD4A0"/>
+<text x="756" y="166" font-size="17" fill="#2DD4A0" font-weight="700">363,516 B</text>
+<text x="320" y="190" font-size="13" fill="#8B949E" font-weight="400">0</text>
+<text x="663" y="190" font-size="13" fill="#8B949E" font-weight="400">400,000 B</text>
+<text x="32" y="229" font-size="18" fill="#F0F6FC" font-weight="700">ITCM code</text>
+<text x="32" y="257" font-size="17" fill="#F0F6FC" font-weight="400">Step 7A</text>
+<rect x="320" y="243" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="243" width="391.898" height="15" fill="#64748B"/>
+<text x="756" y="257" font-size="17" fill="#F0F6FC" font-weight="700">244,604 B</text>
+<text x="32" y="285" font-size="17" fill="#F0F6FC" font-weight="400">Final 7H</text>
+<rect x="320" y="271" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="271" width="391.283" height="15" fill="#2DD4A0"/>
+<text x="756" y="285" font-size="17" fill="#2DD4A0" font-weight="700">244,220 B</text>
+<text x="320" y="309" font-size="13" fill="#8B949E" font-weight="400">0</text>
+<text x="663" y="309" font-size="13" fill="#8B949E" font-weight="400">262,144 B</text>
+<text x="32" y="348" font-size="18" fill="#F0F6FC" font-weight="700">Static DTCM</text>
+<text x="32" y="376" font-size="17" fill="#F0F6FC" font-weight="400">Step 7A</text>
+<rect x="320" y="362" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="362" width="187.595" height="15" fill="#64748B"/>
+<text x="756" y="376" font-size="17" fill="#F0F6FC" font-weight="700">117,088 B</text>
+<text x="32" y="404" font-size="17" fill="#F0F6FC" font-weight="400">Final 7H</text>
+<rect x="320" y="390" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="390" width="159.653" height="15" fill="#2DD4A0"/>
+<text x="756" y="404" font-size="17" fill="#2DD4A0" font-weight="700">99,648 B</text>
+<text x="320" y="428" font-size="13" fill="#8B949E" font-weight="400">0</text>
+<text x="663" y="428" font-size="13" fill="#8B949E" font-weight="400">262,144 B</text>
+<text x="32" y="467" font-size="18" fill="#F0F6FC" font-weight="700">Static RAM2</text>
+<text x="32" y="495" font-size="17" fill="#F0F6FC" font-weight="400">Step 7A</text>
+<rect x="320" y="481" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="481" width="179.238" height="15" fill="#64748B"/>
+<text x="756" y="495" font-size="17" fill="#F0F6FC" font-weight="700">223,744 B</text>
+<text x="32" y="523" font-size="17" fill="#F0F6FC" font-weight="400">Final 7H</text>
+<rect x="320" y="509" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="509" width="179.238" height="15" fill="#F59E0B"/>
+<text x="756" y="523" font-size="17" fill="#F0F6FC" font-weight="700">223,744 B</text>
+<text x="320" y="547" font-size="13" fill="#8B949E" font-weight="400">0</text>
+<text x="663" y="547" font-size="13" fill="#8B949E" font-weight="400">524,288 B</text>
+</g></svg>

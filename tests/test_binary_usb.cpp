@@ -209,7 +209,7 @@ TEST_CASE(BinaryUsbFrameSizes) {
     CHECK(frame.message == Message::Hello);
     CHECK_EQ(frame.body.size, 12);
     const std::array<uint8_t, 28> expected{
-        1, 0, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8
+        1, 0, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 1, 2, 3, 4, 5, 6, 7, 8
     };
     CHECK(std::equal(expected.begin(), expected.end(), wire.raw.begin()));
 
@@ -292,7 +292,7 @@ TEST_CASE(BinaryUsbVersionAndNonceValidation) {
     Exchange link;
     Control hello, response, probe;
     Require(link.host.Start(1, hello));
-    hello.body[0] = 1;
+    hello.body[2] = 0; // A deployed 2.0 peer cannot interpret deferred application refusal.
     Require(device.Receive(link.to_device.Send(hello), response));
     CHECK_EQ(response.epoch, 0u);
     auto stale = response;

@@ -1,8 +1,9 @@
 # BroTracker File Formats
 
 The [binary USB application wire contract](USB_APPLICATION_PROTOCOL.md) describes
-the transport foundation for the coordinated cutover. Native file encodings and
-the currently deployed USB transfer protocol are described here.
+the deployed binary-only CDC protocol, including BTT transfers. This document
+describes native file encodings and storage ownership. Legacy CDC exchanges
+below record earlier implementation stages.
 
 The [native instrument-file foundation](INSTRUMENT_FILE_FOUNDATION.md) is a focused
 draft for standalone presets and shared BTT definitions with engine-scoped
@@ -42,10 +43,12 @@ family magic remains `BTT1`. The little-endian major at byte 4 is 2 and the
 minor at byte 6 is 0. Directory layout, CRC coverage, section and TLV framing,
 Tune metadata, stable IDs, instruments, Order List and cell codecs retain
 their v1 layout. A v2 `PATT` requires TLVs 2 (cells) and 3 (codec) and reserves
-the former row-count tag 1. Dense payloads contain exactly 32 ? Tune channels
+the former row-count tag 1. Dense payloads contain exactly 32 × Tune channels
 cells. Sparse indices address that same range.
 
-New native Tunes use v2. During migration, existing v1 Tunes remain loadable,
+New native Tunes use v2. Runtime structures and BTX navigation still support
+mixed-length Patterns during migration. Their simplification is roadmap step 8.
+Existing v1 Tunes remain loadable,
 editable and explicitly saveable in v1 with their stored geometry. Checkpoint
 and recovery continue to carry the accepted BTT version through the existing
 BTSC envelope. Boot and reconnect never convert a BTT. The legacy MOD importer
@@ -3532,7 +3535,7 @@ All integers are little-endian. The maximum file length is 8027 bytes.
 | 16 | 4 | Reserved zero |
 | 20 | 4 | CRC-32/ISO-HDLC, omitting bytes 20..23 |
 | 24 | variable | One BTSS-layout Pattern record: notes, timing, raw slots and the single session BPM |
-| after Pattern | N ? 65 | Consecutive definitions: Type byte (1 Sample, 2 MIDI, 3 Sine Synth), 64-byte zero-padded resource |
+| after Pattern | N × 65 | Consecutive definitions: Type byte (1 Sample, 2 MIDI, 3 Sine Synth), 64-byte zero-padded resource |
 | after definitions | 8 | Row, channel, field, header, mute mask, three reserved zeros |
 
 The embedded record's tempo is the sole BTM BPM, not a standalone Pattern BPM.
@@ -3656,7 +3659,7 @@ BTM embeds this layout and uses its tempo as the single session BPM):
 | 9 | 1 | Active channels 1..8 |
 | 10 | 2 | Reserved zero |
 | 12 | 4 | Tempo in hundredths of BPM, 3200..30000 |
-| 16 | 4 | Payload length: rows ? channels ? 3 |
+| 16 | 4 | Payload length: rows × channels × 3 |
 | 20 | 4 | CRC-32/ISO-HDLC, omitting bytes 20..23 |
 | 24 | variable | Row-major raw note/instrument/OFF-timing triples |
 
@@ -3996,7 +3999,7 @@ instrument definitions in existing sessions retain their slot numbers and paths.
 
 BTM1 version 3 retains the version 2 header, three-byte definition records,
 path table, trailer and checksum. For MIDI records (Type 2), the uint16
-previously reserved for a zero path index contains the channel, 1?16.
+previously reserved for a zero path index contains the channel, 1–16.
 Sample and Synth records retain their existing interpretation.
 
 BTM1 v1/v2 records contained Type and a path or path index. BTWS/BTSS held
@@ -4105,7 +4108,7 @@ error rules and bounded progressive listing job. It lists directories and regula
 file names without WAV filtering or inspection. Replies retain the versioned
 WAVDIR/WAVINFO/WAVITEM/WAVEND/WAVERROR envelopes; version 9 sends no WAVMETA.
 One existing page buffer and cooperative SD job serve both callers; audio timing,
-refill priority and path bounds are unchanged. Older hosts retain versions 2?8.
+refill priority and path bounds are unchanged. Older hosts retain versions 2–8.
 Older firmware leaves the general browser unavailable rather than substituting a
 second flat browser. Sample audition and metadata validation remain Sample-only.
 
@@ -4121,7 +4124,7 @@ format, New Tune lifecycle or BTT upload/save operation is introduced. See
 
 ### Shared browser admission and New Tune (2026-12-12)
 
-The retained-BTT serial policy now parses WAVOPEN versions 2?9 using the same
+The retained-BTT serial policy now parses WAVOPEN versions 2–9 using the same
 strict grammar as the storage dispatcher. Browsing reaches the existing shared
 cooperative job while a settled tune is retained. Busy, recovery and export
 rejections return correlated `BTSTORE1 WAVERROR <version> <request> 4`, rather

@@ -79,7 +79,7 @@ Alt+Up/Down and L1+Up/Down, not Instrument editor Left/Right, OFF timing or BPM.
 While Stopped or Paused, page navigation is bounded within the current Pattern
 and preserves the relative cursor row, field and channel. While Playing a
 contextual Tune, each fresh Pattern navigation press steps through the working
-Tune's fixed pages. Moving forward across a Pattern boundary selects its first
+Tune's fixed pages. Holding the navigation control repeats with acceleration. Moving forward across a Pattern boundary selects its first
 page; moving backward selects its last page. A boundary selection prepares a
 target and leaves playback on Teensy. Cell input follows the verified editor
 owner. A browsing view of a different target is read-only. Beat steps stay

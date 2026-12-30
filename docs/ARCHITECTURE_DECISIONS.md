@@ -1841,12 +1841,11 @@ playback implementation or changes to the native-rate baseline.
 
 ## D0056 — Pattern Length and Playback Flow
 
-The current engine and file formats support stored lengths of 16, 32 or 64
-rows per Pattern, including mixed-length Tunes. The BTX host default for
-blank Pattern creation is 32 rows and leaves existing Patterns intact.
-[D0063](#d0063---fixed-32-row-native-patterns) defines the future
-native Tune authoring rule. Stored length is distinct from playback flow and from the
-number of rows visible in the UI. Row numbering remains a presentation choice
+The current engine and legacy file paths support 16-, 32- and 64-row
+Patterns, including mixed-length BTT v1 Tunes. New native BTT v2 Tunes
+store exactly 32 rows per Pattern under
+[D0063](#d0063---fixed-32-row-native-patterns). Stored length is distinct
+from playback flow and from the number of rows visible in the UI. Row numbering remains a presentation choice
 per [D0016](#d0016---pattern-row-numbering), with zero-based internal indices.
 
 ### Playback flow
@@ -1890,8 +1889,9 @@ page.
 
 Retire the fixed four-row lock as the preferred design, subject to successful
 qualification of state-based protection during production integration.
-Production integration will define the handshake and protocol and qualify
-accelerated browsing. If state-based protection proves insufficient, consult
+Production PAT uses contextual handoff protection over the binary USB
+protocol and supports accelerated browsing. Broader hardware qualification
+remains open. If state-based protection proves insufficient, consult
 the owner before adopting another lock policy.
 
 D0054 remains unchanged: Continue replays the beginning of the reported paused
@@ -1905,8 +1905,8 @@ requiring qualification or decisions.
 
 ### Prepared Pattern transition foundation
 
-The realtime foundation, production handoff and capability-gated USB target
-delivery are implemented. The production controller validates foreground
+The realtime foundation, production handoff and binary USB target delivery
+are implemented. The production controller validates foreground
 snapshots and preserves the originating playback context in ordered edit and
 transition feedback. A new activation creates a new context even when it
 targets the same Pattern. BTX binds confirmed activations to stable Pattern
@@ -1916,8 +1916,8 @@ binds the editor to the incoming Pattern after matching contextual readback.
 When the confirmed incoming activation still carries the committed target
 revision and the local Pattern has a newer revision, BTX may send that revision
 once as a fresh contextual edit. Verified application releases the handoff.
-Ambiguity retains the draft and protection. Navigation and Tune sequencing
-remain deferred.
+Ambiguity retains the draft and protection. PAT navigation during playback
+is implemented. Tune sequencing remains deferred.
 
 The realtime player finishes the stored Pattern independently of the visible
 page. It holds one prepared target. A newer accepted request replaces it and a
@@ -1977,14 +1977,15 @@ the [mode controls and header](UI_SCREEN_MAP.md#playback-mode-controls-and-heade
 
 ### Implementation status
 
-The earlier 16-row capacity note is superseded by current bounded 64-row support
-and the 32-row default fixture/display. Single-pattern looping remains the runtime
-baseline. Single-Pattern paging and editing are implemented and physically accepted by
-the owner. The internal prepared transition player supports working and paused
-editing with a pending target and after row-0 or row-32 entry. Native regressions
-cover slot coordination and continuation. Production multi-Pattern delivery,
-Tune sequencing, playback mode selection and transitions, and flow FX remain
-future work.
+Runtime mixed-length support and paging remain in place through migration.
+Production binary USB delivers prepared PAT targets and contextual readback.
+BTX supports accelerated PAT browsing during playback. Teensy commits a
+prepared handoff at the actual Pattern boundary, and BTX resumes editing under
+the confirmed Pattern context. Native regressions cover slot coordination and
+continuation. Scoped Windows/Teensy checks covered live handoff and editing.
+Physical dArkOS qualification and the remaining navigation interactions in the
+approved contract are open. Tune sequencing, playback mode selection and
+transitions, and flow FX remain deferred.
 
 ## D0057 — Host Configuration and Safe Recovery
 
@@ -2085,7 +2086,7 @@ Windows retains its SDL per-user terminal log directory; ArkOS retains the docum
 is not durable evidence storage. See [BTX logging](LOGGING.md) for exact paths and
 validation. Manual Windows/ArkOS validation remains pending.
 
-## D0059 ? Transactional Sparse Working-Pattern Preview
+## D0059 — Transactional Sparse Working-Pattern Preview
 
 Ordinary live edits transfer changed cells rather than a complete pattern when
 `BTPREVIEW1 DELTACAP 1` is negotiated. Capture coordinates and complete
@@ -2207,8 +2208,8 @@ All native Patterns will contain exactly 32 stored rows. Project and Tune
 share this fixed geometry. Future implementation stages remove variable
 stored length and Pattern paging from native authoring and playback.
 Future playback-flow FX such as Pattern Break provide shorter effective
-playback. The current implementation retains its mixed lengths and paging
-until those stages land.
+playback. Native BTT v2 storage is fixed at 32 rows. Runtime mixed-length
+geometry and BTX paging remain in place pending roadmap step 8.
 
 At four rows per quarter note, a Pattern spans two bars in 4/4. The geometry
 supports sequencer-oriented composition and realtime editing, with reusable
@@ -2240,10 +2241,9 @@ Remove page suffixes when fixed-32 navigation is implemented.
 
 ### BTT and migration
 
-Updating the unpublished native BTT schema for fixed 32 rows is approved.
-Evaluate making the row count implicit. Keep legacy decoding as needed for
-migration tooling. Permanent legacy realtime compatibility is outside the
-target architecture.
+The approved native BTT schema update is implemented in BTT v2 with an
+implicit 32-row count. Keep legacy decoding as needed for migration tooling.
+Permanent legacy realtime compatibility is outside the target architecture.
 
 Split every 64-row Pattern into two independent 32-row Patterns. Keep its
 stable ID for the first half and allocate a fresh ID for the second half.
@@ -2337,8 +2337,9 @@ The Connection Session ID identifies one CDC connection. Request retirement
 and asynchronous result delivery use the full ID alongside the 32-bit request
 ID. Saved Tune lineage, Pattern activation, transfer operation identity and
 restart ownership retain their own scopes. CRC, COBS and the dedicated STOP
-lane remain part of the link. Production switches only at the coordinated
-binary cutover.
+lane remain part of the link. The coordinated production cutover is complete.
+The [production wire contract](USB_APPLICATION_PROTOCOL.md) describes the
+subsequent version 2.1 priority STOP handling and its qualification limits.
 
 Keep the device-assigned sequence independently of the host nonce. A replayed
 HELLO would otherwise reproduce the old connection ID. Its recorded

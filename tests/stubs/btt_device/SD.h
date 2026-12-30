@@ -14,7 +14,12 @@ namespace DeviceSd {
 // Exclude STL storage belonging to this fake from adapter allocation counts.
 inline unsigned allocation_scope=0;
 struct AllocationScope {AllocationScope(){++allocation_scope;}~AllocationScope(){--allocation_scope;}};
-struct Entry {bool directory=false;std::vector<uint8_t> bytes;unsigned opens=0;};
+struct Entry {
+    bool directory=false;
+    std::vector<uint8_t> bytes;
+    unsigned opens=0, reads=0;
+    size_t read_bytes=0;
+};
 struct FatLess {
     bool operator()(std::string a,std::string b) const {
         for(auto& c:a)if(c>='A' && c<='Z')c+=32;
@@ -103,7 +108,8 @@ public:
             if(DeviceSd::fat_type==64)b[0]=DeviceSd::files.count(children_[at_/32])?0x85:0x05;
             b[11]=0x20;at_+=32;return 32;
         }
-        n=std::min(n,size()-std::min(size(),at_));if(DeviceSd::short_read && n>=DeviceSd::short_read)n=DeviceSd::short_read-1;if(n)std::memcpy(p,entry_->bytes.data()+at_,n);at_+=n;return int(n);}
+        n=std::min(n,size()-std::min(size(),at_));if(DeviceSd::short_read && n>=DeviceSd::short_read)n=DeviceSd::short_read-1;if(n)std::memcpy(p,entry_->bytes.data()+at_,n);at_+=n;
+        ++entry_->reads;entry_->read_bytes+=n;return int(n);}
     size_t write(const void* p,size_t n){++DeviceSd::write_calls;if(!entry_ || !writable_ || DeviceSd::fail_write || path_==DeviceSd::fail_write_path)return 0;
         DeviceSd::AllocationScope allocation;
         if(at_+n>DeviceSd::max_file_bytes)return 0;

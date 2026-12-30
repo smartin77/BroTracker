@@ -1093,110 +1093,121 @@ bool BringUpSerial::RequestBinaryStop(BroTracker::BinaryBtt::Link& link, std::ui
         binary_transport_superseded_ = binary_transport_request_ != 0;
         const auto staged = bulk_->BinaryPacket().frame.request;
         bulk_->BinaryPacket().frame = {};
-        wall_clock_.CancelUnsentBinaryRequest(bulk_->BinaryHost(), staged);
-        binary_waveform_.CancelUnsent(bulk_->BinaryHost(), staged);
-        if (staged && staged == binary_audition_start_) {
-            bulk_->BinaryHost().FinishInstrument(staged);
-            binary_audition_start_ = 0;
-            audition_waiting_ = false;
-        }
-        if (staged && staged == binary_audition_cancel_) {
-            bulk_->BinaryHost().FinishInstrument(staged);
-            binary_audition_cancel_ = 0;
-            audition_cancel_id_ = binary_audition_target_;
-        }
-        if (binary_instrument_request_ && staged == binary_instrument_request_) {
-            bulk_->BinaryHost().FinishInstrument(staged);
-            binary_instrument_request_ = 0;
-            if (binary_instrument_operation_ == BroTracker::BinaryInstrument::Operation::Collection)
-                collection_request_ = true;
-            else identity_request_ = true;
-        }
-        if (staged && staged == binary_visit_request_) {
-            using Operation = BroTracker::BinaryInstrument::Operation;
-            bulk_->BinaryHost().FinishInstrument(staged);
-            binary_visit_request_ = 0;
-            if (binary_visit_operation_ == Operation::Identity || binary_visit_operation_ == Operation::VisitBegin)
-                visit_begin_queued_ = true;
-            else if (binary_visit_operation_ == Operation::VisitKeep) {
-                visit_end_queued_ = true;
-                visit_keep_uncertain_ = false;
-            } else define_queued_ = true;
-        }
-        if (binary_browse_request_ && staged == binary_browse_request_) {
-            bulk_->BinaryHost().FinishStorage(staged);
-            binary_browse_request_ = 0;
-            binary_browse_ = {};
-            binary_list_ = {};
-            list_pending_ = false;
-            list_queued_ = true;
-        }
-        if (binary_checkpoint_request_ && staged == binary_checkpoint_request_) {
-            bulk_->BinaryHost().FinishStorage(binary_checkpoint_request_);
-            binary_checkpoint_request_ = 0;
-        }
-        if (staged && staged == visit_verify_request_) {
-            bulk_->BinaryHost().FinishPattern(staged);
-            visit_verify_request_ = 0;
-        }
-        if (staged && staged == binary_import_request_) {
-            bulk_->BinaryHost().FinishStorage(staged);
-            binary_import_request_=0;
-            binary_import_reader_.Disconnect();
-        }
-        if(staged && staged==binary_cancel_request_) {
-            bulk_->BinaryHost().FinishStorage(staged);
-            binary_cancel_request_=0;
-            binary_cancel_sent_=false;
-        }
-        if (staged && staged == binary_midi_delay_request_) {
-            bulk_->BinaryHost().FinishPattern(staged);
-            binary_midi_delay_request_ = 0;
-        }
-        if(staged && staged==binary_diagnostics_request_) {
-            bulk_->BinaryHost().FinishPattern(staged);
-            binary_diagnostics_request_=0;
-            binary_diagnostics_sent_=false;
-        }
-        if (binary_named_request_ && staged == binary_named_request_) {
-            bulk_->BinaryHost().FinishStorage(staged);
-            binary_named_request_ = 0;
-            if (!binary_named_inspection_) btt_save_phase_ = BttSavePhase::ContextRequest;
-        }
-        if (staged && staged == binary_publication_request_) {
-            bulk_->BinaryHost().FinishPattern(staged);
-            binary_publication_request_ = 0;
-            publication_.StopRequested();
-            if (binary_publication_kind_ == BroTracker::BinaryPattern::Kind::Preview ||
-                binary_publication_kind_ == BroTracker::BinaryPattern::Kind::Sparse)
-                preview_.BinaryRejected(true);
-            binary_publication_open_ = binary_publication_commit_ = false;
-        }
-        if (staged && staged == binary_target_query_) {
-            bulk_->BinaryHost().FinishPattern(staged);
-            binary_target_query_ = 0;
-            pattern_target_.AcceptFeedback({BroTracker::TargetPhase::Unknown, binary_target_queried_});
-        }
-        if (binary_btt_restore_request_ && staged == binary_btt_restore_request_) {
-            bulk_->BinaryHost().FinishPattern(binary_btt_restore_request_);
-            binary_btt_restore_request_ = 0;
-            btt_status_pending_ = false;
-            if (btt_load_ == BttLoad::RecoveryApply || btt_load_ == BttLoad::Device)
-                FailBttLoad("Tune replacement cancelled by STOP before transmission", true);
-        }
-        if (binary_startup_request_ && staged == binary_startup_request_) {
-            bulk_->BinaryHost().FinishPattern(binary_startup_request_);
-            binary_startup_request_ = 0;
-            binary_pattern_reader_.Cancel();
-            if (binary_startup_ == BinaryStartup::PatternRead) binary_startup_ = BinaryStartup::PatternState;
-            if (binary_startup_ == BinaryStartup::RuntimePattern)
-                RejectBinaryRuntimePattern("Pattern request cancelled by STOP before transmission");
-        }
+        RetireUnsubmittedBinary(staged);
     }
     PrepareStop();
     priority_stop_pending_ = priority_stop_queued_ = true;
     priority_stop_at_ = now;
     return true;
+}
+
+void BringUpSerial::RetireUnsubmittedBinary(BroTracker::BinaryUsb::RequestId staged, bool refused) {
+    if (!staged) return;
+    wall_clock_.CancelUnsentBinaryRequest(bulk_->BinaryHost(), staged);
+    binary_waveform_.CancelUnsent(bulk_->BinaryHost(), staged);
+    if (staged && staged == binary_audition_start_) {
+        bulk_->BinaryHost().FinishInstrument(staged);
+        binary_audition_start_ = 0;
+        audition_waiting_ = false;
+    }
+    if (staged && staged == binary_audition_cancel_) {
+        bulk_->BinaryHost().FinishInstrument(staged);
+        binary_audition_cancel_ = 0;
+        audition_cancel_id_ = binary_audition_target_;
+    }
+    if (binary_instrument_request_ && staged == binary_instrument_request_) {
+        bulk_->BinaryHost().FinishInstrument(staged);
+        binary_instrument_request_ = 0;
+        if (binary_instrument_operation_ == BroTracker::BinaryInstrument::Operation::Collection)
+            collection_request_ = true;
+        else identity_request_ = true;
+    }
+    if (staged && staged == binary_visit_request_) {
+        using Operation = BroTracker::BinaryInstrument::Operation;
+        bulk_->BinaryHost().FinishInstrument(staged);
+        binary_visit_request_ = 0;
+        if (binary_visit_operation_ == Operation::Identity || binary_visit_operation_ == Operation::VisitBegin)
+            visit_begin_queued_ = true;
+        else if (binary_visit_operation_ == Operation::VisitKeep) {
+            visit_end_queued_ = true;
+            visit_keep_uncertain_ = false;
+        } else define_queued_ = true;
+    }
+    if (binary_browse_request_ && staged == binary_browse_request_) {
+        bulk_->BinaryHost().FinishStorage(staged);
+        binary_browse_request_ = 0;
+        binary_browse_ = {};
+        binary_list_ = {};
+        list_pending_ = false;
+        list_queued_ = true;
+    }
+    if (binary_checkpoint_request_ && staged == binary_checkpoint_request_) {
+        bulk_->BinaryHost().FinishStorage(binary_checkpoint_request_);
+        binary_checkpoint_request_ = 0;
+    }
+    if (staged && staged == visit_verify_request_) {
+        bulk_->BinaryHost().FinishPattern(staged);
+        visit_verify_request_ = 0;
+    }
+    if (staged && staged == binary_import_request_) {
+        bulk_->BinaryHost().FinishStorage(staged);
+        binary_import_request_=0;
+        binary_import_reader_.Disconnect();
+    }
+    if(staged && staged==binary_cancel_request_) {
+        bulk_->BinaryHost().FinishStorage(staged);
+        binary_cancel_request_=0;
+        binary_cancel_sent_=false;
+    }
+    if (staged && staged == binary_midi_delay_request_) {
+        bulk_->BinaryHost().FinishPattern(staged);
+        binary_midi_delay_request_ = 0;
+    }
+    if(staged && staged==binary_diagnostics_request_) {
+        bulk_->BinaryHost().FinishPattern(staged);
+        binary_diagnostics_request_=0;
+        binary_diagnostics_sent_=false;
+    }
+    if (binary_named_request_ && staged == binary_named_request_) {
+        bulk_->BinaryHost().FinishStorage(staged);
+        binary_named_request_ = 0;
+        if (!binary_named_inspection_) btt_save_phase_ = BttSavePhase::ContextRequest;
+    }
+    if (staged && staged == binary_publication_request_) {
+        bulk_->BinaryHost().FinishPattern(staged);
+        binary_publication_request_ = 0;
+        if (refused && binary_publication_kind_ == BroTracker::BinaryPattern::Kind::Publication)
+            publication_.BinaryRejected(false);
+        else publication_.StopRequested();
+        if (binary_publication_kind_ == BroTracker::BinaryPattern::Kind::Target) {
+            auto feedback = pattern_target_.Request();
+            feedback.phase = BroTracker::TargetPhase::Busy;
+            pattern_target_.AcceptFeedback(feedback);
+        } else if (binary_publication_kind_ == BroTracker::BinaryPattern::Kind::Preview ||
+            binary_publication_kind_ == BroTracker::BinaryPattern::Kind::Sparse)
+            preview_.BinaryRejected(!refused);
+        binary_publication_open_ = binary_publication_commit_ = false;
+    }
+    if (staged && staged == binary_target_query_) {
+        bulk_->BinaryHost().FinishPattern(staged);
+        binary_target_query_ = 0;
+        pattern_target_.AcceptFeedback({BroTracker::TargetPhase::Unknown, binary_target_queried_});
+    }
+    if (binary_btt_restore_request_ && staged == binary_btt_restore_request_) {
+        bulk_->BinaryHost().FinishPattern(binary_btt_restore_request_);
+        binary_btt_restore_request_ = 0;
+        btt_status_pending_ = false;
+        if (btt_load_ == BttLoad::RecoveryApply || btt_load_ == BttLoad::Device)
+            FailBttLoad("Tune replacement cancelled before device submission", true);
+    }
+    if (binary_startup_request_ && staged == binary_startup_request_) {
+        bulk_->BinaryHost().FinishPattern(binary_startup_request_);
+        binary_startup_request_ = 0;
+        binary_pattern_reader_.Cancel();
+        if (binary_startup_ == BinaryStartup::PatternRead) binary_startup_ = BinaryStartup::PatternState;
+        if (binary_startup_ == BinaryStartup::RuntimePattern)
+            RejectBinaryRuntimePattern("Pattern request cancelled before device submission");
+    }
 }
 
 void BringUpSerial::BinaryStopCompleted(BroTracker::BinaryBtt::Link::StopToken token,
@@ -2234,6 +2245,27 @@ void BringUpSerial::OnBinaryFrame(const BroTracker::BinaryUsb::Frame& frame) {
     using namespace BroTracker;
     using namespace BinaryTransport;
     auto& host = bulk_->BinaryHost();
+    if (frame.message == BinaryUsb::Message::ApplicationBusy) {
+        if (frame.epoch != host.ReadyEpoch()) return;
+        uint32_t last = 0;
+        for (unsigned i = 0; i < 4; ++i) last |= uint32_t(frame.body.data[i]) << (8 * i);
+        for (const auto id : host.PendingRequests()) {
+            if (id < frame.request || id > last || id == bulk_->BinaryLink().Handle()) continue;
+            Log("Binary request refused before submission due to device TX backpressure");
+            if (bulk_->BinaryPacket().frame.request == id) bulk_->BinaryPacket().frame = {};
+            RetireUnsubmittedBinary(id, true);
+            if (id == binary_transport_request_) {
+                if (binary_transport_operation_ >= Operation::Tempo &&
+                    binary_transport_operation_ <= Operation::Gains && transport_queued_ == Command::None)
+                    transport_queued_ = Command::Status;
+                binary_transport_request_ = 0;
+                binary_transport_superseded_ = false;
+                pending_ = Command::None;
+            }
+            host.FinishPattern(id);
+        }
+        return;
+    }
     if (wall_clock_.BinaryResponse(host, frame) || ReceiveBinaryStartup(frame) || ReceiveBinaryBrowse(frame) ||
         ReceiveBinaryInstrument(frame) || ReceiveBinaryVisit(frame) ||
         ReceiveBinaryAudition(frame) || binary_waveform_.Receive(host, frame) ||

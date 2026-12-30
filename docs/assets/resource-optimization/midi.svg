@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="392" viewBox="0 0 940 392" role="img">
+<title>MIDI queue occupancy by effective delay</title><desc>Eight-channel dense 300 BPM hardware fixture. Identical peaks in 7C and 7D.</desc>
+<rect width="100%" height="100%" fill="#0D1117"/>
+<rect x="12" y="12" width="916" height="368" rx="12" fill="#161B22" stroke="#30363D"/>
+<g font-family="system-ui, sans-serif">
+<text x="32" y="43" font-size="26" fill="#F0F6FC" font-weight="700">MIDI queue occupancy by effective delay</text>
+<text x="32" y="72" font-size="15" fill="#8B949E" font-weight="400">Eight-channel dense 300 BPM hardware fixture. Identical peaks in 7C and 7D.</text>
+<text x="32" y="110" font-size="18" fill="#F0F6FC" font-weight="700">Observed high-water · detail</text>
+<text x="32" y="138" font-size="17" fill="#F0F6FC" font-weight="400">0 ms</text>
+<rect x="320" y="124" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="124" width="52.500" height="15" fill="#38BDF8"/>
+<text x="756" y="138" font-size="17" fill="#F0F6FC" font-weight="700">16 entries</text>
+<text x="32" y="166" font-size="17" fill="#F0F6FC" font-weight="400">25 ms</text>
+<rect x="320" y="152" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="152" width="52.500" height="15" fill="#38BDF8"/>
+<text x="756" y="166" font-size="17" fill="#F0F6FC" font-weight="700">16 entries</text>
+<text x="32" y="194" font-size="17" fill="#F0F6FC" font-weight="400">82 ms</text>
+<rect x="320" y="180" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="180" width="78.750" height="15" fill="#38BDF8"/>
+<text x="756" y="194" font-size="17" fill="#F0F6FC" font-weight="700">24 entries</text>
+<text x="32" y="222" font-size="17" fill="#F0F6FC" font-weight="400">160 ms</text>
+<rect x="320" y="208" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="208" width="131.250" height="15" fill="#38BDF8"/>
+<text x="756" y="222" font-size="17" fill="#F0F6FC" font-weight="700">40 entries</text>
+<text x="320" y="246" font-size="13" fill="#8B949E" font-weight="400">0</text>
+<text x="663" y="246" font-size="13" fill="#8B949E" font-weight="400">128 entries</text>
+<text x="32" y="285" font-size="18" fill="#F0F6FC" font-weight="700">Configured capacity · common scale</text>
+<text x="32" y="313" font-size="17" fill="#F0F6FC" font-weight="400">Original ring</text>
+<rect x="320" y="299" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="299" width="420.000" height="15" fill="#64748B"/>
+<text x="756" y="313" font-size="17" fill="#F0F6FC" font-weight="700">1,024 entries</text>
+<text x="32" y="341" font-size="17" fill="#F0F6FC" font-weight="400">Production ring</text>
+<rect x="320" y="327" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="327" width="52.500" height="15" fill="#38BDF8"/>
+<text x="756" y="341" font-size="17" fill="#F0F6FC" font-weight="700">128 entries</text>
+<text x="320" y="365" font-size="13" fill="#8B949E" font-weight="400">0</text>
+<text x="663" y="365" font-size="13" fill="#8B949E" font-weight="400">1,024 entries</text>
+</g></svg>

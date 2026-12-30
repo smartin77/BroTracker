@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="273" viewBox="0 0 940 273" role="img">
+<title>Static DTCM savings</title><desc>Floating bars show bytes removed from the previous linked total.</desc>
+<rect width="100%" height="100%" fill="#0D1117"/>
+<rect x="12" y="12" width="916" height="249" rx="12" fill="#161B22" stroke="#30363D"/>
+<g font-family="system-ui, sans-serif">
+<text x="32" y="43" font-size="26" fill="#F0F6FC" font-weight="700">Static DTCM savings</text>
+<text x="32" y="72" font-size="15" fill="#8B949E" font-weight="400">Floating bars show bytes removed from the previous linked total.</text>
+<text x="32" y="110" font-size="18" fill="#F0F6FC" font-weight="700">Production static DTCM</text>
+<text x="32" y="138" font-size="17" fill="#F0F6FC" font-weight="400">Step 7A</text>
+<rect x="320" y="124" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="124" width="409.808" height="15" fill="#64748B"/>
+<text x="756" y="138" font-size="17" fill="#F0F6FC" font-weight="700">117,088 B</text>
+<text x="32" y="166" font-size="17" fill="#F0F6FC" font-weight="400">7D · MIDI queue reduction</text>
+<rect x="320" y="152" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="679.632" y="152" width="50.176" height="15" fill="#2DD4A0"/>
+<text x="756" y="166" font-size="17" fill="#2DD4A0" font-weight="700">−14,336 B</text>
+<text x="32" y="194" font-size="17" fill="#F0F6FC" font-weight="400">7G · Typed Pattern FIFO</text>
+<rect x="320" y="180" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="668.768" y="180" width="10.864" height="15" fill="#2DD4A0"/>
+<text x="756" y="194" font-size="17" fill="#2DD4A0" font-weight="700">−3,104 B</text>
+<text x="32" y="222" font-size="17" fill="#F0F6FC" font-weight="400">Final 7H</text>
+<rect x="320" y="208" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="208" width="348.768" height="15" fill="#F59E0B"/>
+<text x="756" y="222" font-size="17" fill="#F0F6FC" font-weight="700">99,648 B</text>
+<text x="320" y="246" font-size="13" fill="#8B949E" font-weight="400">0</text>
+<text x="663" y="246" font-size="13" fill="#8B949E" font-weight="400">120,000 B</text>
+</g></svg>

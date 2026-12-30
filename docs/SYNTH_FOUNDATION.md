@@ -57,7 +57,7 @@ or that they are intentional aliases for Sample04. Full test.wav storage now use
 
 The default 32-row/eight-channel development
 pattern keeps the existing sparse note sequences on CH1 and CH2, both selecting
-Synth 03 explicitly. CH3?CH8 start empty; every channel can select Sample or Synth.
+Synth 03 explicitly. CH3–CH8 start empty; every channel can select Sample or Synth.
 16/32/64-row fixture sizing and the 32-row UI display remain unchanged.
 
 MIDI selection is recognized as `UnsupportedMIDI`, explicitly clearing that
@@ -68,12 +68,12 @@ IDs still fail validation. This is not implemented MIDI playback.
 
 ## Tuning and DSP contract
 
-The pitched pattern domain is raw **24?127**. Preserve its MIDI-compatible values:
+The pitched pattern domain is raw **24–127**. Preserve its MIDI-compatible values:
 `frequency = 440 * 2^((note - 69)/12)`. Raw 69 is 440 Hz and displays **A-3**;
 raw 60 displays C-3; extremes are C-0 (24, 32.70319566 Hz) and G-8
 (127, 12543.85395 Hz). The Yamaha display convention subtracts two from the MIDI
 quotient; no note transposition/renumbering is introduced. Invalid notes are
-rejected before changing voice/output state. Synth accepts output rates 32000?192000
+rejected before changing voice/output state. Synth accepts output rates 32000–192000
 Hz, keeping the entire supported note range below Nyquist; current firmware uses
 44100 Hz. Existing Sample-only renderer rates remain supported.
 
@@ -90,7 +90,7 @@ The one-shot envelope uses cubic smoothstep `s(x)=x*x*(3-2*x)`:
 - NOTE OFF: continue oscillator phase and release from the last envelope level
   to exact zero over the same 662-sample/15.011 ms interval. Repeated OFF during
   release does not extend it. Existing arrival/end-of-position scheduling applies.
-- Nominal peak: **2048 PCM16**, about ?24.1 dBFS per voice. Eight aligned Synth
+- Nominal peak: **2048 PCM16**, about −24.1 dBFS per voice. Eight aligned Synth
   voices total at most 16384 before existing gains; overlapping loud Samples can
   still saturate the existing mixer. This does not redefine channel gain policy.
 

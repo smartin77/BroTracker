@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="217" viewBox="0 0 940 217" role="img">
+<title>Pattern notice queue storage</title><desc>Linked queue objects. Both versions retain 51 entries and reserve 44 for admission.</desc>
+<rect width="100%" height="100%" fill="#0D1117"/>
+<rect x="12" y="12" width="916" height="193" rx="12" fill="#161B22" stroke="#30363D"/>
+<g font-family="system-ui, sans-serif">
+<text x="32" y="43" font-size="26" fill="#F0F6FC" font-weight="700">Pattern notice queue storage</text>
+<text x="32" y="72" font-size="15" fill="#8B949E" font-weight="400">Linked queue objects. Both versions retain 51 entries and reserve 44 for admission.</text>
+<text x="32" y="110" font-size="18" fill="#F0F6FC" font-weight="700">Static DTCM</text>
+<text x="32" y="138" font-size="17" fill="#F0F6FC" font-weight="400">Generic byte queue</text>
+<rect x="320" y="124" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="124" width="411.988" height="15" fill="#64748B"/>
+<text x="756" y="138" font-size="17" fill="#F0F6FC" font-weight="700">6,376 B</text>
+<text x="32" y="166" font-size="17" fill="#F0F6FC" font-weight="400">Typed FIFO</text>
+<rect x="320" y="152" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="152" width="211.422" height="15" fill="#2DD4A0"/>
+<text x="756" y="166" font-size="17" fill="#2DD4A0" font-weight="700">3,272 B</text>
+<text x="320" y="190" font-size="13" fill="#8B949E" font-weight="400">0</text>
+<text x="663" y="190" font-size="13" fill="#8B949E" font-weight="400">6,500 B</text>
+</g></svg>

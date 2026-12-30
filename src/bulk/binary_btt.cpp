@@ -186,14 +186,39 @@ void Link::Tick(Bulk::Transport& transport, Bulk::Endpoint& endpoint, Bulk::Cloc
         return;
     }
     yield_input_ = false;
+    const bool retained = application_pending_;
     pump_.Tick(transport, endpoint, clock, now, budget, this);
     if (pump_.LinkMode() == Bulk::Mode::Lost) Disconnect(endpoint);
     else {
         if (!pump_.Active() && pump_.WireIdle()) Retire();
         // Device dispatch can call foreground owners. Run it outside the
         // codec budget and leave the borrowed frame intact until accepted.
-        if (application_pending_ && app_->Receive(received_))
-            application_pending_ = false;
+        if (application_pending_) {
+            if (device_) {
+                if (rejected_first_ || rejected_pattern_ || !app_->Receive(received_)) {
+                    if (!retained || !budget.wire || !budget.micros || pump_.WriteProgress()) return;
+                    uint8_t byte;
+                    const auto read = transport.Read(&byte, 1);
+                    if (!read) return;
+                    if (read != 1) {
+                        Disconnect(endpoint);
+                        return;
+                    }
+                    if (received_.message == Message::PatternBlock || received_.message == Message::PatternCommit) {
+                        if (app_->RejectContinuation(received_)) rejected_pattern_ = received_.request;
+                    } else if (device_->RetireUnprocessed(received_)) {
+                        if (!rejected_first_) rejected_first_ = received_.request;
+                        rejected_last_ = received_.request;
+                    }
+                    application_pending_ = false;
+                    // This is the first byte after the retained delimiter.
+                    Feed(byte, buffers_.rx.data());
+                }
+                application_pending_ = false;
+            } else if (app_->Receive(received_)) {
+                application_pending_ = false;
+            }
+        }
     }
 }
 
@@ -205,6 +230,7 @@ void Link::Disconnect(Bulk::Endpoint& endpoint) {
     received_ = {};
     priority_ = {};
     stop_ = busy_ = 0;
+    rejected_first_ = rejected_last_ = rejected_pattern_ = 0;
     epoch_ = 0;
     opening_size_ = opening_sent_ = 0;
     opening_ = false;
@@ -240,6 +266,21 @@ unsigned Link::Priority(uint8_t* wire, unsigned capacity) {
     // Let an earlier OPEN reach the peer before records with newer request IDs.
     if (host_ && pump_.OperationPhase() == Bulk::Phase::Opening && !open_encoded_) return 0;
     if (priority_.message == Message::Invalid) {
+        const bool active = pump_.Active();
+        if ((rejected_pattern_ || rejected_first_) && (!active || application_turn_)) {
+            const auto first = rejected_pattern_ ? rejected_pattern_ : rejected_first_;
+            const auto last = rejected_pattern_ ? rejected_pattern_ : rejected_last_;
+            uint8_t body[4];
+            Write32(body, last);
+            const auto size = BinaryUsb::Encode({Message::ApplicationBusy, 0, first, epoch_,
+                {body, sizeof(body)}}, wire, capacity);
+            if (size) {
+                application_turn_ = !active;
+                if (rejected_pattern_) rejected_pattern_ = 0;
+                else rejected_first_ = rejected_last_ = 0;
+            }
+            return size;
+        }
         if (busy_) {
             uint8_t body[36]{};
             Write32(body, 9); // Existing bulk Busy status.
@@ -249,7 +290,6 @@ unsigned Link::Priority(uint8_t* wire, unsigned capacity) {
             return size;
         }
         if (!app_) return 0;
-        const bool active = pump_.Active();
         if (active && !application_turn_) {
             application_turn_ = true;
             return 0;
@@ -334,7 +374,7 @@ Bulk::Decoder::Event Link::Feed(uint8_t byte, uint8_t* raw) {
             (descriptor.object != 1 && descriptor.object != 3) ||
             std::all_of(p + 1, p + 17, [](uint8_t b) { return b == 0; }))
             return Event::Empty;
-        if (handle_ || pump_.Active()) {
+        if (handle_ || pump_.Active() || !pump_.ControlRoom()) {
             if (busy_) return Event::Empty;
             const auto admitted = device_->AdmitTransfer(received_);
             if (admitted == BinaryUsb::Result::Accepted)

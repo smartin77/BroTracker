@@ -376,6 +376,11 @@ public:
         return true;
     }
 
+    template<class Control>
+    bool TakeApplied(Control& controller, PatternAppliedRequest& applied) noexcept {
+        return phase_ == Phase::Submitted && controller.TakeAppliedStop(application_id_, applied) && Applied(applied);
+    }
+
     template<class Link>
     bool SendLinkResult(Link& link) {
         if (phase_ != Phase::Applied || !link.CompleteStop({epoch_, request_}, result_)) return false;
