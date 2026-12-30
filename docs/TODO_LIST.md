@@ -70,14 +70,14 @@ failure and preservation of prior work remain required.
 
 ### BTX-005
 
-* [ ] [GitHub #50](https://github.com/smartin77/BroTracker/issues/50): MIDI completion
-  stall/cleanup (`fault 8`, `midi-transfer`) can block checkpoint admission. Capture a trigger,
-  add its regression and qualify repeated playback/edit/STOP/checkpoint completion
-  without reconnect; retain explicit safe failure under injection. Cause unconfirmed.
-  Step 7E reproduced completion stall and transient storage Busy on current
-  firmware. In the tested cases bounded storage readiness and the actual BTX
-  checkpoint and Load/Save entry succeeded. The original blocking trigger
-  and its root cause remain open.
+* [x] [GitHub #50](https://github.com/smartin77/BroTracker/issues/50): Owner
+  disposition: **Cannot reproduce** the historical checkpoint admission block.
+  Step 7E reproduced MIDI completion stall/cleanup (`fault 8`, `midi-transfer`)
+  and transient storage Busy on current firmware. In the tested cases bounded
+  storage readiness and the actual BTX checkpoint and Load/Save entry succeeded.
+  The current binary checkpoint workflow likely mitigates the historical
+  admission problem. Its original trigger and root cause remain unconfirmed,
+  and the MIDI completion stall itself remains reproducible.
   [Original evidence](../_backyard/save-owner-qualification/REPORT.md)
   [Step 7E reproduction](../_backyard/midi-completion-stall-issue-50/REPORT.md)
 
@@ -132,9 +132,11 @@ and ownership workflows. Deploy matching artifacts.
    USB throughput, audio/MIDI timing and sample-refill deadlines. Preserve the
    eight-bank ITCM budget and eight channels without PSRAM. Verify the RAM1
    initializer candidate in a linked build before claiming savings.
-   Follow up the measured-source opportunities from the pre-merge review:
-   reuse the named overwrite validation pass for the raw CRC (O1), and size
-   production Pattern notice storage from measured occupancy (O2).
+   Reuse the named overwrite validation pass for the raw CRC (O1).
+   Step 7G replaces production Pattern notice storage with a 51-entry typed
+   FIFO (O2). It retains the 44-entry admission reservation and admits ordinary
+   work at 0?7 occupied entries. See the [linked resource and qualification
+   evidence](../_backyard/teensy-usb-tx-typed-queue/REPORT.md).
 8. Simplify the playback engine and BTX navigation for fixed 32-row Patterns
    under D0063. Remove paging and page suffixes in stages, preserve four rows
    per quarter note and 384 PPQ, and retain mixed-length behavior until migration.

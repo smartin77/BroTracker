@@ -5,6 +5,7 @@
 #include "ui/binary_transport_host.h"
 #include "test_framework.h"
 #include "bringup/binary_pattern.h"
+#include "bringup/binary_pattern_notice_queue.h"
 #include "bringup/host_pattern_target.h"
 #include "bringup/variable_rate_player_adapter.h"
 
@@ -233,13 +234,18 @@ struct Fixture {
             if (targets.latest.target.request == event.publication_id)
                 pattern = targets.latest.target.pattern;
         }
-        WriteNotice(link.packet, {event.request, event.result, event.publication_id,
-            pattern, targets.active_context, event.replacement_id, targets.committed_outgoing_edit, event.transition});
+        Require(notices.Push({event.request, event.result, event.publication_id, pattern,
+            targets.active_context, event.replacement_id, targets.committed_outgoing_edit, event.transition}));
+        Notice queued;
+        Require(notices.Pop(queued));
+        WriteNotice(link.packet, queued);
         Notice notice;
         Require(ReadNotice(link.host, link.Reply(), notice));
         CHECK_EQ(notice.phase, expected);
         return notice;
     }
+
+    NoticeQueue notices;
 
     void Transport(PatternRequest request) {
         Require(control.Submit(request) == PatternRequestStatus::Accepted);
@@ -380,6 +386,53 @@ TEST_CASE(BinaryPatternSparseAndFailedTransfersLeaveVerifiedBaseline) {
     CHECK_EQ(f.Dispatch(out_of_order), PublicationStatus::Cell);
     f.Finish(id, out_of_order.epoch);
     CHECK_EQ(f.control.Snapshot().working_id, 1u);
+}
+
+TEST_CASE(BinaryPatternNoticeQueueCapacityOrderingAndReuse) {
+    NoticeQueue queue;
+    Notice output;
+    CHECK_EQ(NoticeQueue::kAdmissionReserve, 44u);
+    CHECK(!queue.Pop(output));
+    const auto push = [&](unsigned id) {
+        return queue.Push({PatternRequest::TransitionCommitted, PatternPlayerStatus::StalePreparation,
+            id, id + 10, id + 20, id + 30, id + 40,
+            {0x100000000ull + id, 0x200000000ull + id, uint8_t(id % 32)}, bool(id % 2)});
+    };
+    const auto pop = [&](unsigned id) {
+        Require(queue.Pop(output));
+        CHECK_EQ(output.phase, PatternRequest::TransitionCommitted);
+        CHECK_EQ(output.result, PatternPlayerStatus::StalePreparation);
+        CHECK_EQ(output.identity, id);
+        CHECK_EQ(output.pattern, id + 10);
+        CHECK_EQ(output.activation, id + 20);
+        CHECK_EQ(output.replacement, id + 30);
+        CHECK_EQ(output.outgoing, id + 40);
+        CHECK_EQ(output.occurrence.absolute_tick, 0x100000000ull + id);
+        CHECK_EQ(output.occurrence.sample_position, 0x200000000ull + id);
+        CHECK_EQ(output.occurrence.entry_row, id % 32);
+        CHECK_EQ(output.historical_done, bool(id % 2));
+    };
+    for (unsigned id = 0; id < 51; ++id) {
+        CHECK_EQ(queue.CanAdmit(), id <= 7);
+        Require(push(id));
+    }
+    CHECK_EQ(queue.Count(), 51u);
+    CHECK(!push(100));
+    for (unsigned id = 0; id < 30; ++id) pop(id);
+    for (unsigned id = 51; id < 81; ++id) Require(push(id));
+    CHECK(!push(100));
+    for (unsigned id = 30; id < 81; ++id) {
+        CHECK_EQ(queue.CanAdmit(), 81 - id <= 7);
+        pop(id);
+    }
+    CHECK(!queue.Pop(output));
+    Require(push(81));
+    queue.Clear();
+    CHECK_EQ(queue.Count(), 0u);
+    CHECK(queue.CanAdmit());
+    CHECK(!queue.Pop(output));
+    Require(push(82));
+    pop(82);
 }
 
 TEST_CASE(BinaryPatternTargetReplacementStopAndConnectionGates) {

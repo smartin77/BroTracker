@@ -1,4 +1,4 @@
-#include "bringup/serial_tx_queue.h"
+#include "bringup/binary_pattern_notice_queue.h"
 #include "bringup/variable_rate_player_adapter.h"
 #include "bringup/binary_pattern.h"
 #include "bringup/binary_transport.h"
@@ -456,10 +456,10 @@ TEST_CASE(BinaryBttStopsDuringBlockedWritesAndRetiresUnsubmittedRequests) {
             control.AudioBlock(output, 128, true);
             // The foreground notice queue is full. Collect the audio receipt
             // without consuming an unrelated applied record behind that queue.
-            SerialTxQueue notices;
-            const char notice = 0;
-            for (unsigned i = 0; i < SerialTxQueue::kMessages; ++i) REQUIRE(notices.PushSpan(&notice, 1));
-            REQUIRE(!notices.Room(1, sizeof(Pattern::Notice)));
+            Pattern::NoticeQueue notices;
+            for (unsigned i = 0; i < Pattern::NoticeQueue::kCapacity; ++i) REQUIRE(notices.Push({}));
+            REQUIRE(!notices.Room(1));
+            REQUIRE(!notices.CanAdmit());
             REQUIRE(audio.TakeApplied(control, applied));
             REQUIRE(applied.request == PatternRequest::Stop);
             REQUIRE(applied.result == PatternPlayerStatus::Success);
@@ -496,6 +496,9 @@ TEST_CASE(BinaryBttStopsDuringBlockedWritesAndRetiresUnsubmittedRequests) {
             REQUIRE(control.TakeApplied(applied));
             CHECK_EQ(applied.request, PatternRequest::Pause);
             CHECK(!control.TakeApplied(applied));
+            Pattern::Notice notice;
+            while (!notices.CanAdmit()) REQUIRE(notices.Pop(notice));
+            CHECK_EQ(notices.Count(), 7u);
             for (const auto retired : queries) REQUIRE(pair.host.FinishPattern(retired));
             REQUIRE(pair.host.FinishPattern(id));
             const auto follow_up = pair.host.IssuePattern();

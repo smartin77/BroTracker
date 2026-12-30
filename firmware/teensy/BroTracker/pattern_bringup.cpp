@@ -1,5 +1,8 @@
 #include "bringup/serial_tx_queue.h"
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
+#include "bringup/binary_pattern_notice_queue.h"
+#endif
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
 #include "../../../tools/btt/stopped_load.h"
 #include "bringup/btt_serial_policy.h"
 #include "bringup/binary_session.h"
@@ -296,6 +299,7 @@ namespace
         return error;
     }
 
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
     // Main-loop-owned TX FIFO. Never block on USB: only write available bytes,
     // at most 64 per service. RX/ack extraction pauses when this queue is full.
     // Reserve discovery lines, including identity/session, audition and waveform.
@@ -306,10 +310,20 @@ namespace
     // One maximal eight-entry WAV page fits below 4096 bytes: a 511-byte
     // encoded directory plus eight 255-byte names/metadata and framing.
     // Discovery and diagnostics are smaller. Reserve before consuming work.
+#endif
     constexpr unsigned kTxBatchBytes=4096;
     static_assert(640+kPatternListPageSize*(320+96)+96<=kTxBatchBytes,"Maximal WAV reply must fit batch reservation");
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+    BinaryPattern::NoticeQueue g_tx;
+    bool TxRoom(unsigned messages, unsigned bytes = 640) {
+        // Preserve the byte-credit gates used by shared foreground services.
+        return g_tx.Room(messages) &&
+            bytes <= SerialTxQueue::kBytes - g_tx.Count() * sizeof(BinaryPattern::Notice);
+    }
+#else
     SerialTxQueue g_tx;
     bool TxRoom(unsigned messages,unsigned bytes=640){return g_tx.Room(messages,bytes);}
+#endif
     PatternTelemetrySender g_telemetry;
     PatternPublication g_publication, g_preview;
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
@@ -697,8 +711,6 @@ namespace
             int r=brotracker_serial_try_write(p,n);if(enabled)NVIC_ENABLE_IRQ(IRQ_USB1);return r;
         }
     } g_cdc;
-    unsigned WriteProtocol(const uint8_t*,unsigned){return 0;}
-    int ProtocolCapacity(){return 0;}
 #else
     unsigned WriteProtocol(const uint8_t* p,unsigned n){const auto accepted=Serial.write(p,n);return accepted<=n?unsigned(accepted):0;}
     int ProtocolCapacity(){return Serial.availableForWrite();}
@@ -1096,6 +1108,7 @@ namespace
         default: return "invalid-pattern";
         }
     }
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
     void FlushSerial()
     {
         const int available = ProtocolCapacity();
@@ -1154,6 +1167,7 @@ namespace
         if(count>static_cast<std::size_t>(available))count=available;
         g_tx.Consume(WriteProtocol(reinterpret_cast<const std::uint8_t*>(data),count));
     }
+#endif
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
     const char* StorageControlBlock(bool allow_paused=false) {
         InterruptGuard guard;
@@ -1837,6 +1851,7 @@ namespace
             g_waveform.Cancel(fields[1]);
         }
     }
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
     void ServiceWaveform(bool refill_serviced) {
         using Reply=WaveformPull::Reply;
         if(g_waveform.pending==Reply::None || !g_protocol_connected || !Serial || refill_serviced ||
@@ -1855,11 +1870,7 @@ namespace
         if(!source.token || source.token!=g_waveform.token)g_waveform.pending=Reply::Error;
         const auto capacity=g_waveform.pending==Reply::Data
             ? 40+(playing?kWaveformPlayingBytes:kWaveformIdleBytes)*2 : g_waveform.fingerprint?230:96;
-#ifdef BROTRACKER_BTT_STOPPED_LOAD
-        if(!BinaryReady()||!g_tx.Room(1,capacity))return;
-#else
         if(ProtocolCapacity()<static_cast<int>(capacity))return;
-#endif
         unsigned bytes=0;
         char reply[kWaveformLineCapacity];
         std::size_t size=0;
@@ -1895,14 +1906,10 @@ namespace
             size=std::snprintf(reply,sizeof(reply),"BTWAVE1 ERROR 1 %lu\n",(unsigned long)g_waveform.id);
         // Only enter an idle TX lane with room for the entire bounded line.
         // A host cannot grant the next credit before it receives this line.
-#ifdef BROTRACKER_BTT_STOPPED_LOAD
-        (void)size;
-        (void)bytes;
-#else
         if(WriteProtocol(reinterpret_cast<const std::uint8_t*>(reply),size)==size)g_waveform.Sent(bytes);
         else g_waveform={};
-#endif
     }
+#endif
     void ReportAuditionResult() {
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
         g_binary_application.AuditionResult();
@@ -2250,7 +2257,7 @@ namespace
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
             else if (!std::strcmp(line,"BTSTREAM1 GET")) {
                 char reply[160];
-#ifdef BROTRACKER_TX_QUEUE_METRICS
+#if defined(BROTRACKER_TX_QUEUE_METRICS) && !defined(BROTRACKER_BTT_STOPPED_LOAD)
                 std::snprintf(reply,sizeof(reply),"BTSTREAM1 TX %u %u %u %u %u %u\n",g_tx.Used(),g_tx.Count(),g_tx.PeakBytes(),g_tx.PeakMessages(),g_tx.Rejected(),unsigned(sizeof(g_tx)));(void)QueueLine(reply);
 #endif
                 std::snprintf(reply,sizeof(reply),"BTSTREAM1 IO %lu %lu %u %lu %lu\n",
@@ -2701,8 +2708,7 @@ namespace
         if (packet.frame.message != BinaryUsb::Message::Invalid) return false;
         // Reserve room for all queued controller requests and their follow-up
         // notices, plus an applied FIFO and boundary notices already pending.
-        constexpr unsigned reserve = 5 * kPatternRequestCapacity + 4;
-        if (!TxRoom(reserve, reserve * sizeof(BinaryPattern::Notice))) return false;
+        if (!g_tx.CanAdmit()) return false;
         // A stream of new requests must yield to a settled audio mutation.
         if (transport.Pending() && transport.SendResult(*g_binary_device, packet, Snapshot(),
                 [](const BinaryUsb::Frame&) { return true; })) return false;
@@ -2996,7 +3002,7 @@ namespace
         }
         // The acknowledgement drain reserves FIFO space before popping audio
         // notifications. Reuse its existing storage for binary notice records.
-        g_tx.PushSpan(reinterpret_cast<const char*>(&notice), sizeof(notice));
+        (void)g_tx.Push(notice);
     }
 
     FLASHMEM void BinaryApplication::Visit(const BinaryUsb::Frame& frame) {
@@ -3340,19 +3346,8 @@ namespace
             g_binary_device->FinishPattern(epoch, request);
             return;
         }
-        if (g_tx.Count()) {
-            BinaryPattern::Notice notice;
-            auto* data = reinterpret_cast<char*>(&notice);
-            std::size_t count;
-            const auto* head = g_tx.Data(count);
-            std::memcpy(data, head, count);
-            g_tx.Consume(count);
-            if (count < sizeof(notice)) {
-                std::size_t tail;
-                const auto* rest = g_tx.Data(tail);
-                std::memcpy(data + count, rest, tail);
-                g_tx.Consume(tail);
-            }
+        BinaryPattern::Notice notice;
+        if (g_tx.Pop(notice)) {
             BinaryPattern::WriteNotice(packet, notice);
             packet.frame.epoch = g_binary_device->ReadyEpoch();
             return;
@@ -3483,7 +3478,7 @@ namespace
         for (std::size_t budget = 0; budget < kPatternRequestCapacity; ++budget)
         {
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-            if (!TxRoom(1, sizeof(BinaryPattern::Notice))) break;
+            if (!g_tx.Room(1)) break;
 #else
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
             if(g_storage_restore_id && !TxRoom(4,4*640)) break;
