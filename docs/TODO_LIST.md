@@ -132,7 +132,12 @@ and ownership workflows. Deploy matching artifacts.
    USB throughput, audio/MIDI timing and sample-refill deadlines. Preserve the
    eight-bank ITCM budget and eight channels without PSRAM. Verify the RAM1
    initializer candidate in a linked build before claiming savings.
-   Reuse the named overwrite validation pass for the raw CRC (O1).
+   Step 7H computes the named overwrite baseline's raw CRC during its
+   existing validation pass (O1). Admission reads the existing target once
+   through the validator instead of twice. In six stopped USB overwrite
+   trials per build, median OPEN-to-ACCEPT time fell from 24.3 to 17.3 ms.
+   Backup and reopened-output checks remain in place.
+   [Read counts and physical qualification](../_backyard/btt-named-overwrite-validation/REPORT.md).
    Step 7G replaces production Pattern notice storage with a 51-entry typed
    FIFO (O2). It retains the 44-entry admission reservation and admits ordinary
    work at 0?7 occupied entries. See the [linked resource and qualification
