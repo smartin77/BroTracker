@@ -1,9 +1,11 @@
 #pragma once
 
 #include "binary_pattern.h"
+#include "development_pattern_selection.h"
 #include "btt_commit_protocol.h"
 #include "storage_ready_wait.h"
 #include "wav_directory.h"
+#include <algorithm>
 
 namespace BroTracker::BinaryStorage {
 
@@ -13,7 +15,9 @@ using BinaryUsb::RequestId;
 
 enum class Operation : uint8_t {
     PatternList, TuneList, SampleList, SampleBrowse, SdStatus, WaitReady, InspectTune, BindTune, TuneOutcome,
-    LoadTune, CancelLoad, ReadPatternFile, CancelPatternRead
+    LoadTune, CancelLoad, ReadPatternFile, CancelPatternRead, NewTune, TuneMap, TuneContext,
+    CleanupState, CleanupRetry, LoadDevelopmentPattern, BlankRuntimePattern,
+    ApplyPatternFile, RestoreRuntimePattern, Media
 };
 enum class Status : uint8_t { Ok, Busy, Missing, Io, NotDirectory, InvalidPath, Unavailable, Timeout };
 enum class LoadStatus : uint8_t { Complete, Rejected, Failed, Cancelled, OutcomeUnknown };
@@ -24,6 +28,7 @@ struct Query {
     bool sample_metadata = false;
     std::string_view directory{};
     BttCommitFacts named{};
+    Bulk::Id new_tune{};
 };
 
 struct Page {
@@ -38,6 +43,118 @@ struct Entry {
     bool directory = false;
     WavFileFacts facts{};
 };
+
+struct InstrumentMapPage {
+    uint32_t generation = 0, pattern = 0;
+    std::array<uint32_t,8> stable{};
+    uint8_t offset = 0, count = 0;
+    Status status = Status::Busy;
+};
+
+struct CurrentTune {
+    uint32_t generation = 0, pattern = 0;
+    std::string_view destination{}; // Borrows the loader or RX workspace.
+    Status status = Status::Busy;
+};
+
+struct CleanupFacts {
+    uint32_t retained = 0;
+    uint8_t code = 0;
+    bool pending = false;
+    Status status = Status::Ok;
+};
+
+template<class Loader>
+CleanupFacts PrivateCleanup(const Loader& loader) noexcept {
+    return {loader.PrivateRetainedCount(), uint8_t(loader.PrivateCleanupCode()), loader.PrivateCleanupPending()};
+}
+
+template<class Loader>
+CleanupFacts RetryPrivateCleanup(Loader& loader, bool ready) noexcept {
+    const bool admitted = loader.RetryPrivateCleanup(ready);
+    auto facts = PrivateCleanup(loader);
+    facts.status = admitted ? Status::Ok : Status::Busy;
+    return facts;
+}
+
+bool WriteCleanup(const BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch,
+                  Operation, const CleanupFacts&) noexcept;
+bool ReadCleanup(const BinaryUsb::Host&, const Frame&, RequestId, Operation, CleanupFacts&) noexcept;
+
+enum class RuntimePatternState : uint8_t { Submitted, Applied, Rejected };
+struct RuntimePatternReply {
+    RuntimePatternState state = RuntimePatternState::Rejected;
+    PatternFileResult result = PatternFileResult::Invalid;
+    uint32_t publication = 0;
+};
+bool WriteRuntimePatternReply(const BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch,
+                              Operation, RuntimePatternReply) noexcept;
+bool ReadRuntimePatternReply(const BinaryUsb::Host&, const Frame&, RequestId, Operation,
+                             RuntimePatternReply&) noexcept;
+
+struct MediaFacts {
+    Bulk::Id cid{};
+    uint32_t sectors = 0, sectors_per_cluster = 0;
+    uint8_t fat_type = 0;
+    Status status = Status::Busy;
+};
+bool WriteMedia(const BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch, const MediaFacts&) noexcept;
+bool ReadMedia(const BinaryUsb::Host&, const Frame&, RequestId, MediaFacts&) noexcept;
+
+template<class Files, class Backend, class MakeBlank>
+PatternFileResult ReadRuntimePattern(const Query& query, Files& files, Backend& backend,
+                                     RealtimePattern& scratch, uint32_t& tempo, MakeBlank make_blank) noexcept {
+    DevelopmentPattern selection;
+    switch (query.operation) {
+    case Operation::BlankRuntimePattern:
+        if (query.offset && query.offset != 16 && query.offset != 32 && query.offset != 64)
+            return PatternFileResult::Invalid;
+        make_blank(scratch);
+        if (query.offset) scratch.active_rows = query.offset;
+        tempo = kDefaultTempo;
+        return PatternFileResult::Ok;
+    case Operation::LoadDevelopmentPattern:
+        if (!selection.Assign(query.directory) || selection.IsNone()) return PatternFileResult::Invalid;
+        return files.LoadDevelopment(backend, selection.stem, scratch, tempo);
+    case Operation::ApplyPatternFile:
+        if (!ValidPatternTarget(query.directory)) return PatternFileResult::Invalid;
+        return files.LoadRelative(backend, query.directory, scratch, tempo);
+    case Operation::RestoreRuntimePattern:
+        return files.Load(backend, kSessionPath, PatternFileKind::Session, scratch, tempo);
+    default:
+        return PatternFileResult::Invalid;
+    }
+}
+
+bool WriteTuneContext(const BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch,
+                      const CurrentTune&) noexcept;
+bool ReadTuneContext(const BinaryUsb::Host&, const Frame&, RequestId, CurrentTune&) noexcept;
+
+template<class Loader>
+CurrentTune TuneContext(const Loader& loader, uint32_t pattern) noexcept {
+    if (!loader.RetainsTune() || loader.Busy() || !pattern || !loader.MusicalGeneration())
+        return {};
+    return {loader.MusicalGeneration(), pattern, loader.active_path(), Status::Ok};
+}
+
+bool WriteTuneMap(const BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch,
+                  const InstrumentMapPage&) noexcept;
+bool ReadTuneMap(const BinaryUsb::Host&, const Frame&, RequestId, InstrumentMapPage&) noexcept;
+
+template<class Loader>
+InstrumentMapPage TuneMap(const Loader& loader, uint32_t offset, uint32_t pattern) noexcept {
+    InstrumentMapPage page;
+    if (offset >= 99) return page;
+    page.offset = uint8_t(offset);
+    if (!loader.RetainsTune() || loader.Busy() || !pattern || !loader.MusicalGeneration())
+        return page;
+    page.status = Status::Ok;
+    page.generation = loader.MusicalGeneration();
+    page.pattern = pattern;
+    page.count = uint8_t(std::min<size_t>(page.stable.size(), 99 - offset));
+    for (unsigned i = 0; i < page.count; ++i) page.stable[i] = loader.StableId(offset + i);
+    return page;
+}
 
 // The storage owner supplies the same stopped admission gate and scratch
 // used for a standalone Pattern read. Import into the Tune stays host-owned.
@@ -122,6 +239,7 @@ private:
 class Readiness {
 public:
     explicit Readiness(StorageReadyWait& wait) noexcept : wait_(wait) {}
+    bool Pending() const noexcept { return id_ != 0; }
     bool Begin(Operation, RequestId, uint64_t epoch, uint32_t now) noexcept;
     SendResult Step(BinaryUsb::Device&, Packet&, uint32_t now, bool available, bool ready,
                     SendFrame, void*) noexcept;
@@ -153,13 +271,19 @@ class TuneLoad {
 public:
     explicit TuneLoad(Loader& loader) noexcept : loader_(loader) {}
     bool Begin(const Query& query, RequestId id, uint64_t epoch, bool ready) noexcept {
-        if (id_ || !id || !epoch || query.operation != Operation::LoadTune ||
-            !ValidBttTarget(query.directory)) return false;
-        char path[kSamplePathMaximum + 1]{};
-        std::memcpy(path, query.directory.data(), query.directory.size());
+        if (id_ || !id || !epoch) return false;
+        if (query.operation == Operation::NewTune) {
+            if (query.new_tune == Bulk::Id{}) return false;
+            admitted_ = loader_.BeginNew(query.new_tune, ready);
+        } else {
+            if (query.operation != Operation::LoadTune || !ValidBttTarget(query.directory)) return false;
+            char path[kSamplePathMaximum + 1]{};
+            std::memcpy(path, query.directory.data(), query.directory.size());
+            admitted_ = loader_.Begin(path, 0, ready, {uint32_t(epoch >> 32), uint32_t(epoch)});
+        }
         id_ = id;
         epoch_ = epoch;
-        admitted_ = loader_.Begin(path, 0, ready, {uint32_t(epoch >> 32), uint32_t(epoch)});
+        operation_ = query.operation;
         cancelled_ = false;
         return true;
     }
@@ -177,15 +301,16 @@ public:
         if (!id_ || !send) return SendResult::Invalid;
         using Phase = decltype(loader_.phase());
         const auto phase = loader_.phase();
-        if (admitted_ && phase != Phase::Complete && phase != Phase::Failed) return SendResult::Pending;
         if (device.ReadyEpoch() != epoch_) {
             id_ = 0;
             return SendResult::Invalid;
         }
+        if (admitted_ && (loader_.NewSessionPending() ||
+            (phase != Phase::Complete && phase != Phase::Failed))) return SendResult::Pending;
         const auto status = !admitted_ ? LoadStatus::Rejected : phase == Phase::Complete ? LoadStatus::Complete :
             cancelled_ ? LoadStatus::Cancelled : LoadStatus::Failed;
         const bool complete = status == LoadStatus::Complete;
-        if (!WriteLoadReply(device, packet, id_, epoch_, Operation::LoadTune, status, id_,
+        if (!WriteLoadReply(device, packet, id_, epoch_, operation_, status, id_,
                             complete ? loader_.MusicalGeneration() : 0,
                             complete ? loader_.AcceptedPattern() : 0))
             return SendResult::Invalid;
@@ -198,6 +323,7 @@ private:
     Loader& loader_;
     RequestId id_ = 0;
     uint64_t epoch_ = 0;
+    Operation operation_ = Operation::LoadTune;
     bool admitted_ = false, cancelled_ = false;
 };
 
@@ -276,6 +402,7 @@ template<class Job>
 class CooperativeBrowse {
 public:
     explicit CooperativeBrowse(Job& job) noexcept : job_(job) {}
+    bool Pending() const noexcept { return id_ != 0; }
     bool Begin(const Query& query, RequestId id, uint64_t epoch, bool ready) noexcept {
         if (id_ || !id || !epoch || job_.Busy() || job_.Done() ||
             query.operation != Operation::SampleBrowse || !ValidWavDirectory(query.directory) ||

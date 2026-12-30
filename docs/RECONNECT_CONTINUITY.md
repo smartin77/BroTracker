@@ -42,28 +42,16 @@ session and draft files as recovery copies.
 
 Instrument rollback ownership lasts for one visit. BTX sends a process
 identity independently of its visit number, and Teensy retains the original
-bindings while application or rollback is unresolved. The originating process
-may resume ownership after a connection loss on the same Teensy boot. A
-different process with the same visit number cannot resume the visit.
+bindings until Keep or automatic rollback. On connection loss, Teensy closes
+pending preparation and restores touched bindings using their pinned sources.
+A new visit can start after rollback completes. No STOP, restart, or Tune Load
+is needed for that rollback.
 
-If the surviving BTX process sees a verified new boot from the same Teensy,
-it retires the obsolete visit and returns to Pattern with its working Tune
-and unsaved edits retained for explicit reconciliation. The original boot's
-rollback outcome stays unconfirmed. Missing or invalid identity, or a
-different board, leaves the original visit unresolved.
-After a verified same-boot reconnect, BTX can resume or settle the original
-visit while the document mismatch guard continues to protect other work.
-
-A new BTX process can explicitly confirm **Roll back abandoned Instrument
-visit** in the existing Pattern recovery menu. A device-issued recovery
-ticket identifies the abandoned visit. Teensy restores the touched bindings
-and acknowledges completion. If restoration fails partway, the remaining
-rollback ownership stays on Teensy for an explicit retry. The recovery
-does not replace the Tune, Pattern edits or tempo. Reconnect never starts
-this recovery automatically or sends STOP, restart or Tune Load for it.
-
-BTX waits for correlated results and visit completion before persisting a
-replacement. The rollback snapshot is transaction state for this visit.
+BTX stages WAV replacements until Keep. If the Keep reply is lost, the
+surviving BTX process verifies the retained Tune on the same boot before
+committing or discarding the staged candidate. A different boot or an
+unverified result leaves saving blocked by the existing reconciliation guard.
+Normal close waits for visit settlement before checkpointing.
 
 ## Corrected product ownership and lifecycle
 

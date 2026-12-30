@@ -2,6 +2,8 @@
 #include "bulk/binary_usb.h"
 #include "bringup/binary_storage.h"
 #include "bringup/binary_instrument.h"
+#include "bringup/binary_transport.h"
+#include "ui/host_wall_clock.h"
 
 #include <algorithm>
 #include <limits>
@@ -73,6 +75,129 @@ WireEvent Raw(Wire& wire, std::array<uint8_t, kDecoded> raw, unsigned size, bool
     for (unsigned i = 0; i < size; ++i) Require(writer.Put(raw[i]));
     return wire.Feed(bytes.data(), writer.Finish());
 }
+}
+
+TEST_CASE(BinaryUsbWallClockExchange) {
+    using namespace BroTracker;
+    using namespace BroTracker::BinaryTransport;
+    Exchange exchange;
+    Device endpoint(Boot(5));
+    WallClockDevice clock;
+    exchange.Handshake(endpoint, 100);
+    uint32_t utc = 1700000000;
+
+    const auto request = [&](const Command& command, uint32_t now, bool can_write = true) {
+        const auto id = exchange.host.IssuePattern();
+        std::array<uint8_t, kMaxPayload> payload{};
+        Packet packet{payload.data()};
+        std::array<uint8_t, kWire> bytes{};
+        Require(WriteCommand(exchange.host, packet, id, command));
+        CHECK(packet.frame.body.size == (command.operation == Operation::ClockGet ? 1u : 12u));
+        const auto size = Encode(packet.frame, bytes.data(), bytes.size());
+        Require(size && exchange.to_device.Feed(bytes.data(), size) == WireEvent::Frame);
+        Command received;
+        const auto& frame = exchange.to_device.frame;
+        Require(Admit(endpoint, frame, received) == Result::Accepted);
+        CHECK(Admit(endpoint, frame, received) != Result::Accepted);
+        const auto result = ApplyClock(endpoint, clock, frame, received, now, can_write);
+        if (result == ClockResult::Applied) utc = received.clock.utc;
+        Require(WriteClockReply(endpoint, packet, id, received.operation,
+                               {result, utc, clock.Quality(utc)}));
+        CHECK(packet.frame.body.size == 7);
+        const auto response_size = Encode(packet.frame, bytes.data(), bytes.size());
+        Require(response_size && exchange.to_host.Feed(bytes.data(), response_size) == WireEvent::Frame);
+        const auto& response = exchange.to_host.frame;
+        auto stale_response = response;
+        ++stale_response.epoch;
+        ClockReply reply;
+        CHECK(!ReadClockReply(exchange.host, stale_response, id, command.operation, reply));
+        Require(ReadClockReply(exchange.host, response, id, command.operation, reply));
+        CHECK(!ReadClockReply(exchange.host, response, id, command.operation, reply));
+        Require(endpoint.FinishPattern(frame.epoch, id));
+        CHECK(reply.utc == utc);
+        CHECK(reply.quality == clock.Quality(utc));
+        return std::pair{id, reply.result};
+    };
+
+    const Command get{Operation::ClockGet};
+    Command set{Operation::ClockSet};
+    const auto [query, state] = request(get, 10);
+    CHECK(state == ClockResult::State);
+    set.clock = {query, utc + 1, ClockQuality::Synchronized, 900};
+    CHECK(request(set, 11, false).second == ClockResult::Busy);
+    CHECK(request(set, 5009).second == ClockResult::Applied);
+    CHECK(clock.Offset() == 60);
+    CHECK(request(set, 5010).second == ClockResult::Stale);
+    set.clock = {request(get, 5011).first, utc + 1, ClockQuality::Host, 780};
+    CHECK(request(set, 5012).second == ClockResult::Kept);
+    CHECK(utc == 1700000001u);
+    CHECK(clock.Offset() == -60);
+    set.clock.query = request(get, 5013).first;
+    CHECK(request(set, 10013).second == ClockResult::Stale);
+    set.clock.query = request(get, 10014).first;
+    set.clock.utc = kClockMaximum + 1;
+    CHECK(request(set, 10015).second == ClockResult::Invalid);
+
+    set.clock.query = request(get, 10016).first;
+    set.clock.utc = utc + 1;
+    const Frame delayed{Message::TransportCommand, 0, set.clock.query + 1, endpoint.ReadyEpoch(), {}};
+    set.clock.quality = ClockQuality::Synchronized;
+    endpoint.Disconnect();
+    exchange.host.Disconnect();
+    exchange.Handshake(endpoint, 101);
+    CHECK(ApplyClock(endpoint, clock, delayed, set, 10017, true) == ClockResult::Stale);
+    CHECK(request(set, 10017).second == ClockResult::Stale);
+    CHECK(clock.Offset() == -60);
+    set.clock.query = request(get, 10018).first;
+    set.clock.quality = ClockQuality::Host;
+    CHECK(request(set, 10019).second == ClockResult::Kept);
+}
+
+TEST_CASE(BinaryUsbHostWallClockRefresh) {
+    using namespace BroTracker;
+    using namespace BroTracker::BinaryTransport;
+    Exchange exchange;
+    Device endpoint(Boot(6));
+    exchange.Handshake(endpoint, 100);
+    HostWallClock clock;
+    OsClockSample sample{1700000000000LL, 60, ClockQuality::Host, true};
+    const auto read = [&] { return sample; };
+    std::array<uint8_t, kMaxPayload> payload{};
+    Packet packet{payload.data()};
+    Command received;
+
+    Require(clock.BinaryCommand(exchange.host, packet, 0, read));
+    const auto query = packet.frame.request;
+    Require(Admit(endpoint, packet.frame, received) == Result::Accepted);
+    CHECK(received.operation == Operation::ClockGet);
+    CHECK(!clock.BinaryCommand(exchange.host, packet, 1, read));
+    Require(WriteClockReply(endpoint, packet, query, Operation::ClockGet,
+                            {ClockResult::State, 0, ClockQuality::Unknown}));
+    Require(clock.BinaryResponse(exchange.host, packet.frame));
+    Require(endpoint.FinishPattern(endpoint.ReadyEpoch(), query));
+
+    sample.milliseconds += 1000;
+    Require(clock.BinaryCommand(exchange.host, packet, 10, read));
+    const auto update = packet.frame.request;
+    CHECK(update > query);
+    Require(Admit(endpoint, packet.frame, received) == Result::Accepted);
+    CHECK(received.operation == Operation::ClockSet);
+    CHECK(received.clock.query == query);
+    CHECK(received.clock.utc == 1700000001u);
+    CHECK(received.clock.offset_code == 900);
+    Require(WriteClockReply(endpoint, packet, update, Operation::ClockSet,
+                            {ClockResult::Applied, received.clock.utc, ClockQuality::Host}));
+    Require(clock.BinaryResponse(exchange.host, packet.frame));
+    Require(endpoint.FinishPattern(endpoint.ReadyEpoch(), update));
+
+    sample.milliseconds += 2000;
+    CHECK(!clock.BinaryCommand(exchange.host, packet, 2010, read));
+    sample.milliseconds += 2000;
+    sample.offset = 120;
+    Require(clock.BinaryCommand(exchange.host, packet, 4010, read));
+    const auto lost = packet.frame.request;
+    CHECK(!clock.BinaryCommand(exchange.host, packet, 9010, read) || packet.frame.request > lost);
+    CHECK(!exchange.host.FinishPattern(lost));
 }
 
 TEST_CASE(BinaryUsbFrameSizes) {
@@ -344,6 +469,79 @@ TEST_CASE(BinaryUsbRequestIdsCross16BitBoundaryAndExhaustAt32Bits) {
     CHECK(requests.Admit(1, true) == Result::Stale);
     requests.Reset();
     CHECK_EQ(requests.Issue(false), 1u);
+}
+
+TEST_CASE(BinaryUsbStorageRuntimePatternRequiresMatchingScope) {
+    namespace Storage = BroTracker::BinaryStorage;
+    Exchange exchange;
+    Device device(Boot(4));
+    exchange.Handshake(device, 101);
+    std::array<uint8_t, kMaxPayload> payload{};
+    Storage::Packet packet{payload.data()};
+    const auto request = exchange.host.IssueStorage();
+    CHECK(!Storage::WriteQuery(exchange.host, packet, request,
+                              {Storage::Operation::BlankRuntimePattern, 31}));
+    CHECK(!Storage::WriteQuery(exchange.host, packet, request,
+                              {Storage::Operation::LoadDevelopmentPattern, 0, false, false, "../x"}));
+    Require(Storage::WriteQuery(exchange.host, packet, request,
+                               {Storage::Operation::BlankRuntimePattern, 64}));
+    Storage::Query decoded;
+    Require(Storage::Admit(device, packet.frame, decoded) == Result::Accepted);
+    CHECK(decoded.operation == Storage::Operation::BlankRuntimePattern);
+    CHECK_EQ(decoded.offset, 64u);
+
+    using State = Storage::RuntimePatternState;
+    using FileResult = BroTracker::PatternFileResult;
+    CHECK(!Storage::WriteRuntimePatternReply(device, packet, request, device.ReadyEpoch(),
+        decoded.operation, {State::Applied, FileResult::Ok, 0}));
+    Require(Storage::WriteRuntimePatternReply(device, packet, request, device.ReadyEpoch(),
+        decoded.operation, {State::Submitted, FileResult::Ok, 17}));
+    Storage::RuntimePatternReply reply;
+    auto stale = packet.frame;
+    ++stale.epoch;
+    CHECK(!Storage::ReadRuntimePatternReply(exchange.host, stale, request, decoded.operation, reply));
+    CHECK(!Storage::ReadRuntimePatternReply(exchange.host, packet.frame, request,
+                                           Storage::Operation::ApplyPatternFile, reply));
+    Require(Storage::ReadRuntimePatternReply(exchange.host, packet.frame, request, decoded.operation, reply));
+    CHECK(reply.state == State::Submitted);
+    CHECK_EQ(reply.publication, 17u);
+    Require(Storage::WriteRuntimePatternReply(device, packet, request, device.ReadyEpoch(),
+        decoded.operation, {State::Applied, FileResult::Ok, 17}));
+    Require(Storage::ReadRuntimePatternReply(exchange.host, packet.frame, request, decoded.operation, reply));
+    CHECK(reply.state == State::Applied);
+    CHECK(device.FinishStorage(device.ReadyEpoch(), request));
+    CHECK(exchange.host.FinishStorage(request));
+}
+
+TEST_CASE(BinaryUsbStorageMediaKeepsTheCardIdentityInRawBytes) {
+    namespace Storage = BroTracker::BinaryStorage;
+    Exchange exchange;
+    Device device(Boot(4));
+    exchange.Handshake(device, 101);
+    std::array<uint8_t, kMaxPayload> payload{};
+    Storage::Packet packet{payload.data()};
+    const auto request = exchange.host.IssueStorage();
+    Require(Storage::WriteQuery(exchange.host, packet, request, {Storage::Operation::Media}));
+    Storage::Query decoded;
+    Require(Storage::Admit(device, packet.frame, decoded) == Result::Accepted);
+    CHECK(decoded.operation == Storage::Operation::Media);
+
+    Storage::MediaFacts facts;
+    facts.cid.front() = 0xff;
+    facts.cid.back() = 0x9a;
+    facts.fat_type = 32;
+    facts.sectors = 62000000;
+    facts.sectors_per_cluster = 64;
+    CHECK(!Storage::WriteMedia(device, packet, request, device.ReadyEpoch(), facts));
+    facts.status = Storage::Status::Ok;
+    Require(Storage::WriteMedia(device, packet, request, device.ReadyEpoch(), facts));
+    Storage::MediaFacts received;
+    Require(Storage::ReadMedia(exchange.host, packet.frame, request, received));
+    CHECK(received.status == Storage::Status::Ok);
+    CHECK(received.cid == facts.cid);
+    CHECK_EQ(received.fat_type, facts.fat_type);
+    CHECK_EQ(received.sectors, facts.sectors);
+    CHECK_EQ(received.sectors_per_cluster, facts.sectors_per_cluster);
 }
 
 TEST_CASE(BinaryUsbStorageBrowseWireAndPriorityStop) {
@@ -872,11 +1070,6 @@ TEST_CASE(BinaryInstrumentVisitFencesStableSlotAndUsesExistingRollback) {
                 {}, true, [](const auto&) { return true; });
             if (!outcome) visit.MarkEdited(request.expected);
             return outcome;
-        }
-        unsigned Recover(LiveInstrumentVisit& visit, unsigned id,
-                         const LiveInstrumentVisit::ProcessIdentity& process) {
-            return visit.RecoverAbandoned(id, process, definitions, bindings,
-                                          [](unsigned, const auto*) { return true; });
         }
         unsigned Restore(LiveInstrumentVisit& visit, unsigned slot) {
             return visit.Restore(slot, definitions, bindings, [](unsigned, const auto*) { return true; });

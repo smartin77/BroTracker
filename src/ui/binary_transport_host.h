@@ -25,8 +25,28 @@ public:
 
     bool Stop(BinaryUsb::Host& host, BinaryUsb::Control& frame) {
         if (stop_ || !host.Stop(frame)) return false;
-        stop_ = frame.request;
-        epoch_ = frame.epoch;
+        TrackStop(frame.epoch, frame.request);
+        return true;
+    }
+
+    void TrackStop(BinaryUsb::ConnectionSessionId epoch, RequestId id) {
+        stop_ = id;
+        epoch_ = epoch;
+    }
+
+    // Called after the link consumed a terminal result. The application
+    // transport fence is independent of the protocol request slot.
+    bool StopCompleted(BinaryUsb::ConnectionSessionId epoch, RequestId id, Result code) {
+        if (!stop_ || stop_ != id || !epoch_ || epoch_ != epoch ||
+            code <= Result::Accepted || code > Result::OutcomeUnknown) return false;
+        stop_ = 0;
+        if (code == Result::Completed) {
+            stopped_through_ = id;
+            state_.position.transport = PatternTransportState::Stopped;
+            state_.position.consumed = {};
+        } else {
+            uncertain_ = true;
+        }
         return true;
     }
 
@@ -36,16 +56,7 @@ public:
             BinaryUsb::Control unused;
             if (!host.Receive(frame, unused)) return false;
             const auto code = Result(frame.body.data[0]);
-            if (code == Result::Accepted) return true;
-            stop_ = 0;
-            if (code == Result::Completed) {
-                stopped_through_ = frame.request;
-                state_.position.transport = PatternTransportState::Stopped;
-                state_.position.consumed = {};
-            } else {
-                uncertain_ = true;
-            }
-            return true;
+            return code == Result::Accepted || StopCompleted(frame.epoch, frame.request, code);
         }
 
         Reply next;

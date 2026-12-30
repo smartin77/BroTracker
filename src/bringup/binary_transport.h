@@ -4,6 +4,7 @@
 #include "device_facts.h"
 #include "core/audio/wav_buffer_loader.h"
 #include "midi_note_delay_service.h"
+#include "wall_clock.h"
 
 namespace BroTracker::BinaryTransport {
 
@@ -12,15 +13,36 @@ using BinaryUsb::Frame;
 using BinaryUsb::RequestId;
 using BinaryUsb::Result;
 
-enum class Operation : uint8_t { Query, Start, Pause, Continue, Tempo, Mute, Volume, Gains, Diagnostics, Device, AudioSelect, MidiDelayGet, MidiDelaySet };
+enum class Operation : uint8_t { Query, Start, Pause, Continue, Tempo, Mute, Volume, Gains, Diagnostics, Device, AudioSelect, MidiDelayGet, MidiDelaySet, ClockGet, ClockSet };
+struct ClockUpdate {
+    RequestId query = 0;
+    uint32_t utc = 0;
+    ClockQuality quality = ClockQuality::Unknown;
+    uint16_t offset_code = 0;
+};
+
 struct Command {
     Operation operation = Operation::Query;
     uint32_t value = 0;
     Pcm16ChannelGains gains{};
+    ClockUpdate clock{};
 };
 
 bool WriteCommand(const BinaryUsb::Host&, Packet&, RequestId, const Command&) noexcept;
 Result Admit(BinaryUsb::Device&, const Frame&, Command&) noexcept;
+
+enum class ClockResult : uint8_t { State, Applied, Kept, Stale, Invalid, Busy };
+struct ClockReply {
+    ClockResult result = ClockResult::Stale;
+    uint32_t utc = 0;
+    ClockQuality quality = ClockQuality::Unknown;
+};
+
+// The frame must have been accepted by Admit. Recheck its connection at use.
+ClockResult ApplyClock(const BinaryUsb::Device&, WallClockDevice&, const Frame&,
+                       const Command&, uint32_t now, bool can_write) noexcept;
+bool WriteClockReply(const BinaryUsb::Device&, Packet&, RequestId, Operation, const ClockReply&) noexcept;
+bool ReadClockReply(BinaryUsb::Host&, const Frame&, RequestId, Operation, ClockReply&) noexcept;
 
 struct Position {
     uint32_t activation = 0;
@@ -52,6 +74,7 @@ public:
     bool PositionDue(uint32_t now, bool ready) noexcept { return Due(now, ready, 50, position_); }
     bool MeterDue(uint32_t now, bool ready) noexcept { return Due(now, ready, 40, meter_); }
     bool PerformanceDue(uint32_t now, bool ready) noexcept { return Due(now, true, 1000, performance_) && ready; }
+    bool EventDue(uint32_t now) noexcept {return Due(now,true,1000,event_);}
 
 private:
     static bool Due(uint32_t now, bool ready, uint32_t interval, uint32_t& last) noexcept {
@@ -59,7 +82,7 @@ private:
         last = now;
         return true;
     }
-    uint32_t position_ = 0, meter_ = 0, performance_ = 0;
+    uint32_t position_ = 0, meter_ = 0, performance_ = 0, event_ = 0;
 };
 
 // Explicit GET counters. The foreground fills this from the same existing
@@ -320,12 +343,18 @@ class StopCompletion {
 public:
     Result Admit(BinaryUsb::Device& device, const Frame& frame) noexcept {
         const auto result = device.AdmitStop(frame);
-        if (result == Result::Accepted) {
-            epoch_ = frame.epoch;
-            request_ = frame.request;
-            phase_ = Phase::Queued;
-        }
+        if (result == Result::Accepted) Track(frame.epoch, frame.request);
         return result;
+    }
+
+    // The shared BTT link has already admitted this request.
+    bool Track(BinaryUsb::ConnectionSessionId epoch, RequestId request) noexcept {
+        if (!epoch || !request || (phase_ != Phase::Idle && epoch == epoch_)) return false;
+        *this = {};
+        epoch_ = epoch;
+        request_ = request;
+        phase_ = Phase::Queued;
+        return true;
     }
 
     template<class Control>
@@ -335,14 +364,22 @@ public:
             *this = {};
             return;
         }
-        if (controller.Submit(PatternRequest::Stop) == PatternRequestStatus::Accepted)
+        if (controller.SubmitStop(application_id_) == PatternRequestStatus::Accepted)
             phase_ = Phase::Submitted;
     }
 
     bool Applied(const PatternAppliedRequest& applied) noexcept {
-        if (phase_ != Phase::Submitted || applied.request != PatternRequest::Stop) return false;
+        if (phase_ != Phase::Submitted || applied.request != PatternRequest::Stop ||
+            applied.publication_id != application_id_) return false;
         result_ = applied.result == PatternPlayerStatus::Success ? Result::Completed : Result::OutcomeUnknown;
         phase_ = Phase::Applied;
+        return true;
+    }
+
+    template<class Link>
+    bool SendLinkResult(Link& link) {
+        if (phase_ != Phase::Applied || !link.CompleteStop({epoch_, request_}, result_)) return false;
+        *this = {};
         return true;
     }
 
@@ -360,6 +397,7 @@ private:
     enum class Phase : uint8_t { Idle, Queued, Submitted, Applied };
     uint64_t epoch_ = 0;
     RequestId request_ = 0;
+    uint32_t application_id_ = 0;
     Phase phase_ = Phase::Idle;
     Result result_ = Result::Ignored;
 };

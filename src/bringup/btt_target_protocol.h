@@ -60,6 +60,13 @@ public:
         std::strcpy(path_,path);facts_={next_++,BttTargetStatus::Pending};started_=now;queued_=true;return true;
     }
     void Tick(uint32_t now){if(Active() && uint32_t(now-started_)>=15000){facts_.status=BttTargetStatus::Unconfirmed;queued_=false;}}
+    bool ApplyInspection(BttTargetFacts facts) {
+        if (!Active() || facts.status == BttTargetStatus::Pending) return false;
+        facts.id = facts_.id;
+        facts_ = facts;
+        queued_ = false;
+        return true;
+    }
     unsigned Command(char* out,unsigned capacity) {
         if(!queued_)return 0;char token[512];if(!EncodePathToken(path_,token,sizeof(token)))return 0;
         const auto n=std::snprintf(out,capacity,"BTBTT1 TARGETGET 1 %lu %s\n",(unsigned long)facts_.id,token);

@@ -269,6 +269,7 @@ public:
     // sealed private copy before runtime preparation/Submit; no wire API change.
     BTT_FLASHMEM("load_begin") bool Begin(const char* path,uint32_t initial_pattern,bool ready,BttLoadIdentity request={},const ExpectedArtifact* expected=nullptr) noexcept;
     BTT_FLASHMEM("new_begin") bool BeginNew(unsigned rows,const char* identity,bool ready) noexcept;
+    BTT_FLASHMEM("new_begin_typed") bool BeginNew(const Bulk::Id& identity,bool ready) noexcept;
     bool NewSessionPending()const noexcept{return new_session_pending_;}
     BTT_FLASHMEM("new_checkpoint") PatternFileResult CheckpointNew(WorkingSession&) noexcept;
     bool RuntimeDigest(BttLoadIdentity request,uint32_t generation,uint32_t pattern,
@@ -289,7 +290,7 @@ public:
     BTT_FLASHMEM("current_proof") BootProof CurrentContextDigest(uint32_t generation,uint32_t pattern,
         const RealtimePattern& published,const RealtimePattern& working,uint32_t published_tempo,
         const PatternBringUpStatus&,const InstrumentDefinitions&,const VariableRateSampleBindings&,
-        uint32_t& digest) const noexcept;
+        uint32_t& digest, bool verify_working = false) const noexcept;
     bool Busy() const noexcept {return BackingRelocationActive() || TargetActive() ||
 #ifdef BTT_WORKING_FILES
         private_scanning_ ||

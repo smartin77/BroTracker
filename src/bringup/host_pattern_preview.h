@@ -52,6 +52,83 @@ public:
     }
     void SetWorkingTempo(std::uint32_t value) noexcept { if(value) tempo_=value; }
     bool Supported() const noexcept { return supported_; }
+    const RealtimePattern& BinaryFrozen() const noexcept { return attempted_; }
+    unsigned BinarySparseCount() const noexcept { return delta_transfer_ ? delta_count_ : 0; }
+    SparsePreviewCell BinarySparseCell(unsigned ordinal) const noexcept { return DeltaCell(attempted_, ordinal); }
+    void BinaryIdentity(uint32_t next) noexcept {
+        supported_ = sparse_supported_ = true;
+        if (reconnecting_ && next && next - 1 < consumed_high_water_) {
+            latest_valid_ = attempted_valid_ = debouncing_ = retain_local_ = false;
+            consumed_high_water_ = attempted_high_water_ = 0;
+        }
+        reconnecting_ = false;
+        next_ = next && next <= attempted_high_water_ ?
+            (attempted_high_water_ == UINT32_MAX ? 0 : attempted_high_water_ + 1) : next;
+        next_fresh_ = true;
+    }
+    void BinaryCommitQueued() noexcept {
+        if (!Sending()) return;
+        commit_possible_ = true;
+        phase_ = HostPreviewPhase::Waiting;
+        Set("Preview awaiting device validation");
+    }
+    void BinarySubmitted() noexcept {
+        if (phase_ == HostPreviewPhase::Waiting) submitted_ = true;
+    }
+    void BinaryAccepted(uint32_t id, uint32_t now) noexcept {
+        if (phase_ != HostPreviewPhase::Waiting || id != current_ || !submitted_) return;
+        accepted_ = pending_id_ = id;
+        pending_verified_ = false;
+        phase_ = HostPreviewPhase::Accepted;
+        started_ = now;
+        Set("Preview accepted; waiting for row application");
+    }
+    void BinaryApplied(uint32_t id) noexcept {
+        if (id == accepted_ || (id && id == current_ && commit_possible_)) {
+            accepted_ = 0;
+            Recover();
+        }
+    }
+    void BinaryRejected(bool uncertain) noexcept {
+        if (uncertain) Recover();
+        else {
+            phase_ = HostPreviewPhase::Rejected;
+            Set("Device rejected preview; local edits retained");
+        }
+    }
+    void BinaryReadback(const DevicePatternSnapshot& baseline, uint32_t published,
+                        uint32_t working, uint32_t pending) noexcept {
+        if (TransferBusy()) return;
+        tempo_ = baseline.tempo_hundredths;
+        rows_ = baseline.pattern.active_rows;
+        channels_ = baseline.pattern.active_channels;
+        published_id_ = published;
+        working_id_ = working;
+        pending_id_ = pending;
+        state_fresh_ = verified_ = true;
+        pending_verified_ = false;
+        applied_ = baseline.pattern;
+        readback_.InstallConfirmed(baseline);
+        if (!latest_valid_) {
+            latest_ = applied_;
+            latest_valid_ = true;
+        }
+        if (pending) {
+            phase_ = HostPreviewPhase::Recovering;
+            Set("Waiting for applied preview readback");
+        } else if (SamePattern(latest_, applied_)) {
+            attempted_ = latest_;
+            attempted_valid_ = true;
+            phase_ = HostPreviewPhase::Synchronized;
+            Set("Working preview synchronized");
+        } else if (attempted_valid_ && SamePattern(latest_, attempted_)) {
+            phase_ = HostPreviewPhase::Rejected;
+            Set("Draft not applied; local edits retained");
+        } else {
+            phase_ = HostPreviewPhase::Ready;
+            Set("Local edits retained; preview pending");
+        }
+    }
     HostPreviewPhase Phase() const noexcept { return phase_; }
     const char* Status() const noexcept { return status_; }
     bool Recovering() const noexcept { return phase_==HostPreviewPhase::Recovering; }

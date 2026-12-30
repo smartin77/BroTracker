@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include "host_pattern_publication.h"
+#include "device_facts.h"
 #include "pattern_target_block.h"
 
 namespace BroTracker {
@@ -60,6 +61,25 @@ public:
     bool Sending() const { return transfer_.Phase()==HostPublicationPhase::Sending; }
     bool Settled() const { return ready_ && settled_; }
     bool Busy() const { return transfer_.Blocking(); }
+    const RealtimePattern& Frozen() const { return transfer_.Frozen(); }
+    unsigned Entry() const { return entry_; }
+    void BinaryCommitQueued() { transfer_.BinaryCommitQueued(); }
+    void BinaryTick(uint32_t now) {
+        if (Busy() && now - started_ >= kHostPublicationTimeoutMs) {
+            transfer_ = {};
+            request_.phase = TargetPhase::Unknown;
+            Refresh();
+            if (!query_) Query(request_.request);
+        }
+        if (query_sent_ && query_ && now - query_at_ >= kHostPublicationTimeoutMs) {
+            query_result_ = {TargetPhase::Unknown, query_};
+            query_ = 0;
+        }
+    }
+    std::uint32_t BinaryQuery() const { return query_sent_ ? 0 : query_; }
+    void BinaryQuerySent(uint32_t now) { query_sent_ = true; query_at_ = now; }
+    bool BinaryRefreshRequested() const { return refresh_; }
+    void BinaryRefreshed() { refresh_ = false; }
     void Disconnect() {
         supported=block_supported_=ready_=opened_=settled_=refresh_=false;
         query_=0;
@@ -171,6 +191,18 @@ public:
             return AcceptFeedback(feedback);
         }
         return false;
+    }
+
+    bool BindBinary(const char* boot) {
+        if (!boot || !ValidDeviceBoot(boot)) return false;
+        if (boot_ != boot) {
+            Disconnect();
+            high_water_ = 0;
+            request_ = {};
+            boot_ = boot;
+        }
+        supported = true;
+        return true;
     }
 
     bool AcceptState(const TargetContext& state) {

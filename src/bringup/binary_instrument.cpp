@@ -356,7 +356,6 @@ bool ValidVisit(const VisitRequest& command) noexcept {
     switch (command.operation) {
     case Operation::VisitBegin:
     case Operation::VisitKeep:
-    case Operation::VisitRecover:
         return !command.stable && !command.slot && command.tuning == SampleTuning{};
     case Operation::VisitRestore:
         return command.stable && command.slot < 99 && command.tuning == SampleTuning{};

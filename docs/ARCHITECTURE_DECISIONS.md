@@ -2285,6 +2285,10 @@ existing stopped Tune admission and checked activation path.
 Preserve checkpoint integrity checks, canonical and rollback data, and
 unrelated ownership and mutation safeguards.
 
+On binary BTX startup, the confirmed saved session supplies the working
+Tune. The existing checked runtime readback verifies that working state.
+The published playback baseline may differ after realtime edits.
+
 ## D0065 - Diagnostic logging and performance measurement
 
 Optional Debug logging may add measurable host processing and communication
@@ -2336,3 +2340,19 @@ HELLO would otherwise reproduce the old connection ID. Its recorded
 STATE_PROBE would then still match on the same boot. The device sequence
 uses the existing connection ID field, with no additional buffer, random
 read per open, or audio-path work.
+
+## D0068 - Confirmed consistency takes precedence over transient recovery
+
+System consistency and realtime performance take precedence over recovering
+transient, unconfirmed user edits. Losing unconfirmed work is acceptable
+when preserving it would introduce disproportionate resource costs,
+complexity, recovery delays or failure modes. Confirmed edits and persisted
+Tune and session data remain protected according to existing policies.
+
+Keep confirms an Instrument visit. BTX stages live Instrument changes until
+Keep. Escape and loss of the BTX connection restore the last confirmed state
+using the existing device rollback snapshot and source pins. Normal close
+continues to require visit settlement before checkpointing. When a Keep reply
+is lost, BTX uses the existing read-only Tune verification before it accepts
+or saves the staged Instrument changes. Discarded changes never enter a
+checkpoint or named Tune save.

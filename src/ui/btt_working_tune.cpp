@@ -180,11 +180,19 @@ btt::Result BttWorkingTune::ReadInstrument(uint32_t id,btt::SavedInstrument& out
     const auto& document=state_->instrument_document.accepted?state_->instrument_document:state_->document;
     btt::Workspace work;return btt::InspectInstrument(document,id,out,work);
 }
-btt::Result BttWorkingTune::PrepareSampleEdit(uint32_t id,std::string_view path,PreparedSampleEdit& output) const {
+const btt::Document* BttWorkingTune::InstrumentDocument() const noexcept {
+    if (!state_) return nullptr;
+    return state_->instrument_document.accepted ? &state_->instrument_document : &state_->document;
+}
+btt::Result BttWorkingTune::PrepareSampleEdit(uint32_t id,std::string_view path,PreparedSampleEdit& output,
+                                             const PreparedSampleEdit* staged) const {
     if(!state_)return btt::Result::Backing;
     if(revision_==UINT64_MAX)return btt::Result::Capacity;
     try {
-        const auto& document=state_->instrument_document.accepted?state_->instrument_document:state_->document;
+        const auto& confirmed=state_->instrument_document.accepted?state_->instrument_document:state_->document;
+        if (staged && (!staged->base_ || staged->base_->identity()!=confirmed.backing->identity()))
+            return btt::Result::Backing;
+        const auto& document=staged?staged->document_:confirmed;
         btt::Workspace work;
         RamWriter writer(kMaxBytes);
         const btt::SampleResourceEdit edit{id,path};
@@ -193,7 +201,7 @@ btt::Result BttWorkingTune::PrepareSampleEdit(uint32_t id,std::string_view path,
         PreparedSampleEdit candidate;
         result=btt::Validate(std::make_shared<RamReader>(std::move(writer.bytes)),candidate.document_,work);
         if(result!=btt::Result::Ok)return result;
-        candidate.base_=document.backing;
+        candidate.base_=confirmed.backing;
         output=std::move(candidate);
         return btt::Result::Ok;
     } catch(const std::bad_alloc&) {return btt::Result::Capacity;}

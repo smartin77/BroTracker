@@ -15,6 +15,23 @@ void Write(uint8_t* p, uint32_t value, unsigned width = 4) noexcept {
 }
 
 bool ValidQuery(const Query& q) noexcept {
+    if (q.operation == Operation::LoadDevelopmentPattern)
+        return !q.offset && !q.fallback && !q.sample_metadata &&
+            q.directory != "none" && ValidDevelopmentSelection(q.directory);
+    if (q.operation == Operation::BlankRuntimePattern)
+        return !q.fallback && !q.sample_metadata && q.directory.empty() &&
+            (!q.offset || q.offset == 16 || q.offset == 32 || q.offset == 64);
+    if (q.operation == Operation::ApplyPatternFile)
+        return !q.offset && !q.fallback && !q.sample_metadata && ValidPatternTarget(q.directory);
+    if (q.operation == Operation::TuneContext || q.operation == Operation::CleanupState ||
+        q.operation == Operation::CleanupRetry || q.operation == Operation::RestoreRuntimePattern ||
+        q.operation == Operation::Media)
+        return !q.offset && !q.fallback && !q.sample_metadata && q.directory.empty();
+    if (q.operation == Operation::TuneMap)
+        return q.offset < 99 && !q.fallback && !q.sample_metadata && q.directory.empty();
+    if (q.operation == Operation::NewTune)
+        return !q.offset && !q.fallback && !q.sample_metadata && q.directory.empty() &&
+            q.new_tune != Bulk::Id{};
     if (q.operation == Operation::CancelLoad || q.operation == Operation::CancelPatternRead)
         return q.offset && !q.fallback && !q.sample_metadata && q.directory.empty();
     if (q.operation > Operation::ReadPatternFile || q.offset % 32 || (q.fallback && q.offset))
@@ -37,7 +54,59 @@ bool ValidQuery(const Query& q) noexcept {
 }
 
 unsigned Extra(Operation operation) noexcept {
-    return operation == Operation::BindTune ? kBind : operation == Operation::TuneOutcome ? kOutcome : 0;
+    switch (operation) {
+    case Operation::BindTune: return kBind;
+    case Operation::TuneOutcome:
+    case Operation::NewTune: return kOutcome;
+    default: return 0;
+    }
+}
+
+bool StartsTuneReplacement(Operation operation) noexcept {
+    return operation == Operation::LoadTune || operation == Operation::NewTune;
+}
+
+constexpr unsigned kTuneMapHeader = 12;
+constexpr unsigned kTuneContextHeader = 11;
+constexpr unsigned kCleanupReply = 11; // StorageReply envelope minimum.
+constexpr unsigned kRuntimePatternReply = 11;
+constexpr unsigned kMediaReply = 27;
+
+bool ValidMedia(const MediaFacts& facts) noexcept {
+    if (facts.status == Status::Ok) return true;
+    return (facts.status == Status::Busy || facts.status == Status::Io) && facts.cid == Bulk::Id{} &&
+        !facts.sectors && !facts.fat_type && !facts.sectors_per_cluster;
+}
+
+bool ValidRuntimePatternReply(Operation operation, RuntimePatternReply reply) noexcept {
+    if (operation < Operation::LoadDevelopmentPattern || operation > Operation::RestoreRuntimePattern)
+        return false;
+    if (reply.state == RuntimePatternState::Rejected)
+        return reply.result > PatternFileResult::Ok && reply.result <= PatternFileResult::ResourceCapacity;
+    return reply.state <= RuntimePatternState::Applied && reply.result == PatternFileResult::Ok && reply.publication;
+}
+
+bool CleanupOperation(Operation operation) noexcept {
+    return operation == Operation::CleanupState || operation == Operation::CleanupRetry;
+}
+
+bool ValidCleanup(Operation operation, const CleanupFacts& facts) noexcept {
+    return CleanupOperation(operation) && facts.code <= 7 &&
+        (facts.status == Status::Ok || (operation == Operation::CleanupRetry && facts.status == Status::Busy));
+}
+
+bool ValidTuneMap(const InstrumentMapPage& page) noexcept {
+    if (page.offset >= 99) return false;
+    if (page.status == Status::Busy) return !page.count && !page.generation && !page.pattern;
+    return page.status == Status::Ok && page.generation && page.pattern &&
+        page.count == std::min<size_t>(page.stable.size(), 99u - page.offset);
+}
+
+bool ValidTuneContext(const CurrentTune& context) noexcept {
+    if (context.status == Status::Busy)
+        return !context.generation && !context.pattern && context.destination.empty();
+    return context.status == Status::Ok && context.generation && context.pattern &&
+        (context.destination.empty() || ValidSamplePath(context.destination));
 }
 
 bool ReadEntry(Bulk::Bytes& records, Entry& entry) noexcept {
@@ -59,6 +128,145 @@ bool ReadEntry(Bulk::Bytes& records, Entry& entry) noexcept {
 }
 }
 
+bool WriteTuneMap(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint64_t epoch,
+                  const InstrumentMapPage& page) noexcept {
+    if (!ValidTuneMap(page)) return false;
+    auto* p = packet.Init(BinaryUsb::Message::StorageReply, id, kTuneMapHeader + 4 * page.count);
+    packet.frame.epoch = epoch;
+    p[0] = uint8_t(Operation::TuneMap);
+    p[1] = uint8_t(page.status);
+    Write(p + 2, page.generation);
+    Write(p + 6, page.pattern);
+    p[10] = page.offset;
+    p[11] = page.count;
+    for (unsigned i = 0; i < page.count; ++i) Write(p + kTuneMapHeader + 4 * i, page.stable[i]);
+    return device.StampStorage(packet.frame);
+}
+
+bool ReadTuneMap(const BinaryUsb::Host& host, const Frame& frame, RequestId id,
+                 InstrumentMapPage& page) noexcept {
+    if (frame.request != id || frame.body.size < kTuneMapHeader || !host.MatchStorage(frame))
+        return false;
+    const auto* p = frame.body.data;
+    InstrumentMapPage next;
+    next.status = Status(p[1]);
+    next.generation = Read(p + 2);
+    next.pattern = Read(p + 6);
+    next.offset = p[10];
+    next.count = p[11];
+    if (p[0] != uint8_t(Operation::TuneMap) || !ValidTuneMap(next) ||
+        frame.body.size != kTuneMapHeader + 4 * next.count) return false;
+    for (unsigned i = 0; i < next.count; ++i) next.stable[i] = Read(p + kTuneMapHeader + 4 * i);
+    page = next;
+    return true;
+}
+
+bool WriteTuneContext(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint64_t epoch,
+                      const CurrentTune& context) noexcept {
+    if (!ValidTuneContext(context)) return false;
+    auto* p = packet.Init(BinaryUsb::Message::StorageReply, id,
+                          kTuneContextHeader + unsigned(context.destination.size()));
+    packet.frame.epoch = epoch;
+    p[0] = uint8_t(Operation::TuneContext);
+    p[1] = uint8_t(context.status);
+    Write(p + 2, context.generation);
+    Write(p + 6, context.pattern);
+    p[10] = uint8_t(context.destination.size());
+    if (!context.destination.empty())
+        std::memcpy(p + kTuneContextHeader, context.destination.data(), context.destination.size());
+    return device.StampStorage(packet.frame);
+}
+
+bool ReadTuneContext(const BinaryUsb::Host& host, const Frame& frame, RequestId id,
+                     CurrentTune& context) noexcept {
+    if (frame.request != id || frame.body.size < kTuneContextHeader || !host.MatchStorage(frame))
+        return false;
+    const auto* p = frame.body.data;
+    if (p[0] != uint8_t(Operation::TuneContext) || frame.body.size != kTuneContextHeader + p[10])
+        return false;
+    const CurrentTune next{Read(p + 2), Read(p + 6),
+        {reinterpret_cast<const char*>(p + kTuneContextHeader), p[10]}, Status(p[1])};
+    if (!ValidTuneContext(next)) return false;
+    context = next;
+    return true;
+}
+
+bool WriteCleanup(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint64_t epoch,
+                  Operation operation, const CleanupFacts& facts) noexcept {
+    if (!ValidCleanup(operation, facts)) return false;
+    auto* p = packet.Init(BinaryUsb::Message::StorageReply, id, kCleanupReply);
+    packet.frame.epoch = epoch;
+    p[0] = uint8_t(operation);
+    p[1] = uint8_t(facts.status);
+    p[2] = facts.code;
+    p[3] = facts.pending;
+    Write(p + 4, facts.retained);
+    std::fill_n(p + 8, 3, 0);
+    return device.StampStorage(packet.frame);
+}
+
+bool ReadCleanup(const BinaryUsb::Host& host, const Frame& frame, RequestId id,
+                 Operation operation, CleanupFacts& facts) noexcept {
+    if (frame.request != id || frame.body.size != kCleanupReply || !host.MatchStorage(frame))
+        return false;
+    const auto* p = frame.body.data;
+    const CleanupFacts next{Read(p + 4), p[2], bool(p[3]), Status(p[1])};
+    if (p[0] != uint8_t(operation) || p[3] > 1 || p[8] || p[9] || p[10] ||
+        !ValidCleanup(operation, next)) return false;
+    facts = next;
+    return true;
+}
+
+bool WriteRuntimePatternReply(const BinaryUsb::Device& device, Packet& packet, RequestId id,
+                              uint64_t epoch, Operation operation, RuntimePatternReply reply) noexcept {
+    if (!ValidRuntimePatternReply(operation, reply)) return false;
+    auto* p = packet.Init(BinaryUsb::Message::StorageReply, id, kRuntimePatternReply);
+    packet.frame.epoch = epoch;
+    p[0] = uint8_t(operation);
+    p[1] = uint8_t(reply.state);
+    p[2] = uint8_t(reply.result);
+    Write(p + 3, reply.publication);
+    std::fill_n(p + 7, 4, 0);
+    return device.StampStorage(packet.frame);
+}
+
+bool ReadRuntimePatternReply(const BinaryUsb::Host& host, const Frame& frame, RequestId id,
+                             Operation operation, RuntimePatternReply& reply) noexcept {
+    if (frame.request != id || frame.body.size != kRuntimePatternReply || !host.MatchStorage(frame))
+        return false;
+    const auto* p = frame.body.data;
+    const RuntimePatternReply next{RuntimePatternState(p[1]), PatternFileResult(p[2]), Read(p + 3)};
+    if (p[0] != uint8_t(operation) || Read(p + 7) || !ValidRuntimePatternReply(operation, next))
+        return false;
+    reply = next;
+    return true;
+}
+
+bool WriteMedia(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint64_t epoch,
+                const MediaFacts& facts) noexcept {
+    if (!ValidMedia(facts)) return false;
+    auto* p = packet.Init(BinaryUsb::Message::StorageReply, id, kMediaReply);
+    packet.frame.epoch = epoch;
+    p[0] = uint8_t(Operation::Media);
+    p[1] = uint8_t(facts.status);
+    std::copy(facts.cid.begin(), facts.cid.end(), p + 2);
+    Write(p + 18, facts.sectors);
+    p[22] = facts.fat_type;
+    Write(p + 23, facts.sectors_per_cluster);
+    return device.StampStorage(packet.frame);
+}
+
+bool ReadMedia(const BinaryUsb::Host& host, const Frame& frame, RequestId id, MediaFacts& facts) noexcept {
+    if (frame.request != id || frame.body.size != kMediaReply || !host.MatchStorage(frame))
+        return false;
+    const auto* p = frame.body.data;
+    MediaFacts next{{}, Read(p + 18), Read(p + 23), p[22], Status(p[1])};
+    std::copy_n(p + 2, next.cid.size(), next.cid.begin());
+    if (p[0] != uint8_t(Operation::Media) || !ValidMedia(next)) return false;
+    facts = next;
+    return true;
+}
+
 bool WriteQuery(const BinaryUsb::Host& host, Packet& packet, RequestId id, const Query& q) noexcept {
     if (!ValidQuery(q)) return false;
     packet.Init(BinaryUsb::Message::StorageCommand, id, kQuery + q.directory.size() + Extra(q.operation));
@@ -69,7 +277,8 @@ bool WriteQuery(const BinaryUsb::Host& host, Packet& packet, RequestId id, const
     p[6] = uint8_t(q.directory.size());
     if (!q.directory.empty()) std::memcpy(p + kQuery, q.directory.data(), q.directory.size());
     p += kQuery + q.directory.size();
-    if (Extra(q.operation)) std::memcpy(p, q.named.operation.data(), kOutcome);
+    if (q.operation == Operation::NewTune) std::memcpy(p, q.new_tune.data(), kOutcome);
+    else if (Extra(q.operation)) std::memcpy(p, q.named.operation.data(), kOutcome);
     if (q.operation == Operation::BindTune) {
         const auto& f = q.named;
         Write(p + 16, f.length); Write(p + 20, f.raw); Write(p + 24, f.btt);
@@ -89,7 +298,8 @@ BinaryUsb::Result Admit(BinaryUsb::Device& device, const Frame& frame, Query& ou
     Query query{operation, Read(p + 1), bool(p[5] & 1), bool(p[5] & 2),
                 {reinterpret_cast<const char*>(p + kQuery), p[6]}};
     p += kQuery + p[6];
-    if (Extra(operation)) std::memcpy(query.named.operation.data(), p, kOutcome);
+    if (operation == Operation::NewTune) std::memcpy(query.new_tune.data(), p, kOutcome);
+    else if (Extra(operation)) std::memcpy(query.named.operation.data(), p, kOutcome);
     if (operation == Operation::BindTune) {
         if (p[28] > 1) return BinaryUsb::Result::Ignored;
         auto& f = query.named;
@@ -303,7 +513,7 @@ bool ReadNamedReply(const BinaryUsb::Host& host, const Frame& frame, RequestId i
 bool WriteLoadReply(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint64_t epoch,
                     Operation operation, LoadStatus status, RequestId target,
                     uint32_t generation, uint32_t pattern) noexcept {
-    if ((operation != Operation::LoadTune && operation != Operation::CancelLoad && operation != Operation::CancelPatternRead) ||
+    if ((!StartsTuneReplacement(operation) && operation != Operation::CancelLoad && operation != Operation::CancelPatternRead) ||
         !target || status > LoadStatus::OutcomeUnknown) return false;
     auto* p = packet.Init(BinaryUsb::Message::StorageReply, id, 14);
     packet.frame.epoch = epoch;
@@ -317,15 +527,15 @@ bool WriteLoadReply(const BinaryUsb::Device& device, Packet& packet, RequestId i
 
 bool ReadLoadReply(const BinaryUsb::Host& host, const Frame& frame, RequestId id, Operation operation,
                    LoadStatus& status, RequestId& target, uint32_t& generation, uint32_t& pattern) noexcept {
-    if ((operation != Operation::LoadTune && operation != Operation::CancelLoad && operation != Operation::CancelPatternRead) ||
+    if ((!StartsTuneReplacement(operation) && operation != Operation::CancelLoad && operation != Operation::CancelPatternRead) ||
         frame.request != id || frame.body.size != 14 || !host.MatchStorage(frame)) return false;
     const auto* p = frame.body.data;
     const auto state = LoadStatus(p[1]);
     const auto resolved = Read(p + 2), revision = Read(p + 6), selected = Read(p + 10);
     if (p[0] != uint8_t(operation) || state > LoadStatus::OutcomeUnknown || !resolved) return false;
-    if (operation == Operation::LoadTune && state == LoadStatus::Complete) {
+    if (StartsTuneReplacement(operation) && state == LoadStatus::Complete) {
         if (resolved != id || !revision || !selected) return false;
-    } else if (revision || selected || (operation == Operation::LoadTune && resolved != id)) return false;
+    } else if (revision || selected || (StartsTuneReplacement(operation) && resolved != id)) return false;
     status = state;
     target = resolved;
     generation = revision;

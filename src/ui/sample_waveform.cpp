@@ -403,6 +403,7 @@ void SampleWaveformTransfer::Tick(std::uint32_t now,bool playing) {
     ServiceDisk(now);
 }
 
+#ifndef BROTRACKER_BTX_BINARY_ONLY
 std::size_t SampleWaveformTransfer::Get(char* line,std::size_t capacity,std::uint32_t now) {
     if(sequence_==UINT32_MAX){Fail();return 0;}
     const auto id=sequence_+1;
@@ -439,6 +440,7 @@ std::size_t SampleWaveformTransfer::Command(char* line,std::size_t capacity,std:
     requested_offset_=offset;first_credit_=false;phase_=Phase::Data;sent_at_=now;
     return n;
 }
+#endif
 
 SampleWaveformTransfer::Credit SampleWaveformTransfer::PlanCredit(unsigned idle_limit) const {
     const auto source=active_->Metadata();
@@ -452,11 +454,13 @@ SampleWaveformTransfer::Credit SampleWaveformTransfer::PlanCredit(unsigned idle_
     return {offset,bounded?(end-frame)*source.Stride():idle_limit,bounded};
 }
 
+
 void SampleWaveformTransfer::BeginMetadata(uint32_t id,bool fingerprint,uint32_t now) {
     fingerprint_request_=fingerprint?id:0;
     id_=id;phase_=Phase::Metadata;sent_at_=now;metadata_playing_ms_=0;
 }
 
+#ifndef BROTRACKER_BTX_BINARY_ONLY
 void SampleWaveformTransfer::Response(std::string_view line) {
     if(line==kWaveformRangeCapability) {ranged_=true;return;}
     if(line==kWaveformFingerprintCapability) {fingerprint_supported_=true;return;}
@@ -482,6 +486,7 @@ void SampleWaveformTransfer::Response(std::string_view line) {
     if(phase_!=Phase::Data || !ParseWaveformData(line,id,offset,pcm,bytes) || id!=id_)return;
     AcceptData(offset,pcm,bytes);
 }
+#endif
 
 void SampleWaveformTransfer::AcceptMetadata(const WaveformSource& source) {
     auto entry=std::find_if(cache_.begin(),cache_.end(),[&](const auto& cached) {

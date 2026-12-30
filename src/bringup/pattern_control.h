@@ -82,12 +82,26 @@ namespace BroTracker
             if (request != PatternRequest::Start && request != PatternRequest::Stop &&
                 request != PatternRequest::Pause && request != PatternRequest::Continue)
                 return PatternRequestStatus::InvalidRequest;
+            return EnqueueTransport(request,0);
+        }
+        // A boot-scoped acknowledgement ID survives USB reconnect and cannot
+        // be mistaken for an earlier local or binary STOP.
+        [[nodiscard]] PatternRequestStatus SubmitStop(std::uint32_t& application_id) noexcept {
+            if(highest_stop_id_==UINT32_MAX)return PatternRequestStatus::Identity;
+            const auto next=highest_stop_id_+1;
+            const auto result=EnqueueTransport(PatternRequest::Stop,next);
+            if(result==PatternRequestStatus::Accepted)application_id=highest_stop_id_=next;
+            return result;
+        }
+    private:
+        PatternRequestStatus EnqueueTransport(PatternRequest request,std::uint32_t id) noexcept {
             if (request_count_ == kPatternRequestCapacity) return PatternRequestStatus::Full;
             if(request==PatternRequest::Stop) tempo_cancel_through_=highest_tempo_id_;
-            requests_[(request_head_ + request_count_) % kPatternRequestCapacity] = {request, nullptr, 0};
+            requests_[(request_head_ + request_count_) % kPatternRequestCapacity] = {request, nullptr, id};
             ++request_count_;
             return PatternRequestStatus::Accepted;
         }
+    public:
         // Main-loop critical section. Storage must stay frozen until TakeApplied
         // returns this ID. One outstanding replacement; FIFO order with transport.
         [[nodiscard]] PatternRequestStatus SubmitPattern(const RealtimePattern& pattern,
@@ -502,6 +516,7 @@ namespace BroTracker
         struct RequestEntry { PatternRequest request = PatternRequest::Stop; const RealtimePattern* pattern = nullptr; std::uint32_t id = 0; Pcm16ChannelGains gains; std::uint32_t tempo=0; const Bindings* bindings=nullptr; bool reset_mute=false, admitted=false; const VariableRatePatternPlayer::PreparedPattern* plan=nullptr; };
         RequestEntry requests_[kPatternRequestCapacity]{};
         std::uint32_t highest_gain_id_ = 0, highest_tempo_id_=0, tempo_cancel_through_=0;
+        std::uint32_t highest_stop_id_=0;
         std::uint32_t highest_target_id_ = 0;
         bool publication_pending_ = false;
         std::uint8_t notification_count_ = 0;

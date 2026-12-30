@@ -29,6 +29,7 @@ unsigned CommandSize(Operation operation) noexcept {
     case Operation::Diagnostics:
     case Operation::Device:
     case Operation::MidiDelayGet:
+    case Operation::ClockGet:
     case Operation::Query:
     case Operation::Start:
     case Operation::Pause:
@@ -39,6 +40,7 @@ unsigned CommandSize(Operation operation) noexcept {
     case Operation::MidiDelaySet: return kPrefix + 1;
     case Operation::Tempo: return kPrefix + 2;
     case Operation::Gains: return kPrefix + 24;
+    case Operation::ClockSet: return kPrefix + 11;
     }
     return 0;
 }
@@ -50,6 +52,8 @@ bool Valid(const Command& command) noexcept {
     case Operation::Volume: return command.value <= 100;
     case Operation::AudioSelect: return command.value <= 7;
     case Operation::MidiDelaySet: return command.value <= kMaximumMidiNoteDelayMs;
+    case Operation::ClockSet:
+        return command.value == 0 && unsigned(command.clock.quality) <= UINT8_MAX;
     case Operation::Gains:
         for (auto value : command.gains.channels)
             if (value > kPcm16UnityGain) return false;
@@ -114,6 +118,12 @@ bool WriteCommand(const BinaryUsb::Host& host, Packet& packet, RequestId id, con
     Writer out{packet.Init(Message::TransportCommand, id, CommandSize(command.operation))};
     out.Put(uint8_t(command.operation));
     switch (command.operation) {
+    case Operation::ClockSet:
+        out.Put(command.clock.query, 4);
+        out.Put(command.clock.utc, 4);
+        out.Put(unsigned(command.clock.quality));
+        out.Put(command.clock.offset_code, 2);
+        break;
     case Operation::Gains:
         for (auto value : command.gains.channels) out.Put(value, 3);
         break;
@@ -134,6 +144,12 @@ Result Admit(BinaryUsb::Device& device, const Frame& frame, Command& command) no
     Command next{Operation(in.Get())};
     if (frame.body.size != CommandSize(next.operation)) return Result::Ignored;
     switch (next.operation) {
+    case Operation::ClockSet:
+        next.clock.query = uint32_t(in.Get(4));
+        next.clock.utc = uint32_t(in.Get(4));
+        next.clock.quality = ClockQuality(in.Get());
+        next.clock.offset_code = uint16_t(in.Get(2));
+        break;
     case Operation::Gains:
         for (auto& value : next.gains.channels) value = uint32_t(in.Get(3));
         break;
@@ -148,6 +164,59 @@ Result Admit(BinaryUsb::Device& device, const Frame& frame, Command& command) no
     const auto result = device.AdmitTransport(frame);
     if (result == Result::Accepted) command = next;
     return result;
+}
+
+ClockResult ApplyClock(const BinaryUsb::Device& device, WallClockDevice& clock,
+                       const Frame& frame, const Command& command, uint32_t now,
+                       bool can_write) noexcept {
+    if (!frame.epoch || frame.epoch != device.ReadyEpoch()) return ClockResult::Stale;
+    if (command.operation == Operation::ClockGet)
+        return clock.Query(frame.request, now, frame.epoch) ? ClockResult::State : ClockResult::Stale;
+    if (command.operation != Operation::ClockSet) return ClockResult::Invalid;
+    if (!can_write) return ClockResult::Busy;
+    const auto& update = command.clock;
+    switch (clock.Set(update.query, frame.epoch, update.utc, unsigned(update.quality),
+                      update.offset_code, now)) {
+    case WallClockDevice::Result::Applied: return ClockResult::Applied;
+    case WallClockDevice::Result::Kept: return ClockResult::Kept;
+    case WallClockDevice::Result::Invalid: return ClockResult::Invalid;
+    case WallClockDevice::Result::Stale: return ClockResult::Stale;
+    }
+    return ClockResult::Invalid;
+}
+
+namespace {
+bool ValidClockResult(Operation operation, ClockResult result) noexcept {
+    if (operation == Operation::ClockGet)
+        return result == ClockResult::State || result == ClockResult::Stale;
+    return operation == Operation::ClockSet &&
+        result >= ClockResult::Applied && result <= ClockResult::Busy;
+}
+}
+
+bool WriteClockReply(const BinaryUsb::Device& device, Packet& packet, RequestId id,
+                     Operation operation, const ClockReply& reply) noexcept {
+    if (!id || !ValidClockResult(operation, reply.result) ||
+        reply.quality > ClockQuality::Synchronized) return false;
+    Writer out{packet.Init(Message::TransportReply, id, 7)};
+    out.Put(uint8_t(operation));
+    out.Put(uint8_t(reply.result));
+    out.Put(reply.utc, 4);
+    out.Put(unsigned(reply.quality));
+    return device.StampTransport(packet.frame);
+}
+
+bool ReadClockReply(BinaryUsb::Host& host, const Frame& frame, RequestId id,
+                    Operation operation, ClockReply& reply) noexcept {
+    if (!id || frame.message != Message::TransportReply || frame.request != id ||
+        !frame.body.data || frame.body.size != 7 || !host.MatchTransport(frame)) return false;
+    Reader in{frame.body.data};
+    if (Operation(in.Get()) != operation) return false;
+    const ClockReply next{ClockResult(in.Get()), uint32_t(in.Get(4)), ClockQuality(in.Get())};
+    if (!ValidClockResult(operation, next.result) || next.quality > ClockQuality::Synchronized ||
+        !host.FinishPattern(id)) return false;
+    reply = next;
+    return true;
 }
 
 Position FromSnapshot(const PatternBringUpStatus& state) noexcept {

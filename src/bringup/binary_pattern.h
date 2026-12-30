@@ -41,6 +41,7 @@ struct Packet {
 };
 
 void WriteBegin(Packet&, RequestId, const Begin&) noexcept;
+bool ReadBegin(const Frame&, Begin&) noexcept;
 void WriteRead(Packet&, RequestId, Context, bool pending = false) noexcept;
 void WriteCommit(Packet&, RequestId, uint32_t hash) noexcept;
 void WriteStatus(Packet&, RequestId, uint32_t identity,
@@ -115,6 +116,8 @@ public:
     void Cancel() noexcept;
     bool Tick(uint32_t now) noexcept;
     RequestId request() const noexcept { return request_; }
+    uint32_t identity() const noexcept { return begin_.identity; }
+    Kind kind() const noexcept { return begin_.kind; }
     bool Owns(const Frame& frame) const noexcept {
         return request_ && frame.request == request_ && frame.epoch == epoch_;
     }

@@ -2,6 +2,7 @@
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
 #include "../../../tools/btt/stopped_load.h"
 #include "bringup/btt_serial_policy.h"
+#include "bringup/binary_session.h"
 #endif
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
 #include "bringup/midi_generation_gate.h"
@@ -33,9 +34,12 @@ extern volatile uint8_t usb_configuration;
 #include "production_audio_output.h"
 #include "device_identity.h"
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-#include "bringup/production_bulk_link.h"
+#include "bulk/binary_btt.h"
+#include "bringup/binary_transport.h"
+#include <new>
 #include "../../../tools/btt/bulk_download.h"
 #include "../../../tools/btt/bulk_upload.h"
+extern "C" volatile uint32_t brotracker_cdc_generation;
 #endif
 #include <musical_tick_cursor.h> // PlatformIO discovers the existing scheduler library.
 #include "bringup/pattern_player_selection.h"
@@ -53,6 +57,8 @@ extern volatile uint8_t usb_configuration;
 #include "bringup/pattern_gains.h"
 #include "bringup/pattern_tempo.h"
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
+#include "bringup/binary_storage.h"
+#include "bringup/binary_instrument.h"
 #include "sd_wav_preparation.h"
 #include "sd_wav_inspection.h"
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
@@ -365,38 +371,82 @@ namespace
     LiveInstrumentVisit g_live_visit;SdWavBrowseJob g_live_browser;
     LiveInstrumentVisit::ProcessIdentity g_live_process{},g_live_completed_process{};
     std::uint32_t g_live_completed_visit=0;
-    std::uint32_t g_live_recovery_ticket=0,g_live_recovered_ticket=0;
-    LiveInstrumentVisit::ProcessIdentity g_live_recovery_process{};
     InstrumentAvailability g_visit_availability[99]{};
     InstrumentDefineRequest g_live_request{},g_last_live_request{};
     bool g_live_pending=false,g_live_preparing=false;unsigned g_last_live_result=1;
+    bool g_live_rollback=false;
     std::uint32_t g_live_steps=0,g_live_max_us=0;
     WaveformPull g_waveform;
     std::uint32_t g_waveform_last_ms=0,g_waveform_max_us=0;
 #endif
     std::uint32_t g_last_position_ms = 0;
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-    FLASHMEM void DispatchProtocolLine(char*,std::size_t,bool,std::uint32_t,const PatternBringUpStatus&);
-    void SubmitTransport(PatternRequest);
-    bool BulkSettled();bool BulkDrained();
+    bool BulkSettled();
     bool BttIdle();
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
+    void CompleteBinaryRecoveryFailure();
+#endif
     PatternBringUpStatus Snapshot();
     DMAMEM Bulk::Buffers g_link_buffers;
-    Bulk::TextStorage g_command_workspace;
-    struct LinkRouting final:ProductionBulkLink::Routing {
-        bool CommandRoom()const override{return TxRoom(kDiscoveryReserve+1,kTxBatchBytes);}
-        void Command(Bulk::Bytes)override;
-        void Stop()override{SubmitTransport(PatternRequest::Stop);}
-        void CancelAudition(uint32_t id)override{g_audition.CancelThrough(id);}
-        void Reply(const char* p)override{g_tx.Push(p);}
-        bool Reject(Bulk::Bytes line,const char* reason)override {char reply[128];ProductionBulkLink::Rejection(line,reason,reply,sizeof(reply));return g_tx.Push(reply);}
-        void Trace(const char* event,Bulk::Bytes line)override {
-            // Bounded transitions only; diagnostics never gate command admission.
-            if(!TxRoom(1))return;
-            char reply[128];const auto crc=Bulk::Crc(0xffffffffu,line.data,line.size)^0xffffffffu;
-            std::snprintf(reply,sizeof(reply),"BTBULK1 COMMAND 1 %s %u %08lx\n",event,unsigned(line.size),(unsigned long)crc);g_tx.Push(reply);
+    Bulk::TextStorage g_application_workspace;
+    alignas(BinaryUsb::Device) uint8_t g_device_storage[sizeof(BinaryUsb::Device)];
+    alignas(BinaryBtt::Link) uint8_t g_link_storage[sizeof(BinaryBtt::Link)];
+    BinaryUsb::Device* g_binary_device = nullptr;
+    BinaryBtt::Link* g_binary_link = nullptr;
+
+    struct BinaryApplication final : BinaryBtt::Link::Application {
+        BinaryTransport::StopCompletion stop;
+        BinaryTransport::Completion transport;
+        BinaryTransport::StartupReports startup_reports;
+        BinaryPattern::Readback readback{g_preview};
+        BinaryPattern::Receiver pattern{g_publication, g_preview};
+        BinaryStorage::Readiness readiness{g_storage_ready_wait};
+        BinaryUsb::Frame runtime_request;
+        BinaryStorage::Operation runtime_operation = BinaryStorage::Operation::BlankRuntimePattern;
+        BinaryStorage::RuntimePatternReply runtime_result;
+        bool runtime_completed = false;
+        bool file_read = false;
+        BinaryStorage::TuneLoad<btt::production::StoppedLoad> load{g_btt_load};
+        BinaryStorage::Inspection<btt::production::StoppedLoad> inspection{g_btt_load};
+        BinaryStorage::CooperativeBrowse<SdWavBrowseJob> browse{g_live_browser};
+        BinaryInstrument::WaveForeground waveform;
+        BinaryInstrument::AuditionScope audition;
+        uint32_t live_tune = 0, live_stable = 0;
+        BinaryUsb::RequestId live_request = 0;
+        BinaryPattern::Packet packet{g_application_workspace.bytes.data()};
+        bool lost = false;
+
+        bool Receive(const BinaryUsb::Frame&) override;
+        bool Next(BinaryUsb::Frame& frame) override {
+            frame = packet.frame;
+            return frame.message != BinaryUsb::Message::Invalid;
         }
-    } g_link_route;
+        void Queued(const BinaryUsb::Frame&) override { packet.frame = {}; }
+        void Disconnected() override {
+            stop = {};
+            transport = {};
+            packet.frame = {};
+            readback.Cancel();
+            pattern.Cancel();
+            waveform.Reset();
+            audition.Disconnect(g_audition);
+            live_request = 0;
+            file_read = false;
+            runtime_request = {};
+            runtime_completed = false;
+            lost = true;
+        }
+        void Service(uint32_t now);
+        void Dispatch(const BinaryUsb::Frame& frame, uint32_t now);
+        void Storage(const BinaryUsb::Frame& frame, uint32_t now);
+        void Pattern(const BinaryUsb::Frame& frame, uint32_t now);
+        void Instrument(const BinaryUsb::Frame& frame, uint32_t now);
+        void Visit(const BinaryUsb::Frame& frame);
+        void AuditionResult();
+        void ServiceWave(bool refill_serviced);
+        void Applied(const PatternAppliedRequest&);
+        static PatternRequestStatus Submit(void*, const PatternPublication&, const BinaryPattern::Begin&);
+    } g_binary_application;
 #if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
     static_assert(kMaximumTempo<=UINT16_MAX && kRealtimePatternChannelCapacity<=8);
     DMAMEM RestartProof g_restart;
@@ -493,14 +543,56 @@ namespace
         }
     } g_upload_storage;
     btt::VerifiedBttUpload g_upload(g_upload_storage);
-    ProductionBulkLink g_link(g_link_buffers,g_command_workspace,g_link_route,&g_download,&g_upload);
+    struct BinaryTransferEndpoint final : Bulk::Endpoint {
+        Bulk::Endpoint* active = nullptr;
+        bool Open(const Bulk::Descriptor& d, bool sender) override {
+            active = sender ? static_cast<Bulk::Endpoint*>(&g_download) : &g_upload;
+            return active->Open(d, sender);
+        }
+        Bulk::Fault OpenFailure() const override {
+            return active ? active->OpenFailure() : Bulk::Fault::Unsupported;
+        }
+        Bulk::Descriptor Describe() const override { return active->Describe(); }
+        bool Accepted(const Bulk::Descriptor&) override { return false; }
+        int Source(uint32_t at, uint8_t* p, unsigned n) override { return active->Source(at, p, n); }
+        int Sink(uint32_t at, const uint8_t* p, unsigned n) override { return active->Sink(at, p, n); }
+        Bulk::Outcome Verify(uint32_t n, uint32_t crc) override { return active->Verify(n, crc); }
+        bool CommitSupported() const override { return active && active->CommitSupported(); }
+        Bulk::Outcome Commit() override { return active->Commit(); }
+        Bulk::Outcome Cancel() override { return active ? active->Cancel() : Bulk::Outcome::Ok; }
+        void Stop() override {}
+        void Text(Bulk::Bytes) override {}
+        void Finished(Bulk::Outcome result) override { if (active) active->Finished(result); }
+        void Abandoned() override { if (active) active->Abandoned(); active = nullptr; }
+    } g_binary_transfer;
+
+    bool BinaryReady() { return g_binary_link && g_binary_link->Ready(); }
+
+    bool InitializeBinaryLink() {
+        if (g_binary_link) return true;
+        const auto facts = g_identity.Facts();
+        if (std::strlen(facts.boot) != 32) return false;
+        BinaryUsb::BootId boot{};
+        constexpr char hex[] = "0123456789abcdef";
+        for (unsigned i = 0; i < 32; ++i) {
+            const char* digit = std::strchr(hex, facts.boot[i]);
+            if (!digit) return false;
+            boot[i / 2] = uint8_t((boot[i / 2] << 4) | (digit - hex));
+        }
+        if (boot == BinaryUsb::BootId{}) return false;
+        g_binary_device = new (g_device_storage) BinaryUsb::Device(boot);
+        g_binary_link = new (g_link_storage) BinaryBtt::Link(
+            *g_binary_device, g_link_buffers, &g_binary_application);
+        return true;
+    }
+
 #if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
     bool QueueLine(const char*);
     FLASHMEM void BindRestartWriter(const Bulk::Descriptor& d){
-        g_restart.Record(g_link.State().LinkIdentity(),d,Snapshot(),g_usb_targets,g_btt_load.MusicalGeneration());
+        g_restart.Record(BinarySession::Scope(*g_binary_device),d,Snapshot(),g_usb_targets,g_btt_load.MusicalGeneration());
     }
     FLASHMEM void RestartDownloadFinished(bool ok){
-        g_restart.DownloadFinished(g_link.State().LinkIdentity(),ok);
+        g_restart.DownloadFinished(BinarySession::Scope(*g_binary_device),ok);
     }
     FLASHMEM bool RestartCurrent(){
         const auto status=Snapshot();
@@ -508,7 +600,7 @@ namespace
                                  g_session.lineage_persisted) && g_btt_load.CheckpointBacking(g_restart.crc);
     }
     FLASHMEM bool RestartReading(){
-        return g_link.Framed() && g_restart.Reading(g_link.State().LinkIdentity()) && RestartCurrent();
+        return BinaryReady() && g_restart.Reading(BinarySession::Scope(*g_binary_device)) && RestartCurrent();
     }
     FLASHMEM bool RestartDownload(){
         RestartDownloadFinished(false);
@@ -526,8 +618,8 @@ namespace
         static const char claim[] PROGMEM="BTBTT1 RESTART CLAIM 1 ";
         static const char claimed[] PROGMEM="BTBTT1 RESTART CLAIMED 1\n";
         if(std::strncmp(line,root,sizeof(root)-1))return false;
-        if(!g_link.Framed() || !g_protocol_connected) return true;
-        const auto& link=g_link.State().LinkIdentity();
+        if(!BinaryReady() || !g_protocol_connected) return true;
+        const auto& link=BinarySession::Scope(*g_binary_device);
         const auto size=std::strlen(line);
         uint32_t f[3]{};
         const bool ready=RestartCurrent() && BulkSettled() && BttIdle() && !g_btt_load.UploadOwned();
@@ -560,8 +652,8 @@ namespace
         static const char rejected[] PROGMEM="BTBTT1 RECOVER REJECTED 1\n";
         if(std::strncmp(line,root,sizeof(root)-1))return false;
         const auto status=Snapshot();
-        const auto& link=g_link.State().LinkIdentity();
-        const bool ready=g_link.Framed() && g_protocol_connected &&
+        const auto& link=BinarySession::Scope(*g_binary_device);
+        const bool ready=BinaryReady() && g_protocol_connected &&
             RecoveryReady(status,g_usb_targets,ContextProtected(),BulkSettled() && BttIdle(),false) &&
             !(g_restart.Released() && RestartCurrent());
         uint32_t f[2]{};
@@ -600,20 +692,28 @@ namespace
             int r=brotracker_serial_try_write(p,n);if(enabled)NVIC_ENABLE_IRQ(IRQ_USB1);return r;
         }
     } g_cdc;
-    unsigned WriteProtocol(const uint8_t* p,unsigned n){return g_link.Output(g_cdc,p,n);}
-    int ProtocolCapacity(){return (g_link.Legacy()||g_link.Framed())?512:0;}
+    unsigned WriteProtocol(const uint8_t*,unsigned){return 0;}
+    int ProtocolCapacity(){return 0;}
 #else
     unsigned WriteProtocol(const uint8_t* p,unsigned n){const auto accepted=Serial.write(p,n);return accepted<=n?unsigned(accepted):0;}
     int ProtocolCapacity(){return Serial.availableForWrite();}
 #endif
     bool QueueLine(const char* text)
     {
+        #ifdef BROTRACKER_BTT_STOPPED_LOAD
+        (void)text;
+        return true;
+#else
         return g_tx.Push(text);
+#endif
     }
     PatternBringUpStatus Snapshot()
     { InterruptGuard guard; return g_control.Snapshot(); }
     void OfferPosition(const PatternBringUpStatus& status)
     {
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+        (void)status;
+#else
         bool contextual=false;
 #ifdef BROTRACKER_USB_PATTERN_TARGET
         // Wait until foreground ownership has crossed the audio transition.
@@ -625,6 +725,7 @@ namespace
         g_telemetry.Offer({status.running, p.valid, p.absolute_tick, p.pattern_row,
             p.loop_index, status.active_rows, status.active_channels,
             status.transport == PatternTransportState::Paused, 2, contextual});
+#endif
     }
     void QueueVolume() {
         const auto s=Snapshot();char line[96];
@@ -683,16 +784,10 @@ namespace
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
         if(advertise_snapshot) audio_cap="BTAUDIO1 CAP 2\n";
 #endif
-        char visit_status[64]{};
-#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_PATTERN_VARIABLE_RATE)
-        if(advertise_snapshot && g_live_visit.Active() && !g_live_visit.OwnedBy({}))
-            std::snprintf(visit_status,sizeof(visit_status),"BTINS1 VISIT ABANDONED 1 %lu\n",
-                (unsigned long)g_live_recovery_ticket);
-#endif
         char status_line[216];
-        std::snprintf(status_line,sizeof(status_line),"%s%sBTSESSION1 LINEAGE 1 %u %s\n%s%s",audio_cap,state,
+        std::snprintf(status_line,sizeof(status_line),"%s%sBTSESSION1 LINEAGE 1 %u %s\n%s",audio_cap,state,
             unsigned(g_session.lineage_persisted),g_session.lineage[0]?g_session.lineage:"-",
-            advertise_snapshot?"BTCLOCK1 CAP 1\n":"",visit_status);
+            advertise_snapshot?"BTCLOCK1 CAP 1\n":"");
         (void)QueueLine(status_line);
 #else
         (void)QueueLine(state);
@@ -708,7 +803,7 @@ namespace
                 "BTBTT1 RECOVERCAP 1\n"
 #endif
                 ;
-            (void)QueueLine(ProductionBulkLink::Capable(g_identity.Facts().boot)?framed_caps:"BTDEVICE1 CAP 1\n");
+            (void)QueueLine(BinaryReady()?framed_caps:"BTDEVICE1 CAP 1\n");
 #else
             (void)QueueLine("BTDEVICE1 CAP 1\n");
 #endif
@@ -794,6 +889,9 @@ namespace
         {
             InterruptGuard guard;
             if (g_control.PreparationBusy()) return PatternRequestStatus::Full;
+#ifdef BROTRACKER_PATTERN_SD_PREPARE
+            if (!preview && g_live_visit.Active()) return PatternRequestStatus::Full;
+#endif
             source = g_control.CapturePreparation();
         }
         const auto* pending = source.pending && source.pending == g_working.pending_id
@@ -917,7 +1015,7 @@ namespace
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
         if (!std::strncmp(line,kTargetBlockPrefix,sizeof(kTargetBlockPrefix)-1)) {
             TargetCellBlock block;
-            if (!g_link.Framed() || !ParseTargetCellBlock({line,used},block)) {
+            if (!BinaryReady() || !ParseTargetCellBlock({line,used},block)) {
                 TargetReply("MALFORMED",{}); return;
             }
             const auto incoming=g_usb_targets.incoming;
@@ -1074,6 +1172,9 @@ namespace
         if(g_publication.Busy()) return "publication";
         if(g_preview.Busy()) return "preview";
         if(g_pattern_transfer.HasData()) return "readback";
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+        if(g_binary_application.readback.Active()) return "readback";
+#endif
         return StorageControlBlock(allow_paused);
     }
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
@@ -1096,7 +1197,9 @@ namespace
             g_btt_load.NewSessionPending()?"session-checkpoint-pending":g_btt_load.reason(),(unsigned long)g_btt_load.pattern_id(),
             (unsigned long)g_btt_load.tempo(),g_btt_load.omitted(),unsigned(g_btt_load.RetainsTune()));
         (void)QueueLine(reply);
-        std::snprintf(reply,sizeof(reply),"BTBTT1 PRIVATE 1 %u %u %u\n",unsigned(g_btt_load.PrivateCleanupCode()),unsigned(g_btt_load.PrivateCleanupPending()),g_btt_load.PrivateRetainedCount());
+        const auto cleanup=BinaryStorage::PrivateCleanup(g_btt_load);
+        std::snprintf(reply,sizeof(reply),"BTBTT1 PRIVATE 1 %u %u %lu\n",
+            unsigned(cleanup.code),unsigned(cleanup.pending),(unsigned long)cleanup.retained);
         (void)QueueLine(reply);
     }
     void BttSaveReply(const btt::production::SaveReport& report) {
@@ -1110,16 +1213,33 @@ namespace
             unsigned(report.committed),unsigned(pending),report.reason);
         (void)QueueLine(reply);
     }
-    void BttMedia() {
-        if(!BttIdle()){(void)QueueLine("BTBTT1 MEDIAERROR 1 not-settled\n");return;}
+    FLASHMEM BinaryStorage::MediaFacts ReadBttMedia() {
+        BinaryStorage::MediaFacts facts;
+        if(!BttIdle())return facts;
         SdReadScope lease;cid_t cid;
-        if(!lease || !SD.sdfs.card()->readCID(&cid)){(void)QueueLine("BTBTT1 MEDIAERROR 1 io\n");return;}
-        char hex[sizeof(cid)*2+1];constexpr char digits[]="0123456789abcdef";
-        const auto* bytes=reinterpret_cast<const uint8_t*>(&cid);
-        for(unsigned i=0;i<sizeof(cid);++i){hex[2*i]=digits[bytes[i]>>4];hex[2*i+1]=digits[bytes[i]&15];}
-        hex[sizeof(cid)*2]=0;char reply[128];
+        if(!lease || !SD.sdfs.card()->readCID(&cid)) {
+            facts.status=BinaryStorage::Status::Io;
+            return facts;
+        }
+        static_assert(sizeof(cid)==std::tuple_size<decltype(facts.cid)>::value);
+        std::memcpy(facts.cid.data(),&cid,sizeof(cid));
+        facts.sectors=SD.sdfs.card()->sectorCount();
+        facts.fat_type=SD.sdfs.fatType();
+        facts.sectors_per_cluster=SD.sdfs.sectorsPerCluster();
+        facts.status=BinaryStorage::Status::Ok;
+        return facts;
+    }
+    void BttMedia() {
+        const auto facts=ReadBttMedia();
+        if(facts.status!=BinaryStorage::Status::Ok) {
+            (void)QueueLine(facts.status==BinaryStorage::Status::Busy?
+                "BTBTT1 MEDIAERROR 1 not-settled\n":"BTBTT1 MEDIAERROR 1 io\n");
+            return;
+        }
+        char hex[33],reply[128];
+        BttCommitHex(facts.cid,hex);
         std::snprintf(reply,sizeof(reply),"BTBTT1 MEDIA 1 %s %lu %u %lu\n",hex,
-            (unsigned long)SD.sdfs.card()->sectorCount(),unsigned(SD.sdfs.fatType()),(unsigned long)SD.sdfs.sectorsPerCluster());
+            (unsigned long)facts.sectors,unsigned(facts.fat_type),(unsigned long)facts.sectors_per_cluster);
         (void)QueueLine(reply);
     }
     BTT_FLASHMEM("export_dispatch") bool BttExportCommand(const char* line) {
@@ -1132,23 +1252,21 @@ namespace
         }
         return true;
     }
-    BTT_FLASHMEM("export_service") void ServiceBttExport(uint32_t now) {
-        if(TxRoom(1,kBttExportLine)) {char reply[kBttExportLine];
-            if(g_btt_load.ExportPoll(now,g_protocol_connected && BttIdle(),reply))(void)QueueLine(reply);}
-    }
     BTT_FLASHMEM("context_reply") void BttContextReply() {
         static const char unsettled[] PROGMEM="BTBTT1 ERROR context-not-settled\n";
         static const char format[] PROGMEM="BTBTT1 CONTEXT 1 %lu %lu ";
-        if(!g_btt_load.RetainsTune() || g_btt_load.Busy()) {(void)QueueLine(unsettled);return;}
         char reply[kPathProtocolCapacity];
         auto pattern=g_btt_load.AcceptedPattern();
 #if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
         if(RestartReading())pattern=g_restart.pattern;
 #endif
+        const auto context=BinaryStorage::TuneContext(g_btt_load,pattern);
+        if(context.status!=BinaryStorage::Status::Ok) {(void)QueueLine(unsettled);return;}
         const auto n=std::snprintf(reply,sizeof(reply),format,
-            (unsigned long)g_btt_load.MusicalGeneration(),(unsigned long)pattern);
-        const auto* path=g_btt_load.active_path();
-        if(path[0]) {if(!EncodePathToken(path,reply+n,sizeof(reply)-n-1))return;}
+            (unsigned long)context.generation,(unsigned long)context.pattern);
+        if(!context.destination.empty()) {
+            if(!EncodePathToken(context.destination.data(),reply+n,sizeof(reply)-n-1))return;
+        }
         else std::strcpy(reply+n,"-");
         std::strcat(reply,"\n");(void)QueueLine(reply);
     }
@@ -1156,7 +1274,7 @@ namespace
         uint32_t f[5]{},digest=0;
         if(SnapshotFields(line,std::strlen(line),kBttDigestQueryPrefix,f,5) && f[0]==1) {
             const auto& facts=g_identity.Facts();
-            if(g_link.Framed() && facts.boot[0] && BulkSettled() && BttIdle() &&
+            if(BinaryReady() && facts.boot[0] && BulkSettled() && BttIdle() &&
                g_btt_load.RuntimeDigest({f[1],f[2]},f[3],f[4],Snapshot(),digest)) {
                 char reply[128];
                 static constexpr char format[] BTT_DIGEST_LITERAL=
@@ -1172,7 +1290,7 @@ namespace
         }
         BttLoadIdentity request;std::string_view path;
         if(!ParseBttDigestLoad(line,request,path))return false;
-        if(g_link.Framed() && g_btt_load.Begin(path.data(),0,BttIdle(),request))BttReply();
+        if(BinaryReady() && g_btt_load.Begin(path.data(),0,BttIdle(),request))BttReply();
         else {
             static constexpr char not_settled[] BTT_DIGEST_LITERAL="BTBTT1 ERROR digest-load-not-settled\n";
             (void)QueueLine(not_settled);
@@ -1188,7 +1306,7 @@ namespace
         const auto& facts=g_identity.Facts();
         auto proof=btt::production::StoppedLoad::BootProof::Unavailable;
         const auto status=Snapshot();
-        if(g_link.Framed() && facts.boot[0] && BulkSettled() && BttIdle() &&
+        if(BinaryReady() && facts.boot[0] && BulkSettled() && BttIdle() &&
            !g_working.pending_id && g_working.published_id==status.published_id &&
            g_working.working_id==status.working_id)
             proof=current?g_btt_load.CurrentContextDigest(f[3],f[4],g_active_pattern,g_working.working,
@@ -1259,7 +1377,7 @@ namespace
             }
         }
         {char reply[kPathProtocolCapacity];
-            if(g_btt_load.PatternExportCommand(line,g_link.State().Operation(),g_upload.Describe(),g_upload.Verified(),
+            if(g_btt_load.PatternExportCommand(line,g_binary_link->Transfer().Operation(),g_upload.Describe(),g_upload.Verified(),
                 g_protocol_connected && BulkSettled() && BttIdle(),g_storage_pattern,nullptr,
                 [](void*,const char* path,const RealtimePattern& p,uint32_t bpm){return g_pattern_files.SaveRelative(g_storage_backend,path,p,bpm);},
                 reply,sizeof(reply))){(void)QueueLine(reply);return;}
@@ -1270,7 +1388,7 @@ namespace
             }
         }
         {char reply[kPathProtocolCapacity];
-            if(g_btt_load.BindNamed(line,g_link.State().Operation(),g_upload.Describe(),g_upload.Verified(),
+            if(g_btt_load.BindNamed(line,g_binary_link->Transfer().Operation(),g_upload.Describe(),g_upload.Verified(),
                 g_protocol_connected && BulkSettled() && BttIdle(),reply,sizeof(reply))){(void)QueueLine(reply);return;}
         }
         {char reply[kPathProtocolCapacity];
@@ -1299,18 +1417,20 @@ namespace
         if(BttExportCommand(line))return;
         uint32_t map[2]{};
         if(SnapshotFields(line,std::strlen(line),"BTBTT1 MAP ",map,2) && map[0]==1 && map[1]<99) {
-            if(!g_btt_load.RetainsTune() || g_btt_load.Busy()){(void)QueueLine("BTBTT1 ERROR map-not-settled\n");return;}
             auto pattern=g_btt_load.AcceptedPattern();
 #if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
             if(RestartReading())pattern=g_restart.pattern;
 #endif
+            const auto page=BinaryStorage::TuneMap(g_btt_load,map[1],pattern);
+            if(page.status!=BinaryStorage::Status::Ok){(void)QueueLine("BTBTT1 ERROR map-not-settled\n");return;}
             char reply[192];unsigned n=std::snprintf(reply,sizeof(reply),"BTBTT1 MAP 1 %lu %lu %lu",
-                (unsigned long)g_btt_load.MusicalGeneration(),(unsigned long)pattern,(unsigned long)map[1]);
-            for(unsigned i=map[1];i<std::min<uint32_t>(99,map[1]+8);++i)n+=std::snprintf(reply+n,sizeof(reply)-n," %lu",(unsigned long)g_btt_load.StableId(i));
+                (unsigned long)page.generation,(unsigned long)page.pattern,(unsigned long)page.offset);
+            for(unsigned i=0;i<page.count;++i)n+=std::snprintf(reply+n,sizeof(reply)-n," %lu",(unsigned long)page.stable[i]);
             std::snprintf(reply+n,sizeof(reply)-n,"\n");(void)QueueLine(reply);return;
         }
         if(!std::strcmp(line,"BTBTT1 CLEANUP 1")) {
-            if(!g_btt_load.RetryPrivateCleanup(BttIdle()))(void)QueueLine("BTBTT1 ERROR cleanup-not-settled\n");
+            if(BinaryStorage::RetryPrivateCleanup(g_btt_load,BttIdle()).status!=BinaryStorage::Status::Ok)
+                (void)QueueLine("BTBTT1 ERROR cleanup-not-settled\n");
             else BttReply();return;
         }
         BttSaveRequest request;
@@ -1356,17 +1476,13 @@ namespace
         (void)QueueLine("BTBTT1 ERROR command\n");
     }
     void ServiceBttLoad() {
-        if(!TxRoom(2))return;
-        const auto before=g_btt_load.phase();
         // Active refills were serviced at the start of this foreground turn.
         if(g_streaming.RefillNeeded() || !g_streaming.BackgroundHeadroom())return;
         g_btt_load.Step(BttIdle());
-        {char reply[192];if(g_btt_load.ServiceHandoff(g_session,BttIdle(),reply,sizeof(reply),&g_session_save)) {
-            g_session_saved_valid=g_session.lineage_persisted;
-            (void)QueueLine(reply);
-        }}
-        {char reply[kPathProtocolCapacity];if(g_btt_load.NamedReply(reply,sizeof(reply)))(void)QueueLine(reply);}
-        {char reply[kPathProtocolCapacity];if(g_btt_load.TargetReply(reply,sizeof(reply)))(void)QueueLine(reply);}
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
+        if (g_btt_load.phase() == btt::production::LoadPhase::Failed)
+            CompleteBinaryRecoveryFailure();
+#endif
         if(g_btt_load.phase()==btt::production::LoadPhase::Ready) {
             bool ready;
             { InterruptGuard guard; ready=g_control.StorageReady(); }
@@ -1380,7 +1496,6 @@ namespace
             g_session_result=g_btt_load.CheckpointNew(g_session);
             g_session_saved_valid=g_session_result==PatternFileResult::Ok;
         }
-        if(checkpoint || before!=g_btt_load.phase())BttReply();
     }
     FLASHMEM BttSerialDisposition BttCommandPolicy(std::string_view line) {
         uint32_t audition_id;
@@ -1484,6 +1599,76 @@ namespace
         if(!result)g_live_visit.MarkEdited(request.expected,false);
         return result;
     }
+    FLASHMEM unsigned ApplyInstrumentDefinition(const InstrumentDefineRequest& request,
+                                                unsigned operation, bool allow_live_type) {
+        const bool relink=operation==1, replace=operation==2;
+        unsigned result;
+        const auto* prior=g_instrument_definitions.At(request.expected);
+        const bool live_type=allow_live_type && replace && prior && prior->type!=InstrumentType::Sample && (request.type==2 || request.type==3);
+        const bool ready=live_type ? g_audio_ready && Snapshot().fault==PatternFault::None :
+            g_audio_ready && !g_audition.Busy() && !StorageBlock() && g_control.StorageReady();
+        VariableRateSampleBinding prepared;prepared.type=InstrumentType::Sample;
+        prepared.reference_note=60;prepared.sample_level_percent=80;
+        if(ready && !live_type) {
+            {InterruptGuard guard;g_streaming.Publish(g_control.OutputPlayer().MidiPlayer());}
+            g_streaming.ReleaseUnused(g_selected_bindings,true);
+        }
+        const auto prior_sources=g_streaming.SourceCount();
+        const auto* existing=g_instrument_definitions.At(request.expected);
+        result=replace?(!existing?2:!ready?3:0):relink?(!existing || existing->type!=InstrumentType::Sample?2:!ready?3:0):request.expected!=g_instrument_definitions.Count() || request.expected>=99?2:!ready?3:0;
+        if(!result && request.type==1) {
+            if(!InstrumentDefinitions::ValidResource(request.resource))result=4;
+            else if(!ResourcePaths().CanAcquire(request.resource))result=9;
+            else {
+                const auto available=g_streaming.PreparePath(request.resource,prepared.sample);
+                if(available!=InstrumentAvailability::Ready)result=available==InstrumentAvailability::PathCapacity?9:available==InstrumentAvailability::ResourceUnavailable?4:6;
+            }
+        }
+        if(!result) {
+            InterruptGuard guard;
+            if(replace)result=ReplaceInstrumentDefinition(g_instrument_definitions,g_selected_bindings,request,prepared,true,
+                [&](const VariableRateSampleBinding& binding){return live_type ? g_control.OutputPlayer().MidiPlayer().ReplaceLiveInstrumentType(binding) : g_control.OutputPlayer().MidiPlayer().ReplaceInstrumentBinding(binding);});
+            else if(relink)result=RelinkSampleDefinition(g_instrument_definitions,g_selected_bindings,request,prepared,true,
+                [&](const VariableRateSampleBinding& binding){return g_control.OutputPlayer().MidiPlayer().ReplaceSampleBinding(binding);});
+            else result=CommitInstrumentDefinition(g_instrument_definitions,g_selected_bindings,request,true,
+                [&](const VariableRateSampleBinding& binding){return g_control.OutputPlayer().MidiPlayer().AppendInstrumentBinding(binding);},
+                request.type==1?&prepared:nullptr);
+            if(!result) {
+                if(live_type)g_midi.CancelChannels(g_control.OutputPlayer().MidiPlayer().TakeMidiCancelMask());
+                g_sample_availability[request.expected]=request.type==2?InstrumentAvailability::ExternalUnknown:InstrumentAvailability::Ready;
+                g_streaming.Publish(g_control.OutputPlayer().MidiPlayer());
+            }
+        }
+        if(!result && !live_type && (relink || replace))g_streaming.ReleaseUnused(g_selected_bindings,true);
+        if(result && g_streaming.SourceCount()>prior_sources)g_streaming.DiscardLast(request.resource);
+        if(result==0 && !live_type)g_session_save.Changed();
+        return result;
+    }
+    FLASHMEM unsigned RestoreLiveSlot(unsigned slot) {
+        InterruptGuard guard;
+        auto& player=g_control.OutputPlayer().MidiPlayer();
+        const auto result=g_live_visit.Restore(slot,g_instrument_definitions,g_selected_bindings,
+            [&](unsigned id,const VariableRateSampleBinding* binding) {
+                if(g_live_visit.TuningOnly(id))
+                    return !binding || player.SetSampleTuning(id,{binding->reference_note,binding->fine_tune_cents});
+                return binding?player.ReplaceLiveInstrumentBinding(*binding):player.RemoveLiveInstrumentBinding(id);
+            });
+        if(!result) {
+            g_sample_availability[slot]=g_visit_availability[slot];
+            g_midi.CancelChannels(player.TakeMidiCancelMask());
+            g_streaming.Publish(player);
+        }
+        return result;
+    }
+    FLASHMEM void LoseLiveVisit() {
+        if(!g_live_visit.Active() || g_live_rollback)return;
+        g_live_rollback=true;
+        g_live_process={};
+        if(!g_live_pending)return;
+        g_live_visit.Cancel(g_live_request.request);
+        if(g_live_preparing)g_streaming.CancelPreparation();
+        else g_live_pending=false;
+    }
     bool AuditionCommand(const char* line,std::uint32_t now) {
         std::uint32_t id=0;
         if(ParseWavAuditionCancel(line,id)) {
@@ -1513,48 +1698,18 @@ namespace
         std::uint32_t owner[6]{};
         const bool begin=SnapshotFields(line,length,"BTINS1 VISIT BEGIN ",owner,6);
         const bool end=!begin && SnapshotFields(line,length,"BTINS1 VISIT END ",owner,6);
-        if(!begin && !end && SnapshotFields(line,length,"BTINS1 VISIT RECOVER ",owner,6) && owner[0]==2 && owner[1]) {
-            const LiveInstrumentVisit::ProcessIdentity process{owner[2],owner[3],owner[4],owner[5]};
-            unsigned result=2;
-            if(g_protocol_connected && !g_live_pending && g_live_process==LiveInstrumentVisit::ProcessIdentity{}) {
-                if(g_live_recovered_ticket==owner[1] && g_live_recovery_process==process)result=0;
-                else if(g_live_recovery_ticket==owner[1] && g_live_visit.Active()) {
-                    result=g_live_visit.RecoverAbandoned(g_live_visit.Identity(),process,g_instrument_definitions,g_selected_bindings,
-                        [&](unsigned slot,const VariableRateSampleBinding* binding) {
-                            InterruptGuard guard;
-                            auto& player=g_control.OutputPlayer().MidiPlayer();
-                            const bool restored=g_live_visit.TuningOnly(slot)?
-                                !binding || player.SetSampleTuning(slot,{binding->reference_note,binding->fine_tune_cents}):
-                                binding?player.ReplaceLiveInstrumentBinding(*binding):player.RemoveLiveInstrumentBinding(slot);
-                            if(restored)g_sample_availability[slot]=g_visit_availability[slot];
-                            return restored;
-                        });
-                    {
-                        InterruptGuard guard;
-                        g_midi.CancelChannels(g_control.OutputPlayer().MidiPlayer().TakeMidiCancelMask());
-                        g_streaming.Publish(g_control.OutputPlayer().MidiPlayer());
-                    }
-                    if(!result) {
-                        g_live_recovery_process=process;g_live_recovered_ticket=owner[1];
-                        g_streaming.UnpinRollback();
-                    }
-                }
-            }
-            std::snprintf(reply,sizeof(reply),"BTINS1 VISIT %s 1 %lu\n",result?"ABANDONED":"RECOVERED",(unsigned long)owner[1]);
-            (void)QueueLine(reply);return true;
-        }
         if((begin || end) && owner[0]==2 && owner[1]) {
             const LiveInstrumentVisit::ProcessIdentity process{owner[2],owner[3],owner[4],owner[5]};
             bool ok=false;
-            if(g_protocol_connected && process!=LiveInstrumentVisit::ProcessIdentity{}) {
+            if(g_protocol_connected && !g_live_rollback && process!=LiveInstrumentVisit::ProcessIdentity{}) {
                 if(begin) {
                     const bool fresh=!g_live_visit.Active();
-                    ok=(!fresh || g_live_recovery_ticket!=UINT32_MAX) &&
+                    ok=!Snapshot().pending_target_id && !g_publication.Submitted() &&
                         (!g_live_pending || (g_live_visit.OwnedBy(process) && g_live_visit.Identity()==owner[1])) &&
                         g_live_visit.Begin(owner[1],g_instrument_definitions,g_selected_bindings,process);
                     if(ok) {
                         g_live_process=process;
-                        if(fresh){++g_live_recovery_ticket;g_streaming.PinRollback(g_live_visit.OriginalBindings());std::copy_n(g_sample_availability,99,g_visit_availability);g_last_live_request={};}
+                        if(fresh){g_streaming.PinRollback(g_live_visit.OriginalBindings());std::copy_n(g_sample_availability,99,g_visit_availability);g_last_live_request={};}
                     }
                 } else if(!g_live_pending) {
                     bool changed=false;
@@ -1581,7 +1736,9 @@ namespace
         }
         if(SnapshotFields(line,length,"BTINS1 VISIT BEGIN ",fields,2) && fields[0]==1 && fields[1]) {
             const bool fresh=g_live_visit.Identity()!=fields[1];
-            const bool ok=g_protocol_connected && !g_live_pending && g_live_visit.Begin(fields[1],g_instrument_definitions,g_selected_bindings);
+            const bool ok=g_protocol_connected && !g_live_rollback && !Snapshot().pending_target_id &&
+                !g_publication.Submitted() && !g_live_pending &&
+                g_live_visit.Begin(fields[1],g_instrument_definitions,g_selected_bindings);
             if(ok && fresh){g_streaming.PinRollback(g_live_visit.OriginalBindings());std::copy_n(g_sample_availability,99,g_visit_availability);g_last_live_request={};}
             std::snprintf(reply,sizeof(reply),"BTINS1 VISIT %s 1 %lu\n",ok?"READY":"BUSY",(unsigned long)fields[1]);(void)QueueLine(reply);return true;
         }
@@ -1611,14 +1768,7 @@ namespace
                 else {g_last_live_request=g_live_request;g_last_live_result=7;g_live_pending=false;LiveReply(g_live_request.request,7);}
             }
             unsigned result;
-            {InterruptGuard guard;result=g_live_visit.Restore(fields[2],g_instrument_definitions,g_selected_bindings,
-                [&](unsigned slot,const VariableRateSampleBinding* binding){
-                    auto& player=g_control.OutputPlayer().MidiPlayer();
-                    if(g_live_visit.TuningOnly(slot))
-                        return !binding || player.SetSampleTuning(slot,{binding->reference_note,binding->fine_tune_cents});
-                    return binding?player.ReplaceLiveInstrumentBinding(*binding):player.RemoveLiveInstrumentBinding(slot);
-                });
-                if(!result){g_sample_availability[fields[2]]=g_visit_availability[fields[2]];g_midi.CancelChannels(g_control.OutputPlayer().MidiPlayer().TakeMidiCancelMask());g_streaming.Publish(g_control.OutputPlayer().MidiPlayer());}}
+            if(!g_live_rollback)result=RestoreLiveSlot(fields[2]);
             LiveReply(fields[1],result,fields[2]);return true;
         }
         if(std::strncmp(line,"BTINS1 EDIT ",12))return false;
@@ -1701,7 +1851,7 @@ namespace
         const auto capacity=g_waveform.pending==Reply::Data
             ? 40+(playing?kWaveformPlayingBytes:kWaveformIdleBytes)*2 : g_waveform.fingerprint?230:96;
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-        if((!g_link.Legacy()&&!g_link.Framed())||!g_tx.Room(1,capacity))return;
+        if(!BinaryReady()||!g_tx.Room(1,capacity))return;
 #else
         if(ProtocolCapacity()<static_cast<int>(capacity))return;
 #endif
@@ -1741,13 +1891,17 @@ namespace
         // Only enter an idle TX lane with room for the entire bounded line.
         // A host cannot grant the next credit before it receives this line.
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-        if(g_tx.PushSpan(reply,unsigned(size)))g_waveform.Sent(bytes);
+        (void)size;
+        (void)bytes;
 #else
         if(WriteProtocol(reinterpret_cast<const std::uint8_t*>(reply),size)==size)g_waveform.Sent(bytes);
         else g_waveform={};
 #endif
     }
     void ReportAuditionResult() {
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+        g_binary_application.AuditionResult();
+#else
         if(!TxRoom(1))return;
         unsigned result;
         const auto id=g_audition.TakeResult(result);
@@ -1756,11 +1910,24 @@ namespace
             std::snprintf(reply,sizeof(reply),"BTWAV1 RESULT 1 %lu %u\n",(unsigned long)id,result);
             (void)QueueLine(reply);
         }
+#endif
     }
     void ServiceLiveJobs(bool refill_serviced) {
         g_audition.CheckDeadline(millis());
         g_audition.CheckPlayback();
         ReportAuditionResult();
+        if(g_live_rollback && !g_live_pending) {
+            if(!refill_serviced && g_live_visit.RollbackNext(RestoreLiveSlot)) {
+                g_streaming.UnpinRollback();
+                g_live_rollback=false;
+            }
+            return;
+        }
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+        // The typed owner pins the finished page through every outgoing fragment.
+        if (BinaryReady() && g_binary_application.browse.Pending() &&
+            !g_audition.Busy() && !g_live_pending) return;
+#endif
         if(g_streaming.RefillNeeded(kAuditionStreamChannel) ||
             !g_streaming.BackgroundHeadroom(BackgroundReserve(),kAuditionStreamChannel) ||
             !TxRoom(2*kPatternListPageSize+3,kTxBatchBytes))return;
@@ -1784,14 +1951,26 @@ namespace
                     else result=prepared==InstrumentAvailability::PathCapacity?9:prepared==InstrumentAvailability::ResourceUnavailable?4:6;
                 }
                 (void)g_streaming.AcknowledgePreparation();
-                g_last_live_request=g_live_request;g_last_live_result=result;g_live_pending=false;g_live_preparing=false;LiveReply(g_live_request.request,result,g_live_request.expected);
+                g_last_live_request=g_live_request;g_last_live_result=result;g_live_pending=false;g_live_preparing=false;
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
+                if(!g_live_rollback) LiveReply(g_live_request.request,result,g_live_request.expected);
+#endif
             }
         } else if(g_live_browser.Busy())g_live_browser.Step();
         else if(!g_live_browser.Done() && !g_streaming.ReclaimOne(g_selected_bindings)) {
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+            g_binary_application.ServiceWave(refill_serviced);
+#else
             ServiceWaveform(refill_serviced);
+#endif
             return;
         }
         const auto elapsed=micros()-began;++g_live_steps;g_live_max_us=std::max(g_live_max_us,elapsed);
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+        // A disconnected job may finish before the binary owner sees a new
+        // epoch. Release its page without generating an obsolete reply.
+        if (!BinaryReady() && g_live_browser.Done()) g_live_browser.Consumed();
+#else
         if(g_live_browser.Done()) {
             const auto& request=g_live_browser.Request();const auto& page=g_live_browser.Page();char line[kPathProtocolCapacity];
             if(g_live_browser.Result()!=WavDirectoryResult::Ok){std::snprintf(line,sizeof(line),"BTSTORE1 WAVERROR %u %lu %u\n",request.version,(unsigned long)request.request,unsigned(g_live_browser.Result()));(void)QueueLine(line);}
@@ -1804,6 +1983,7 @@ namespace
             }
             g_live_browser.Consumed();
         }
+#endif
     }
 #endif
     void StorageCommand(const char* line,std::uint32_t now) {
@@ -1935,11 +2115,21 @@ namespace
             result=g_pattern_files.ReplaceDevelopmentPattern3(g_storage_backend,g_storage_pattern);
         } else {
             std::uint32_t tempo=0;
+            BinaryStorage::Query request{BinaryStorage::Operation::LoadDevelopmentPattern};
+            request.directory=selection.stem;
             if(op==StorageOperation::Load && !explicit_path && selection.IsNone()) {
-                MakeStoredDevelopmentPattern(g_storage_pattern,0);if(new_pattern)g_storage_pattern.active_rows=new_rows;tempo=kDefaultTempo;result=PatternFileResult::Ok;
-            } else if(op==StorageOperation::Restore) result=g_pattern_files.Load(g_storage_backend,kSessionPath,PatternFileKind::Session,g_storage_pattern,tempo);
-            else result=explicit_path?g_pattern_files.LoadRelative(g_storage_backend,path_request.path,g_storage_pattern,tempo):
-                g_pattern_files.LoadDevelopment(g_storage_backend,selection.stem,g_storage_pattern,tempo);
+                request.operation=BinaryStorage::Operation::BlankRuntimePattern;
+                request.offset=new_pattern?new_rows:0;
+                request.directory={};
+            } else if(op==StorageOperation::Restore) {
+                request.operation=BinaryStorage::Operation::RestoreRuntimePattern;
+                request.directory={};
+            } else if(explicit_path) {
+                request.operation=BinaryStorage::Operation::ApplyPatternFile;
+                request.directory=path_request.path;
+            }
+            result=BinaryStorage::ReadRuntimePattern(request,g_pattern_files,g_storage_backend,
+                g_storage_pattern,tempo,[](RealtimePattern& dst){MakeStoredDevelopmentPattern(dst,0);});
             if(result==PatternFileResult::Ok) {
                 if(StorageControlBlock() || !StageStoredPattern(g_publication,g_storage_pattern,tempo,now)) {
                     StorageReply(operation,"busy-or-identity-exhausted");return;
@@ -1982,6 +2172,7 @@ namespace
                 { InterruptGuard guard; accepted = g_control.Submit(request); }
                 if (accepted != PatternRequestStatus::Accepted) (void)QueueLine("BTTEST1 ERROR request-overflow\n");
     }
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
     FLASHMEM void DispatchProtocolLine(char* line,std::size_t used,bool overflow,std::uint32_t now,const PatternBringUpStatus& status)
     {
 #ifdef BROTRACKER_USB_PATTERN_TARGET
@@ -2019,7 +2210,6 @@ namespace
         };
         do {
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-            if(!overflow && !std::strncmp(line,"BTBULK1",7) && g_link.Entry(line,g_identity.Facts().boot,BulkSettled(),BulkDrained(),now))break;
 #endif
             if (overflow) {
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
@@ -2093,7 +2283,7 @@ namespace
 #endif
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
                     g_audition.Cancel();
-                    g_live_process={};
+                    LoseLiveVisit();
                     {
                         InterruptGuard guard;
                         std::uint16_t discarded[8]{};
@@ -2143,45 +2333,7 @@ namespace
                     if(replace?ParseInstrumentReplace(line,used,request):relink?ParseInstrumentRelink(line,used,request):ParseInstrumentDefine(line,used,request)) {
                         if(operation==g_last_definition_operation && request.request==g_last_define.request && request.expected==g_last_define.expected && request.type==g_last_define.type && !std::strcmp(request.resource,g_last_define.resource))result=g_last_define_result;
                         else {
-                            const auto* prior=g_instrument_definitions.At(request.expected);
-                            const bool live_type=replace && prior && prior->type!=InstrumentType::Sample && (request.type==2 || request.type==3);
-                            const bool ready=live_type ? g_audio_ready && Snapshot().fault==PatternFault::None :
-                                g_audio_ready && !g_audition.Busy() && !StorageBlock() && g_control.StorageReady();
-                            VariableRateSampleBinding prepared;prepared.type=InstrumentType::Sample;
-                            prepared.reference_note=60;prepared.sample_level_percent=80;
-                            if(ready && !live_type) {
-                                {InterruptGuard guard;g_streaming.Publish(g_control.OutputPlayer().MidiPlayer());}
-                                g_streaming.ReleaseUnused(g_selected_bindings,true);
-                            }
-                            const auto prior_sources=g_streaming.SourceCount();
-                            const auto* existing=g_instrument_definitions.At(request.expected);
-                            result=replace?(!existing?2:!ready?3:0):relink?(!existing || existing->type!=InstrumentType::Sample?2:!ready?3:0):request.expected!=g_instrument_definitions.Count() || request.expected>=99?2:!ready?3:0;
-                            if(!result && request.type==1) {
-                                if(!InstrumentDefinitions::ValidResource(request.resource))result=4;
-                                else if(!ResourcePaths().CanAcquire(request.resource))result=9;
-                                else {
-                                    const auto available=g_streaming.PreparePath(request.resource,prepared.sample);
-                                    if(available!=InstrumentAvailability::Ready)result=available==InstrumentAvailability::PathCapacity?9:available==InstrumentAvailability::ResourceUnavailable?4:6;
-                                }
-                            }
-                            if(!result) {
-                                InterruptGuard guard;
-                                if(replace)result=ReplaceInstrumentDefinition(g_instrument_definitions,g_selected_bindings,request,prepared,true,
-                                    [&](const VariableRateSampleBinding& binding){return live_type ? g_control.OutputPlayer().MidiPlayer().ReplaceLiveInstrumentType(binding) : g_control.OutputPlayer().MidiPlayer().ReplaceInstrumentBinding(binding);});
-                                else if(relink)result=RelinkSampleDefinition(g_instrument_definitions,g_selected_bindings,request,prepared,true,
-                                    [&](const VariableRateSampleBinding& binding){return g_control.OutputPlayer().MidiPlayer().ReplaceSampleBinding(binding);});
-                                else result=CommitInstrumentDefinition(g_instrument_definitions,g_selected_bindings,request,true,
-                                    [&](const VariableRateSampleBinding& binding){return g_control.OutputPlayer().MidiPlayer().AppendInstrumentBinding(binding);},
-                                    request.type==1?&prepared:nullptr);
-                                if(!result) {
-                                    if(live_type)g_midi.CancelChannels(g_control.OutputPlayer().MidiPlayer().TakeMidiCancelMask());
-                                    g_sample_availability[request.expected]=request.type==2?InstrumentAvailability::ExternalUnknown:InstrumentAvailability::Ready;
-                                    g_streaming.Publish(g_control.OutputPlayer().MidiPlayer());
-                                }
-                            }
-                            if(!result && !live_type && (relink || replace))g_streaming.ReleaseUnused(g_selected_bindings,true);
-                            if(result && g_streaming.SourceCount()>prior_sources)g_streaming.DiscardLast(request.resource);
-                            if(result==0 && !live_type)g_session_save.Changed();
+                            result=ApplyInstrumentDefinition(request,operation,true);
                             g_last_definition_operation=operation;g_last_define=request;g_last_define_result=result;g_last_define_count=g_instrument_definitions.Count();
                         }
                     }
@@ -2487,12 +2639,727 @@ namespace
             else (void)QueueLine("BTTEST1 ERROR command\n");
         } while(false);
     }
+#endif
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-    void LinkRouting::Command(Bulk::Bytes b){DispatchProtocolLine(reinterpret_cast<char*>(const_cast<uint8_t*>(b.data)),b.size,false,millis(),Snapshot());}
-    bool BulkDrained(){
-        return !g_tx.Count()&&!g_telemetry.HasData()&&!g_pattern_transfer.HasData() &&
-            !g_wav_inspection_report.HasData()&&!g_preparation_report.HasData()&&!g_preparation_report3.HasData();
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
+    struct BinarySessionStorage final : BinarySession::Storage {
+        uint64_t epoch = 0;
+        BinaryUsb::RequestId request = 0;
+        BinarySession::Status result = BinarySession::Status::OutcomeUnknown;
+
+        bool CheckpointBacking(uint32_t crc) const noexcept override { return g_btt_load.CheckpointBacking(crc); }
+        bool InspectCanonical(CompleteSessionInfo& info, uint32_t& stamp, unsigned& ordinal) noexcept override {
+            return g_btt_load.InspectCanonical(info, stamp, ordinal);
+        }
+        bool BeginCanonical(uint32_t pattern, uint32_t stamp, bool ready) noexcept override {
+            return g_btt_load.BeginCanonical(pattern, stamp, ready);
+        }
+        void CorrelateRecovery(uint64_t owner, BinaryUsb::RequestId id) noexcept override {
+            epoch = owner;
+            request = id;
+            result = BinarySession::Status::Pending;
+        }
+        BinarySession::Status RecoveryStatus(uint64_t owner, BinaryUsb::RequestId id) const noexcept override {
+            return owner == epoch && id == request ? result : BinarySession::Status::OutcomeUnknown;
+        }
+        void Complete(bool success) {
+            if (result == BinarySession::Status::Pending)
+                result = success ? BinarySession::Status::Completed : BinarySession::Status::Rejected;
+        }
+        FLASHMEM BinarySession::Status Integrity(bool boot, uint32_t generation, uint32_t pattern,
+                                                uint32_t& digest) noexcept override {
+            using Proof = btt::production::StoppedLoad::BootProof;
+            using Status = BinarySession::Status;
+            const auto state = Snapshot();
+            if (g_working.pending_id || g_working.published_id != state.published_id ||
+                g_working.working_id != state.working_id) return Status::Rejected;
+            const auto proof = boot ?
+                g_btt_load.BootContextDigest(generation, pattern, g_active_pattern, g_working.working,
+                                            g_published_tempo, state, digest) :
+                g_btt_load.CurrentContextDigest(generation, pattern, g_active_pattern, g_working.working,
+                                               g_published_tempo, state, g_instrument_definitions,
+                                               g_selected_bindings, digest,
+                                               g_session_saved_valid && g_session.lineage_persisted);
+            if (proof == Proof::Diverged) return Status::Diverged;
+            return proof == Proof::Matched && BulkSettled() ? Status::Completed : Status::Rejected;
+        }
+    } g_binary_session_storage;
+
+    void CompleteBinaryRecoveryFailure() { g_binary_session_storage.Complete(false); }
+#endif
+
+    BinaryPattern::Context BinaryPatternContext() {
+        return {g_usb_targets.active_context, g_usb_targets.active_pattern, g_working.working_id};
     }
+
+    FLASHMEM bool BinaryApplication::Receive(const BinaryUsb::Frame& frame) {
+        if (packet.frame.message != BinaryUsb::Message::Invalid) return false;
+        // A stream of new requests must yield to a settled audio mutation.
+        if (transport.Pending() && transport.SendResult(*g_binary_device, packet, Snapshot(),
+                [](const BinaryUsb::Frame&) { return true; })) return false;
+        Dispatch(frame, millis());
+        return true;
+    }
+
+    FLASHMEM void BinaryApplication::Storage(const BinaryUsb::Frame& frame, uint32_t now) {
+        using namespace BinaryStorage;
+        auto& device = *g_binary_device;
+        Query query;
+        if (Admit(device, frame, query) != BinaryUsb::Result::Accepted) return;
+        const auto id = frame.request;
+        const auto epoch = frame.epoch;
+        const auto operation = query.operation;
+        const auto pattern = RestartReading() ? g_restart.pattern : g_btt_load.AcceptedPattern();
+        switch (operation) {
+        case Operation::SdStatus:
+        case Operation::WaitReady:
+            if (readiness.Begin(operation, id, epoch, now)) return;
+            break;
+        case Operation::InspectTune:
+            if (inspection.Begin(query, id, epoch, !ContextProtected() && BulkSettled() && BttIdle())) return;
+            WriteInspection(device, packet, id, epoch, {id, BttTargetStatus::Busy});
+            break;
+        case Operation::BindTune: {
+            const auto outcome = BindTune(g_btt_load, query, g_binary_link->Transfer().Operation(),
+                g_upload.Describe(), g_upload.Verified(), !ContextProtected() && BulkSettled() && BttIdle());
+            WriteNamedReply(device, packet, id, epoch, operation, outcome);
+            break;
+        }
+        case Operation::TuneOutcome:
+            WriteNamedReply(device, packet, id, epoch, operation, TuneOutcome(g_btt_load, query.named.operation));
+            break;
+        case Operation::PatternList:
+        case Operation::TuneList:
+        case Operation::SampleList: {
+            static_assert(11+kPatternListPageSize*(2+std::max(kDevelopmentNameMaximum,kWavNameMaximum))<=Bulk::kPayload);
+            PatternDirectoryPage directory;
+            const auto status=!StorageBlock() && Snapshot().transport==PatternTransportState::Stopped
+                ? ReadList(g_storage_backend,query,directory) : Status::Busy;
+            if(WritePage(device,packet,id,epoch,operation,{status,directory.next,0,0,directory.done},0,true,true))
+                for(unsigned i=0;i<directory.count;++i)Append(packet,{directory.names[i]});
+            break;
+        }
+        case Operation::SampleBrowse: {
+            const bool ready = g_live_visit.Active() ||
+                (!StorageBlock() && Snapshot().transport == PatternTransportState::Stopped);
+            if (browse.Begin(query, id, epoch, ready)) return;
+            WritePage(device, packet, id, epoch, operation, {Status::Busy}, 0, true, true);
+            break;
+        }
+        case Operation::TuneMap:
+            WriteTuneMap(device, packet, id, epoch, TuneMap(g_btt_load, query.offset, pattern));
+            break;
+        case Operation::TuneContext:
+            WriteTuneContext(device, packet, id, epoch, TuneContext(g_btt_load, pattern));
+            break;
+        case Operation::CleanupState:
+            WriteCleanup(device, packet, id, epoch, operation, PrivateCleanup(g_btt_load));
+            break;
+        case Operation::CleanupRetry:
+            WriteCleanup(device, packet, id, epoch, operation, RetryPrivateCleanup(g_btt_load, BttIdle()));
+            break;
+        case Operation::Media:
+            WriteMedia(device, packet, id, epoch, ReadBttMedia());
+            break;
+        case Operation::LoadTune:
+        case Operation::NewTune: {
+            const bool ready = !ContextProtected() && BulkSettled() && BttIdle();
+            // The complete RAM Tune is checkpointed by BTX before replacement.
+            // The stopped loader checkpoints the new lineage after publication.
+            if (load.Begin(query, id, epoch, ready)) return;
+            WriteLoadReply(device, packet, id, epoch, operation, LoadStatus::Rejected, id, 0, 0);
+            break;
+        }
+        case Operation::CancelLoad:
+            WriteLoadReply(device, packet, id, epoch, operation, load.Cancel(query, epoch), query.offset, 0, 0);
+            break;
+        case Operation::ReadPatternFile: {
+            const bool ready = !readback.Active() && BulkSettled() && BttIdle();
+            const auto result = OpenPatternFile(query, id, epoch, ready, now, BinaryPatternContext(),
+                g_pattern_files, g_storage_backend, g_storage_pattern, readback);
+            if (result == PatternFileResult::Ok) {
+                file_read = true;
+                return;
+            }
+            WritePatternFileFailure(device, packet, id, epoch, result);
+            break;
+        }
+        case Operation::CancelPatternRead:
+            WriteLoadReply(device, packet, id, epoch, operation,
+                           file_read ? CancelPatternRead(device, query, epoch, readback) :
+                               LoadStatus::OutcomeUnknown, query.offset, 0, 0);
+            if (!readback.Active()) file_read = false;
+            break;
+        case Operation::LoadDevelopmentPattern:
+        case Operation::BlankRuntimePattern:
+        case Operation::ApplyPatternFile:
+        case Operation::RestoreRuntimePattern: {
+            auto result = PatternFileResult::Busy;
+            if (!ContextProtected() && !readback.Active() && !StorageBlock() && !g_storage_ready_wait.Active()) {
+                uint32_t tempo = 0;
+                result = ReadRuntimePattern(query, g_pattern_files, g_storage_backend,
+                    g_storage_pattern, tempo, [](RealtimePattern& dst) { MakeStoredDevelopmentPattern(dst, 0); });
+                if (result == PatternFileResult::Ok) {
+                    result = PatternFileResult::Busy;
+                    if (!StorageControlBlock() && StageStoredPattern(g_publication, g_storage_pattern, tempo, now)) {
+                        g_publication_origin = Snapshot().pattern_context;
+                        if (SubmitPatternTransfer(g_publication, false) == PatternRequestStatus::Accepted) {
+                            g_storage_restore_id = g_publication.Identity();
+                            runtime_request = frame;
+                            runtime_request.body = {};
+                            runtime_operation = operation;
+                            runtime_completed = false;
+                            WriteRuntimePatternReply(device, packet, id, epoch, operation,
+                                {RuntimePatternState::Submitted, PatternFileResult::Ok, g_storage_restore_id});
+                            return;
+                        }
+                        g_publication.Finish();
+                    }
+                }
+            }
+            WriteRuntimePatternReply(device, packet, id, epoch, operation,
+                {RuntimePatternState::Rejected, result, 0});
+            break;
+        }
+        default:
+            break;
+        }
+        device.FinishStorage(epoch, id);
+    }
+
+    uint8_t BinaryMidiOutput() {
+        return uint8_t(unsigned(g_midi.Available()) | unsigned(g_midi.Faulted()) << 1 |
+            unsigned(g_midi.PendingCleanup()) << 2 | unsigned(g_midi.Reason()) << 3);
+    }
+
+    FLASHMEM bool OfferBinaryStartupReport() {
+        auto& device=*g_binary_device;
+        auto& app=g_binary_application;
+        if(!app.startup_reports.Pending(device.ReadyEpoch(),2,3))return false;
+        const auto prepare=[](const SdWavPreparation& source,const char* path) {
+            return BinaryTransport::Preparation{path,source.view.frame_count,source.capacity,source.address,
+                source.view.sample_rate_hz,source.pcm_checksum,uint8_t(source.result.status),
+                source.result.load_status,source.attempted,source.sd_ready,source.checksum_valid};
+        };
+        const BinaryTransport::Preparation reports[]={
+            prepare(g_preparation,kDevelopmentWavPaths[1]),prepare(g_preparation3,kDevelopmentWavPaths[2])
+        };
+        return app.startup_reports.Step(device,app.packet,reports,2,g_wav_inspection,kDevelopmentWavPaths,3,
+                                        [](const BinaryUsb::Frame&){return true;});
+    }
+
+    FLASHMEM BinaryTransport::DeviceStatus BinaryDeviceStatus() {
+        const auto facts = g_output.Facts(g_identity.Facts());
+        BinaryTransport::DeviceStatus status;
+        std::copy_n(facts.board, status.board.size(), status.board.begin());
+        status.route = facts.route;
+        status.initialization = facts.audio;
+        status.swap_channels = g_output.SwapChannels();
+        InterruptGuard guard;
+        status.midi_output = BinaryMidiOutput();
+        return status;
+    }
+
+    FLASHMEM void BinaryDiagnostics(BinaryTransport::Diagnostics& diagnostics) {
+        diagnostics.reads = g_streaming.reads;
+        diagnostics.io_errors = g_streaming.io_errors;
+        diagnostics.p99_us = g_streaming.P99();
+        diagnostics.max_read_us = g_streaming.max_read_us;
+        diagnostics.stale_reads = g_streaming.stale_reads;
+        diagnostics.download_steps = g_download.ReadSteps();
+        diagnostics.download_read_us = g_download.MaxReadUs();
+        diagnostics.download_acquire_us = g_download.MaxAcquireUs();
+        diagnostics.path_bytes = ResourcePaths().UsedBytes();
+        diagnostics.paths = ResourcePaths().UniqueCount();
+        diagnostics.path_capacity = kResourcePathBytes;
+        diagnostics.path_limit = kResourcePathEntries;
+        diagnostics.job_steps = g_live_steps;
+        diagnostics.job_max_us = g_live_max_us;
+        diagnostics.allocation_failures = Snapshot().allocation_failures;
+        diagnostics.audio_blocks = AudioMemoryUsage();
+        diagnostics.peak_audio_blocks = AudioMemoryUsageMax();
+        for (unsigned i = 0; i < diagnostics.voices.size(); ++i) {
+            const auto v = g_streaming.Snapshot(i);
+            diagnostics.voices[i] = {v.position, v.underruns, v.eofs, v.min_ready, v.hash, bool(v.sample)};
+        }
+        InterruptGuard guard;
+        const auto& c = g_midi.counters;
+        diagnostics.midi_submitted = c.submitted;
+        diagnostics.midi_busy = c.busy;
+        diagnostics.midi_late = c.late;
+        diagnostics.midi_overflow = c.overflow;
+        diagnostics.midi_disconnect = c.disconnect;
+        diagnostics.midi_max_lateness_us = c.max_lateness_us;
+        diagnostics.midi_cleanup = c.cleanup_submitted;
+        diagnostics.midi_transport_failure = c.transport_failure;
+        diagnostics.midi_transfers = c.transfers;
+        diagnostics.midi_queued = g_midi.Queued();
+        diagnostics.midi_output = BinaryMidiOutput();
+    }
+
+    FLASHMEM PatternRequestStatus BinaryApplication::Submit(void*, const PatternPublication& publication,
+                                                           const BinaryPattern::Begin& begin) {
+        const bool target = begin.kind == BinaryPattern::Kind::Target;
+        const bool preview = begin.kind == BinaryPattern::Kind::Sparse || begin.kind == BinaryPattern::Kind::Preview;
+        if (target) g_usb_targets.incoming = {begin.identity, begin.base.activation, begin.target_pattern, begin.entry};
+        else if (preview) {
+            g_preview_origin = begin.base.activation;
+            g_preview_contextual = true;
+        } else g_publication_origin = begin.base.activation;
+        const auto result = SubmitPatternTransfer(publication, preview, target);
+        if (target && result != PatternRequestStatus::Accepted)
+            g_usb_targets.DiscardIncoming(result == PatternRequestStatus::StalePreparation ?
+                PatternPlayerStatus::StalePreparation : PatternPlayerStatus::InvalidTransportState);
+        return result;
+    }
+
+    FLASHMEM void BinaryApplication::Pattern(const BinaryUsb::Frame& frame, uint32_t now) {
+        using BinaryUsb::Message;
+        using BinaryUsb::Result;
+        using Kind = BinaryPattern::Kind;
+        auto& device = *g_binary_device;
+        const bool opening = frame.message == Message::PatternBegin;
+        BinaryPattern::Begin begin;
+        uint32_t identity = pattern.identity();
+        if (opening) {
+            if (!BinaryPattern::ReadBegin(frame, begin)) return;
+            identity = begin.identity;
+            const auto admitted = device.AdmitPattern(frame);
+            if (admitted != Result::Accepted) {
+                if (admitted == Result::Busy) {
+                    BinaryPattern::WriteStatus(packet, frame.request, identity, admitted, PublicationStatus::Busy);
+                    packet.frame.epoch = frame.epoch;
+                }
+                return;
+            }
+        } else if (!pattern.Owns(frame)) return;
+
+        const auto kind = opening ? begin.kind : pattern.kind();
+        const auto state = Snapshot();
+        const bool exclusive = kind == Kind::Publication || kind == Kind::Target;
+        const bool blocked = readback.Active() || g_storage_restore_id || g_btt_load.Busy() ||
+            g_btt_load.HandoffActive() || g_btt_load.UploadOwned() || g_btt_load.PlaybackBlocked() ||
+            (kind == Kind::Publication && ContextProtected()) ||
+            (kind == Kind::Target && g_binary_link->PendingStop().request) ||
+            (opening && (exclusive ? g_publication.Busy() : g_preview.Busy()));
+        const auto status = pattern.Receive(device, frame, BinaryPatternContext(), state.transport,
+            g_working.working, blocked, now, Submit, nullptr);
+        if (status == PublicationStatus::Receiving && !opening) return;
+        const auto code = status == PublicationStatus::Receiving ? Result::Accepted :
+            status == PublicationStatus::Ready ? Result::Completed :
+            status == PublicationStatus::Busy ? Result::Busy : Result::Stale;
+        BinaryPattern::WriteStatus(packet, frame.request, identity, code, status);
+        packet.frame.epoch = frame.epoch;
+        if (status != PublicationStatus::Receiving)
+            device.FinishPattern(frame.epoch, frame.request);
+    }
+
+    FLASHMEM void BinaryApplication::Applied(const PatternAppliedRequest& applied) {
+        if (!BinaryReady()) return;
+        using Request = PatternRequest;
+        BinaryPattern::Notice notice;
+        notice.phase = applied.request;
+        notice.result = applied.result;
+        notice.identity = applied.publication_id;
+        notice.activation = applied.context;
+        notice.pattern = g_usb_targets.active_pattern;
+        switch (applied.request) {
+        case Request::Target:
+        case Request::TargetCanceled:
+            notice.pattern = g_usb_targets.latest.target.pattern;
+            notice.replacement = g_usb_targets.latest.replacement_id;
+            break;
+        case Request::TransitionCommitted:
+            notice.activation = g_usb_targets.committed_context;
+            notice.outgoing = g_usb_targets.committed_outgoing_edit;
+            notice.occurrence = g_usb_targets.occurrence;
+            break;
+        case Request::Replace:
+            notice.activation = g_usb_targets.active_context;
+            break;
+        case Request::Preview:
+        case Request::PreviewApplied:
+        case Request::PreviewSuperseded:
+        case Request::PreviewOutgoing:
+            break;
+        default:
+            return;
+        }
+        // The acknowledgement drain reserves FIFO space before popping audio
+        // notifications. Reuse its existing storage for binary notice records.
+        g_tx.PushSpan(reinterpret_cast<const char*>(&notice), sizeof(notice));
+    }
+
+    FLASHMEM void BinaryApplication::Visit(const BinaryUsb::Frame& frame) {
+        using namespace BinaryInstrument;
+        auto& device = *g_binary_device;
+        VisitRequest request;
+        if (AdmitVisit(device, frame, request) != BinaryUsb::Result::Accepted) return;
+        const auto id = frame.request;
+        const auto epoch = frame.epoch;
+        unsigned result = 2;
+        if (request.operation == Operation::Collection) result = g_instrument_definitions.Count();
+        else if (g_live_rollback || g_live_pending || live_request) result = 3;
+        else if (request.operation >= Operation::Define && request.operation <= Operation::Replace) {
+            if (!g_btt_load.RetainsTune() && !g_live_visit.Active() && !ContextProtected() &&
+                !g_binary_link->PendingStop().request && BttIdle()) {
+                InstrumentDefineRequest mutation;
+                mutation.request = id;
+                mutation.expected = request.slot;
+                mutation.type = request.type;
+                if (!request.path.empty())
+                    std::memcpy(mutation.resource, request.path.data(), request.path.size());
+                result = ApplyInstrumentDefinition(mutation,
+                    unsigned(request.operation) - unsigned(Operation::Define), false);
+            } else result = 3;
+        }
+        else if (request.tune == (request.operation == Operation::VisitBegin ?
+                     g_btt_load.MusicalGeneration() : live_tune) && g_btt_load.RetainsTune() &&
+                 (!request.stable || request.stable == g_btt_load.StableId(request.slot))) {
+            if (request.operation == Operation::VisitBegin && !Snapshot().pending_target_id &&
+                !g_publication.Submitted() && !g_btt_load.Busy()) {
+                const bool fresh = !g_live_visit.Active();
+                if (g_live_visit.Begin(request.visit, g_instrument_definitions, g_selected_bindings, request.process)) {
+                    if (fresh) {
+                        g_streaming.PinRollback(g_live_visit.OriginalBindings());
+                        std::copy_n(g_sample_availability, 99, g_visit_availability);
+                    }
+                    g_live_process = request.process;
+                    live_tune = request.tune;
+                    result = 0;
+                }
+            } else if (g_live_visit.Identity() == request.visit && g_live_visit.OwnedBy(request.process)) {
+                if (request.operation == Operation::VisitRestore) result = RestoreLiveSlot(request.slot);
+                else if (request.operation == Operation::VisitKeep) {
+                    bool changed = false;
+                    for (unsigned slot=0; slot<g_instrument_definitions.Count(); ++slot)
+                        changed |= g_live_visit.Edited(slot);
+                    if (g_live_visit.End(request.visit, request.process)) {
+                        if (changed) {
+                            g_btt_load.AcceptInstrumentEdit();
+                            g_session.lineage_persisted = false;
+                            g_session_saved_valid = false;
+                        }
+                        g_live_process = {};
+                        g_streaming.UnpinRollback();
+                        result = 0;
+                    }
+                } else if (request.operation == Operation::VisitReplace && request.type == 1) {
+                    const auto* original = g_live_visit.OriginalDefinitions().At(request.slot);
+                    if (original && original->type == InstrumentType::Sample) {
+                        g_live_request = {};
+                        g_live_request.request = id;
+                        g_live_request.expected = request.slot;
+                        g_live_request.type = request.type;
+                        std::memcpy(g_live_request.resource, request.path.data(), request.path.size());
+                        live_tune = request.tune;
+                        live_stable = request.stable;
+                        live_request = id;
+                        g_live_pending = true;
+                        g_live_preparing = false;
+                        return;
+                    }
+                }
+            }
+        }
+        WriteVisitResult(device, packet, id, epoch, request, result, g_instrument_definitions.Count());
+        device.FinishInstrument(epoch, id);
+    }
+
+    FLASHMEM void BinaryApplication::Instrument(const BinaryUsb::Frame& frame, uint32_t now) {
+        using namespace BinaryInstrument;
+        auto& device = *g_binary_device;
+        if (frame.body.size && frame.body.data[0] >= uint8_t(Operation::VisitBegin)) {
+            Visit(frame);
+            return;
+        }
+        Command command;
+        if (Admit(device, frame, command) != BinaryUsb::Result::Accepted) return;
+        const auto id = frame.request;
+        const auto epoch = frame.epoch;
+        switch (command.operation) {
+        case Operation::Identity: {
+            const auto* definition = g_instrument_definitions.At(command.slot);
+            auto availability = InstrumentAvailability::Undefined;
+            if (definition) availability = definition->type == InstrumentType::Sample
+                ? g_sample_availability[command.slot] : definition->type == InstrumentType::MIDI
+                ? InstrumentAvailability::ExternalUnknown : InstrumentAvailability::Ready;
+            WriteIdentity(device, packet, id, epoch,
+                InstrumentDefinitionFacts(command.slot, definition, availability));
+            break;
+        }
+        case Operation::Parameters:
+            WriteParameters(device, packet, id, epoch, ReadParameters(g_instrument_definitions, command.slot));
+            break;
+        case Operation::WaveOpen: {
+            const auto* definition = g_instrument_definitions.At(command.slot);
+            const auto source = definition && definition->resource && command.path == definition->resource
+                ? BoundWaveform(command.slot) : WaveformSource{};
+            if (source.token && waveform.Transfer().Pull().pending != WaveformPull::Reply::Data) {
+                waveform.Transfer().Open(epoch, id, command.slot, source);
+                if (WriteWave(device, packet, id, epoch, command.operation,
+                        {Status::Ok, id, source, g_streaming.DescribeWaveformFingerprint(source.token)}))
+                    waveform.Transfer().Sent();
+                else {
+                    waveform.Reset();
+                    WriteWave(device, packet, id, epoch, command.operation, {Status::Failed, id});
+                }
+            } else WriteWave(device, packet, id, epoch, command.operation, {Status::Unavailable, id});
+            break;
+        }
+        case Operation::WaveCancel: {
+            const auto status = waveform.Cancel(device, epoch, command.transfer) ? Status::Ok : Status::Stale;
+            WriteWave(device, packet, id, epoch, command.operation, {status, command.transfer});
+            break;
+        }
+        case Operation::WaveNext:
+        case Operation::WaveResume:
+        case Operation::WaveRange:
+            if (waveform.Submit(epoch, id, command, BoundWaveform(waveform.Transfer().Pull().slot))) return;
+            WriteWave(device, packet, id, epoch, command.operation, {Status::Stale, command.transfer});
+            break;
+        case Operation::AuditionStart: {
+            const auto state = Snapshot();
+            const bool allowed = state.transport == PatternTransportState::Stopped ? !StorageBlock() :
+                g_live_visit.Active() && (state.transport == PatternTransportState::Playing ||
+                                          state.transport == PatternTransportState::Paused);
+            const auto status = g_binary_link->PendingStop().request || g_live_pending ||
+                g_storage_restore_id || state.fault != PatternFault::None || !g_audio_ready || !allowed
+                ? Status::Busy : audition.Start(device, g_audition, epoch, id, command, now);
+            if (status == Status::Ok) return;
+            WriteAuditionResult(device, packet, id, epoch, command.operation, {status, id});
+            break;
+        }
+        case Operation::AuditionCancel: {
+            const auto status = audition.Cancel(device, g_audition, epoch, command.transfer);
+            WriteAuditionResult(device, packet, id, epoch, command.operation, {status, command.transfer});
+            break;
+        }
+        default: break;
+        }
+        device.FinishInstrument(epoch, id);
+    }
+
+    FLASHMEM void BinaryApplication::AuditionResult() {
+        if (!BinaryReady() || packet.frame.message != BinaryUsb::Message::Invalid) return;
+        auto& device = *g_binary_device;
+        const auto epoch = device.ReadyEpoch();
+        BinaryInstrument::AuditionResult result;
+        if (!audition.TakeResult(g_audition, epoch, result)) return;
+        BinaryInstrument::WriteAuditionResult(device, packet, result.target, epoch,
+                                             BinaryInstrument::Operation::AuditionStart, result);
+        device.FinishInstrument(epoch, result.target);
+    }
+
+    FLASHMEM void BinaryApplication::ServiceWave(bool refill_serviced) {
+        if (refill_serviced || !BinaryReady() || packet.frame.message != BinaryUsb::Message::Invalid ||
+            g_tx.Count() || g_storage_ready_wait.Active() || g_publication.Busy() || g_preview.Busy() ||
+            Serial.available() || g_binary_link->PendingStop().request) return;
+        const auto& pull = waveform.Transfer().Pull();
+        if (pull.pending != WaveformPull::Reply::Data) return;
+        bool playing;
+        {
+            InterruptGuard guard;
+            if (g_control.ForegroundControlPending()) return;
+            playing = g_control.Snapshot().transport == PatternTransportState::Playing;
+        }
+        const auto reserve = std::max<uint32_t>(BackgroundReserve(),
+            (uint64_t(g_waveform_max_us) * 44100 + 999999) / 1000000 + 256);
+        if (g_streaming.RefillNeeded() || !g_streaming.BackgroundHeadroom(reserve)) return;
+        waveform.Service(*g_binary_device, packet, BoundWaveform(pull.slot), true, playing, millis(),
+            [](auto token, auto offset, auto* pcm, auto size) {
+                const auto began = micros();
+                const bool ok = g_streaming.ReadWaveform(token, offset, pcm, size);
+                g_waveform_max_us = std::max(g_waveform_max_us, micros() - began);
+                return ok;
+            }, [](const BinaryUsb::Frame&) { return true; });
+    }
+
+    FLASHMEM void BinaryApplication::Dispatch(const BinaryUsb::Frame& frame, uint32_t now) {
+        using namespace BinaryTransport;
+        auto& device = *g_binary_device;
+        switch (frame.message) {
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
+        case BinaryUsb::Message::SessionCommand: {
+            const auto state = Snapshot();
+            BinarySession::Answer(device, frame, packet,
+                {state, g_usb_targets, g_session, g_btt_load.MusicalGeneration(),
+                 g_session_saved_valid, ContextProtected(), BulkSettled() && BttIdle(),
+                 g_boot_session_result, BinarySession::LineageAdmission::Allowed},
+                g_restart, g_recovery_offer, g_binary_session_storage);
+            return;
+        }
+#endif
+        case BinaryUsb::Message::StorageCommand:
+            Storage(frame, now);
+            return;
+        case BinaryUsb::Message::InstrumentCommand:
+            Instrument(frame, now);
+            return;
+        case BinaryUsb::Message::PatternBegin:
+        case BinaryUsb::Message::PatternBlock:
+        case BinaryUsb::Message::PatternCommit:
+            Pattern(frame, now);
+            return;
+        case BinaryUsb::Message::PatternQuery:
+            if (device.AdmitPattern(frame) == BinaryUsb::Result::Accepted) {
+                BinaryPattern::AnswerQuery(device, frame, packet, Snapshot(), g_usb_targets,
+                                           g_working, g_publication, g_preview);
+                device.FinishPattern(frame.epoch, frame.request);
+            }
+            return;
+        case BinaryUsb::Message::PatternRead:
+            if (device.AdmitPattern(frame) == BinaryUsb::Result::Accepted) {
+                const auto result = readback.Open(device, frame, BinaryPatternContext(), g_working,
+                    Snapshot().tempo, now, LegacyPublicationBusy() || g_preview.Busy());
+                if (result != PublicationStatus::Receiving) {
+                    BinaryPattern::WriteStatus(packet, frame.request, 0, BinaryUsb::Result::Stale, result);
+                    packet.frame.epoch = frame.epoch;
+                    device.FinishPattern(frame.epoch, frame.request);
+                }
+            }
+            return;
+        case BinaryUsb::Message::TransportCommand:
+            break;
+        default:
+            return;
+        }
+
+        Command command;
+        if (Admit(device, frame, command) != BinaryUsb::Result::Accepted) return;
+        if (command.operation <= Operation::Gains) {
+            if (transport.Pending()) {
+                WriteReply(device, packet, frame.request, command.operation,
+                           FromSnapshot(Snapshot(), PatternRequestStatus::Full, PatternPlayerStatus::Success));
+                device.FinishPattern(frame.epoch, frame.request);
+                return;
+            }
+            const bool playback = command.operation >= Operation::Start && command.operation <= Operation::Continue;
+            const bool allowed = !playback || (!g_binary_link->PendingStop().request &&
+                (g_output.Ready() || !SelectAudio(AudioOutputChoice::Default)));
+#if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
+            if (allowed && playback) g_restart.PlaybackRequested();
+#endif
+            InterruptGuard guard;
+            if (allowed && command.operation == Operation::Start)
+                (void)g_midi.Recover(g_control.Snapshot().transport == PatternTransportState::Stopped);
+            transport.Begin(g_control, frame.epoch, frame.request, command, allowed);
+            return;
+        }
+        if (command.operation == Operation::ClockGet || command.operation == Operation::ClockSet) {
+            const auto status = Snapshot();
+            const bool can_write = status.transport != PatternTransportState::Playing ||
+                (!g_streaming.RefillNeeded() && g_streaming.BackgroundHeadroom(1024));
+            const auto result = ApplyClock(device, g_wall_clock, frame, command, now, can_write);
+            if (result == ClockResult::Applied && Teensy3Clock.get() != command.clock.utc)
+                Teensy3Clock.set(command.clock.utc);
+            const auto utc = Teensy3Clock.get();
+            WriteClockReply(device, packet, frame.request, command.operation,
+                            {result, utc, g_wall_clock.Quality(utc)});
+        } else if (command.operation == Operation::Diagnostics) {
+            Diagnostics diagnostics;
+            BinaryDiagnostics(diagnostics);
+            WriteDiagnostics(device, packet, frame.request, diagnostics);
+        } else {
+            auto status = BinaryDeviceStatus();
+            if (command.operation == Operation::AudioSelect) {
+                ApplyAudioSelection(command, SelectAudio, BinaryDeviceStatus, status);
+            } else if (command.operation == Operation::MidiDelayGet || command.operation == Operation::MidiDelaySet) {
+                InterruptGuard guard;
+                ApplyMidiDelay(command, frame.request, g_protocol_connected,
+                               g_control.Snapshot().transport, g_output, g_midi, status);
+            }
+            WriteDeviceStatus(device, packet, frame.request, command.operation, status);
+        }
+        device.FinishPattern(frame.epoch, frame.request);
+    }
+
+    FLASHMEM void BinaryApplication::Service(uint32_t now) {
+        const auto stop_token = g_binary_link->PendingStop();
+        if (stop_token.request) {
+            stop.Track(stop_token.epoch, stop_token.request);
+            {
+                InterruptGuard guard;
+                stop.Submit(*g_binary_device, g_control);
+            }
+            stop.SendLinkResult(*g_binary_link);
+        }
+        if (!BinaryReady() || packet.frame.message != BinaryUsb::Message::Invalid) return;
+        if (live_request && !g_live_pending && g_last_live_request.request == live_request) {
+            const auto epoch = g_binary_device->ReadyEpoch();
+            BinaryInstrument::VisitRequest result{BinaryInstrument::Operation::VisitReplace,
+                live_tune, g_live_visit.Identity(), live_stable, g_live_process};
+            result.slot = uint8_t(g_last_live_request.expected);
+            result.type = 1;
+            result.path = g_last_live_request.resource;
+            BinaryInstrument::WriteVisitResult(*g_binary_device, packet, live_request, epoch,
+                                              result, g_last_live_result);
+            g_binary_device->FinishInstrument(epoch, live_request);
+            live_request = 0;
+            return;
+        }
+        if (runtime_completed) {
+            BinaryStorage::WriteRuntimePatternReply(*g_binary_device, packet, runtime_request.request,
+                runtime_request.epoch, runtime_operation, runtime_result);
+            g_binary_device->FinishStorage(runtime_request.epoch, runtime_request.request);
+            runtime_request = {};
+            runtime_completed = false;
+            return;
+        }
+
+        const auto request = pattern.request();
+        if (pattern.Tick(now)) {
+            const auto epoch = g_binary_device->ReadyEpoch();
+            BinaryPattern::WriteStatus(packet, request, pattern.identity(), BinaryUsb::Result::Stale,
+                                       PublicationStatus::Timeout);
+            packet.frame.epoch = epoch;
+            g_binary_device->FinishPattern(epoch, request);
+            return;
+        }
+        if (g_tx.Count()) {
+            BinaryPattern::Notice notice;
+            auto* data = reinterpret_cast<char*>(&notice);
+            std::size_t count;
+            const auto* head = g_tx.Data(count);
+            std::memcpy(data, head, count);
+            g_tx.Consume(count);
+            if (count < sizeof(notice)) {
+                std::size_t tail;
+                const auto* rest = g_tx.Data(tail);
+                std::memcpy(data + count, rest, tail);
+                g_tx.Consume(tail);
+            }
+            BinaryPattern::WriteNotice(packet, notice);
+            packet.frame.epoch = g_binary_device->ReadyEpoch();
+            return;
+        }
+
+        const auto send = [](const BinaryUsb::Frame&) { return true; };
+        if (transport.Pending() && transport.SendResult(*g_binary_device, packet, Snapshot(), send)) return;
+        const auto queued = [](void*, const BinaryUsb::Frame&) { return true; };
+        if (load.Step(*g_binary_device, packet, queued, nullptr) == BinaryStorage::SendResult::Complete) return;
+        if (inspection.Step(*g_binary_device, packet, queued, nullptr) == BinaryStorage::SendResult::Complete) return;
+        if (browse.Pending() && !g_audition.Busy() && !g_live_pending &&
+            !g_streaming.RefillNeeded(kAuditionStreamChannel) &&
+            g_streaming.BackgroundHeadroom(BackgroundReserve(), kAuditionStreamChannel)) {
+            const auto began = micros();
+            const auto result = browse.Step(*g_binary_device, packet, queued, nullptr);
+            const auto elapsed = micros() - began;
+            ++g_live_steps;
+            g_live_max_us = std::max(g_live_max_us, elapsed);
+            if (result != BinaryStorage::SendResult::Invalid) return;
+        }
+        if (readiness.Pending() &&
+            readiness.Step(*g_binary_device, packet, now, g_storage_backend.ready,
+                           !StorageBlock(), queued, nullptr) == BinaryStorage::SendResult::Complete) return;
+        const auto reader = readback.request();
+        if (readback.Active() && readback.Next(packet, *g_binary_device, BinaryPatternContext(),
+                                               g_working.pending_id, now) && !readback.Active()) {
+            g_binary_device->FinishPattern(g_binary_device->ReadyEpoch(), reader);
+            file_read = false;
+        }
+    }
+
     bool BulkSettled(){
         const auto status=Snapshot();
         if(status.transport!=PatternTransportState::Stopped||g_publication.Busy()||g_preview.Busy())return false;
@@ -2508,22 +3375,46 @@ namespace
 #endif
     void ServiceSerial()
     {
-#ifdef BROTRACKER_BTT_STOPPED_LOAD
-        char* line=reinterpret_cast<char*>(g_command_workspace.bytes.data());
-#else
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
         static char line[kPathProtocolCapacity];
-#endif
         static std::size_t used = 0;
         static bool overflow = false;
+#endif
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
         static std::uint32_t reported_failures = 0;
+#endif
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-        const bool link_reset=g_link.Observe(usb_configuration&&Serial.dtr(),brotracker_midi_generation);
+        bool cdc_live;
+        uint32_t cdc_generation;
+        {
+            InterruptGuard guard;
+            cdc_live=usb_configuration && Serial.dtr();
+            cdc_generation=brotracker_cdc_generation;
+        }
+        static bool observed_live = false;
+        static bool attempted = false;
+        static uint32_t observed_generation = 0;
+        const bool physical_reset = cdc_live != observed_live || cdc_generation != observed_generation;
+        const bool link_reset = physical_reset || g_binary_application.lost;
+        observed_live = cdc_live;
+        observed_generation = cdc_generation;
+        if (physical_reset) {
+            if (g_binary_link) g_binary_link->Disconnect(g_binary_transfer);
+            attempted = false;
+        }
+        g_binary_application.lost = false;
 #else
         const bool link_reset=false;
 #endif
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+        if (!cdc_live || link_reset)
+#else
         if (!Serial || link_reset)
+#endif
         {
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
             used = 0; overflow = false;
+#endif
             g_tx.Clear();
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
             g_btt_load.ExportDisconnect();
@@ -2540,11 +3431,7 @@ namespace
 #endif
             g_telemetry.Clear();
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
-            // Legacy untouched visits own no changed bindings. A process-scoped
-            // visit retains its snapshot until an owner END or explicit recovery.
-            g_live_process={};
-            if(!g_live_pending && !g_live_preparing && g_live_visit.OwnedBy({}) &&
-               g_live_visit.RetireUnedited())g_streaming.UnpinRollback();
+            LoseLiveVisit();
 #endif
             g_pattern_transfer.Clear();
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
@@ -2565,6 +3452,10 @@ namespace
             // Never queues START on reconnect. Already accepted requests retain
             // their order; HELLO reports applied state, not a reconnect restart.
         }
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+        if (cdc_live && !attempted && InitializeBinaryLink())
+            attempted = g_binary_link->StartDevice(millis());
+#endif
         for (std::size_t budget = 0; budget < kPatternRequestCapacity && TxRoom(1); ++budget)
         {
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
@@ -2575,30 +3466,48 @@ namespace
             bool ready;
             { InterruptGuard guard; ready = g_control.TakeApplied(applied); }
             if (!ready) break;
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+            g_binary_application.stop.Applied(applied);
+            g_binary_application.transport.Applied(applied);
+#endif
 #ifdef BROTRACKER_USB_PATTERN_TARGET
             if (applied.request==PatternRequest::Target || applied.request==PatternRequest::TargetCanceled ||
                 applied.request==PatternRequest::TransitionCommitted || applied.request==PatternRequest::PreviewOutgoing) {
-                if (!g_usb_targets.Complete(applied,g_publication,g_storage_pattern,g_working)) {
+                const bool completed = g_usb_targets.Complete(applied,g_publication,g_storage_pattern,g_working);
+                if (!completed) {
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
                     if(g_protocol_connected)(void)QueueLine("BTTARGET1 ERROR 1 handoff-error\n");
+#endif
                 } else if (applied.request==PatternRequest::TransitionCommitted) {
                     g_preview.Cancel(); // Any unsubmitted edit belongs to the prior context.
                     g_pending_contextual=false;
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
                     if(g_usb_context_open)TargetCommitReply();
                     if(g_protocol_connected)OfferPosition(Snapshot());
+#endif
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
                 } else if (applied.request==PatternRequest::PreviewOutgoing) {
                     if(g_usb_context_open)
                         TargetReply("OUTGOING",{applied.publication_id,applied.context,g_usb_targets.active_pattern});
                 } else if(g_usb_context_open) {
                     const auto& receipt=g_usb_targets.latest;
                     TargetReply(receipt.WirePhase(),receipt.target,receipt.replacement_id);
+#endif
                 }
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+                if (!completed && applied.result == PatternPlayerStatus::Success)
+                    applied.result = PatternPlayerStatus::ComponentError;
+                g_binary_application.Applied(applied);
+#endif
                 continue;
             }
 #endif
             if (applied.request == PatternRequest::Preview || applied.request == PatternRequest::PreviewApplied ||
                 applied.request == PatternRequest::PreviewSuperseded) {
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
                 char reply[96];
                 const char* phase="REJECTED";
+#endif
 #ifdef BROTRACKER_USB_PATTERN_TARGET
                 const bool contextual=applied.request==PatternRequest::Preview ? g_preview_contextual : g_pending_contextual;
 #endif
@@ -2612,10 +3521,25 @@ namespace
 #ifdef BROTRACKER_USB_PATTERN_TARGET
                     if(ok)g_pending_contextual=contextual;
 #endif
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
                     phase=ok ? "ACCEPTED" : "REJECTED";
+#endif
                 } else if (applied.request == PatternRequest::PreviewApplied) {
-                    phase=g_working.Applied(applied.publication_id) ? "APPLIED" : "HANDOFFERROR";
-                } else { g_working.Superseded(applied.publication_id); phase="SUPERSEDED"; }
+                    const bool applied_to_working = g_working.Applied(applied.publication_id);
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
+                    phase=applied_to_working ? "APPLIED" : "HANDOFFERROR";
+#endif
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+                    if (!applied_to_working && applied.result == PatternPlayerStatus::Success)
+                        applied.result = PatternPlayerStatus::ComponentError;
+#endif
+                } else {
+                    g_working.Superseded(applied.publication_id);
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
+                    phase="SUPERSEDED";
+#endif
+                }
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
                 if (applied.result == PatternPlayerStatus::Success)
                     std::snprintf(reply,sizeof(reply),"BTPREVIEW1 %s 1 %" PRIu32 "\n",phase,applied.publication_id);
                 else std::snprintf(reply,sizeof(reply),"BTPREVIEW1 REJECTED 1 %" PRIu32 " %s\n",
@@ -2629,17 +3553,22 @@ namespace
 #else
                 (void)QueueLine(reply);
 #endif
+#endif
 
             }
             else if(applied.request==PatternRequest::MasterVolume) {
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
                 char reply[64];std::snprintf(reply,sizeof(reply),"BTVOL1 APPLIED 1 %lu\n",(unsigned long)applied.publication_id);
                 (void)QueueLine(reply);QueueVolume();
+#endif
             }
             else if (applied.request == PatternRequest::Gains) {
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
                 char reply[64];
                 std::snprintf(reply,sizeof(reply),"BTGAIN1 %s 1 %" PRIu32 "\n",
                     applied.result==PatternPlayerStatus::Success ? "APPLIED" : "REJECTED",applied.publication_id);
                 (void)QueueLine(reply);
+#endif
             }
             else if (applied.request == PatternRequest::Replace)
             {
@@ -2651,7 +3580,9 @@ namespace
                 // APPLIED and before accepting GET/another publication.
                 const bool synchronized = g_publication.Complete(applied.publication_id,
                     applied.result == PatternPlayerStatus::Success,g_active_pattern);
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
                 char reply[96];
+#endif
                 if (synchronized && applied.result == PatternPlayerStatus::Success) {
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
                     if(!btt_completed && g_btt_load.RetainsTune()) {
@@ -2664,15 +3595,20 @@ namespace
 #ifdef BROTRACKER_USB_PATTERN_TARGET
                     g_usb_targets.Baseline(applied.context+1);
 #endif
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
                     std::snprintf(reply,sizeof(reply),"BTPUBLISH1 APPLIED 1 %" PRIu32 "\n",applied.publication_id);
                 } else std::snprintf(reply,sizeof(reply),"BTPUBLISH1 REJECTED 1 %" PRIu32 " %s\n",
                     applied.publication_id,synchronized ? ReplacementRejection(applied.result) : "handoff-error");
                 (void)QueueLine(reply);
+#else
+                }
+#endif
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
                 if(btt_completed){
                     bool recovered=false;
 #ifdef BTT_RAM_SESSION
                     recovered=g_btt_load.FinishCanonical(g_session);
+                    g_binary_session_storage.Complete(recovered);
                     if(recovered) {
                         g_session_saved_valid=true;
                         const auto status=Snapshot();
@@ -2680,30 +3616,35 @@ namespace
                             InterruptGuard guard;
                             (void)g_control.SubmitMute(g_session.mute_mask,status.next_mute_id);
                         }
-                        char reply[128];
-                        static const char format[] PROGMEM="BTSESSION1 LINEAGE 1 1 %s\nBTSESSION1 VIEW 1 %u %u %u %u\n";
-                        std::snprintf(reply,sizeof(reply),format,
-                            g_session.lineage,g_session.view.row,g_session.view.channel,g_session.view.field,g_session.view.header);
-                        (void)QueueLine(reply);
                     }
 #endif
                     if(!recovered && applied.result==PatternPlayerStatus::Success && !g_btt_load.SameDocumentHandoff()) {
                         // Ephemeral full tune has no legacy saved-session lineage.
                         // Leave the existing on-card session and recovery files alone.
                         g_session.RestoreLineage();g_session_saved_valid=false;
-                        (void)QueueLine("BTSESSION1 LINEAGE 1 0 -\n");
                     }
-                    BttReply();QueueTempo();
                 }
 #endif
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
                 if(g_storage_restore_id && applied.publication_id==g_storage_restore_id) {
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+                    if (g_binary_application.runtime_request.request) {
+                        using Phase = BinaryStorage::RuntimePatternState;
+                        const bool success = synchronized && applied.result == PatternPlayerStatus::Success;
+                        g_binary_application.runtime_result = {success ? Phase::Applied : Phase::Rejected,
+                            success ? PatternFileResult::Ok : PatternFileResult::Invalid, g_storage_restore_id};
+                        g_binary_application.runtime_completed = true;
+                    }
+#else
                     StorageReply(g_storage_restore_operation,synchronized && applied.result==PatternPlayerStatus::Success?"ok":"application-rejected",
                         g_storage_restore_id);
+#endif
                     g_storage_restore_id=0;g_storage_restore_operation[0]=0;
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
                     // Existing status/readback synchronization observes the new baseline;
                     // tooling closes CDC before BTX reconnects and retrieves full v2 data.
                     QueueTempo();
+#endif
                 }
 #endif
             }
@@ -2712,24 +3653,33 @@ namespace
                 if (applied.result==PatternPlayerStatus::Success &&
                     (applied.request==PatternRequest::Stop || applied.request==PatternRequest::Start) &&
                     TargetStaging() && !g_publication.Submitted()) {
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
                     if(g_usb_context_open)TargetReply("REJECTED",g_usb_targets.incoming);
+#endif
                     g_publication.Cancel();
                     g_usb_targets.DiscardIncoming(PatternPlayerStatus::InvalidTransportState);
                 }
 #endif
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
                 (void)QueueLine(applied.result != PatternPlayerStatus::Success ? "BTTEST1 ERROR transport\n" :
                     applied.request == PatternRequest::Start ? "BTTEST1 STARTED\n" :
                     applied.request == PatternRequest::Pause ? "BTTEST1 PAUSED\n" :
                     applied.request == PatternRequest::Continue ? "BTTEST1 CONTINUED\n" : "BTTEST1 STOPPED\n");
+#endif
             }
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
             if(applied.result==PatternPlayerStatus::Success) g_session_save.Changed();
 #endif
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+            g_binary_application.Applied(applied);
+#endif
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
             // Replace unsent pre-command telemetry; partial older lines finish
             // BEFORE the ACK, so the host's pending-command barrier rejects them.
             if (g_protocol_connected) OfferPosition(Snapshot());
+#endif
         }
-#ifdef BROTRACKER_PATTERN_VARIABLE_RATE
+#if defined(BROTRACKER_PATTERN_VARIABLE_RATE) && !defined(BROTRACKER_BTT_STOPPED_LOAD)
         const auto mute=Snapshot();
         const bool mute_id_changed=mute.applied_mute_id!=g_reported_mute;
         // Tune replacement can change the mask without consuming a host SET ID.
@@ -2742,14 +3692,18 @@ namespace
         if(TxRoom(1))QueueMidiOutput(); // Change-only, bounded; counters remain explicit GET.
 #endif
         const auto status = Snapshot();
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
         if(status.settled_tempo_id!=g_reported_tempo && TxRoom(1)) {
             char reply[80]; std::snprintf(reply,sizeof(reply),"BTTEMPO1 %s 1 %" PRIu32 "\n",
                 status.settled_tempo_id==status.applied_tempo_id?"APPLIED":"CANCELLED",status.settled_tempo_id);
             if(QueueLine(reply)) g_reported_tempo=status.settled_tempo_id;
         }
+#endif
         const auto now = static_cast<std::uint32_t>(millis());
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
         g_pattern_transfer.Tick(now);
-#ifdef BROTRACKER_PATTERN_SD_PREPARE
+#endif
+#if defined(BROTRACKER_PATTERN_SD_PREPARE) && !defined(BROTRACKER_BTT_STOPPED_LOAD)
         if(g_storage_ready_wait.Active() && TxRoom(1)) {
             const char* block=StorageBlock();
             const auto result=g_storage_ready_wait.Poll(now,!block);
@@ -2762,6 +3716,7 @@ namespace
         }
 #endif
         // Preserve timeout notifications under TX backpressure (do not Tick/drop).
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
         if (TxRoom(1)) {
 #ifdef BROTRACKER_USB_PATTERN_TARGET
             const bool target_timeout=TargetStaging();
@@ -2784,14 +3739,13 @@ namespace
                 PublicationError(g_preview.Identity(),PublicationStatus::Timeout,true);
         }
         if (g_protocol_connected &&
-#ifdef BROTRACKER_BTT_STOPPED_LOAD
-            !g_link.Transition() &&
-#endif
             now - g_last_position_ms >= 50)
         {
             OfferPosition(status);
             g_last_position_ms = now;
         }
+#endif
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
         if (status.failures != reported_failures && TxRoom(1))
         {
             char error[96];
@@ -2803,6 +3757,7 @@ namespace
                 static_cast<unsigned long>(status.allocation_failures));
             if (QueueLine(error)) reported_failures = status.failures;
         }
+#endif
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
         const auto music_before=g_btt_load.MusicalGeneration();
@@ -2815,18 +3770,6 @@ namespace
 #endif
         if(status.mute_mask!=g_session_mute) {g_session_mute=status.mute_mask;g_session_save.Changed();}
         if(status.tempo && status.tempo!=g_session_tempo) {g_session_tempo=status.tempo;g_session_save.Changed();}
-#ifdef BROTRACKER_BTT_STOPPED_LOAD
-        // Readiness must match the endpoint before attempting a pending checkpoint.
-        // Report only blocker transitions; no polling or per-turn Busy response.
-        static const char* checkpoint_block=nullptr;static bool checkpoint_connected=false;
-        if(g_protocol_connected && !checkpoint_connected)checkpoint_block=nullptr;
-        checkpoint_connected=g_protocol_connected;
-        const char* next_checkpoint_block=g_session_save.Pending() && g_btt_load.RetainsTune()?(!g_btt_load.AutomaticCheckpointAllowed()?"storage-ownership-or-recovery":BttIdleBlock()):nullptr;
-        if(next_checkpoint_block!=checkpoint_block && (!g_protocol_connected || TxRoom(1))) {
-            if(g_protocol_connected){char diagnostic[128];std::snprintf(diagnostic,sizeof(diagnostic),"BTSTORE1 CHECKPOINT 1 %s\n",next_checkpoint_block?next_checkpoint_block:"ready-or-idle");(void)QueueLine(diagnostic);}
-            checkpoint_block=next_checkpoint_block;
-        }
-#endif
         if(!ContextProtected() &&
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
 #ifdef BTT_RAM_SESSION
@@ -2842,23 +3785,58 @@ namespace
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
             CaptureSessionDefinitions();
 #endif
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
             const auto prior_session_result=g_session_result;
+#endif
             g_session_result=
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
                 g_btt_load.RetainsTune()?g_btt_load.AutomaticCheckpoint(g_session,g_session_save,BttIdle()):
 #endif
                 g_session_files.Save(g_storage_backend,g_session);
             g_session_save.Completed(g_session_result);if(g_session_result==PatternFileResult::Ok)g_session_saved_valid=true; // Failures are explicit; no unbounded retry loop.
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
             if(g_protocol_connected && (g_session_result!=PatternFileResult::Busy || prior_session_result!=PatternFileResult::Busy)) StorageReply("session-auto",PatternFileResultName(g_session_result));
+#endif
         }
 #endif
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+        if (!cdc_live || !attempted) return;
+        g_binary_link->Tick(g_cdc, g_binary_transfer, g_link_clock, now, {1024, 100});
+        if (!g_protocol_connected && BinaryReady()) {
+            g_protocol_connected = true;
+            g_wall_clock.NewConnection();
+            g_binary_application.startup_reports.Begin(g_binary_device->ReadyEpoch());
+        }
+        g_binary_application.Service(now);
+        if (BinaryReady() && g_binary_application.packet.frame.message == BinaryUsb::Message::Invalid &&
+            !g_binary_link->Transfer().Active()) {
+            static BinaryTransport::Cadence cadence;
+            auto& packet = g_binary_application.packet;
+            if (OfferBinaryStartupReport()) return;
+            if (cadence.PerformanceDue(now, true)) {
+                BinaryTransport::WritePerformance(*g_binary_device, packet, status.performance);
+            } else if (cadence.EventDue(now)) {
+                uint8_t midi;
+                { InterruptGuard guard; midi=BinaryMidiOutput(); }
+                BinaryTransport::WriteEvent(*g_binary_device,packet,{status.failures,status.allocation_failures,
+                    status.fault,status.last_fault,status.player_error,midi});
+            } else if (cadence.PositionDue(now, true)) {
+                BinaryTransport::WritePosition(*g_binary_device, packet, BinaryTransport::FromSnapshot(status));
+            } else if (cadence.MeterDue(now, true)) {
+                BinaryTransport::Meter meter;
+                {
+                    InterruptGuard guard;
+                    g_control.OutputPlayer().MidiPlayer().TakeChannelPeaks(meter.peaks.data());
+                    meter.midi_activity = g_midi.TakeNoteOnActivity();
+                }
+                BinaryTransport::WriteMeter(*g_binary_device, packet, meter);
+            }
+        }
+#else
         if(!Serial) return;
         // Bounded RX and at most one complete protocol line per service. Queue
         // saturation backpressures RX; request overflow receives explicit ERROR.
         for (unsigned int budget = 0; budget < 128 &&
-#ifdef BROTRACKER_BTT_STOPPED_LOAD
-            g_link.Legacy() &&
-#endif
             TxRoom(kDiscoveryReserve+1,kTxBatchBytes); ++budget)
         {
             const int raw = Serial.read();
@@ -2877,13 +3855,6 @@ namespace
             used = 0; overflow = false;
             break;
         }
-#ifdef BROTRACKER_BTT_STOPPED_LOAD
-        // Commands sample millis() themselves; poll after them with a fresh sample.
-        ServiceBttExport(millis());
-#endif
-#ifdef BROTRACKER_BTT_STOPPED_LOAD
-        g_link.Service(g_cdc,g_link_clock,millis());
-#endif
         FlushSerial();
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
         static std::uint32_t last_meter_ms=0;
@@ -2925,6 +3896,7 @@ namespace
                 }
             }
         }
+#endif
 #endif
     }
 }

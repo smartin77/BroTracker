@@ -118,7 +118,7 @@ if(BROTRACKER_BUILD_ARKOS_UI)
     )
 
     target_link_libraries(BroTrackerTerminal PRIVATE
-        BroTrackerCore BroTrackerBringUp BroTrackerHostSvg
+        BroTrackerCore BroTrackerBtxProtocol BroTrackerHostSvg
         ${BROTRACKER_SDL2_MAIN_TARGET}
         ${BROTRACKER_SDL2_TARGET}
     )
@@ -139,7 +139,7 @@ if(BROTRACKER_BUILD_WINDOWS_TERMINAL)
     target_compile_definitions(BroTrackerTerminal PRIVATE
         BROTRACKER_WINDOWS_EMPTY_TITLE=$<BOOL:${BROTRACKER_WINDOWS_EMPTY_TITLE}>)
     target_include_directories(BroTrackerTerminal PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(BroTrackerTerminal PRIVATE BroTrackerCore BroTrackerBringUp BroTrackerHostSvg
+    target_link_libraries(BroTrackerTerminal PRIVATE BroTrackerCore BroTrackerBtxProtocol BroTrackerHostSvg
         ${BROTRACKER_SDL2_MAIN_TARGET} ${BROTRACKER_SDL2_TARGET}
         setupapi advapi32 ole32 uuid avrt Threads::Threads)
 endif()
@@ -178,12 +178,29 @@ add_executable(BroTrackerBinaryBttTests tests/test_main.cpp tests/test_binary_bt
     libraries/scheduler/src/musical_tick_cursor.cpp
     libraries/scheduler/src/pattern_position.cpp)
 target_include_directories(BroTrackerBinaryBttTests PRIVATE tools/btt)
-target_link_libraries(BroTrackerBinaryBttTests PRIVATE BroTrackerBulk BroTrackerCore)
+target_link_libraries(BroTrackerBinaryBttTests PRIVATE BroTrackerBinaryPattern)
 add_test(NAME BroTrackerBinaryBttTests COMMAND BroTrackerBinaryBttTests)
 
 add_library(BroTrackerBinaryPattern STATIC src/bringup/binary_pattern.cpp src/bringup/binary_session.cpp src/bringup/binary_storage.cpp src/bringup/binary_instrument.cpp src/bringup/binary_transport.cpp)
 target_link_libraries(BroTrackerBinaryUsbTests PRIVATE BroTrackerBinaryPattern)
 target_link_libraries(BroTrackerBinaryPattern PUBLIC BroTrackerBulk BroTrackerCore)
+target_link_libraries(BroTrackerBringUp PRIVATE BroTrackerBinaryPattern)
+
+if(TARGET BroTrackerTerminal)
+    # Keep the older test fixture transport out of the shipped terminal.
+    get_target_property(BROTRACKER_BTX_HOST_SOURCES BroTrackerBringUp SOURCES)
+    get_target_property(BROTRACKER_BTX_CODEC_SOURCES BroTrackerBulk SOURCES)
+    get_target_property(BROTRACKER_BTX_APPLICATION_SOURCES BroTrackerBinaryPattern SOURCES)
+    add_library(BroTrackerBtxProtocol STATIC ${BROTRACKER_BTX_HOST_SOURCES}
+        ${BROTRACKER_BTX_CODEC_SOURCES} ${BROTRACKER_BTX_APPLICATION_SOURCES})
+    target_include_directories(BroTrackerBtxProtocol PUBLIC src libraries/scheduler/src)
+    target_compile_definitions(BroTrackerBtxProtocol PUBLIC BROTRACKER_BTX_BINARY_ONLY)
+    target_link_libraries(BroTrackerBtxProtocol PUBLIC Threads::Threads)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+        target_compile_options(BroTrackerBtxProtocol PRIVATE -ffunction-sections -fdata-sections)
+        target_link_options(BroTrackerTerminal PRIVATE -Wl,--gc-sections)
+    endif()
+endif()
 add_executable(BroTrackerBinaryPatternTests tests/test_main.cpp tests/test_binary_pattern.cpp
     libraries/scheduler/src/musical_timing.cpp
     libraries/scheduler/src/musical_tick_cursor.cpp
@@ -568,6 +585,15 @@ if(BROTRACKER_SDL2_TARGET)
 endif()
 add_test(NAME BroTrackerBttSessionRamTests COMMAND BroTrackerBttSessionRamTests)
 
+if(TARGET BroTrackerBtxProtocol)
+    add_executable(BroTrackerBtxProductionTests tests/test_btt_session_main.cpp
+        tests/test_binary_pattern.cpp ${btt_work_sources})
+    target_include_directories(BroTrackerBtxProductionTests PRIVATE ${btt_work_includes})
+    target_compile_definitions(BroTrackerBtxProductionTests PRIVATE BROTRACKER_PATTERN_VARIABLE_RATE
+        BTT_BACKING_DIRECTORY="/BroTracker" BTT_RAM_SESSION)
+    target_link_libraries(BroTrackerBtxProductionTests PRIVATE BroTrackerBtxProtocol BroTrackerCore)
+    add_test(NAME BroTrackerBtxProductionTests COMMAND BroTrackerBtxProductionTests)
+endif()
 
 add_executable(BroTrackerBttSerialPolicyTests tests/test_main.cpp tests/test_btt_serial_policy.cpp
     src/ui/serial_unavailable.cpp libraries/scheduler/src/musical_timing.cpp

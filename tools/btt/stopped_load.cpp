@@ -190,6 +190,7 @@ bool StoppedLoad::PatternAdoptCommand(std::string_view line,const Bulk::Descript
 
 #endif
 }
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
 bool StoppedLoad::PatternExportCommand(std::string_view line,const Bulk::Id& operation,const Bulk::Descriptor& d,
     bool verified,bool ready,RealtimePattern& scratch,void* context,PatternWriter writer,char* reply,unsigned capacity) noexcept {
     BttCommitFacts f;uint32_t pattern;char path[256];
@@ -214,6 +215,7 @@ bool StoppedLoad::PatternExportCommand(std::string_view line,const Bulk::Id& ope
     }
     FormatBttPatternExport(f,path,reply,capacity);return true;
 }
+#endif
 bool StoppedLoad::HandoffCommand(std::string_view line,bool ready,char* reply,unsigned capacity) noexcept {
 #ifdef BTT_RAM_SESSION
     (void)line;(void)ready;(void)reply;(void)capacity;return false;
@@ -322,6 +324,7 @@ unsigned StoppedLoad::NamedReply(char* out,unsigned capacity) noexcept {
     if(!named_reply_)return 0;
     const auto n=FormatBttCommit("COMMITTED",named_,path_,out,capacity);if(n)named_reply_=false;return n;
 }
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
 bool StoppedLoad::TargetCommand(std::string_view line,bool ready,char* reply,unsigned capacity) noexcept {
     uint32_t id=0;char path[256];
     if(!ParseBttTargetRequest(line,id,path,sizeof(path)))return false;
@@ -330,6 +333,7 @@ bool StoppedLoad::TargetCommand(std::string_view line,bool ready,char* reply,uns
     if(status!=BttTargetStatus::Pending)FormatBttTargetReply({id,status},path,reply,capacity);
     return true;
 }
+#endif
 BttTargetStatus StoppedLoad::InspectTarget(uint32_t id,const char* path,bool ready) noexcept {
     if(!id || !path || !ValidBttTarget(path,BTT_BACKING_DIRECTORY))return BttTargetStatus::Rejected;
     if(!ready || Busy() || upload_owned_ || ExportActive() || PrivateCleanupPending() ||
@@ -378,12 +382,14 @@ void StoppedLoad::StepTarget(bool ready) noexcept {
         target_reply_=true;
     }
 }
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
 unsigned StoppedLoad::TargetReply(char* out,unsigned capacity) noexcept {
     if(!target_reply_)return 0;
     if(!target_facts_.id){ConsumeTargetReply();return 0;}
     const auto n=FormatBttTargetReply(target_facts_,path_,out,capacity);
     if(n)ConsumeTargetReply();return n;
 }
+#endif
 bool StoppedLoad::CanEdit(const RealtimePattern& p) const noexcept {
     if(upload_owned_ || !RetainsTune() || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || SaveRecoveryPending() || PlaybackBlocked() ||
        accepted_generation_==UINT32_MAX ||
@@ -845,12 +851,14 @@ bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready,Btt
     if(path!=path_)std::strcpy(path_,path);committed_cleanup_=false;reason_="pending";phase_=LoadPhase::Open;return true;
 }
 bool StoppedLoad::BeginNew(unsigned rows,const char* identity,bool ready) noexcept {
-    if(!identity || !ValidSessionLineage(identity) || rows!=kNativeRows)return false;
-    bool nonzero=false;for(unsigned i=0;i<32;++i)nonzero|=identity[i]!='0';if(!nonzero)return false;
+    Bulk::Id decoded{};
+    return identity && rows==kNativeRows && BttCommitId(identity,decoded) && BeginNew(decoded,ready);
+}
+bool StoppedLoad::BeginNew(const Bulk::Id& identity,bool ready) noexcept {
+    if(identity==Bulk::Id{})return false;
     if(!Begin("new-tune",1,ready))return false;
-    new_tune_=true;new_rows_=rows;path_[0]=0;
-    const auto hex=[](char c){return c<='9'?c-'0':c-'a'+10;};
-    for(unsigned i=0;i<16;++i)new_identity_[i]=uint8_t(hex(identity[2*i])*16+hex(identity[2*i+1]));
+    new_tune_=true;new_rows_=kNativeRows;path_[0]=0;
+    std::memcpy(new_identity_,identity.data(),identity.size());
     return true;
 }
 PatternFileResult StoppedLoad::CheckpointNew(WorkingSession& metadata) noexcept {
@@ -1159,7 +1167,7 @@ StoppedLoad::BootProof StoppedLoad::BootContextDigest(uint32_t generation,uint32
 StoppedLoad::BootProof StoppedLoad::CurrentContextDigest(uint32_t generation,uint32_t pattern,
     const RealtimePattern& published,const RealtimePattern& working,uint32_t published_tempo,
     const PatternBringUpStatus& status,const InstrumentDefinitions& definitions,
-    const VariableRateSampleBindings& bindings,uint32_t& digest) const noexcept {
+    const VariableRateSampleBindings& bindings,uint32_t& digest,bool verify_working) const noexcept {
     if(!status.boot_configured || status.fault!=PatternFault::None ||
        status.transport!=PatternTransportState::Stopped || status.pending_preview_id || status.pending_tempo_id ||
        !RetainsTune() || Busy() || PlaybackBlocked() || generation!=accepted_generation_ ||
@@ -1168,7 +1176,8 @@ StoppedLoad::BootProof StoppedLoad::CurrentContextDigest(uint32_t generation,uin
        status.active_rows!=working.active_rows || status.active_channels!=working.active_channels ||
        !SamePattern(working,edit_pattern_) || definitions.Count()!=maps_[active_].count)
         return BootProof::Unavailable;
-    if(!SamePattern(published,working) || published_tempo!=status.tempo)return BootProof::Diverged;
+    if(!verify_working && (!SamePattern(published,working) || published_tempo!=status.tempo))
+        return BootProof::Diverged;
     // Use the acknowledged runtime definitions and bindings, including kept
     // Sample replacements, when verifying the current context.
     digest=ComputeRuntimeDigest(working,status.tempo,definitions,bindings,maps_[active_]);

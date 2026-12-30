@@ -3541,8 +3541,8 @@ before destination mutation. Malformed definitions invalidate the whole session.
 Missing/unprepared WAVs do not invalidate definitions: retain slots, references and
 notes, omit unavailable playback bindings, and never substitute another instrument.
 Sample assets are prepared by their saved SD-relative WAV path rather than saved
-slot, using the shared streamed-source owner. This includes picker paths under
-`BroTracker/Samples/` as well as legacy development paths under `Samples/`. Missing,
+slot, using the shared streamed-source owner. The flat picker uses the SD root
+`/Samples` directory and stores SD-relative paths such as `Samples/kick.wav`. Missing,
 unsupported or source-capacity-exhausted WAVs retain definitions but no playable
 binding. No BTM layout/version change is needed.
 The one trailing undefined slot remains selectable and can remain referenced in a
@@ -3855,7 +3855,7 @@ saves nor changes mutes or musical data. Physical validation remains pending.
 ## Sample WAV picker protocol
 
 `BTINS1 WAVCAP 1` advertises stopped-only Sample Load and path preparation.
-Legacy `BTSTORE1 WAVLIST 1 request offset` pages the fixed `/BroTracker/Samples/` SD
+Legacy `BTSTORE1 WAVLIST 1 request offset` pages the fixed `/Samples/` SD
 directory, returning up to eight `BTSTORE1 WAVFILE 1 request filename` lines and
 `BTSTORE1 WAVEND 1 request next_offset done`, or `BTSTORE1 WAVERROR 1 request reason`.
 The existing read lease, 64-entry scan limit, aligned opaque directory offsets,

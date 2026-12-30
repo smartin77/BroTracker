@@ -28,10 +28,9 @@ public:
     void NewConnection() {
         ResetConnection();
         if(generation_==UINT32_MAX)return;
-        ++generation_;
-        connected_=true;
+        connection_=++generation_;
     }
-    void ResetConnection() { connected_=false;request_=last_=0; }
+    void ResetConnection() { connection_=0;request_=last_=0; }
     std::uint32_t Generation() const { return generation_; }
     ClockQuality Quality(std::uint32_t utc) const {
         if(!PlausibleClock(utc))return ClockQuality::Unknown;
@@ -39,13 +38,22 @@ public:
     }
     int Offset() const { return offset_; }
     bool Query(std::uint32_t id,std::uint32_t now) {
-        if(!connected_ || !id || id<=last_)return false;
+        if(!connection_)return false;
+        return Query(id,now,connection_);
+    }
+    bool Query(std::uint32_t id,std::uint32_t now,std::uint64_t connection) {
+        if(!connection || !id)return false;
+        if(connection_!=connection) {
+            ResetConnection();
+            connection_=connection;
+        }
+        if(id<=last_)return false;
         request_=last_=id;issued_=now;return true;
     }
     enum class Result { Stale, Invalid, Applied, Kept };
-    Result Set(std::uint32_t id,std::uint32_t generation,std::uint32_t utc,unsigned quality,
+    Result Set(std::uint32_t id,std::uint64_t connection,std::uint32_t utc,unsigned quality,
                unsigned encoded_offset,std::uint32_t now) {
-        if(!connected_ || !request_ || id!=request_ || generation!=generation_ ||
+        if(!connection_ || !request_ || id!=request_ || connection!=connection_ ||
            now-issued_>=kClockExchangeMs)return Result::Stale;
         request_=0;
         if(!PlausibleClock(utc) || quality<unsigned(ClockQuality::Host) ||
@@ -57,9 +65,9 @@ public:
         return Result::Applied;
     }
 private:
+    std::uint64_t connection_=0;
     std::uint32_t generation_=0,request_=0,last_=0,issued_=0;
     int offset_=0;
     ClockQuality quality_=ClockQuality::Unknown;
-    bool connected_=false;
 };
 }

@@ -180,6 +180,7 @@ void BttCandidateReceiver::ValidateFile() {
     });
     file_=nullptr;directory_.clear();path_.clear();phase_=Phase::Validate;queued_=waiting_=false;
 }
+#ifndef BROTRACKER_BTX_BINARY_ONLY
 bool BttCandidateReceiver::Response(std::string_view line,uint32_t now) {
     using namespace BroTracker;
     if(line.substr(0,13)!="BTBTT1 EXPORT")return false;
@@ -218,3 +219,4 @@ unsigned BttCandidateReceiver::Command(char* out,unsigned capacity,uint32_t now)
     if(n<=0 || unsigned(n)>=capacity)return 0;
     queued_=false;waiting_=true;at_=now;return unsigned(n);
 }
+#endif

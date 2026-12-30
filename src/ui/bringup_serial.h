@@ -2,9 +2,11 @@
 #include "document_title.h"
 #include "channel_meters.h"
 #include "bringup/btt_runtime_digest.h"
+#include "bringup/binary_storage.h"
 #include "bringup/btt_target_protocol.h"
 #include "bringup/session_lineage.h"
 #include "host_wall_clock.h"
+#include "binary_waveform_client.h"
 #include "host_logging.h"
 
 #include <cstdint>
@@ -34,6 +36,8 @@
 #include "btt_candidate.h"
 #include "btt_working_tune.h"
 #include "btt_bulk_transport.h"
+#include "bulk/binary_btt.h"
+namespace BroTracker { struct SessionView; }
 
 // Temporary BTTEST1 hardware-test exchange, NOT BroTracker's final protocol.
 // Shared command ordering, parser and timeouts; platform transport owns I/O.
@@ -41,7 +45,8 @@ class BringUpSerial
 {
 public:
     explicit BringUpSerial(FILE* log, const char* test_device = nullptr);
-    BringUpSerial(FILE* log, std::unique_ptr<SerialTransport> transport, std::shared_ptr<BttCandidateIo> candidate_io={});
+    BringUpSerial(FILE* log, std::unique_ptr<SerialTransport> transport, std::shared_ptr<BttCandidateIo> candidate_io={},
+                  bool binary_usb=false);
     ~BringUpSerial();
     BringUpSerial(const BringUpSerial&) = delete;
     BringUpSerial& operator=(const BringUpSerial&) = delete;
@@ -191,12 +196,16 @@ public:
     bool BeginInstrumentVisit(std::uint32_t now) {
         BroTracker::DevTraceRequest trace(log_,"BeginInstrumentVisit");
         const bool trace_result=[&]() -> bool {
-        if(!LiveEditSupported() || UserActionsBlocked() || AbandonedInstrumentVisit())return false;
+        if(!LiveEditSupported() || UserActionsBlocked())return false;
         if(visit_id_)return true;
         if(visit_sequence_==UINT32_MAX)return false;
         visit_scoped_=retained_edit_cap_ && btt_working_.Ready();
         if(visit_scoped_ && (!device_facts_valid_ || !*device_facts_.board || !*device_facts_.boot || !EnsureInstrumentProcess()))return false;
         if(visit_scoped_)visit_device_=device_facts_;
+        if(bulk_->UsesBinaryUsb()) {
+            binary_visit_generation_=0;
+            visit_pattern_activation_=binary_pattern_context_.activation;
+        }
         visit_source_changed_.fill(false);visit_definition_changed_.fill(false);visit_error_.clear();
         visit_id_=++visit_sequence_;visit_established_=visit_ready_=false;visit_begin_queued_=true;visit_end_queued_=visit_ending_=false;visit_sent_at_=now;return true;
 
@@ -227,7 +236,8 @@ public:
         prepared_sample_edit_={};
         if(visit_scoped_) {
             if(type!=1 || tuning.Valid() || midi_channel || !resource || !btt_map_[number-1] ||
-               btt_working_.PrepareSampleEdit(btt_map_[number-1],resource,prepared_sample_edit_)!=btt::Result::Ok) {
+               btt_working_.PrepareSampleEdit(btt_map_[number-1],resource,prepared_sample_edit_,
+                   visit_sample_staged_ ? &visit_sample_edit_ : nullptr)!=btt::Result::Ok) {
                 define_error_="Retained Tune accepts WAV replacement for an existing Sample only";return false;
             }
         }
@@ -413,8 +423,7 @@ public:
     void SetStartupPattern(const BroTracker::DevelopmentPattern& value) { SetStartupPattern(std::string_view(value.stem)); }
     void ConfigureStartupFallback(unsigned rows) {startup_fallback_enabled_=true;startup_blank_rows_=rows;}
     bool RecoverRetainedWork(std::uint32_t now);
-    bool AbandonedInstrumentVisit()const{return abandoned_visit_ && !visit_id_;}
-    bool RecoveryMenuAvailable()const{return SavedRecoveryAvailable() || AbandonedInstrumentVisit() || ReconnectRecoveryActionsAvailable() || PublicationReadbackRetryAvailable();}
+    bool RecoveryMenuAvailable()const{return SavedRecoveryAvailable() || ReconnectRecoveryActionsAvailable() || PublicationReadbackRetryAvailable();}
     bool SavedRecoveryAvailable() const;
     bool BeginSavedRecovery(uint32_t);
     bool ConfirmSavedRecovery(uint32_t);
@@ -514,7 +523,7 @@ public:
     }
     void CancelWavAudition() { BroTracker::DevTraceRequest trace(log_,"CancelWavAudition");
         audition_queued_=audition_waiting_=false;audition_path_.clear();audition_error_.clear();
-        if(audition_supported_ && audition_id_)audition_cancel_id_=audition_id_;
+        if(audition_supported_) audition_cancel_id_ = bulk_->UsesBinaryUsb() ? binary_audition_start_ : audition_id_;
     }
     bool LiveWavAuditionSupported()const{return audition_live_supported_;}
     const std::string& WavAuditionError()const{return audition_error_;}
@@ -530,13 +539,7 @@ public:
         return path_supported_?(wav_lq_supported_?8:wav_pcm8_supported_?7:wav_rates_supported_?6:wav_stereo_supported_?5:4):3;
     }
     bool WavPickerAvailable()const{return connected_ && wav_browser_supported_;}
-    void CancelWavDirectory() { BroTracker::DevTraceRequest trace(log_,"CancelWavDirectory");
-        if(!list_browser_)return;
-        list_queued_=list_pending_=list_ready_=false;
-        if(pending_==Command::List)pending_=Command::None;
-        // Keep any partial TX line intact. The next request uses a fresh ID;
-        // old replies cannot populate its staging page.
-    }
+    void CancelWavDirectory();
     bool RequestWavDirectory(const std::string& path,std::uint32_t offset,bool fallback,std::uint32_t now,bool files=false);
     const BroTracker::WavBrowsePage& WavDirectoryPage()const{return wav_page_;}
     BroTracker::WavDirectoryResult WavDirectoryError()const{return wav_error_;}
@@ -598,6 +601,7 @@ public:
     void SetTransportObserver(void (*fn)(void*,const char*,std::uint32_t),void* context) {observer_=fn;observer_context_=context;}
     bool Start();
     bool Stop();
+    bool RequestBinaryStop(BroTracker::BinaryBtt::Link&, std::uint32_t now);
     bool Pause();
     bool Continue();
     bool SupportsPatternTransport() const { return transport_supported_; }
@@ -612,7 +616,7 @@ public:
         // A screen transition can wait for its own checkpoint. Every other
         // storage, restoration, connection and synchronization guard still wins.
         const bool checkpoint=wait_for_session_checkpoint && btt_save_session_ && BttSaveInProgress();
-        return ContextEditorHeld() || ((!checkpoint) && (BttSaveInProgress() || bulk_->UploadActive())) || target_client_.Active() || btt_restore_pending_ || btt_restore_hold_ || btt_mismatch_ || BttLoading() || export_receiver_.Active() || !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
+        return visit_keep_uncertain_ || visit_verify_pending_ || ContextEditorHeld() || ((!checkpoint) && (BttSaveInProgress() || bulk_->UploadActive())) || target_client_.Active() || btt_restore_pending_ || btt_restore_hold_ || btt_mismatch_ || BttLoading() || export_receiver_.Active() || !connected_ || SdStatus()==SdAvailability::Unavailable || !StartupPatternReady() ||
             (!startup_selection_enabled_ && !initial_sync_ready_) || (!pattern_assembler_.Snapshot() && !HasOwnedContext()) || continuity_pending_;
     }
     bool StopAvailable() const {return connected_ && SdStatus()!=SdAvailability::Unavailable;}
@@ -660,6 +664,16 @@ private:
     unsigned pattern_import_next_=0,pattern_import_cells_=0;
     uint32_t pattern_import_cancel_=0;
     BroTracker::PatternSnapshotAssembler pattern_import_read_;
+    BroTracker::BinaryPattern::Reader binary_import_reader_{pattern_import_read_};
+    BroTracker::BinaryUsb::RequestId binary_import_request_ = 0;
+    bool ReceiveBinaryPatternImport(const BroTracker::BinaryUsb::Frame&,uint32_t);
+    bool ServiceBinaryPatternImport(uint32_t);
+    bool ServiceBinaryLoadCancel(uint32_t);
+    bool ReceiveBinaryLoadCancel(const BroTracker::BinaryUsb::Frame&);
+    BroTracker::BinaryUsb::RequestId binary_cancel_request_ = 0, binary_cancel_target_ = 0;
+    BroTracker::BinaryStorage::Operation binary_cancel_operation_{};
+    uint32_t binary_cancel_at_ = 0;
+    bool binary_cancel_sent_ = false;
     BroTracker::BttWorkingSnapshot pattern_import_snapshot_;
     BroTracker::DevicePatternSnapshot pattern_import_runtime_;
     bool RequestPatternImport(std::string_view,uint32_t);
@@ -669,7 +683,8 @@ private:
     bool btt_readonly_retry_=false;uint32_t btt_readonly_retry_at_=0;
     bool QueueBttReplacement(const std::string& destination,std::uint32_t now,bool fresh);
     bool BttLoading()const{return btt_load_!=BttLoad::Idle;}
-    bool new_tune_supported_=false,btt_new_tune_=false;std::string btt_new_identity_;
+    bool new_tune_supported_=false,btt_new_tune_=false;
+    BroTracker::Bulk::Id btt_new_identity_{};
     bool btt_cap_=false,download_cap_=false,upload_cap_=false,btt_mismatch_=false,btt_submitted_=false,btt_status_pending_=false,btt_editor_install_=false;
     mutable char btt_status_[160]{};
     bool btt_private_pending_=true,btt_restore_readiness_=false;
@@ -685,6 +700,9 @@ private:
     void ServiceBttRestoreDeadline(uint32_t);
     void StartBttRestore(uint32_t);
     bool RestartProofMatches() const;
+    bool RestartCandidateMatches() const;
+    BroTracker::Bulk::Id SessionScope() const;
+    BroTracker::BinaryUsb::RequestId binary_recovery_apply_ = 0;
     void FinishSessionExit();
     struct RestartReadProof {
         uint32_t sequence=0,context=0,pattern=0,edit=0,generation=0,bytes=0,raw=0,crc=0,bpm=0,mute=0;
@@ -724,6 +742,20 @@ private:
     bool StartDirectCheckpoint(uint32_t);
     bool StartDirectTransfer(uint32_t);
     void ServiceHostCheckpoint(uint32_t);
+    bool BinaryCheckpointReady() const;
+    bool ServiceBinaryCheckpoint(uint32_t);
+    bool ServiceBinaryNamedSave(uint32_t);
+    bool ServiceBinaryStandaloneSave(uint32_t);
+    bool binary_standalone_save_ = false;
+    bool ReceiveBinaryNamedSave(const BroTracker::BinaryUsb::Frame&, uint32_t);
+    BroTracker::BinaryUsb::RequestId binary_named_request_ = 0;
+    bool binary_named_inspection_ = false;
+    bool ReceiveBinaryCheckpoint(const BroTracker::BinaryUsb::Frame&, uint32_t);
+    unsigned CheckpointMute() const;
+    enum class BinaryCheckpointPhase { Ready, WaitingForStorage, Context, Release };
+    BinaryCheckpointPhase binary_checkpoint_phase_ = BinaryCheckpointPhase::Ready;
+    BroTracker::BinaryUsb::RequestId binary_checkpoint_request_ = 0;
+    bool binary_checkpoint_state_current_ = false;
     bool handoff_cap_=false,btt_save_complete_=false;
     bool pattern_export_cap_=false,btt_save_export_=false;
     uint32_t btt_pattern_export_id_=0;
@@ -757,6 +789,14 @@ private:
     void BttReadbackFailed(uint32_t);
     void RequestBttReadback(uint32_t);
     void ServiceBttLoad(uint32_t);
+    bool ServiceBinaryBttRestore(uint32_t);
+    bool ReceiveBinaryBttRestore(const BroTracker::BinaryUsb::Frame&, uint32_t);
+    BroTracker::BinaryUsb::RequestId binary_btt_restore_request_ = 0;
+    void ApplyBttMap(const BroTracker::BinaryStorage::InstrumentMapPage&, uint32_t now);
+    void ApplyBttContext(const BroTracker::BinaryStorage::CurrentTune&);
+    void ApplyBttCleanup(const BroTracker::BinaryStorage::CleanupFacts&);
+    void ApplyBootSessionResult(BroTracker::PatternFileResult);
+    void ApplyRestoredView(BroTracker::SessionView);
     bool BttLine(uint32_t);
     void FailBttLoad(const char*,bool mismatch);
     bool ModelEdits(const LocalPatternEditor&);
@@ -799,6 +839,7 @@ private:
     bool session_lineage_claim_=false;
     bool session_lineage_claim_sent_=false;
     BroTracker::SampleWaveformTransfer waveform_;
+    BroTracker::BinaryWaveformClient binary_waveform_{waveform_};
     bool list_supported_=false,list_queued_=false,list_pending_=false,list_ready_=false;
     unsigned list_version_=1;
     std::uint32_t list_id_=0,list_offset_=0,list_started_=0;
@@ -832,6 +873,11 @@ private:
     unsigned startup_blank_rows_=32;
     std::uint32_t startup_revision_=0;
     bool QueueTransport(Command command);
+    void PrepareStop();
+    void AcknowledgeStop(std::uint32_t now);
+    void BinaryStopCompleted(BroTracker::BinaryBtt::Link::StopToken, BroTracker::BinaryUsb::Result,
+                             std::uint32_t now);
+    BroTracker::BinaryBtt::Link::StopToken binary_stop_{};
     const char* PublicationUnavailable(const LocalPatternEditor& editor) const;
     Command transport_queued_ = Command::None;
     bool transport_supported_ = false;
@@ -840,10 +886,71 @@ private:
     void Send(Command command, std::uint32_t now);
     void OnLine(std::uint32_t now);
     void ServiceSerial(std::uint32_t now);
+    void ServiceBinarySerial(std::uint32_t now);
+    static void ReceiveBinaryFrame(void*, const BroTracker::BinaryUsb::Frame&);
+    void OnBinaryFrame(const BroTracker::BinaryUsb::Frame&);
+    bool ReceiveBinaryStartup(const BroTracker::BinaryUsb::Frame&);
+    bool ReceiveBinaryDiagnostics(const BroTracker::BinaryUsb::Frame&);
+    void ServiceBinaryDiagnostics(uint32_t now);
+    BroTracker::BinaryUsb::RequestId binary_diagnostics_request_=0;
+    uint32_t binary_diagnostics_at_=0;
+    bool binary_diagnostics_sent_=false;
+    bool ReceiveBinaryMidiDelay(const BroTracker::BinaryUsb::Frame&,uint32_t);
+    bool ServiceBinaryMidiDelay(uint32_t);
+    BroTracker::BinaryUsb::RequestId binary_midi_delay_request_ = 0;
+    BroTracker::BinaryTransport::Operation binary_midi_delay_operation_{};
+    uint32_t binary_midi_delay_at_ = 0;
+    bool ReceiveBinaryBrowse(const BroTracker::BinaryUsb::Frame&);
+    BroTracker::BinaryStorage::ListReceiver binary_list_;
+    void ServiceBinaryBrowse(uint32_t now);
+    bool ReceiveBinaryInstrument(const BroTracker::BinaryUsb::Frame&);
+    void ServiceBinaryInstrument(uint32_t now);
+    BroTracker::BinaryInstrument::VisitRequest BinaryVisitCommand(BroTracker::BinaryInstrument::Operation) const;
+    bool ReceiveBinaryVisit(const BroTracker::BinaryUsb::Frame&);
+    bool ServiceBinaryVisit(uint32_t now);
+    BroTracker::BinaryUsb::RequestId binary_visit_request_ = 0;
+    BroTracker::BinaryInstrument::Operation binary_visit_operation_{};
+    uint32_t binary_visit_generation_ = 0;
+    uint32_t visit_pattern_activation_ = 0;
+    BroTracker::BinaryUsb::RequestId binary_instrument_request_ = 0;
+    BroTracker::BinaryInstrument::Operation binary_instrument_operation_{};
+    uint32_t binary_instrument_at_ = 0;
+    unsigned binary_instrument_slot_ = 0;
+    bool binary_instrument_parameters_ = false;
+    BroTracker::BinaryInstrument::AuditionClient binary_audition_;
+    BroTracker::BinaryUsb::RequestId binary_audition_start_ = 0, binary_audition_cancel_ = 0;
+    BroTracker::BinaryUsb::RequestId binary_audition_target_ = 0;
+    uint32_t binary_audition_cancel_at_ = 0;
+    bool ReceiveBinaryAudition(const BroTracker::BinaryUsb::Frame&);
+    void ServiceBinaryAudition(uint32_t now);
+    bool RequestBinaryStartup(std::uint32_t now);
+    bool ServiceBinaryPublication(uint32_t now);
+    bool ReceiveBinaryPublication(const BroTracker::BinaryUsb::Frame&, uint32_t now);
+    BroTracker::BinaryUsb::RequestId binary_publication_request_ = 0;
+    unsigned binary_publication_cells_ = 0;
+    uint32_t binary_publication_hash_ = 0;
+    bool binary_publication_open_ = false, binary_publication_commit_ = false;
+    BroTracker::BinaryPattern::Kind binary_publication_kind_ = BroTracker::BinaryPattern::Kind::Publication;
+    BroTracker::BinaryUsb::RequestId binary_target_query_ = 0;
+    uint32_t binary_target_queried_ = 0, binary_target_query_at_ = 0;
+    void RejectBinaryRuntimePattern(const char* reason);
+    enum class BinaryStartup { Audio, Metadata, Lineage, SdStatus, PatternState, PatternRead, RuntimePattern, Ready };
+    BinaryStartup binary_startup_ = BinaryStartup::Audio;
+    BroTracker::BinaryUsb::RequestId binary_startup_request_ = 0;
+    BroTracker::BinaryUsb::RequestId binary_browse_request_ = 0;
+    BroTracker::BinaryStorage::BrowseReceiver binary_browse_;
+    BroTracker::BinaryPattern::Context binary_pattern_context_{};
+    std::uint32_t binary_startup_at_ = 0;
+    BroTracker::BinaryUsb::RequestId binary_transport_request_ = 0;
+    BroTracker::BinaryTransport::Operation binary_transport_operation_ = BroTracker::BinaryTransport::Operation::Query;
+    std::uint32_t binary_activation_ = 0;
+    bool binary_transport_superseded_ = false;
     void SnapshotFailed(std::uint32_t now);
     bool write_backpressure_=false;
     void ClearPosition();
     BroTracker::PatternSnapshotAssembler pattern_assembler_;
+    BroTracker::BinaryPattern::Reader binary_pattern_reader_{btt_restore_snapshot_};
+    uint32_t binary_pattern_published_ = 0, binary_pattern_pending_ = 0;
     unsigned snapshot_version_ = 1;
     bool snapshot_supported_ = false, snapshot_requested_ = false, snapshot_failed_ = false;
     unsigned snapshot_retries_=0;
@@ -969,9 +1076,17 @@ private:
     bool ScopedVisitSameBoot()const{return visit_scoped_ && visit_id_ && device_facts_valid_ &&
         BroTracker::CompareDeviceBoot(visit_device_,device_facts_)==BroTracker::BootComparison::SameBoot;}
     void RetireInstrumentVisitAfterBootChange();
-    std::uint32_t abandoned_visit_=0;
-    bool recover_visit_queued_=false;
     BroTracker::BttWorkingTune::PreparedSampleEdit prepared_sample_edit_;
+    BroTracker::BttWorkingTune::PreparedSampleEdit visit_sample_edit_;
+    bool visit_sample_staged_ = false, visit_keep_uncertain_ = false;
+    bool ConfirmVisitSampleEdit(bool verified = false);
+    bool ServiceVisitVerification(uint32_t now);
+    bool ReceiveVisitVerification(const BroTracker::BinaryUsb::Frame&, uint32_t now);
+    BroTracker::BinaryUsb::RequestId visit_verify_request_ = 0;
+    uint32_t visit_verify_generation_ = 0, visit_verify_at_ = 0;
+    unsigned visit_verify_attempts_ = 0;
+    bool visit_verify_pending_ = false;
+    bool visit_context_only_ = false;
     bool EnsureInstrumentProcess();
     unsigned FormatInstrumentVisit(const char* verb);
     bool QueueInstrumentCommand(std::uint32_t now,bool rollback_only=false);

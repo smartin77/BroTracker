@@ -232,6 +232,9 @@ BROTRACKER_BULK_FLASH bool Pump::TextFragment(Bytes bytes) {
 }
 BROTRACKER_BULK_FLASH void Pump::DropText() noexcept {text_used_=0;flags_|=kDiscard;}
 BROTRACKER_BULK_FLASH void Pump::Text(Bytes bytes,Endpoint& endpoint,unsigned base) {
+#if defined(BROTRACKER_BTX_BINARY_ONLY) || defined(BROTRACKER_BTT_STOPPED_LOAD)
+    (void)bytes;(void)endpoint;(void)base;
+#else
     text_resume_=0;
     for(unsigned i=0;i<bytes.size;++i) {
         const auto b=bytes.data[i];
@@ -245,6 +248,7 @@ BROTRACKER_BULK_FLASH void Pump::Text(Bytes bytes,Endpoint& endpoint,unsigned ba
         } else if(!b || text_used_==text_capacity_-1)DropText();
         else text_[text_used_++]=b;
     }
+#endif
 }
 BROTRACKER_BULK_FLASH void Pump::Dispatch(const Header& h,Bytes body,Endpoint& endpoint,uint32_t now) {
     if(h.link!=link_)return; // Stale link cannot disturb a current operation.
@@ -505,7 +509,12 @@ BROTRACKER_BULK_FLASH void Pump::Tick(Transport& transport,Endpoint& endpoint,Cl
     if(Active() && phase_!=Phase::Retained &&
        (uint32_t(now-at_)>=15000 || uint32_t(now-progress_)>=60000))Fail(Fault::Timeout,now);
     const auto start=clock.Micros();unsigned used=0;bool drained=false;
-    const auto room=[&](){return used<budget.wire && uint32_t(clock.Micros()-start)<budget.micros;};
+    const auto room=[&](unsigned wire,uint32_t micros){return used<wire && uint32_t(clock.Micros()-start)<micros;};
+    // Reserve TX service for a pending binary STOP or its partial result.
+    // A continuously readable link could otherwise exhaust each RX turn.
+    const bool priority=framing && (framing->PriorityPending() || (tx_size_ && tx_kind_==Kind::Stop));
+    const auto rx_wire=priority?budget.wire-budget.wire/2:budget.wire;
+    const auto rx_micros=priority?budget.micros-budget.micros/2:budget.micros;
     const auto dispatch=[&]() {
         if(framing) {
             Header header;Bytes body;
@@ -520,18 +529,19 @@ BROTRACKER_BULK_FLASH void Pump::Tick(Transport& transport,Endpoint& endpoint,Cl
     }
     text_pause_=0;
     if(text_resume_){const auto h=ReadHeader(buffers_->rx.data());unsigned at=text_resume_-1;Text({buffers_->rx.data()+48+at,uint16_t(h.length-at)},endpoint,at);}
-    while(!text_pause_ && !(flags_&kHeldFrame) && room()) {
+    while(!text_pause_ && !(flags_&kHeldFrame) && (!framing || !framing->InputPaused()) &&
+          room(rx_wire,rx_micros)) {
         uint8_t byte;const auto n=transport.Read(&byte,1);
         if(n<0 || n>1){Disconnect(endpoint);return;}
         if(!n){drained=true;break;}++used;
         const auto event=framing?framing->Feed(byte,buffers_->rx.data()):decoder_.Feed(byte,buffers_->rx.data());
         if(event==Decoder::Event::Frame)dispatch(); else if(event==Decoder::Event::Invalid && mode_==Mode::Framed){DropText();Fail(Fault::Protocol,now);}
     }
-    if(!room())return;
-    if(drained)Backend(endpoint,now); // One shared adapter work-step budget, including dispatch-time admission/cancel.
-    if(!room())return;
+    if(!room(budget.wire,budget.micros))return;
+    if(drained || (framing && framing->InputPaused()))Backend(endpoint,now); // One shared adapter work-step budget, including dispatch-time admission/cancel.
+    if(!room(budget.wire,budget.micros))return;
     Build(endpoint,now,framing);
-    if(tx_size_ && room()) {
+    if(tx_size_ && room(budget.wire,budget.micros)) {
         const auto count=std::min<unsigned>(tx_size_-tx_at_,budget.wire-used);
         const auto n=transport.Write(buffers_->tx.data()+tx_at_,count);
         if(n<0 || unsigned(n)>count){Disconnect(endpoint);return;}

@@ -9,6 +9,14 @@ public:
     void Disconnect(){supported_=confirmed_=pending_=failed_=set_=wait_stop_=have_effective_=false;polling_=false;attempts_=0;next_=0;reason_="waiting for capability/audio confirmation";}
     void Capability(){supported_=true;}
     bool Supported()const{return supported_;}
+    bool BinarySet() const {return set_;}
+    unsigned BinaryIntent() const {return intent_;}
+    bool BinaryResponse(unsigned intent,unsigned effective,unsigned condition,std::uint32_t now) {
+        if(!pending_)return false;
+        if(!set_)return Settle(true,false,effective,condition,now);
+        if(condition)return Settle(false,true,condition,0,now);
+        return Settle(false,false,intent,effective,now);
+    }
     bool Ready()const{return !invalid_ && ((!supported_ && intent_==0) || confirmed_);}
     bool Confirmed()const{return confirmed_;}
     unsigned EffectiveMs()const{return effective_;}
@@ -48,22 +56,27 @@ public:
         const bool error=!state && !selected && SnapshotFields(line,size,"BTMIDIDELAY1 ERROR 1 ",f,2);
         if((!state && !selected && !error) || f[0]!=id_)return false;
         if((state && set_) || (selected && !set_))return false; // Unrelated reply kind is not confirmation.
+        return Settle(state,error,f[1],f[2],now);
+    }
+private:
+    bool Settle(bool state,bool error,unsigned first,unsigned second,std::uint32_t now) {
         pending_=false;
         if(error) {
-            if(f[1]==2 || f[1]==3 || f[1]==4){Wait(now,f[1]);return true;}
+            if(first==2 || first==3 || first==4){Wait(now,first);return true;}
             failed_=true;reason_="setting rejected; STOP to verify state again";return true;
         }
         if(state) {
-            if(f[1]>160 || (f[2]!=0 && f[2]!=2 && f[2]!=3 && f[2]!=4 && f[2]!=5))return Mismatch();
-            effective_=f[1];have_effective_=true;
-            if(f[2]==5){failed_=true;reason_="audio initialization not ready; delay unconfirmed";return true;}
+            if(first>160 || (second!=0 && second!=2 && second!=3 && second!=4 && second!=5))return Mismatch();
+            effective_=first;have_effective_=true;
+            if(second==5){failed_=true;reason_="audio initialization not ready; delay unconfirmed";return true;}
             if(effective_==expected_){confirmed_=true;reason_="live effective delay verified";return true;}
-            if(f[2]){Wait(now,f[2]);return true;}
+            if(second){Wait(now,second);return true;}
             set_=true;polling_=false;next_=now;return true;
         }
-        if(f[1]!=intent_ || f[2]!=expected_)return Mismatch();
-        effective_=f[2];have_effective_=true;confirmed_=true;reason_="setting acknowledged";return true;
+        if(first!=intent_ || second!=expected_)return Mismatch();
+        effective_=second;have_effective_=true;confirmed_=true;reason_="setting acknowledged";return true;
     }
+public:
     const char* Status()const {
         const char* reason=invalid_?"invalid configuration: expected integer 0..160; playback blocked":
             !supported_ && !intent_?"legacy zero (firmware capability absent)":reason_;

@@ -9,13 +9,16 @@ using BinaryUsb::Frame;
 using BinaryUsb::RequestId;
 using BinaryPattern::Packet;
 enum class Operation : uint8_t {
-    State, Restart, Release, Claim, RecoveryInfo, RecoveryApply, RecoveryStatus, CheckCurrent, CheckBoot
+    State, Restart, Release, Claim, RecoveryInfo, RecoveryApply, RecoveryStatus, CheckCurrent, CheckBoot,
+    StartupMetadata, EstablishLineage
 };
 enum class Status : uint8_t { Rejected, Completed, Pending, Busy, OutcomeUnknown, Diverged };
+enum class LineageAdmission : uint8_t { Rejected, Ephemeral, Allowed };
 
 struct Command {
     Operation operation = Operation::State;
     uint32_t first=0, second=0, third=0;
+    Bulk::Id lineage{};
 };
 struct Reply {
     Operation operation = Operation::State;
@@ -42,6 +45,7 @@ bool ReadCheckpoint(const Reply&, Checkpoint&) noexcept;
 bool ReadLineage(const Reply&, Bulk::Id&, bool& persisted) noexcept;
 bool ReadOffer(const Reply&, Offer&) noexcept;
 bool ReadIntegrity(const Reply&, uint32_t (&fields)[5]) noexcept;
+bool ReadStartupMetadata(const Reply&, PatternFileResult&, SessionView&) noexcept;
 
 // Adapter supplies the settled checks and authoritative storage operations.
 // These calls run only in the foreground with outbound space already owned.
@@ -59,9 +63,11 @@ protected:
 struct StateView {
     const PatternBringUpStatus& playback;
     const UsbPatternTargetState& targets;
-    const WorkingSession& session;
+    WorkingSession& session;
     uint32_t generation;
     bool saved, protected_context, settled;
+    PatternFileResult boot_result = PatternFileResult::Missing;
+    LineageAdmission lineage = LineageAdmission::Rejected;
 };
 
 bool Answer(BinaryUsb::Device&, const Frame&, Packet&, const StateView&, RestartProof&,

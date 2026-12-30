@@ -71,6 +71,29 @@ using existing operation-specific identities and queries before any new attempt.
 
 ## Connection and request lifecycle
 
+The shared BTT link can service the initial exchange and the ready
+application stream using the same RX and TX workspaces. A physical open
+starts a two-second handshake deadline. The host prefixes HELLO with an
+empty delimiter to end any incomplete record. A short write retains the
+unsent suffix. The device completes the confirmation write before admitting
+application traffic. The foreground adapter resets its application ownership
+on disconnect, and clock SET is fenced by the epoch of its accepted GET.
+During a transfer the shared TX owner gives priority STOP precedence and
+leaves bulk traffic an opportunity between ordinary application frames.
+The Teensy CDC owner observes DTR edges, reset, suspend and configuration
+changes through a CDC generation counter. A close and reopen between
+foreground turns still invalidates the previous RTC query.
+
+The device yields after decoding one application frame. A busy foreground
+reply slot leaves that frame in the existing RX workspace and pauses input
+at the frame boundary. Foreground owner work and bounded transfer/TX service
+continue while input is paused. The next frame, including a Pattern block,
+is read after the owner consumes the held frame. This preserves wire order
+without an application receive queue. An admitted STOP yields RX immediately
+for foreground submission and has an independent TX slot. A STOP still in
+the CDC input follows bytes already sent on the stream, so if a preceding
+request is held by a blocked output the host must keep draining CDC output.
+
 1. On a confirmed physical open, flush old RX and TX queues and partial frames.
    Create the device endpoint once per boot with the platform's fresh nonzero
    128-bit Boot ID. The device starts its connection sequence from the XOR of
@@ -294,6 +317,19 @@ window.
 | 6 RECOVERY_STATUS | APPLY request ID u32 | Empty |
 | 7 CHECK_CURRENT | generation, stable Pattern (u32 each) | digest, published revision, working revision, published tempo, working tempo (u32 each) |
 | 8 CHECK_BOOT | generation, stable Pattern (u32 each) | same as CHECK_CURRENT |
+| 9 STARTUP_METADATA | Empty | native session boot result, view row, channel, field and header (u8 each) |
+| 10 ESTABLISH_LINEAGE | Nonzero proposed identity (16 bytes) | retained identity (16 bytes), persisted u8 |
+
+STARTUP_METADATA reports the existing boot session result and saved editor
+view. A valid saved session reports OK. Missing, invalid and unsupported
+results keep their existing startup selection semantics. The operation
+does not load a Tune or change session ownership.
+
+ESTABLISH_LINEAGE uses the existing foreground lineage admission policy.
+It fills an empty ephemeral lineage and never replaces an established
+identity or writes to storage. A protected context or an ephemeral-only
+admission returns an all-zero identity and a clear persisted flag without
+changing the retained lineage.
 
 The checkpoint summary contains activation, stable Pattern, working edit,
 release proof sequence, published revision, generation, BTT byte length,
@@ -349,7 +385,10 @@ ordered request admission, and priority STOP slot.
 The command then carries operation (u8), FAT cursor (u32), flags (u8), path
 length (u8), and exactly that many path bytes. Operations 0 through 3 are
 Pattern list, Tune list, fixed Sample list, and Sample browse. The first
-three require empty paths and zero flags. Sample browse uses the existing
+three require empty paths and zero flags. The fixed Sample list reads
+the SD root directory `/Samples` and returns filenames relative to that
+directory. It does not create the directory or fall back to another path.
+Sample browse uses the existing
 absolute FAT path validator, up to 255 bytes, without escaping or a NUL
 terminator. Flag bit 0 requests parent fallback at cursor zero. Bit 1
 selects Sample filtering and WAV metadata. The cursor is an opaque byte
@@ -416,6 +455,55 @@ unknown. Only terminal Load completion carries the generation and Pattern.
 A successful cancellation acknowledgement means cancellation was admitted.
 The original Load reports cancellation after stopped-loader cleanup.
 
+Operation 13 creates an unnamed native 32-row Tune. The storage prefix has
+zero cursor, flags and path length and is followed by the new 16-byte Tune
+identity. The all-zero identity is invalid. The existing admission and prior
+checkpoint rules apply. Completion uses the same reply layout as named
+Tune Load, with operation 13 and the New Tune request ID as the target.
+Success is reported after the existing stopped loader and its New Tune
+checkpoint step finish. BTX reconciles an unconfirmed replacement before
+sending further edits or attempting another New Tune.
+
+Operation 14 reads the settled Tune's stable Instrument map in pages of up
+to eight slots. Its cursor is a zero-based slot from 0 to 98. Path and flags
+are empty. The reply contains the opcode and storage status u8, generation
+and selected stable Pattern u32, echoed cursor u8, count u8, then count
+stable Instrument IDs u32. A zero stable ID denotes an undefined slot. A
+Busy reply has zero generation, Pattern and count. During verified restart
+adoption the device reports the Pattern selected by the restart proof.
+
+Operation 15 reads the retained Tune context. Cursor, flags and path are
+empty. Its reply contains the opcode and storage status u8, generation and
+selected stable Pattern u32, destination byte count u8, and raw relative
+destination bytes. An unnamed Tune has a zero-length destination. A Busy
+reply has zero generation, Pattern and destination length. As with the map,
+a verified restart read reports the restart proof's selected Pattern.
+
+Operations 16 and 17 read private cleanup state and request a cleanup
+retry. Both use zero cursor, flags and path length. Their replies contain
+the operation u8, storage status u8, existing cleanup code u8, pending
+flag u8, retained count u32 and three zero reserved bytes. A retry status
+of OK confirms admission through the existing storage owner. It does not
+confirm that cleanup has finished.
+
+Operations 18 through 21 apply the existing runtime Pattern operations.
+Operation 18 takes a validated development Pattern selector. Operation
+19 takes 16, 32 or 64 rows in the cursor, or zero for the default blank
+development Pattern. Operation 20 takes a relative standalone Pattern
+path. Operation 21 restores the existing runtime Pattern session file.
+Flags are zero for all four. Operation 19 and 21 have no path, and only
+operation 19 can have a nonzero cursor. The reply contains the opcode,
+state and native Pattern file result u8, the device publication ID u32
+and four zero reserved bytes. State 0 is Submitted, 1 is Applied and 2
+is Rejected. Only the matching audio acknowledgement permits an Applied
+reply.
+
+Operation 22 reads the mounted SD media facts through the existing
+stopped diagnostic gate, with zero cursor, flags and path length. The
+reply contains the opcode and storage status u8, the raw 16-byte CID,
+sector count u32, FAT type u8 and sectors per cluster u32. Busy and I/O
+failure replies contain zero media fields.
+
 Operation 11 reads a standalone Pattern through the checked storage
 adapter. It carries a relative Pattern path, zero cursor and zero flags.
 Success streams the existing binary Pattern readback family under the
@@ -473,7 +561,6 @@ validated relative path bytes whose length is given by the payload size.
 | 15 Define | slot, type, optional WAV path in visit layout | echoed fields, result u8, count u8 |
 | 16 Relink | slot, Sample type, WAV path in visit layout | echoed fields, result u8, count u8 |
 | 17 Replace | slot, type, optional WAV path in visit layout | echoed fields, result u8, count u8 |
-| 18 VisitRecover | Tune generation, abandoned visit ID, requesting process | echoed fields, result u8 |
 
 Waveform errors include the transfer ID without PCM or metadata. The
 WaveOpen request ID names the transfer. Each credit and cancellation uses a
@@ -515,7 +602,7 @@ Retained visit operations use the stopped loader's accepted musical
 generation and stable Instrument map. The retained live replacement
 policy applies to an existing Sample with a Sample candidate. Escape
 restores the original binding and metadata before ending the visit.
-Recovery also requires confirmation that the original owner is absent.
+Connection loss rolls back unconfirmed changes before a new visit is admitted.
 A lost result retires the request and leaves the outcome unknown. A
 later reply for that request cannot retroactively settle the operation.
 
@@ -543,6 +630,24 @@ little-endian.
 | Device facts | 9 | Empty |
 | Audio selection | 10 | u8 route in bits 0 and 1, channel swap in bit 2 |
 | MIDI delay read, set | 11, 12 | Empty for read, u8 milliseconds for set |
+| Clock GET | 13 | Empty |
+| Clock SET | 14 | GET request ID u32, UTC seconds u32, quality u8, offset code u16 |
+
+Clock replies carry the operation u8, status u8, current UTC seconds u32
+and current quality u8. Status values are STATE (0), APPLIED (1), KEPT (2),
+STALE (3), INVALID (4) and BUSY (5). GET returns STATE or STALE.
+SET uses a fresh request ID and references its GET on the same connection.
+It consumes that GET once, within 5,000 monotonic milliseconds. A BUSY
+reply leaves the GET available within that deadline. A new accepted GET
+supersedes the previous GET. Disconnect clears the pending GET.
+
+The existing RTC service accepts dates from 2020 through 2099 and terminal
+offsets from −840 to +840 minutes, encoded as offset minutes plus 840.
+Quality values are unknown (0), plausible retained RTC (1), host-supplied (2)
+and host-supplied with observed OS synchronization (3). SET accepts quality
+2 or 3. KEPT preserves the higher-quality UTC clock and updates the valid
+terminal offset. Clock service runs in the foreground and FAT timestamps
+continue using the terminal offset. The clock does not drive playback timing.
 
 Operations 0 through 7 return the operation, u8 controller admission, u8 player
 result, position, u16 applied tempo, u16 published tempo, u32 current Q16
@@ -559,6 +664,11 @@ acknowledgement. TX refusal retains the pending result. The driver routes
 Pattern cancellation/commit notices through the existing ownership flow
 and continues using the existing STOP checkpoint policy. The fixture
 exercises the original playback controller and audio acknowledgement path.
+The binary adapter correlates the audio acknowledgement with a boot-scoped
+controller ID. The shared link validates the epoch and retires the priority
+slot, then reports its terminal result to the BTX owner. BTX consumes that
+completion once to apply stopped transport state and schedule its normal
+checkpoint. An Accepted response alone leaves both steps pending.
 
 Device facts and audio/MIDI delay replies contain the operation, ten
 NUL-padded board serial bytes, route, initialization, swap flag, packed MIDI

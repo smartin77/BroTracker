@@ -11,7 +11,7 @@ using BinaryPattern::Packet;
 using BinaryUsb::Frame;
 using BinaryUsb::RequestId;
 
-enum class Operation : uint8_t { Identity, WaveOpen, WaveNext, WaveResume, WaveRange, WaveCancel, Parameters, AuditionStart, AuditionCancel, VisitBegin, VisitKeep, VisitRestore, VisitTune, VisitReplace, Collection, Define, Relink, Replace, VisitRecover };
+enum class Operation : uint8_t { Identity, WaveOpen, WaveNext, WaveResume, WaveRange, WaveCancel, Parameters, AuditionStart, AuditionCancel, VisitBegin, VisitKeep, VisitRestore, VisitTune, VisitReplace, Collection, Define, Relink, Replace };
 enum class Status : uint8_t { Ok, Busy, Stale, Unavailable, Failed };
 constexpr unsigned kBlockBytes = 496, kWaveBlockPrefix = 14;
 
@@ -285,7 +285,7 @@ class VisitScope {
 public:
     template<class Owner>
     unsigned Apply(const VisitRequest& command, uint32_t tune, uint32_t stable, bool ready,
-                   LiveInstrumentVisit& visit, Owner& owner, bool abandoned = false) {
+                   LiveInstrumentVisit& visit, Owner& owner) {
         if (!tune || tune != command.tune || (command.stable && command.stable != stable)) return 2;
         if (!ready) return 3;
         const auto id = command.visit;
@@ -299,12 +299,6 @@ public:
             return 0;
         }
         if (tune_ != tune || visit.Identity() != id) return 2;
-        if (command.operation == Operation::VisitRecover) {
-            if (!abandoned) return 2;
-            const auto result = owner.Recover(visit, id, process);
-            if (!result) tune_ = 0;
-            return result;
-        }
         if (!visit.OwnedBy(process)) return 2;
         switch (command.operation) {
         case Operation::VisitKeep: {
@@ -339,15 +333,14 @@ private:
 
 template<class Loader, class Owner>
 unsigned ApplyRetainedVisit(VisitScope& scope, const VisitRequest& command, bool ready,
-                            const Loader& loader, LiveInstrumentVisit& visit, Owner& owner,
-                            bool abandoned = false) {
+                            const Loader& loader, LiveInstrumentVisit& visit, Owner& owner) {
     if (!loader.RetainsTune() || command.operation == Operation::VisitTune) return 2;
     if (command.operation == Operation::VisitReplace) {
         const auto* original = visit.OriginalDefinitions().At(command.slot);
         if (!original || original->type != InstrumentType::Sample || command.type != 1) return 2;
     }
     return scope.Apply(command, loader.MusicalGeneration(), loader.StableId(command.slot),
-                       ready && !loader.Busy(), visit, owner, abandoned);
+                       ready && !loader.Busy(), visit, owner);
 }
 
 enum class WaveStep { Pending, ReplyReady, Invalid };

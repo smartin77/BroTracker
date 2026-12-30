@@ -70,6 +70,12 @@ void WriteBegin(Packet& packet, RequestId id,
     Put(p + 24, begin.target_pattern);
 }
 
+bool ReadBegin(const Frame& frame, Begin& begin) noexcept {
+    if (frame.message != Message::PatternBegin || frame.body.size != 28 || !frame.body.data) return false;
+    begin = GetBegin(frame.body.data);
+    return true;
+}
+
 void WriteRead(Packet& packet, RequestId id, Context context, bool pending) noexcept {
     auto* p = packet.Init(Message::PatternRead, id, 13);
     PutContext(p, context);

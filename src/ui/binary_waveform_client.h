@@ -5,7 +5,7 @@
 
 namespace BroTracker {
 
-// Fixture transport for the existing BTX waveform scheduler and cache.
+// Typed transport for the existing BTX waveform scheduler and cache.
 class BinaryWaveformClient {
 public:
     explicit BinaryWaveformClient(SampleWaveformTransfer& transfer) : transfer_(transfer) {}
@@ -70,7 +70,7 @@ public:
     }
 
     bool Receive(BinaryUsb::Host& host, const BinaryUsb::Frame& frame,
-                 uint32_t current_source) {
+                 uint32_t current_source = 0) {
         using BinaryInstrument::Operation;
         auto& t = transfer_;
         if (!pending_ || epoch_ != host.ReadyEpoch()) return false;
@@ -83,7 +83,7 @@ public:
         if (operation_ == Operation::WaveCancel) return true;
         if (t.id_ != selection_) return false;
         if (reply.status != BinaryInstrument::Status::Ok ||
-            reply.source.token != current_source) {
+            (current_source && reply.source.token != current_source)) {
             t.Fail();
             return false;
         }
@@ -97,6 +97,14 @@ public:
     void Disconnect() {
         pending_ = selection_ = epoch_ = 0;
         transfer_.Disconnect();
+    }
+
+    void CancelUnsent(BinaryUsb::Host& host, BinaryUsb::RequestId staged) {
+        if (!pending_ || pending_ != staged) return;
+        host.FinishInstrument(pending_);
+        pending_ = 0;
+        if (operation_ == BinaryInstrument::Operation::WaveCancel) transfer_.cancel_ = selection_;
+        else transfer_.Fail();
     }
 
 private:

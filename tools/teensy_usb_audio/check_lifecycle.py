@@ -3,6 +3,7 @@ import argparse,subprocess
 from pathlib import Path
 from patch_core import prepare
 from lifecycle_core import patch_usb
+from midi_core import prepare_lifecycle
 p=argparse.ArgumentParser();p.add_argument('--framework',type=Path,required=True);p.add_argument('--build',type=Path,required=True);p.add_argument('--cxx',default='g++');a=p.parse_args()
 root=Path(__file__).resolve().parents[2];a.build.mkdir(parents=True,exist_ok=True)
 source=a.framework/'cores/teensy4/usb.c'
@@ -16,6 +17,10 @@ assert (a.build/'core-patches/usb.c').read_bytes()==generated
 ordinary=a.build/'ordinary';prepare(a.framework,ordinary,trace=False)
 assert not (ordinary/'core-patches/usb.c').exists()
 assert b'brotracker_usb_lifecycle_event' not in (ordinary/'core-patches/usb_audio.cpp').read_bytes()
+_, cdc_core=prepare_lifecycle(a.framework,a.build/'cdc',cdc_lifecycle=True)
+cdc_source=cdc_core.read_text()
+assert cdc_source.count('++brotracker_cdc_generation')==4
+assert 'if ((usb_cdc_line_rtsdtr ^ setup.wValue) & 1) ++brotracker_cdc_generation;' in cdc_source
 cpp=r"""
 #include "usb_tx_trace.h"
 #include <iostream>

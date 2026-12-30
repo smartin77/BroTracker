@@ -23,14 +23,20 @@ public:
         std::uint32_t fields[9]{};
         if(!BroTracker::SnapshotFields(line,separator,"BTMETER1 ",fields,9) || fields[0]!=1)return false;
         for(unsigned c=0;c<8;++c)if(fields[c+1]>32768)return false;
+        std::array<uint16_t,8> peaks{};
+        for (unsigned c = 0; c < peaks.size(); ++c) peaks[c] = uint16_t(fields[c + 1]);
+        Apply(peaks, uint8_t(activity), now);
+        return true;
+    }
+    void Apply(const std::array<uint16_t,8>& peaks, uint8_t activity, std::uint32_t now) {
         const auto elapsed=received_?now-at_:0;
         for(unsigned c=0;c<8;++c) {
-            const float db=fields[c+1]?20.f*std::log10(float(fields[c+1])/32768.f):-48.f;
+            const float db=peaks[c]?20.f*std::log10(float(peaks[c])/32768.f):-48.f;
             audio_[c]=std::max(db,received_ && elapsed<250?audio_[c]-elapsed*.06f:-48.f);
             midi_[c]=(activity&(1u<<c))?-12.f:
                 received_ && elapsed<250?std::max(-48.f,midi_[c]-elapsed*.144f):-48.f;
         }
-        at_=now;received_=true;return true;
+        at_=now;received_=true;
     }
     std::array<float,8> Levels(std::uint32_t now) const {
         std::array<float,8> levels{};

@@ -150,6 +150,26 @@ TEST_CASE(PreparedSampleEditCommitsWithoutReplacingConcurrentPatternEdits) {
     CHECK_EQ(pattern.At(1).note,71);
     CHECK_EQ(pattern.At(1).instrument,7001u);
 }
+TEST_CASE(InstrumentVisitStagingIsInvisibleToSnapshotsUntilKeep) {
+    const auto sections=Sections();
+    BttWorkingTune model;
+    Adopt(model,f::Envelope(sections));
+    const auto revision=model.Revision();
+    BttWorkingTune::PreparedSampleEdit first, latest;
+    Require(model.PrepareSampleEdit(7001,"Samples/first.wav",first)==Result::Ok);
+    Require(model.PrepareSampleEdit(7001,"Samples/kept.wav",latest,&first)==Result::Ok);
+    BttWorkingSnapshot snapshot;
+    Require(model.Snapshot(snapshot)==Result::Ok);
+    CHECK_EQ(Section(snapshot.Document(),"INST",7001),sections[2].bytes);
+    CHECK_EQ(model.Revision(),revision);
+    first={}; // Losing an unconfirmed candidate cannot change the confirmed model.
+    Require(model.CommitSampleEdit(std::move(latest))==Result::Ok);
+    CHECK_EQ(model.Revision(),revision+1);
+    Require(model.Snapshot(snapshot)==Result::Ok);
+    const auto definition=Section(snapshot.Document(),"INST",7001);
+    const std::string path="Samples/kept.wav";
+    CHECK(std::search(definition.begin(),definition.end(),path.begin(),path.end())!=definition.end());
+}
 TEST_CASE(OwnerTuneSampleReplacementSurvivesSnapshotAndReload) {
     struct Replay {const char* variable;const char* original;};
     for(const auto& replay:{

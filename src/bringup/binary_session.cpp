@@ -1,4 +1,5 @@
 #include "binary_session.h"
+#include "btt_commit_protocol.h"
 
 #include <algorithm>
 
@@ -14,7 +15,8 @@ void Write(uint8_t* dst,uint64_t value,unsigned width=4) noexcept {
 }
 unsigned Fields(Operation op) noexcept {
     switch(op) {
-    case Operation::State: case Operation::Restart: case Operation::RecoveryInfo: return 0;
+    case Operation::State: case Operation::Restart: case Operation::RecoveryInfo:
+    case Operation::StartupMetadata: return 0;
     case Operation::Claim: case Operation::RecoveryStatus: return 1;
     case Operation::RecoveryApply: case Operation::CheckCurrent: case Operation::CheckBoot: return 2;
     case Operation::Release: return 3;
@@ -53,6 +55,13 @@ Bulk::Id Scope(const BinaryUsb::Host& host) noexcept {return ScopeId(host.ReadyE
 Bulk::Id Scope(const BinaryUsb::Device& device) noexcept {return ScopeId(device.ReadyEpoch());}
 
 bool WriteCommand(const BinaryUsb::Host& host,Packet& packet,RequestId id,Command cmd) noexcept {
+    if(cmd.operation==Operation::EstablishLineage) {
+        if(cmd.lineage==Bulk::Id{})return false;
+        auto* p=packet.Init(BinaryUsb::Message::SessionCommand,id,17);
+        p[0]=uint8_t(cmd.operation);
+        std::copy(cmd.lineage.begin(),cmd.lineage.end(),p+1);
+        return host.StampSession(packet.frame);
+    }
     const auto count=Fields(cmd.operation);
     if(count>3)return false;
     auto* p=packet.Init(BinaryUsb::Message::SessionCommand,id,1+4*count);
@@ -78,6 +87,13 @@ bool ReadReply(const BinaryUsb::Host& host,const Frame& frame,Operation expected
         case Operation::CheckCurrent: case Operation::CheckBoot:
             if(size!=20)return false;
             break;
+        case Operation::StartupMetadata:
+            if(size!=5 || p[2]>uint8_t(PatternFileResult::ResourceCapacity) ||
+               p[3]>=64 || p[4]>=8 || p[5]>1 || p[6]>1) return false;
+            break;
+        case Operation::EstablishLineage:
+            if(size!=17 || p[18]>1)return false;
+            break;
         default: if(size)return false; break;
         }
     } else if(size)return false;
@@ -95,11 +111,14 @@ bool ReadCheckpoint(const Reply& reply,Checkpoint& cp) noexcept {
 }
 
 bool ReadLineage(const Reply& reply,Bulk::Id& id,bool& persisted) noexcept {
-    if((reply.operation!=Operation::State && reply.operation!=Operation::Restart) ||
-       reply.status!=Status::Completed ||
-       !reply.detail.data || reply.detail.size!=56)return false;
-    std::copy_n(reply.detail.data+39,id.size(),id.begin());
-    persisted=bool(reply.detail.data[55]);return true;
+    if(reply.status!=Status::Completed || !reply.detail.data)return false;
+    const auto* p=reply.detail.data;
+    if(reply.operation==Operation::State || reply.operation==Operation::Restart) {
+        if(reply.detail.size!=56)return false;
+        p+=39;
+    }else if(reply.operation!=Operation::EstablishLineage || reply.detail.size!=17)return false;
+    std::copy_n(p,id.size(),id.begin());
+    persisted=bool(p[16]);return !persisted || id!=Bulk::Id{};
 }
 
 bool ReadOffer(const Reply& reply,Offer& out) noexcept {
@@ -121,6 +140,17 @@ bool ReadIntegrity(const Reply& reply,uint32_t (&fields)[5]) noexcept {
     return true;
 }
 
+bool ReadStartupMetadata(const Reply& reply,PatternFileResult& result,SessionView& view) noexcept {
+    if(reply.operation!=Operation::StartupMetadata || reply.status!=Status::Completed ||
+       !reply.detail.data || reply.detail.size!=5)return false;
+    const auto* p=reply.detail.data;
+    if(p[0]>uint8_t(PatternFileResult::ResourceCapacity) || p[1]>=64 || p[2]>=8 ||
+       p[3]>1 || p[4]>1)return false;
+    result=PatternFileResult(p[0]);
+    view={p[1],p[2],p[3],p[4]};
+    return true;
+}
+
 bool CanReadCheckpoint(const StateView& state,const RestartProof& proof,const Storage& storage,
                        const Bulk::Id& scope) noexcept {
     return state.settled && proof.Reading(scope) && Current(state,proof,storage);
@@ -132,11 +162,18 @@ bool Answer(BinaryUsb::Device& device,const Frame& frame,Packet& packet,const St
     const auto* request=frame.body.data;
     const auto operation=Operation(request[0]);
     const unsigned count=Fields(operation);
-    if(count>3 || frame.body.size!=1+4*count)return false;
+    Bulk::Id lineage{};
+    const bool lineage_claim=operation==Operation::EstablishLineage;
+    if(lineage_claim) {
+        if(frame.body.size!=17)return false;
+        std::copy_n(request+1,lineage.size(),lineage.begin());
+        if(lineage==Bulk::Id{})return false;
+    }else if(count>3 || frame.body.size!=1+4*count)return false;
     const auto admitted=device.AdmitSession(frame);
     if(admitted==BinaryUsb::Result::Ignored || admitted==BinaryUsb::Result::Stale)return false;
     uint32_t args[3]{};
-    for(unsigned i=0;i<count;++i)args[i]=Read(request+1+4*i);
+    if(!lineage_claim)
+        for(unsigned i=0;i<count;++i)args[i]=Read(request+1+4*i);
     const auto epoch=frame.epoch;
     const auto id=frame.request;
     const auto scope=Scope(device);
@@ -152,6 +189,29 @@ bool Answer(BinaryUsb::Device& device,const Frame& frame,Packet& packet,const St
 
     const auto& live=state.playback;
     switch(operation) {
+    case Operation::EstablishLineage: {
+        if(state.lineage==LineageAdmission::Rejected) {
+            result(Status::Rejected);
+            break;
+        }
+        auto* p=result(Status::Completed,17);
+        if(state.protected_context || state.lineage==LineageAdmission::Ephemeral) {
+            std::fill_n(p,17,0);
+            break;
+        }
+        char text[kSessionLineageSize+1];
+        BttCommitHex(lineage,text);
+        state.session.EstablishLineage(text);
+        p[16]=WriteLineage(p,state.session);
+        break;
+    }
+    case Operation::StartupMetadata: {
+        auto* p=result(Status::Completed,5);
+        const auto view=state.session.view;
+        p[0]=uint8_t(state.saved?PatternFileResult::Ok:state.boot_result);
+        p[1]=view.row;p[2]=view.channel;p[3]=view.field;p[4]=view.header;
+        break;
+    }
     case Operation::State: {
         const auto verified=Current(state,proof,storage);
         auto* p=result(Status::Completed,56);

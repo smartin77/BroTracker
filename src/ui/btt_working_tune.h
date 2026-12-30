@@ -38,6 +38,8 @@ public:
         friend class BttWorkingTune;
         btt::ReaderOwner base_;
         btt::Document document_;
+    public:
+        const btt::Document& Document() const noexcept { return document_; }
     };
     BttWorkingTune();
     ~BttWorkingTune();
@@ -62,9 +64,11 @@ public:
     uint64_t PatternRevision(uint32_t stable_id) const noexcept;
     bool TransitionPattern(uint32_t stable_id,const uint32_t* slots,unsigned count,RealtimePattern&) const;
     btt::Result ReadInstrument(uint32_t stable_id,btt::SavedInstrument&) const;
+    const btt::Document* InstrumentDocument() const noexcept;
     // Validate and allocate before requesting device application. Commit is
     // allocation-free and refuses a candidate from another instrument baseline.
-    btt::Result PrepareSampleEdit(uint32_t stable_id,std::string_view path,PreparedSampleEdit&) const;
+    btt::Result PrepareSampleEdit(uint32_t stable_id,std::string_view path,PreparedSampleEdit&,
+                                 const PreparedSampleEdit* staged = nullptr) const;
     btt::Result CommitSampleEdit(PreparedSampleEdit&&) noexcept;
     // Original validated section bytes, including opaque TLVs/resource paths.
     // TUNE/PATT bytes describe the adopted source; use Settings/ReadPattern for

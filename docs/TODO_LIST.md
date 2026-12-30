@@ -159,9 +159,18 @@ tests and dArkOS build/package checks do not replace physical dArkOS qualificati
      and a reboot. Physical binary USB timing, realtime qualification
      and the linked footprint of the binary dispatcher belong to cutover.
      Persistent BTX caching remains deferred.
-6. Complete the coordinated binary-only cutover. Remove obsolete text commands,
-   parsers, serializers, queues where redundant, fallback and compatibility-only
-   negotiation. Keep readable diagnostics in host tools.
+6. Coordinated binary-only USB cutover completed for Teensy and Windows.
+   Physical tests verified live PAT handoffs and realtime edits, audio-confirmed
+   STOP, fresh and unchanged checkpoints, ordinary and contextual same-boot
+   reopening, D0068 rollback, audition, and named storage write/readback.
+   Initial JOES04b is checkpointed and playback is stopped.
+   Manual cleanup: /BroTracker/BTX-T6-TEMP-2601.btt and
+   /BroTracker/BTX-T6-TEMP-PAT.btp.
+   Deferred: physical dArkOS on a reachable handheld, physical MIDI note
+   capture with a usable receiver, and physical CDC TX blockage and on-device
+   frame retention when reproducible. See the consolidated cutover report for
+   close durations, linked memory footprint, and deployment hashes.
+
 7. Measure and optimize production Teensy resources. Compare ELF/map Flash, ITCM
    banks, DTCM and RAM2, plus stack, heap, queue peaks, foreground processing,
    USB throughput, audio/MIDI timing and sample-refill deadlines. Preserve the

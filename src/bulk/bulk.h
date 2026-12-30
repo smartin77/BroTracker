@@ -98,9 +98,11 @@ struct Budget {unsigned wire=1024;uint32_t micros=100;};
 // Framing only. The pump retains ownership of TX suffixes, RX holding, credit
 // and all backend transitions. A decoder retains its frame view until Feed.
 struct Framing {
+    virtual bool InputPaused() const noexcept { return false; }
     virtual unsigned EncodeFrame(const Header&,Payload,uint8_t*,unsigned)=0;
     virtual Decoder::Event Feed(uint8_t,uint8_t*)=0;
     virtual bool Received(Header&,Bytes&) const=0;
+    virtual bool PriorityPending() const noexcept=0;
     virtual unsigned Priority(uint8_t*,unsigned)=0;
 protected:
     ~Framing()=default;

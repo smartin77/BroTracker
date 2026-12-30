@@ -24,6 +24,7 @@ namespace BroTracker {
         bool NeedsReadback() const noexcept { return phase_==HostPublicationPhase::Verifying || phase_==HostPublicationPhase::Uncertain; }
         const char* Status() const noexcept { return status_; }
         bool TakeConfirmed() noexcept { const bool result=confirmed_; confirmed_=false; return result; }
+        std::uint32_t Identity() const noexcept { return id_; }
         std::uint32_t FrozenTempo() const noexcept { return tempo_; }
         const RealtimePattern& Frozen() const noexcept { return pattern_; }
         bool Begin(std::uint32_t id, const DevicePatternSnapshot& baseline, const RealtimePattern& draft, std::uint32_t now, std::uint32_t tempo=0) noexcept {
@@ -99,6 +100,20 @@ namespace BroTracker {
         bool Submitted(std::uint32_t id) noexcept {
             if(phase_!=HostPublicationPhase::Waiting || id!=id_ || submitted_) return false;
             submitted_=true; return true;
+        }
+        void BinaryCommitQueued() noexcept {
+            if (phase_ != HostPublicationPhase::Sending) return;
+            commit_possible_ = true;
+            phase_ = HostPublicationPhase::Waiting;
+            Set("Publication awaiting application");
+        }
+        void BinaryRejected(bool uncertain) noexcept {
+            if (!Blocking()) return;
+            if (uncertain) Uncertain();
+            else {
+                phase_ = HostPublicationPhase::Rejected;
+                Set("Device rejected publication; draft retained");
+            }
         }
         bool Applied(std::uint32_t id,std::uint32_t now) noexcept {
             if(phase_!=HostPublicationPhase::Waiting || id!=id_ || !submitted_) return false;

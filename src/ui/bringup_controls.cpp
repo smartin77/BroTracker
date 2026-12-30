@@ -247,7 +247,7 @@ void BringUpControls::OpenGeneralBrowser(std::uint32_t now) {
 }
 FileListView BringUpControls::BrowserList()const {
     if(replace_prompt_)return FileListView{};
-    if(recovery_screen_) {FileListView view;view.names={serial_.AbandonedInstrumentVisit()?"Roll back abandoned Instrument visit":"Recover retained host work"};return view;}
+    if(recovery_screen_) {FileListView view;view.names={"Recover retained host work"};return view;}
     return file_browser_.View();
 }
 bool BringUpControls::FileListNavigationAvailable()const {
@@ -302,8 +302,6 @@ std::string BringUpControls::BrowserText()const {
     if(replace_prompt_)return std::string(serial_.LiveEditSupported()?"Replace current Sample WAV?\nOld: ":"Replace saved Sample WAV?\nOld: ")+SavedInstrumentPath()+"\nNew: "+replacement_candidate_+(serial_.LiveEditSupported()?"\n\nEnter / A: prepare and apply\nEscape / B: keep current path":"\n\nEnter / A: stage replacement\nEscape / B: keep saved path");
     if(wav_picker_)return !audition_feedback_.empty()?audition_feedback_:
         serial_.WavAuditionError().empty()?file_browser_.Message():serial_.WavAuditionError();
-    if(recovery_screen_ && serial_.AbandonedInstrumentVisit())
-        return recovery_confirm_?"Confirm again to restore the Instrument visit's original bindings.":"Select the abandoned Instrument visit to review rollback.";
     if(recovery_screen_)return recovery_confirm_?"Confirm recovery: replace device RAM with retained host work? Confirm again, or Cancel to keep both unchanged.":"Host work retained. Select recovery to review before replacing device RAM. No pattern file is overwritten.";
     if(browser_saving_)return "Saving pattern; waiting for confirmed result...";
     if(browser_loading_)return serial_.PublicationStatus();
@@ -673,7 +671,7 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
         Log(serial_.MidiDelayStatus());return;
     }
     if(load_save_screen_ && action==BringUpAction::ScreenLeft)action=BringUpAction::BrowserBack;
-    if(serial_.BttMismatch() && !serial_.SavedRecoveryAvailable() && !serial_.AbandonedInstrumentVisit() && action==BringUpAction::ScreenLeft && !load_save_screen_ && serial_.MidiRecoveryStopped()) {
+    if(serial_.BttMismatch() && !serial_.SavedRecoveryAvailable() && action==BringUpAction::ScreenLeft && !load_save_screen_ && serial_.MidiRecoveryStopped()) {
         // Do not save an old host draft onto a different device document. Keep
         // the prior durable checkpoint; explicit file confirmation is still required.
         recovery_screen_=false;load_save_screen_=true;browser_initialized_=browser_confirm_=false;show_all_files_=false;

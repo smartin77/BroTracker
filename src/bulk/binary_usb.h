@@ -97,10 +97,12 @@ private:
 
 class Host {
 public:
+    using StopObserver = void (*)(void*, ConnectionSessionId, RequestId, Result) noexcept;
     // The adapter supplies a fresh nonzero nonce for every physical attempt.
     bool Start(uint64_t nonce, Control& hello) noexcept;
     bool Receive(const Frame&, Control& reply) noexcept;
-    bool Stop(Control&) noexcept;
+    // The observer runs once for a validated terminal result, in foreground RX.
+    bool Stop(Control&, StopObserver observer = nullptr, void* context = nullptr) noexcept;
     bool FinishStop(RequestId id) noexcept;
     bool StampTransport(Frame&) const noexcept;
     bool MatchTransport(const Frame&) const noexcept;
@@ -133,6 +135,8 @@ private:
     ConnectionSessionId epoch_ = 0;
     Phase phase_ = Phase::Closed;
     Requests requests_{};
+    StopObserver stop_observer_ = nullptr;
+    void* stop_context_ = nullptr;
 };
 
 class Device {

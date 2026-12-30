@@ -11,6 +11,7 @@
 #include "ui/sdl/file_browser_input.h"
 #include "serial_service_limits.h"
 #include "ui/host_config.h"
+#include "ui/bringup_serial.h"
 #include "ui/sdl/host_paths.h"
 #include "diagnostics.h"
 #include "ui/sdl/host_diagnostics.h"
@@ -319,9 +320,9 @@ int main(int argc, char* argv[]) try {
             WindowsDiagnostic(log_file, "Terminal error", SDL_GetError()); display_failed = true;
             controls.Request(BringUpAction::Exit, "display error", SDL_GetTicks());
         }
-        const bool sending_target=serial.PatternTarget().Sending();
-        const auto service_passes=sending_target?kWindowsTargetIdleServicePasses:kWindowsSerialIdleServicePasses;
-        const auto service_slice=sending_target?kWindowsTargetServiceSliceMs:kWindowsSerialServiceSliceMs;
+        const bool fast_serial=serial.PatternTarget().Sending() || controls.Exiting();
+        const auto service_passes=fast_serial?kWindowsTargetIdleServicePasses:kWindowsSerialIdleServicePasses;
+        const auto service_slice=fast_serial?kWindowsTargetServiceSliceMs:kWindowsSerialServiceSliceMs;
         for(unsigned pass=0;pass<service_passes && !controls.Quit();++pass) {
             SDL_Delay(service_slice);
             // Capture already accepted edits before processing recovery replies.

@@ -113,8 +113,10 @@ class WindowsSerialTransport final : public SerialTransport {
         }
         Log("opened identified Teensy; 115200 8N1, DTR/RTS enabled");
         state_ = OpenState::Opened;
+#ifndef BROTRACKER_BTX_BINARY_ONLY
         bool first_state = true;
         char received_line[256]{}; unsigned received_used = 0;
+#endif
         while (!stop_) {
             char outgoing[kWindowsSerialBinaryCapacity]{}; unsigned outgoing_size = 0;
             {
@@ -125,12 +127,16 @@ class WindowsSerialTransport final : public SerialTransport {
                 }
             }
             if (outgoing_size) {
+#ifndef BROTRACKER_BTX_BINARY_ONLY
                 if (std::strncmp(outgoing, "BTTEST1 HELLO", 12) == 0) Log("HELLO WriteFile begin");
+#endif
                 DWORD written = 0;
                 if (!WriteFile(port, outgoing, outgoing_size, &written, nullptr) || written == 0) {
                     Fail("write failed/timeout"); break;
                 }
+#ifndef BROTRACKER_BTX_BINARY_ONLY
                 if (std::strncmp(outgoing, "BTTEST1 HELLO", 12) == 0) Log("HELLO WriteFile complete");
+#endif
                 std::lock_guard<std::mutex> lock(mutex_);
                 tx_result_ = static_cast<int>(written);
             }
@@ -151,6 +157,7 @@ class WindowsSerialTransport final : public SerialTransport {
                 }
                 if (!count) break;
                 received_any = true;
+#ifndef BROTRACKER_BTX_BINARY_ONLY
                 // Timestamp only startup landmarks and the first protocol state.
                 // The shared parser still owns handshake/command semantics.
                 for (DWORD i = 0; !binary_ && i < count; ++i) {
@@ -165,6 +172,7 @@ class WindowsSerialTransport final : public SerialTransport {
                         received_used = 0;
                     } else if (received_used + 1 < sizeof(received_line)) received_line[received_used++] = c;
                 }
+#endif
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
                     const auto tail = (head_ + size_) % rx_.size();

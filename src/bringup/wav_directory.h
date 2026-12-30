@@ -4,8 +4,8 @@
 #include "core/audio/wav_buffer_loader.h"
 namespace BroTracker {
 constexpr unsigned kWavNameMaximum=44;
-constexpr const char* kWavDirectory="/BroTracker/Samples";
-constexpr const char* kWavResourcePrefix="BroTracker/Samples/";
+constexpr const char* kWavDirectory="/Samples";
+constexpr char kWavResourcePrefix[]="Samples/";
 inline bool CompatibleWavName(std::string_view name) noexcept {
     if(name.size()<5 || name.size()>kWavNameMaximum)return false;
     const auto extension=name.substr(name.size()-4);
@@ -13,8 +13,9 @@ inline bool CompatibleWavName(std::string_view name) noexcept {
     name.remove_suffix(4);return !name.empty() && name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")==std::string_view::npos;
 }
 inline bool BuildWavResource(std::string_view name,char* path,std::size_t capacity) noexcept {
-    if(!CompatibleWavName(name) || capacity<20+name.size())return false;
-    std::memcpy(path,kWavResourcePrefix,19);std::memcpy(path+19,name.data(),name.size());path[19+name.size()]=0;return true;
+    constexpr auto prefix_size=sizeof(kWavResourcePrefix)-1;
+    if(!CompatibleWavName(name) || capacity<=prefix_size+name.size())return false;
+    std::memcpy(path,kWavResourcePrefix,prefix_size);std::memcpy(path+prefix_size,name.data(),name.size());path[prefix_size+name.size()]=0;return true;
 }
 using WavDirectoryPage=PatternDirectoryPage;
 template<class Backend> PatternFileResult ReadWavDirectoryPage(Backend& b,std::uint32_t offset,WavDirectoryPage& output) noexcept {

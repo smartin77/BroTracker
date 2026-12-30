@@ -3,6 +3,10 @@
 #include <algorithm>
 #include <limits>
 
+#ifndef BROTRACKER_BULK_FLASH
+#define BROTRACKER_BULK_FLASH
+#endif
+
 namespace BroTracker::BinaryUsb {
 namespace {
 
@@ -94,7 +98,7 @@ bool Valid(const Frame& frame) {
     case Message::PatternEvent: return !frame.request && frame.epoch && size == 39;
     case Message::PatternReceipt: return frame.request && frame.epoch && (size == 14 || size == 39);
     case Message::PatternState: return frame.request && frame.epoch && size == 38;
-    case Message::SessionCommand: return frame.request && frame.epoch && size >= 1 && size <= 13;
+    case Message::SessionCommand: return frame.request && frame.epoch && size >= 1 && size <= 17;
     case Message::SessionReply: return frame.request && frame.epoch && size >= 2 && size <= 281;
     case Message::InstrumentCommand: return frame.request && frame.epoch && size >= 1;
     case Message::InstrumentReply: return frame.request && frame.epoch && size >= 2;
@@ -154,7 +158,7 @@ bool IsTransfer(Message message) noexcept {
         (message >= Message::TransferOpen && message <= Message::TransferKeepalive);
 }
 
-unsigned EncodeTransfer(Message message, RequestId request, ConnectionSessionId epoch, Bulk::Payload body,
+BROTRACKER_BULK_FLASH unsigned EncodeTransfer(Message message, RequestId request, ConnectionSessionId epoch, Bulk::Payload body,
                         uint8_t* wire, unsigned capacity) noexcept {
     if (!request || !epoch || !TransferSize(message, body.size) || !body.context || !body.byte ||
         !wire || capacity < 2) return 0;
@@ -304,22 +308,35 @@ bool Host::Receive(const Frame& frame, Control& reply) noexcept {
         phase_ = Phase::Ready;
         return true;
     }
-    return phase_ == Phase::Ready && frame.message == Message::Result &&
-        frame.epoch == epoch_ &&
-        requests_.OwnsPriority(frame.request) &&
-        requests_.Observe(frame.request, Result(frame.body.data[0]));
+    if (phase_ != Phase::Ready || frame.message != Message::Result || frame.epoch != epoch_ ||
+        !requests_.OwnsPriority(frame.request)) return false;
+    const auto result = Result(frame.body.data[0]);
+    if (!requests_.Observe(frame.request, result)) return false;
+    if (result != Result::Accepted) {
+        const auto observer = stop_observer_;
+        void* const context = stop_context_;
+        stop_observer_ = nullptr;
+        stop_context_ = nullptr;
+        if (observer) observer(context, frame.epoch, frame.request, result);
+    }
+    return true;
 }
 
-bool Host::Stop(Control& stop) noexcept {
+bool Host::Stop(Control& stop, StopObserver observer, void* context) noexcept {
     if (phase_ != Phase::Ready) return false;
     const RequestId request = requests_.Issue(true);
     if (!request) return false;
+    stop_observer_ = observer;
+    stop_context_ = context;
     Init(stop, Message::Stop, epoch_, 0, request);
     return true;
 }
 
 bool Host::FinishStop(RequestId id) noexcept {
-    return requests_.OwnsPriority(id) && requests_.Observe(id, Result::OutcomeUnknown);
+    if (!requests_.OwnsPriority(id) || !requests_.Observe(id, Result::OutcomeUnknown)) return false;
+    stop_observer_ = nullptr;
+    stop_context_ = nullptr;
+    return true;
 }
 
 bool Host::StampTransport(Frame& frame) const noexcept {
@@ -357,6 +374,8 @@ void Host::Disconnect() noexcept {
     epoch_ = 0;
     phase_ = Phase::Closed;
     requests_.Reset();
+    stop_observer_ = nullptr;
+    stop_context_ = nullptr;
 }
 
 // The platform supplies fresh 128-bit hardware entropy once per Teensy boot.

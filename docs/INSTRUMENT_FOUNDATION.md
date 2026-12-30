@@ -80,16 +80,22 @@ already playing retain their source. BTX applies the resource edit after
 the correlated application acknowledgement and requests fresh Sample identity
 and waveform data. Native and imported BTT files use this same path.
 
+Keep confirms the visit. BTX stages live WAV replacements until that confirmation.
+Escape restores the last confirmed state. If BTX terminates or the connection
+drops, Teensy cancels pending preparation and rolls back unconfirmed changes
+using the original binding and source pins. BTX checks the retained Tune before
+settling a lost Keep reply. Discarded changes never enter a save or checkpoint.
+
 Keep waits for visit-end acknowledgement before Save and checkpoint become
 available. Escape restores the original binding and resource reference.
 Rejected or unresolved changes cannot enter a Save or checkpoint. Type and
 parameter mutations remain gated for retained Tunes.
 
 Capable firmware pairs the visit number with a separate BTX process identity.
-The originating process can resume its visit on the same Teensy boot after a
-connection interruption. A new process uses the Pattern recovery menu to
-review and explicitly roll back an abandoned visit. Recovery restores only
-touched instrument bindings. Reconnect leaves the transport and Tune alone.
+A visit ends when its connection is lost. Automatic rollback restores touched
+Instrument bindings and releases their affected voices. The original source
+pins remain until restoration finishes. Reconnect leaves the transport and
+unrelated Tune edits alone.
 See [session continuity](RECONNECT_CONTINUITY.md) for the ownership contract.
 
 When the device rejects a live EDIT or RESTORE before dispatch, it returns the
@@ -325,7 +331,7 @@ and folders on Teensy SD, using the BTX startup chain `/Samples` -> `/BroTracker
 -> `/`. Only missing candidates trigger fallback; an empty directory is valid and
 other SD errors remain visible. It uses the existing bordered list and paging controls. Hosts never browse their local filesystem. Up/Down selects an entry;
 Enter/A opens a folder or chooses a WAV and returns to Instrument, setting only the draft SD-relative
-path (for example `BroTracker/Samples/kick.wav`). Escape, Backspace or B in the
+path (for example `Samples/kick.wav`). Escape, Backspace or B in the
 picker returns to Instrument with the previous draft intact. Escape/B in Instrument
 discards the draft and returns to Pattern with its source cell unchanged.
 
