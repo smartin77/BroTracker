@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="574" viewBox="0 0 940 574" role="img">
+<title>Named BTT overwrite</title><desc>Read work from native fake SD. Host timing from six warmed physical trials per image.</desc>
+<rect width="100%" height="100%" fill="#0D1117"/>
+<rect x="12" y="12" width="916" height="550" rx="12" fill="#161B22" stroke="#30363D"/>
+<g font-family="system-ui, sans-serif">
+<text x="32" y="43" font-size="26" fill="#F0F6FC" font-weight="700">Named BTT overwrite</text>
+<text x="32" y="72" font-size="15" fill="#8B949E" font-weight="400">Read work from native fake SD. Host timing from six warmed physical trials per image.</text>
+<text x="32" y="110" font-size="18" fill="#F0F6FC" font-weight="700">Read calls on existing target</text>
+<text x="32" y="138" font-size="17" fill="#F0F6FC" font-weight="400">7G · Before</text>
+<rect x="320" y="124" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="124" width="403.200" height="15" fill="#64748B"/>
+<text x="756" y="138" font-size="17" fill="#F0F6FC" font-weight="700">144 reads</text>
+<text x="32" y="166" font-size="17" fill="#F0F6FC" font-weight="400">7H · After</text>
+<rect x="320" y="152" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="152" width="201.600" height="15" fill="#2DD4A0"/>
+<text x="756" y="166" font-size="17" fill="#2DD4A0" font-weight="700">72 reads</text>
+<text x="320" y="190" font-size="13" fill="#8B949E" font-weight="400">0</text>
+<text x="663" y="190" font-size="13" fill="#8B949E" font-weight="400">150 reads</text>
+<text x="32" y="229" font-size="18" fill="#F0F6FC" font-weight="700">Read volume on existing target</text>
+<text x="32" y="257" font-size="17" fill="#F0F6FC" font-weight="400">7G · Before</text>
+<rect x="320" y="243" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="243" width="397.440" height="15" fill="#64748B"/>
+<text x="756" y="257" font-size="17" fill="#F0F6FC" font-weight="700">6,624 B</text>
+<text x="32" y="285" font-size="17" fill="#F0F6FC" font-weight="400">7H · After</text>
+<rect x="320" y="271" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="271" width="198.720" height="15" fill="#2DD4A0"/>
+<text x="756" y="285" font-size="17" fill="#2DD4A0" font-weight="700">3,312 B</text>
+<text x="320" y="309" font-size="13" fill="#8B949E" font-weight="400">0</text>
+<text x="663" y="309" font-size="13" fill="#8B949E" font-weight="400">7,000 B</text>
+<text x="32" y="348" font-size="18" fill="#F0F6FC" font-weight="700">Median OPEN to ACCEPT</text>
+<text x="32" y="376" font-size="17" fill="#F0F6FC" font-weight="400">7G · Before</text>
+<rect x="320" y="362" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="362" width="204.145" height="15" fill="#64748B"/>
+<text x="756" y="376" font-size="17" fill="#F0F6FC" font-weight="700">24.303 ms</text>
+<text x="32" y="404" font-size="17" fill="#F0F6FC" font-weight="400">7H · After</text>
+<rect x="320" y="390" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="390" width="145.396" height="15" fill="#2DD4A0"/>
+<text x="756" y="404" font-size="17" fill="#2DD4A0" font-weight="700">17.309 ms</text>
+<text x="320" y="428" font-size="13" fill="#8B949E" font-weight="400">0</text>
+<text x="663" y="428" font-size="13" fill="#8B949E" font-weight="400">50 ms</text>
+<text x="32" y="467" font-size="18" fill="#F0F6FC" font-weight="700">Median OPEN to successful RESULT</text>
+<text x="32" y="495" font-size="17" fill="#F0F6FC" font-weight="400">7G · Before</text>
+<rect x="320" y="481" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="481" width="400.663" height="15" fill="#64748B"/>
+<text x="756" y="495" font-size="17" fill="#F0F6FC" font-weight="700">47.698 ms</text>
+<text x="32" y="523" font-size="17" fill="#F0F6FC" font-weight="400">7H · After</text>
+<rect x="320" y="509" width="420" height="15" rx="3" fill="#30363D"/>
+<rect x="320.000" y="509" width="342.594" height="15" fill="#2DD4A0"/>
+<text x="756" y="523" font-size="17" fill="#2DD4A0" font-weight="700">40.785 ms</text>
+<text x="320" y="547" font-size="13" fill="#8B949E" font-weight="400">0</text>
+<text x="663" y="547" font-size="13" fill="#8B949E" font-weight="400">50 ms</text>
+</g></svg>

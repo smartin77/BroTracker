@@ -454,7 +454,7 @@ single-Pattern paging and editing. See the [remaining TODO](TODO_LIST.md#pattern
 
 ### 3. Instrument foundation
 
-Pattern opens the Instrument editor directly. The editor uses the full 640?480
+Pattern opens the Instrument editor directly. The editor uses the full 640×480
 canvas, with edge-to-edge one-pixel frames, the selected slot and its existing
 change marker, editable Type, and Save availability in the top group.
 Keep retains live changes and confirms assignment as appropriate; Cancel restores

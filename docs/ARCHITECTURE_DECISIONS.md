@@ -2086,7 +2086,7 @@ Windows retains its SDL per-user terminal log directory; ArkOS retains the docum
 is not durable evidence storage. See [BTX logging](LOGGING.md) for exact paths and
 validation. Manual Windows/ArkOS validation remains pending.
 
-## D0059 ? Transactional Sparse Working-Pattern Preview
+## D0059 — Transactional Sparse Working-Pattern Preview
 
 Ordinary live edits transfer changed cells rather than a complete pattern when
 `BTPREVIEW1 DELTACAP 1` is negotiated. Capture coordinates and complete

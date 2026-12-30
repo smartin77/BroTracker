@@ -327,7 +327,7 @@ change. No new ArkOS executable is needed because host code/packages are unchang
    longer than the recording window. The active test audio is recorded before
    that limit when these steps are followed.
 
-Failure contingency for steps 4?6: do not retry START repeatedly, reflash,
+Failure contingency for steps 4–6: do not retry START repeatedly, reflash,
 reinstall, reset USB or restart BTX. If it is playing and responsive, press R1/X
 once for STOP; if idle/completed, leave it open for the remaining 180-second
 collection wait, then press R1/X once to exit. If waiting, R1/X exits directly.

@@ -4,6 +4,11 @@ Working checklist. Checked items record the stated scope. Native tests, deployed
 
 ## Recent completed work
 
+* [x] O1: Reuse the initial named BTT destination validation to capture raw CRC.
+* [x] O2: Replace the production Pattern notice byte queue with a typed FIFO,
+  retaining its 51-entry capacity and 44-entry admission reservation.
+  [Step 7 implementation and verification](TEENSY_RESOURCE_OPTIMIZATION_REPORT.md)
+
 * [ ] Qualify the single named BTT backup on physical SD, including rename
   and write interruption. Pattern export and canonical session storage keep
   their existing policies.
@@ -79,7 +84,7 @@ failure and preservation of prior work remain required.
   admission problem. Its original trigger and root cause remain unconfirmed,
   and the MIDI completion stall itself remains reproducible.
   [Original evidence](../_backyard/save-owner-qualification/REPORT.md)
-  [Step 7E reproduction](../_backyard/midi-completion-stall-issue-50/REPORT.md)
+  [Step 7E investigation](TEENSY_RESOURCE_OPTIMIZATION_REPORT.md#issue-50--checkpoint-admission)
 
 ## Resolved incidents and feature gaps
 
@@ -126,23 +131,11 @@ and ownership workflows. Deploy matching artifacts.
    collection, and terminal delivery after TX recovers. Physical CDC
    blockage and proof of on-device frame retention remain open.
 
-7. Measure and optimize production Teensy resources. Step 7A establishes the
-   [linked production baseline](../_backyard/teensy-production-resource-baseline/REPORT.md). Compare ELF/map Flash, ITCM
-   banks, DTCM and RAM2, plus stack, heap, queue peaks, foreground processing,
-   USB throughput, audio/MIDI timing and sample-refill deadlines. Preserve the
-   eight-bank ITCM budget and eight channels without PSRAM. Verify the RAM1
-   initializer candidate in a linked build before claiming savings.
-   Step 7H computes the named overwrite baseline's raw CRC during its
-   existing validation pass (O1). Admission reads the existing target once
-   through the validator instead of twice. In six stopped USB overwrite
-   trials per build, median OPEN-to-ACCEPT time fell from 24.3 to 17.3 ms.
-   Backup and reopened-output checks remain in place.
-   [Read counts and physical qualification](../_backyard/btt-named-overwrite-validation/REPORT.md).
-   Step 7G replaces production Pattern notice storage with a 51-entry typed
-   FIFO (O2). It retains the 44-entry admission reservation and admits ordinary
-   work at 0?7 occupied entries. See the [linked resource and qualification
-   evidence](../_backyard/teensy-usb-tx-typed-queue/REPORT.md).
-8. Simplify the playback engine and BTX navigation for fixed 32-row Patterns
+7. **Completed.** Measure and optimize production Teensy resources, including
+   the 128-entry MIDI queue, O1 named overwrite validation reuse and O2 typed
+   Pattern notice storage. The [Step 7 resource report](TEENSY_RESOURCE_OPTIMIZATION_REPORT.md)
+   records the authoritative linked baseline, physical qualification and limits.
+8. **Next implementation stage.** Simplify the playback engine and BTX navigation for fixed 32-row Patterns
    under D0063. Remove paging and page suffixes in stages, preserve four rows
    per quarter note and 384 PPQ, and retain mixed-length behavior until migration.
    LPB remains deferred. Remeasure linked memory and callback costs. Qualify
@@ -151,6 +144,15 @@ and ownership workflows. Deploy matching artifacts.
    report unsupported or lossy conversions and validate converted output in
    native playback. Follow D0031, D0056 and D0063.
 ## Other development work
+
+### Deferred Teensy resource opportunities
+
+* [ ] Consider tighter Pattern notice sizing and record compaction after a
+  congestion and fan-out study.
+* [ ] Measure path and Sample pool occupancy before proposing capacity changes.
+* [ ] Review large stack frames, scratch lifetimes and overlapping Pattern
+  storage. Scope foreground, USB and per-allocation heap measurements if needed.
+  [Step 7 closeout](TEENSY_RESOURCE_OPTIMIZATION_REPORT.md#closeout-and-deferred-opportunities)
 
 ### MIDI Connect
 
@@ -295,7 +297,9 @@ Project/Module packaging and XM remain deferred. Reuse existing
   the vector table. The Step 7A production map ends pre-vector data at
   `0x2000b107` and places the table at `0x2000b400`. A net reduction of
   263 bytes before the table would reach the preceding boundary at
-  `0x2000b000`. The potential 1,024-byte linked RAM1 saving remains unverified.
+  `0x2000b000`. The final Step 7H map independently confirms a 263-byte
+  threshold at its new addresses. The potential 1,024-byte linked RAM1
+  saving remains unrealized. See the [Step 7 closeout](TEENSY_RESOURCE_OPTIMIZATION_REPORT.md#closeout-and-deferred-opportunities).
   Disassembly shows a 308-byte RAM1 initializer for the foreground recovery
   offer's local `CompleteSessionInfo`. Evaluate explicit zeroing or fieldwise
   initialization and verify the emitted code and map. The two recovery status

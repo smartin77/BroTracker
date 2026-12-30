@@ -105,6 +105,8 @@ original request identities until completion or connection loss.
 
 An admitted STOP yields RX for foreground submission. Its matched audio
 acknowledgement can be collected while the ordinary notice queue is occupied.
+The production Pattern notice FIFO holds 51 typed records and retains the
+44-entry admission reservation. See the [Step 7 queue case study](TEENSY_RESOURCE_OPTIMIZATION_REPORT.md#usb-tx--typed-pattern-notices-o2) for the linked comparison and backpressure coverage.
 A terminal STOP result can still wait for TX and any partially transmitted
 record. The device-side guarantee starts when the valid STOP bytes are
 already available in device CDC input. It does not bound physical delivery

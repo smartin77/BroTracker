@@ -4,6 +4,8 @@ These are preliminary working notes for the BroTracker low-level memory architec
 
 This document is not a final architecture decision. The detailed Teensy 4.1 analysis will be completed before the realtime kernel memory model is finalized.
 
+The [Step 7 production resource report](TEENSY_RESOURCE_OPTIMIZATION_REPORT.md) is the current linked budget and workload-specific stack and heap reference. This page documents placement policy and earlier experiments.
+
 ## Reference Platform
 
 Teensy 4.1 is the reference realtime platform for BroTracker.

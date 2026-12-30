@@ -49,7 +49,7 @@ Tunes store fixed 32-row Patterns. Runtime mixed-length support and paging remai
 during migration, with simplification scheduled for step 8. Complete Tune
 sequencing, seamless mode changes and Sample slicing remain future work.
 See [BTX controls](docs/BTX_CONTROLS.md), [native file formats](docs/FILE_FORMATS.md)
-and the [development checklist](docs/TODO_LIST.md).
+and the [development checklist](docs/TODO_LIST.md). The [Teensy resource report](docs/TEENSY_RESOURCE_OPTIMIZATION_REPORT.md) records the completed eight-channel, PSRAM-free Step 7 baseline and qualification.
 
 ## MOD and legacy formats
 

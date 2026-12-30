@@ -28,6 +28,7 @@ tracks completed steps and remaining hardware qualification.
 - [MIDI Support](./MIDI_SUPPORT.md)
 - [Implemented MIDI foundation](./MIDI_FOUNDATION.md)
 - [Teensy 4.1 Memory Architecture](./TEENSY_MEMORY_ARCHITECTURE.md)
+- [Teensy production resource optimization report](./TEENSY_RESOURCE_OPTIMIZATION_REPORT.md)
 - [BroTracker File Formats](./FILE_FORMATS.md)
 - [Reference Engines](./REFERENCE_ENGINES.md)
 - [Reference SD Card](./REFERENCE_SD_CARD.md)

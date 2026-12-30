@@ -193,6 +193,8 @@ generic two-block budget covers **32 entries**, including control-generated
 releases. The 100 us timer, eight-command budget and overflow, lateness,
 and cleanup behavior continue to apply under backpressure.
 
+The [Step 7 MIDI case study](TEENSY_RESOURCE_OPTIMIZATION_REPORT.md#midi-scheduling-and-queue-capacity) consolidates the linked savings and matched physical timer and occupancy results.
+
 The original 1,024-slot reservation modeled 16 commands in every block
 and allowed 928 entries at 160 ms. This remains a synthetic native adapter
 stress case. Step 7C production-path profiling observed dense PAT peaks
