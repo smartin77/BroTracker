@@ -371,6 +371,11 @@ Project/Module packaging and XM remain deferred. Reuse existing
 
 ## BTX ownership, storage and recovery
 
+* [ ] Implement [D0069 Session validity and lifecycle](ARCHITECTURE_DECISIONS.md#d0069---session-validity-and-lifecycle).
+  Cover Project and Tune activation, cursor eligibility, both configuration
+  values, startup and recovery after invalidation, and unchanged STOP/close
+  checkpoint reuse. Close Project and Close Tune remain deferred.
+
 * [ ] Extend editing/arrangement and portable UI composition in BTX, with checked
   complete BTT/session snapshots on Teensy SD; broader UI and legacy conversion
   remain open. Finish protected replacement and actionable close-failure UX.

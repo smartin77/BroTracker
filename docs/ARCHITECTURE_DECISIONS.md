@@ -2042,6 +2042,11 @@ initialization or restart for startup-only changes. `--safe-config` bypasses
 both the INI and runtime overrides. File name, schema, persistence timing,
 eligible settings and implementation remain deferred.
 
+The planned `keep_session_forever=false` directive controls Session validity
+after an explicit save. Its behavior and activation rules are defined in
+[D0069](#d0069---session-validity-and-lifecycle). The current configuration
+schema does not accept this directive.
+
 ## D0058 - BTX Logging Modes and Startup Log Retention
 
 Logging is exclusively BTX-owned. Schema 1 gains optional `[logging]` settings:
@@ -2356,3 +2361,65 @@ continues to require visit settlement before checkpointing. When a Keep reply
 is lost, BTX uses the existing read-only Tune verification before it accepts
 or saves the staged Instrument changes. Discarded changes never enter a
 checkpoint or named Tune save.
+
+## D0069 - Session validity and lifecycle
+
+This owner-approved policy is for future implementation. The current
+persistence, startup and configuration behavior remains in effect.
+
+### Activation and replacement
+
+Opening a Project activates a Session. New Tune and loading an existing
+Tune start with no active Session for that Tune. The first actual musical
+edit or confirmed Instrument modification activates a Session. Merely
+opening, browsing or playing a Tune, moving the editor cursor, or changing
+the displayed position leaves Session activation unchanged.
+
+Track the editing cursor from the first actual Note or FX event write in
+the Pattern screen. This applies even when a Project open or an Instrument
+confirmation activated the Session earlier. Once active, the Session
+retains its applicable workspace state and confirmed unsaved musical changes.
+
+New Tune, loading another Tune, and opening another Project replace the
+preceding Session according to the incoming context's activation rules.
+
+### Saved content and workspace state
+
+A saved Project or Tune contains its musical content. Channel mute, the
+editing cursor, and current playback or browsing POS and PAT selection
+belong to the Session. Loading a saved Project or Tune starts at
+`POS:01` and `PAT:01` with all channels unmuted. A valid Session also
+restores its mute state, eligible editing cursor, current POS and PAT,
+and confirmed unsaved musical changes.
+
+### Explicit save
+
+The planned configuration directive defaults to
+`keep_session_forever=false`. Both values use the same activation rules.
+
+- With `false`, a successful explicit Project or Tune save invalidates
+  the Session and leaves the current Project or Tune open. A subsequent
+  musical edit or confirmed Instrument modification activates a new
+  Session.
+- With `true`, an already active Session stays valid after an explicit
+  save. Reopening BTX restores that Session and its workspace state.
+  Saving or loading a Tune without an activating edit leaves an inactive
+  Session inactive.
+
+### Startup, recovery and write policy
+
+Restore a valid Session at startup. When none is valid, start with an
+empty New Tune. Rollback and reconnect recovery must honor invalidation
+and cannot resurrect the invalidated Session.
+
+Session validity belongs to the saved working context and is independent
+of USB connection identity or continuity. For a valid Session, STOP
+remains the primary checkpoint trigger and normal close the secondary
+trigger. Reuse an unchanged verified checkpoint and avoid unnecessary
+SD writes, following [D0064](#d0064---session-persistence-and-explicit-recovery).
+Instrument changes enter a Session only after confirmation, with rollback
+and normal-close settlement governed by
+[D0068](#d0068---confirmed-consistency-takes-precedence-over-transient-recovery).
+
+Close Project and Close Tune are deferred. Their detailed behavior remains
+to be designed.

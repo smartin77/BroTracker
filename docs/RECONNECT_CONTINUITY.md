@@ -6,6 +6,11 @@ accepted audio-owner notifications. Audio and connected hardware service continu
 while Teensy remains powered. Physical USB removal can independently disrupt USB
 MIDI/audio endpoints; CDC continuity is not a guarantee of external delivery.
 
+The approved future [Session lifecycle policy](ARCHITECTURE_DECISIONS.md#d0069---session-validity-and-lifecycle)
+governs activation, validity across explicit saves, and startup fallback.
+USB continuity and ownership verification remain separate from Session validity.
+The behavior below describes the current implementation.
+
 ## Current two-session/direct-Save review corrections (2026-12-21)
 
 The approved two-path implementation uses `/BroTracker/current.btsession` and

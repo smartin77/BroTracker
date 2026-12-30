@@ -69,6 +69,9 @@ matter. Missing config uses built-in defaults; `config.ini.example` is a templat
 only. Updates preserve existing user settings. Restart BTX to apply edits.
 See the [Windows](tools/windows/README.md#runtime-configuration) and
 [ArkOS](tools/arkos/README.md#installed-runtime-configuration-arkos-and-darkos) guides.
+The planned `keep_session_forever=false` directive is described in the
+[Session lifecycle decision](docs/ARCHITECTURE_DECISIONS.md#d0069---session-validity-and-lifecycle).
+It is unavailable in the current configuration schema.
 Standalone MIDI Connect on Windows and dArkOS reads `[midi_connect]` from the shared
 `config/config.ini`. It defaults to CME H4MIDI and can select M-VAVE FM-1,
 the current test device. See the [Windows](tools/windows/README.md#standalone-midi-connect) and

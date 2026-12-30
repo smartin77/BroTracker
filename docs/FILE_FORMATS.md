@@ -3275,6 +3275,11 @@ unresolved references; collection must not silently drop them or claim a
 complete project. References to external instruments or modules do not imply
 that their assets or required hardware have been collected.
 
+Under the approved future [Session lifecycle policy](ARCHITECTURE_DECISIONS.md#d0069---session-validity-and-lifecycle),
+opening a Project activates a separate Session. Saved Project and Tune content
+excludes workspace mute, editing cursor, and playback or browsing position and
+selection. Close Project and Close Tune remain deferred.
+
 The project waveform cache is rebuildable derived data, separate from the BTT
 and source samples. Its absence or invalidation must not lose tune or instrument
 settings; visualization can be rebuilt from available samples. Cache layout and
@@ -3425,6 +3430,10 @@ not specify these future formats.
 These details shall be specified separately once the internal data model and storage requirements have stabilized.
 
 ## Working session: separate from tunes/projects
+
+The approved future [Session lifecycle policy](ARCHITECTURE_DECISIONS.md#d0069---session-validity-and-lifecycle)
+defines which working state can be restored and when a Session becomes invalid.
+This decision leaves the existing file formats and codecs in effect.
 
 The following describes the current bounded SD implementation. The
 [Teensy SD ownership contract](#teensy-sd-current-session-ownership-contract-2026-11-28)
