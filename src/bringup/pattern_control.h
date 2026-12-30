@@ -221,6 +221,20 @@ namespace BroTracker
                 output.request == PatternRequest::Target) publication_pending_ = false;
             return true;
         }
+        bool TakeAppliedStop(std::uint32_t id, PatternAppliedRequest& output) noexcept
+        {
+            for (std::size_t offset = 0; offset < applied_count_; ++offset) {
+                const auto& event = applied_[(applied_head_ + offset) % kPatternRequestCapacity];
+                if (event.request != PatternRequest::Stop || event.publication_id != id) continue;
+                output = event;
+                for (auto next = offset + 1; next < applied_count_; ++next)
+                    applied_[(applied_head_ + next - 1) % kPatternRequestCapacity] =
+                        applied_[(applied_head_ + next) % kPatternRequestCapacity];
+                --applied_count_;
+                return true;
+            }
+            return false;
+        }
         PatternBringUpStatus Snapshot() const noexcept {
             auto result=status_;
             result.next_mute_id=highest_mute_id_==UINT32_MAX?0:highest_mute_id_+1;

@@ -650,6 +650,7 @@ public:
     std::optional<LivePlaybackView> PlaybackView(std::uint32_t now) const;
 
 private:
+    friend struct BtxBusyRegression;
     std::uint64_t dev_intents_[8]{},dev_tx_id_=0,dev_tx_completed_id_=0;
     bool dev_tx_blocked_=false;
     void TraceAdmitted(const char*,std::uint64_t);
@@ -874,6 +875,7 @@ private:
     std::uint32_t startup_revision_=0;
     bool QueueTransport(Command command);
     void PrepareStop();
+    void RetireUnsubmittedBinary(BroTracker::BinaryUsb::RequestId id, bool refused = false);
     void AcknowledgeStop(std::uint32_t now);
     void BinaryStopCompleted(BroTracker::BinaryBtt::Link::StopToken, BroTracker::BinaryUsb::Result,
                              std::uint32_t now);

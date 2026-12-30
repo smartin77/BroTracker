@@ -1,3 +1,4 @@
+#include "bringup/serial_tx_queue.h"
 #include "bringup/variable_rate_player_adapter.h"
 #include "bringup/binary_pattern.h"
 #include "bringup/binary_transport.h"
@@ -79,6 +80,7 @@ struct SinkSource final : Endpoint {
     Descriptor facts;
     std::array<uint8_t, 329> path{};
     unsigned written = 0, stops = 0, cancels = 0, commits = 0, abandonments = 0, opens = 0, major = 0;
+    uint32_t* sink_clock = nullptr;
     bool blocked = false, validate_btt = false, commit_allowed = true;
     Outcome finished = Outcome::Pending;
 
@@ -104,6 +106,7 @@ struct SinkSource final : Endpoint {
         return int(source->read(offset, dst, std::min(count, 307u)));
     }
     int Sink(uint32_t offset, const uint8_t* src, unsigned count) override {
+        if (sink_clock) *sink_clock += 100;
         if (blocked) return 0;
         REQUIRE(offset == written && offset + count <= facts.total);
         count = std::min(count, 337u);
@@ -158,7 +161,10 @@ struct Port final : Transport {
         return int(size);
     }
 };
-struct Time final : Clock { uint32_t Micros() override { return 0; } };
+struct Time final : Clock {
+    uint32_t elapsed = 0;
+    uint32_t Micros() override { return elapsed; }
+};
 
 struct Pair {
     Buffers hbuf, dbuf;
@@ -307,12 +313,11 @@ TEST_CASE(BinaryBttSharesWireWithApplicationsAndPriorityStop) {
     CHECK_EQ(device_app.disconnected, 1u);
 }
 
-TEST_CASE(BinaryBttRetainsConsecutiveRequestsAndMultipartPatternDuringBlockedWrites) {
+TEST_CASE(BinaryBttStopsDuringBlockedWritesAndRetiresUnsubmittedRequests) {
     using namespace BroTracker;
     namespace Pattern = BinaryPattern;
-    uint32_t short_write_admission = 0, short_write_confirmation = 0;
     for (const unsigned quantum : {1024u, 7u}) {
-        for (const unsigned stall_ms : {0u, 20u}) {
+        for (const unsigned stall_ms : {50u, 500u}) {
             struct DeviceApplication final : BinaryBtt::Link::Application {
                 Usb::Device* device = nullptr;
                 std::array<uint8_t, Usb::kMaxPayload> payload{};
@@ -355,6 +360,12 @@ TEST_CASE(BinaryBttRetainsConsecutiveRequestsAndMultipartPatternDuringBlockedWri
                     return true;
                 }
 
+                bool RejectContinuation(const Usb::Frame& frame) override {
+                    if (!receiver.Owns(frame)) return false;
+                    receiver.Cancel();
+                    return device->FinishPattern(frame.epoch, frame.request);
+                }
+
                 bool Next(Usb::Frame& frame) override {
                     frame = packet.frame;
                     return frame.message != Usb::Message::Invalid;
@@ -365,19 +376,12 @@ TEST_CASE(BinaryBttRetainsConsecutiveRequestsAndMultipartPatternDuringBlockedWri
 
             Pair pair(nullptr, &app);
             app.device = &pair.device;
-            std::vector<Usb::RequestId> queries;
-            for (unsigned i = 0; i < 3; ++i) {
-                const auto id = pair.host.IssuePattern();
-                REQUIRE(id);
-                queries.push_back(id);
-                pair.Inject(Usb::Message::TransportCommand, id, pair.host.ReadyEpoch(), {0});
-            }
             const auto id = pair.host.IssuePattern();
             REQUIRE(id);
             std::array<uint8_t, Usb::kMaxPayload> payload{};
             Pattern::Packet packet{payload.data()};
             const auto inject = [&] {
-                pair.Inject(packet.frame.message, id, pair.host.ReadyEpoch(),
+                pair.Inject(packet.frame.message, packet.frame.request, pair.host.ReadyEpoch(),
                             {packet.frame.body.data, packet.frame.body.data + packet.frame.body.size});
             };
             RealtimePattern pattern{};
@@ -390,6 +394,15 @@ TEST_CASE(BinaryBttRetainsConsecutiveRequestsAndMultipartPatternDuringBlockedWri
             begin.channels = pattern.active_channels;
             Pattern::WriteBegin(packet, id, begin);
             inject();
+            pair.Until([&]{return app.receiver.request() == id;});
+            pair.Until([&]{return app.packet.frame.message == Usb::Message::Invalid && pair.b.Transfer().WireIdle();});
+            std::vector<Usb::RequestId> queries;
+            for (unsigned i = 0; i < 3; ++i) {
+                const auto id = pair.host.IssuePattern();
+                REQUIRE(id);
+                queries.push_back(id);
+                pair.Inject(Usb::Message::TransportCommand, id, pair.host.ReadyEpoch(), {0});
+            }
             auto hash = Pattern::BeginHash(begin);
             for (unsigned first = 0; first < pattern.active_rows * pattern.active_channels;) {
                 const auto count = Pattern::WriteBlock(packet, id, pattern, first, Usb::Message::PatternBlock, hash);
@@ -412,31 +425,28 @@ TEST_CASE(BinaryBttRetainsConsecutiveRequestsAndMultipartPatternDuringBlockedWri
 
             pair.dp.stalled = true;
             pair.Until([&]{return app.blocked > 0;});
-            const auto requested_at = pair.now;
             struct Completion {
                 Usb::Result result = Usb::Result::Ignored;
                 unsigned deliveries = 0;
             } completion;
-            REQUIRE(pair.a.Stop(nullptr, [](void* result, uint64_t, Usb::RequestId, Usb::Result code) noexcept {
+            BinaryBtt::Link::StopToken host_stop;
+            REQUIRE(pair.a.Stop(&host_stop, [](void* result, uint64_t, Usb::RequestId, Usb::Result code) noexcept {
                 auto& complete = *static_cast<Completion*>(result);
                 complete.result = code;
                 ++complete.deliveries;
             }, &completion));
-            const auto queued = pair.ab.bytes.size();
-            REQUIRE(queued > 0);
-            for (unsigned i = 0; i < stall_ms; ++i) pair.Tick();
-            CHECK(pair.ab.bytes.size() >= queued);
-            CHECK_EQ(app.submitted, 0u);
-            CHECK_EQ(pair.de.stops, 0u);
-
-            const auto writable_at = pair.now;
-            pair.dp.stalled = false;
-            pair.dp.quantum = quantum;
+            const auto sent_before = pair.ab.log.size();
+            pair.a.Tick(pair.hp, pair.he, pair.clock, pair.now);
+            REQUIRE(pair.ab.log.size() > sent_before);
+            const auto available_at = pair.now;
+            REQUIRE(!pair.ab.bytes.empty());
             pair.Until([&]{return pair.de.stops == 1;});
+            REQUIRE(pair.dp.stalled);
             const auto admitted_at = pair.now;
             const auto stop = pair.b.PendingStop();
             BinaryTransport::StopCompletion audio;
             REQUIRE(audio.Track(stop.epoch, stop.request));
+            REQUIRE(control.Submit(PatternRequest::Pause) == PatternRequestStatus::Accepted);
             audio.Submit(pair.device, control);
             CHECK(!audio.SendLinkResult(pair.b));
             CHECK_EQ(completion.deliveries, 0u);
@@ -444,39 +454,76 @@ TEST_CASE(BinaryBttRetainsConsecutiveRequestsAndMultipartPatternDuringBlockedWri
             // One 128-frame callback period, rounded up to the fixture's 1 ms turns.
             for (unsigned tick = 0; tick < 3; ++tick) pair.Tick();
             control.AudioBlock(output, 128, true);
-            REQUIRE(control.TakeApplied(applied));
+            // The foreground notice queue is full. Collect the audio receipt
+            // without consuming an unrelated applied record behind that queue.
+            SerialTxQueue notices;
+            const char notice = 0;
+            for (unsigned i = 0; i < SerialTxQueue::kMessages; ++i) REQUIRE(notices.PushSpan(&notice, 1));
+            REQUIRE(!notices.Room(1, sizeof(Pattern::Notice)));
+            REQUIRE(audio.TakeApplied(control, applied));
             REQUIRE(applied.request == PatternRequest::Stop);
             REQUIRE(applied.result == PatternPlayerStatus::Success);
-            REQUIRE(audio.Applied(applied));
             const auto applied_at = pair.now;
             REQUIRE(control.Snapshot().transport == PatternTransportState::Stopped);
             REQUIRE(audio.SendLinkResult(pair.b));
             CHECK(!audio.SendLinkResult(pair.b));
+            while (pair.now - available_at < stall_ms) pair.Tick();
+            REQUIRE(pair.dp.stalled);
+            CHECK_EQ(completion.deliveries, 0u);
+            const auto writable_at = pair.now;
+            pair.dp.stalled = false;
+            pair.dp.quantum = quantum;
             pair.Until([&]{return completion.result == Usb::Result::Completed;});
             const auto confirmed_at = pair.now;
-            for (unsigned i = 0; i < 10; ++i) pair.Tick();
-            CHECK(app.queries == queries);
-            CHECK_EQ(app.submitted, 1u);
+            for (unsigned i = 0; i < 50; ++i) pair.Tick();
+
+            Usb::Decoder decoder;
+            std::array<uint8_t, 576> raw{};
+            std::vector<Usb::RequestId> rejected;
+            for (const auto byte : pair.ba.log) {
+                Usb::Frame frame;
+                if (decoder.Feed(byte, raw.data(), frame) == Decoder::Event::Frame &&
+                    frame.message == Usb::Message::ApplicationBusy) rejected.push_back(frame.request);
+            }
+            CHECK((app.queries == std::vector<Usb::RequestId>{queries[0], queries[1]}));
+            CHECK((rejected == std::vector<Usb::RequestId>{id, queries[2]}));
+            CHECK_EQ(app.submitted, 0u);
+            CHECK_EQ(app.receiver.request(), 0u);
             CHECK_EQ(pair.de.stops, 1u);
             CHECK_EQ(completion.deliveries, 1u);
             CHECK_EQ(applied_at - admitted_at, 3u);
-            if (quantum == 1024) {
-                CHECK(admitted_at - writable_at <= 12u);
-                CHECK(confirmed_at - writable_at <= 18u);
-            } else if (!stall_ms) {
-                short_write_admission = admitted_at - writable_at;
-                short_write_confirmation = confirmed_at - writable_at;
-                CHECK(short_write_confirmation <= 50u);
-            } else {
-                CHECK_EQ(admitted_at - writable_at, short_write_admission);
-                CHECK_EQ(confirmed_at - requested_at, short_write_confirmation + stall_ms);
+            CHECK(admitted_at - available_at < stall_ms);
+            REQUIRE(control.TakeApplied(applied));
+            CHECK_EQ(applied.request, PatternRequest::Pause);
+            CHECK(!control.TakeApplied(applied));
+            for (const auto retired : queries) REQUIRE(pair.host.FinishPattern(retired));
+            REQUIRE(pair.host.FinishPattern(id));
+            const auto follow_up = pair.host.IssuePattern();
+            REQUIRE(follow_up);
+            pair.Inject(Usb::Message::TransportCommand, follow_up, pair.host.ReadyEpoch(), {0});
+            pair.Until([&]{return app.queries.back() == follow_up;});
+            const auto retry = pair.host.IssuePattern();
+            REQUIRE(retry);
+            begin.identity = 2;
+            Pattern::WriteBegin(packet, retry, begin);
+            inject();
+            pair.Until([&]{return app.receiver.request() == retry;});
+            hash = Pattern::BeginHash(begin);
+            for (unsigned first = 0; first < pattern.active_rows * pattern.active_channels;) {
+                const auto count = Pattern::WriteBlock(packet, retry, pattern, first, Usb::Message::PatternBlock, hash);
+                REQUIRE(count);
+                first += count;
+                inject();
             }
-            std::cout << "STOP fixture ms: write quantum=" << quantum << ", sink blocked=" << stall_ms
-                      << ", writable to admission=" << admitted_at - writable_at
-                      << ", request to audio applied=" << applied_at - requested_at
-                      << ", request to host confirmed=" << confirmed_at - requested_at << '\n';
-            }
+            Pattern::WriteCommit(packet, retry, hash);
+            inject();
+            pair.Until([&]{return app.submitted == 1;});
+            std::cout << "STOP fixture ms: write quantum=" << quantum
+                      << ", input available=" << available_at << ", admitted=" << admitted_at
+                      << ", audio applied=" << applied_at << ", TX resumed=" << writable_at
+                      << ", host received=" << confirmed_at << '\n';
         }
+    }
 }
 
 TEST_CASE(BinaryBttStopCanWriteWhileRxBudgetIsSaturated) {
@@ -568,7 +615,14 @@ TEST_CASE(BinaryBttQuantumAndFourSlotBackpressureKeepStopIndependent) {
         CHECK_EQ(Measure(pair.ab, true).data, (size + BinaryBtt::kData - 1) / BinaryBtt::kData);
     }
 
-    Pair pair;
+    struct RetainsApplication final : BinaryBtt::Link::Application {
+        unsigned refusals = 0;
+        bool Receive(const Usb::Frame&) override { ++refusals; return false; }
+        bool Next(Usb::Frame&) override { return false; }
+        void Queued(const Usb::Frame&) override {}
+        void Disconnected() override {}
+    } app;
+    Pair pair(nullptr, &app);
     const auto data = RawObject(3 * BinaryBtt::kCredit + 17);
     pair.de.blocked = true;
     pair.Start(data, Direction::Upload);
@@ -614,6 +668,18 @@ TEST_CASE(BinaryBttQuantumAndFourSlotBackpressureKeepStopIndependent) {
     REQUIRE(control.TakeApplied(applied));
     REQUIRE(control.Snapshot().running);
 
+    pair.dp.stalled = true;
+    const auto queued_open = pair.host.IssueTransfer();
+    REQUIRE(queued_open);
+    pair.Inject(Usb::Message::TransferOpen, queued_open, pair.host.ReadyEpoch(), open);
+    pair.Until([&]{return !pair.b.Transfer().WireIdle();});
+    // The transfer sink can spend the entire foreground turn before a write
+    // is attempted. A retained request must still yield to STOP in that case.
+    pair.de.sink_clock = &pair.clock.elapsed;
+    const auto query = pair.host.IssuePattern();
+    REQUIRE(query);
+    pair.Inject(Usb::Message::TransportCommand, query, pair.host.ReadyEpoch(), {0});
+    pair.Until([&]{return app.refusals != 0;});
     REQUIRE(pair.a.Stop());
     pair.Until([&]{return pair.de.stops == 1;});
     REQUIRE(control.Submit(PatternRequest::Stop) == PatternRequestStatus::Accepted);
@@ -626,6 +692,9 @@ TEST_CASE(BinaryBttQuantumAndFourSlotBackpressureKeepStopIndependent) {
     CHECK(!pair.b.CompleteStop({stop.epoch ^ (uint64_t{1} << 32), stop.request}, Usb::Result::Completed));
     REQUIRE(pair.b.CompleteStop(stop, Usb::Result::Completed));
     CHECK_EQ(pair.b.Transfer().Occupied(), 4u);
+    for (unsigned i = 0; i < 50; ++i) pair.Tick();
+    pair.dp.stalled = false;
+    pair.de.sink_clock = nullptr;
     pair.de.blocked = false;
     pair.Complete(Direction::Upload);
     CHECK(pair.de.sink->bytes == data->bytes);

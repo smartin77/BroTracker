@@ -6,6 +6,11 @@ import json
 from pathlib import Path
 import shutil
 import struct
+import sys
+
+repo = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(repo / "tools/arkos"))
+from source_provenance import required_sources, source_digest
 
 p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--build-dir',required=True,type=Path)
@@ -23,18 +28,7 @@ for name in ['BroTrackerAlsaBridge','BroTrackerTerminal']:
     # The checks file names the exact binaries it verified, not an earlier build.
     if digest+'  '+name not in checks.read_text(): p.error('ABI check hash mismatch: '+name)
     manifest['sha256'][name]=digest
-for path in ['tools/alsa_bridge/main.cpp','tools/alsa_bridge/click_diagnostics.h',
-             'tools/alsa_bridge/offline_runner.py','tools/alsa_bridge/analyze_clicks.py',
-             'tools/alsa_bridge/offline_metadata.py','tools/alsa_bridge/prepare_offline.py',
-             'tools/alsa_bridge/analyze_usbmon.py','tools/alsa_bridge/usbmon_capture.py',
-             'tools/alsa_bridge/read_integrity.h','tools/alsa_bridge/analyze_read_integrity.py',
-             'tools/alsa_bridge/capture_holdback.h',
-             'ui/arkos/main.cpp','ui/arkos/diagnostic_status.h','ui/arkos/offline_click_mode.h',
-             'src/ui/bringup_serial.cpp','src/ui/bringup_serial.h',
-             'src/bulk/binary_usb.cpp','src/bulk/binary_usb.h',
-             'src/bulk/binary_btt.cpp','src/bulk/binary_btt.h',
-             'src/bringup/binary_transport.cpp','src/bringup/binary_transport.h']:
-    manifest['source_sha256'][path]=hashlib.sha256(Path(path).read_bytes().replace(b'\r\n',b'\n')).hexdigest()
+manifest['source_sha256'] = {name: source_digest(repo / name) for name in required_sources(repo)}
 manifest['assets_sha256']={}
 for name in ['assets/fonts/brotracker.btf','assets/fonts/brotracker.bfm','assets/dummy_my_tune.json']:
     data=(a.package_dir/name).read_bytes()

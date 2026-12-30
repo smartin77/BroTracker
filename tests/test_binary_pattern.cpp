@@ -1024,3 +1024,139 @@ TEST_CASE(BinaryTransportDeviceAndDiagnosticsReadback) {
     CHECK_EQ(event.fault, PatternFault::Allocation);
     CHECK_EQ(event.allocation_failures, 200u);
 }
+
+#ifdef BROTRACKER_BTX_BINARY_ONLY
+#include "ui/bringup_serial.h"
+
+struct BtxBusyRegression {
+    struct DownloadEndpoint final : BroTracker::Bulk::Endpoint {
+        BroTracker::Bulk::Descriptor descriptor;
+        bool Open(const BroTracker::Bulk::Descriptor& request, bool sender) override {
+            descriptor = request;
+            return !sender;
+        }
+        BroTracker::Bulk::Descriptor Describe() const override { return descriptor; }
+        bool Accepted(const BroTracker::Bulk::Descriptor&) override { return false; }
+        int Source(uint32_t, uint8_t*, unsigned) override { return 0; }
+        int Sink(uint32_t, const uint8_t*, unsigned) override { return 0; }
+        BroTracker::Bulk::Outcome Verify(uint32_t, uint32_t) override { return BroTracker::Bulk::Outcome::Failed; }
+        BroTracker::Bulk::Outcome Commit() override { return BroTracker::Bulk::Outcome::Failed; }
+        BroTracker::Bulk::Outcome Cancel() override { return BroTracker::Bulk::Outcome::Ok; }
+        void Stop() override {}
+        void Text(BroTracker::Bulk::Bytes) override {}
+        void Finished(BroTracker::Bulk::Outcome) override {}
+        void Abandoned() override {}
+    };
+
+    static void Run() {
+        BringUpSerial serial(nullptr, MakeSerialTransport(), {}, true);
+        auto& host = serial.bulk_->BinaryHost();
+        Usb::Device device({1});
+        device.Connect();
+        Usb::Control hello, reply, probe, confirmed, unused;
+        Require(host.Start(1, hello));
+        Require(device.Receive(hello.View(), reply));
+        Require(host.Receive(reply.View(), probe));
+        Require(device.Receive(probe.View(), confirmed));
+        Require(host.Receive(confirmed.View(), unused));
+        auto& transfer = serial.bulk_->BinaryLink();
+        Require(transfer.Attach());
+        const auto refuse = [&](Usb::RequestId first, Usb::RequestId last, uint64_t epoch) {
+            uint8_t body[4];
+            for (unsigned i = 0; i < 4; ++i) body[i] = uint8_t(last >> (8 * i));
+            serial.OnBinaryFrame({Usb::Message::ApplicationBusy, 0, first, epoch, {body, 4}});
+        };
+        const auto pending = [&](Usb::RequestId id) {
+            const auto requests = host.PendingRequests();
+            return std::find(requests.begin(), requests.end(), id) != requests.end();
+        };
+
+        // This request has its own completion path and falls outside the refusal.
+        const auto submitted = host.IssueInstrument();
+        serial.binary_visit_request_ = submitted;
+        const auto rejected_query = host.IssuePattern();
+        const uint8_t path[] = {'T'};
+        Bulk::Descriptor descriptor;
+        descriptor.path = {path, sizeof(path)};
+        DownloadEndpoint endpoint;
+        Require(transfer.Open({7}, Bulk::Direction::Download, descriptor, endpoint, 1));
+        const auto download = transfer.Handle();
+        const auto request = host.IssuePattern();
+        Require(request != 0);
+
+        DevicePatternSnapshot baseline{};
+        baseline.version = 2;
+        baseline.pattern = Pattern(32);
+        baseline.tempo_hundredths = kDefaultTempo;
+        auto draft = baseline.pattern;
+        draft.cells[0][0].note = 60;
+        Require(serial.publication_.Begin(8, baseline, draft, 1));
+        serial.publication_.BinaryCommitQueued();
+        serial.binary_publication_request_ = request;
+        serial.binary_publication_kind_ = Kind::Publication;
+        serial.binary_publication_open_ = serial.binary_publication_commit_ = true;
+        const auto epoch = host.ReadyEpoch();
+        refuse(rejected_query, request, epoch + 1);
+        refuse(request + 1, request + 1, epoch);
+        CHECK(pending(request));
+        CHECK(pending(rejected_query));
+        CHECK(serial.publication_.Blocking());
+
+        refuse(rejected_query, request, epoch);
+        CHECK(!pending(rejected_query));
+        CHECK(!pending(request));
+        CHECK(pending(download));
+        CHECK(transfer.Transfer().Active());
+        CHECK_EQ(transfer.Handle(), download);
+        CHECK(pending(submitted));
+        CHECK_EQ(serial.binary_visit_request_, submitted);
+        CHECK_EQ(serial.publication_.Phase(), HostPublicationPhase::Rejected);
+        CHECK_EQ(serial.publication_.Frozen().cells[0][0].note, 60u);
+        CHECK(!serial.binary_publication_open_);
+        CHECK(!serial.binary_publication_commit_);
+
+        auto& target = serial.pattern_target_;
+        Require(target.BindBinary("01000000000000000000000000000000"));
+        TargetContext context;
+        context.context = context.pattern = context.next = 1;
+        Require(target.AcceptState(context));
+        Require(target.Begin(1, 2, 0, draft, 2));
+        target.BinaryCommitQueued();
+        const auto target_request = host.IssuePattern();
+        serial.binary_publication_request_ = target_request;
+        serial.binary_publication_kind_ = Kind::Target;
+        serial.binary_publication_commit_ = true;
+        refuse(target_request, target_request, epoch);
+        CHECK_EQ(target.Request().phase, TargetPhase::Busy);
+        CHECK(!target.Busy());
+        CHECK(!pending(target_request));
+
+        auto& preview = serial.preview_;
+        preview.BinaryIdentity(1);
+        preview.BinaryReadback(baseline, 1, 1, 0);
+        preview.Observe(draft, 3);
+        Require(preview.TryBegin(baseline, 1000));
+        preview.BinaryCommitQueued();
+        const auto edit = host.IssuePattern();
+        serial.binary_publication_request_ = edit;
+        serial.binary_publication_kind_ = Kind::Sparse;
+        serial.binary_publication_commit_ = true;
+        refuse(target_request, target_request, epoch);
+        CHECK(pending(edit));
+        refuse(edit, edit, epoch);
+        CHECK_EQ(preview.Phase(), HostPreviewPhase::Rejected);
+        CHECK(!pending(edit));
+        CHECK(preview.NeedsStatus());
+        preview.BinaryIdentity(2); // Next identity from the post-refusal Pattern state.
+        draft.cells[0][0].note = 61;
+        preview.Observe(draft, 1001);
+        Require(preview.TryBegin(baseline, 2000));
+        CHECK(pending(download));
+        CHECK(pending(submitted));
+    }
+};
+
+TEST_CASE(SessionRam_binary_busy_settles_multipart_requests_across_the_refusal_range) {
+    BtxBusyRegression::Run();
+}
+#endif

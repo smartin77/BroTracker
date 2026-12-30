@@ -417,6 +417,11 @@ namespace
         bool lost = false;
 
         bool Receive(const BinaryUsb::Frame&) override;
+        FLASHMEM bool RejectContinuation(const BinaryUsb::Frame& frame) override {
+            if (!pattern.Owns(frame)) return false;
+            pattern.Cancel();
+            return g_binary_device->FinishPattern(frame.epoch, frame.request);
+        }
         bool Next(BinaryUsb::Frame& frame) override {
             frame = packet.frame;
             return frame.message != BinaryUsb::Message::Invalid;
@@ -2694,6 +2699,10 @@ namespace
 
     FLASHMEM bool BinaryApplication::Receive(const BinaryUsb::Frame& frame) {
         if (packet.frame.message != BinaryUsb::Message::Invalid) return false;
+        // Reserve room for all queued controller requests and their follow-up
+        // notices, plus an applied FIFO and boundary notices already pending.
+        constexpr unsigned reserve = 5 * kPatternRequestCapacity + 4;
+        if (!TxRoom(reserve, reserve * sizeof(BinaryPattern::Notice))) return false;
         // A stream of new requests must yield to a settled audio mutation.
         if (transport.Pending() && transport.SendResult(*g_binary_device, packet, Snapshot(),
                 [](const BinaryUsb::Frame&) { return true; })) return false;
@@ -3277,10 +3286,25 @@ namespace
     FLASHMEM void BinaryApplication::Service(uint32_t now) {
         const auto stop_token = g_binary_link->PendingStop();
         if (stop_token.request) {
-            stop.Track(stop_token.epoch, stop_token.request);
+            if (stop.Track(stop_token.epoch, stop_token.request) && pattern.request()) {
+                const auto rejected = pattern.request();
+                pattern.Cancel();
+                if (g_binary_device->FinishPattern(stop_token.epoch, rejected))
+                    g_binary_link->ReportRejectedPattern(rejected);
+            }
+            PatternAppliedRequest applied;
+            bool collected;
             {
                 InterruptGuard guard;
                 stop.Submit(*g_binary_device, g_control);
+                collected = stop.TakeApplied(g_control, applied);
+            }
+            if (collected && applied.result == PatternPlayerStatus::Success) {
+                if (TargetStaging() && !g_publication.Submitted()) {
+                    g_publication.Cancel();
+                    g_usb_targets.DiscardIncoming(PatternPlayerStatus::InvalidTransportState);
+                }
+                g_session_save.Changed();
             }
             stop.SendLinkResult(*g_binary_link);
         }
@@ -3456,12 +3480,16 @@ namespace
         if (cdc_live && !attempted && InitializeBinaryLink())
             attempted = g_binary_link->StartDevice(millis());
 #endif
-        for (std::size_t budget = 0; budget < kPatternRequestCapacity && TxRoom(1); ++budget)
+        for (std::size_t budget = 0; budget < kPatternRequestCapacity; ++budget)
         {
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+            if (!TxRoom(1, sizeof(BinaryPattern::Notice))) break;
+#else
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
             if(g_storage_restore_id && !TxRoom(4,4*640)) break;
 #endif
             if(!TxRoom(2,2*640))break;
+#endif
             PatternAppliedRequest applied;
             bool ready;
             { InterruptGuard guard; ready = g_control.TakeApplied(applied); }

@@ -6479,6 +6479,8 @@ TEST_CASE(SessionRam_binary_BTX_stop_and_close_checkpoint_the_verified_boot_tune
             unsigned named_commits = 0;
             LiveInstrumentVisit visit;
             bool drop_keep_reply = false;
+            unsigned refused_volumes = 0;
+            bool refuse_volume = false;
 
             Peer(BinarySessionFixture& state, btt::CurrentBttDownload& source)
                 : session(state), download(source) {
@@ -6520,6 +6522,19 @@ TEST_CASE(SessionRam_binary_BTX_stop_and_close_checkpoint_the_verified_boot_tune
                         RequireSession(transport::WriteDeviceStatus(device, packet, id, command.operation, status));
                     } else if (command.operation >= transport::Operation::Tempo &&
                                command.operation <= transport::Operation::Gains) {
+                        if (command.operation == transport::Operation::Volume && refuse_volume) {
+                            refuse_volume = false;
+                            ++refused_volumes;
+                            uint8_t body[4];
+                            for (unsigned i = 0; i < 4; ++i) body[i] = uint8_t(id >> (8 * i));
+                            std::array<uint8_t, BU::kWire> encoded{};
+                            const auto size = BU::Encode({Message::ApplicationBusy, 0, id, frame.epoch,
+                                {body, 4}}, encoded.data(), encoded.size());
+                            RequireSession(size != 0);
+                            wire.out.insert(wire.out.end(), encoded.begin(), encoded.begin() + size);
+                            device.FinishPattern(frame.epoch, id);
+                            return true;
+                        }
                         RequireSession(settings.Begin(session.fixture.control,frame.epoch,id,command,true));
                         return true;
                     } else {
@@ -6763,6 +6778,13 @@ TEST_CASE(SessionRam_binary_BTX_stop_and_close_checkpoint_the_verified_boot_tune
         CHECK_EQ(peer.claimed, contextual && !recover ? 1u : 0u);
         if (!contextual) {
             for (unsigned i=0; i<80 && !serial.VolumeAvailable(); ++i) turn();
+            if (!lose_keep) {
+                peer.refuse_volume = true;
+                CHECK(serial.StepVolume(-1));
+                for (unsigned i = 0; i < 80; ++i) turn();
+                CHECK_EQ(peer.refused_volumes, 1u);
+                CHECK_EQ(session.live.volume_percent, 100u);
+            }
             CHECK(serial.StepVolume(-1));
             for (unsigned i=0; i<80 && std::strcmp(serial.VolumeStatus(),"Vol 95%"); ++i) turn();
             CHECK(std::strcmp(serial.VolumeStatus(),"Vol 95%")==0);

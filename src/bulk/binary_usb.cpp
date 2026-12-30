@@ -83,6 +83,8 @@ bool Valid(const Frame& frame) {
     case Message::Result:
         return frame.request && frame.epoch && size == 1 &&
             ApplicationResult(Result(frame.body.data[0]));
+    case Message::ApplicationBusy:
+        return frame.request && frame.epoch && size == 4 && Read(frame.body.data, 4) >= frame.request;
     case Message::PatternBegin: return frame.request && frame.epoch && size == 28;
     case Message::PatternRead: return frame.request && frame.epoch && size == 13 && frame.body.data[12] <= 1;
     case Message::PatternCommit:
@@ -358,6 +360,13 @@ Result Device::AdmitTransport(const Frame& frame) noexcept {
     if (!ReadyEpoch() || frame.epoch != epoch_ || frame.message != Message::TransportCommand ||
         !Valid(frame)) return Result::Ignored;
     return requests_.Admit(frame.request, false);
+}
+
+bool Device::RetireUnprocessed(const Frame& frame) noexcept {
+    if (!ReadyEpoch() || frame.epoch != epoch_ || !Valid(frame)) return false;
+    const auto result = requests_.Admit(frame.request, false);
+    if (result == Result::Accepted) requests_.Observe(frame.request, Result::Busy);
+    return result == Result::Accepted || result == Result::Busy;
 }
 
 bool Device::StampTransport(Frame& frame) const noexcept {

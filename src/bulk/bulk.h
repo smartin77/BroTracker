@@ -125,6 +125,7 @@ class Pump {
     Role role_;Mode mode_=Mode::Legacy;Phase phase_=Phase::Idle;
     Kind tx_kind_=Kind::Text;uint16_t direction_=0,object_=0;
     // Flags: end received, TEXT discard, pending LF, source fill, cancellation.
+    static constexpr uint8_t kWriteProgress = 128;
     uint8_t flags_=0;
     uint16_t text_resume_=0; // 1+offset in validated RX TEXT; no extra frame copy.
     uint8_t text_pause_=0;
@@ -185,6 +186,8 @@ public:
     unsigned Occupied()const noexcept{return count_;}
     unsigned PendingBytes()const noexcept{return tx_size_-tx_at_;}
     bool WireIdle()const noexcept{return !tx_size_ && !control_count_;}
+    bool WriteProgress()const noexcept{return (flags_ & kWriteProgress) != 0;}
+    bool ControlRoom()const noexcept{return control_count_ < 2;}
 };
 static_assert(sizeof(Pump)<=448,"Reviewed state plus control cap (host ABI only)");
 }

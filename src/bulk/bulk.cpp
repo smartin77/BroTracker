@@ -504,7 +504,7 @@ BROTRACKER_BULK_FLASH void Pump::Tick(Transport& transport,Endpoint& endpoint,Cl
 #endif
     if(bool(framing)==bool(text_) || mode_==Mode::Legacy || mode_==Mode::Lost)return;
     budget.wire=std::min<unsigned>(budget.wire,1024u);budget.micros=std::min<uint32_t>(budget.micros,100u);
-    flags_&=uint8_t(~kAdapterStepped);
+    flags_&=uint8_t(~(kAdapterStepped|kWriteProgress));
     if(mode_!=Mode::Framed && uint32_t(now-at_)>=2000){Disconnect(endpoint);return;}
     if(Active() && phase_!=Phase::Retained &&
        (uint32_t(now-at_)>=15000 || uint32_t(now-progress_)>=60000))Fail(Fault::Timeout,now);
@@ -545,7 +545,7 @@ BROTRACKER_BULK_FLASH void Pump::Tick(Transport& transport,Endpoint& endpoint,Cl
         const auto count=std::min<unsigned>(tx_size_-tx_at_,budget.wire-used);
         const auto n=transport.Write(buffers_->tx.data()+tx_at_,count);
         if(n<0 || unsigned(n)>count){Disconnect(endpoint);return;}
-        if(n){tx_at_+=uint16_t(n);if(tx_at_==tx_size_)Transmitted(endpoint,now);}
+        if(n){flags_|=kWriteProgress;tx_at_+=uint16_t(n);if(tx_at_==tx_size_)Transmitted(endpoint,now);}
     }
 }
 }

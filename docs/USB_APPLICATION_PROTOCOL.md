@@ -1,11 +1,10 @@
 # Binary USB application wire contract
 
-Version 2.0 is implemented in the shared foundation and exercised by native host
-and device fixtures. Production BTX and Teensy still use the existing application
-link. The coordinated cutover will use the existing CDC interface and bounded
-foreground USB service. USB MIDI, USB audio and native file formats have their
-own contracts. See [file formats](FILE_FORMATS.md) and
-[reconnect continuity](RECONNECT_CONTINUITY.md).
+Production BTX and Teensy use the binary application link over CDC. Version
+2.1 adds deferred application refusal for priority STOP under device TX
+backpressure. Deploy matching Teensy, Windows BTX and dArkOS BTX artifacts.
+USB MIDI, USB audio and native file formats have their own contracts.
+See [file formats](FILE_FORMATS.md) and [reconnect continuity](RECONNECT_CONTINUITY.md).
 
 ## Framing
 
@@ -14,7 +13,7 @@ Each zero-delimited COBS record decodes to one little-endian envelope.
 | Offset | Size | Field |
 | --- | ---: | --- |
 | 0 | 1 | Message ID |
-| 1 | 1 | Flags, zero in 2.0 |
+| 1 | 1 | Flags, zero |
 | 2 | 4 | Request ID |
 | 6 | 2 | Payload size |
 | 8 | 8 | Connection Session ID |
@@ -52,6 +51,7 @@ budgets from the existing transport.
 | 92 | TRANSPORT_EVENT | Device | 0 | Assigned | fault and MIDI output state |
 | 93 | STARTUP_REPORT | Device | 0 | Assigned | kind u8, typed SD/WAV results |
 | 60 | RESULT | Device | Echoed | Assigned | result u8 |
+| 6A | APPLICATION_BUSY | Device | First rejected ID | Assigned | last rejected ID u32, inclusive |
 | C0 | TRANSFER_DATA | Transfer sender | Nonzero | Assigned | offset u32 and 1–512 native BTT bytes |
 
 IDs are hexadecimal. Allocation reserves `01–0f` for link control, `10–5f`
@@ -85,14 +85,30 @@ changes through a CDC generation counter. A close and reopen between
 foreground turns still invalidates the previous RTC query.
 
 The device yields after decoding one application frame. A busy foreground
-reply slot leaves that frame in the existing RX workspace and pauses input
-at the frame boundary. Foreground owner work and bounded transfer/TX service
-continue while input is paused. The next frame, including a Pattern block,
-is read after the owner consumes the held frame. This preserves wire order
-without an application receive queue. An admitted STOP yields RX immediately
-for foreground submission and has an independent TX slot. A STOP still in
-the CDC input follows bytes already sent on the stream, so if a preceding
-request is held by a blocked output the host must keep draining CDC output.
+reply slot leaves that frame in the existing RX workspace while it can be
+retained. When TX cannot make room and further input is waiting, the device
+can retire unprocessed application frames to reach STOP. A retained-frame
+turn with no TX progress can probe for one following byte even when a BTT
+backend step consumed the pump's normal time budget. The request owner
+may cancel a staged Pattern whose continuation is refused or whose commit
+has yet to be processed at STOP admission. Submitted work keeps its existing
+application and completion path. An active BTT transfer keeps its handle,
+credits and commit barrier.
+
+APPLICATION_BUSY is a deferred terminal refusal. Its inclusive ID interval
+covers previously unsubmitted application requests retired in wire order.
+An older staged multipart Pattern is reported with its own single-ID
+receipt. The host checks the Connection Session ID and settles only its
+outstanding application requests in the interval. The active BTT transfer
+uses its own response family. STOP and any blocked reply retain their
+original request identities until completion or connection loss.
+
+An admitted STOP yields RX for foreground submission. Its matched audio
+acknowledgement can be collected while the ordinary notice queue is occupied.
+A terminal STOP result can still wait for TX and any partially transmitted
+record. The device-side guarantee starts when the valid STOP bytes are
+already available in device CDC input. It does not bound physical delivery
+to that input or host receipt during a write stall.
 
 1. On a confirmed physical open, flush old RX and TX queues and partial frames.
    Create the device endpoint once per boot with the platform's fresh nonzero
@@ -101,7 +117,7 @@ request is held by a blocked output the host must keep draining CDC output.
    open and skips zero. The host supplies a fresh nonzero 64-bit nonce on each
    attempt. On timeout, close, flush and reopen before retrying.
 2. HELLO_REPLY echoes the nonce and carries the full Boot ID and assigned
-   Connection Session ID. Version 2.0 requires an exact version match. A peer
+   Connection Session ID. Version 2.1 requires an exact version match. A peer
    using this envelope receives Incompatible with ID zero on version mismatch.
 3. The host checks the version, nonce and nonzero Boot ID and sends STATE_PROBE
    for that boot and connection. STATE_CONFIRMED returns the same Boot ID and

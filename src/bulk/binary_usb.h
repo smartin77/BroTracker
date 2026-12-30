@@ -5,7 +5,7 @@
 
 namespace BroTracker::BinaryUsb {
 
-constexpr uint16_t kMajor = 2, kMinor = 0;
+constexpr uint16_t kMajor = 2, kMinor = 1;
 constexpr unsigned kHeader = 16, kCrc = 4;
 constexpr unsigned kMaxPayload = 552;
 constexpr unsigned kBttDataPayload = 4 + Bulk::kPayload;
@@ -24,6 +24,7 @@ enum class Message : uint8_t {
     InstrumentCommand = 0x40, InstrumentReply = 0x68,
     TransportCommand = 0x50, TransportReply = 0x69, Telemetry = 0x91, TransportEvent = 0x92, StartupReport = 0x93,
     Result = 0x60, PatternStatus = 0x61, PatternReadBegin = 0x62, PatternReadEnd = 0x63,
+    ApplicationBusy = 0x6a,
     PatternState = 0x64, PatternReceipt = 0x65,
     PatternEvent = 0x90, TransferData = 0xc0, PatternBlock = 0xc1, PatternReadBlock = 0xc2,
     TransferOpen = 0xc3, TransferAccept = 0xc4, TransferWindow = 0xc5,
@@ -86,6 +87,7 @@ public:
     bool Observe(RequestId id, Result result) noexcept;
     bool Owns(RequestId id) const noexcept;
     bool OwnsPriority(RequestId id) const noexcept { return id && priority_ == id; }
+    const auto& Normal() const noexcept { return normal_; }
     void Reset() noexcept { *this = {}; }
 
 private:
@@ -110,6 +112,7 @@ public:
     bool StampPattern(Frame&) const noexcept;
     bool MatchPattern(const Frame&) const noexcept;
     bool FinishPattern(RequestId id) noexcept;
+    auto PendingRequests() const noexcept { return requests_.Normal(); }
     RequestId IssueTransfer() noexcept { return IssuePattern(); }
     bool FinishTransfer(RequestId id) noexcept { return FinishPattern(id); }
     RequestId IssueSession() noexcept { return IssuePattern(); }
@@ -149,6 +152,7 @@ public:
     bool Receive(const Frame&, Control& reply) noexcept;
     // Ignored means no reply. Execute only an Accepted STOP, from the priority lane.
     Result AdmitStop(const Frame&) noexcept;
+    bool RetireUnprocessed(const Frame&) noexcept;
     Result AdmitTransport(const Frame&) noexcept;
     bool StampTransport(Frame&) const noexcept;
     // Called after the result is owned by TX (or the adapter declares loss).

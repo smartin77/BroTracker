@@ -1916,8 +1916,8 @@ binds the editor to the incoming Pattern after matching contextual readback.
 When the confirmed incoming activation still carries the committed target
 revision and the local Pattern has a newer revision, BTX may send that revision
 once as a fresh contextual edit. Verified application releases the handoff.
-Ambiguity retains the draft and protection. Navigation and Tune sequencing
-remain deferred.
+Ambiguity retains the draft and protection. PAT navigation during playback
+is implemented. Tune sequencing remains deferred.
 
 The realtime player finishes the stored Pattern independently of the visible
 page. It holds one prepared target. A newer accepted request replaces it and a
@@ -1977,14 +1977,15 @@ the [mode controls and header](UI_SCREEN_MAP.md#playback-mode-controls-and-heade
 
 ### Implementation status
 
-The earlier 16-row capacity note is superseded by current bounded 64-row support
-and the 32-row default fixture/display. Single-pattern looping remains the runtime
-baseline. Single-Pattern paging and editing are implemented and physically accepted by
-the owner. The internal prepared transition player supports working and paused
-editing with a pending target and after row-0 or row-32 entry. Native regressions
-cover slot coordination and continuation. Production multi-Pattern delivery,
+The runtime supports bounded 64-row legacy Patterns and defaults to 32 rows.
+Single-Pattern paging and editing are implemented. Production binary USB
+delivers prepared PAT targets and contextual readback. BTX can browse Patterns
+during PAT playback, commit a prepared handoff at the actual Pattern boundary,
+and resume realtime editing under the confirmed Pattern context. Native
+regressions cover slot coordination and continuation. Windows/Teensy
+qualification covers live handoff and editing. Physical dArkOS qualification,
 Tune sequencing, playback mode selection and transitions, and flow FX remain
-future work.
+open.
 
 ## D0057 — Host Configuration and Safe Recovery
 

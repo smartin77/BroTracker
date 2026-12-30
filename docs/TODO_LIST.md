@@ -83,83 +83,28 @@ renumber them. Remaining Undo/Redo, Sample mutation and arrangement gaps are bel
 
 ## Approved implementation roadmap
 
-The production replacement will use one-byte message identifiers and a compact
-binary envelope over the existing CDC, COBS and CRC32 mechanisms. Deliver it
-through coordinated Teensy, Windows BTX and dArkOS BTX updates, with one final
-production protocol and no legacy text compatibility. Keep version, capability
-and validation fields needed for safe operation and future extension. Minimize
-parsing, buffering and traffic while preserving realtime isolation, ownership
-and recovery consistency. Detailed wire layouts remain design candidates until
-the corresponding implementation task is approved.
-[D0054, D0063 and D0064](ARCHITECTURE_DECISIONS.md)
-
-The current PAT cell blocks provide a verified baseline. At 140 BPM, deployed
-Windows BTX and Teensy accepted 256-cell targets in 101–157 ms. Existing native
-tests and dArkOS build/package checks do not replace physical dArkOS qualification.
+The production application protocol is binary-only over CDC, COBS and CRC32.
+Teensy owns realtime execution. Windows and dArkOS BTX share the host protocol
+and ownership workflows. Deploy matching artifacts.
 
 1. **Complete.** Windows BTX observes asynchronous CDC opening on the existing
-   service tick and retains bounded rediscovery after failure. Native regressions
-   passed. In three matched debug runs per build on Windows/Teensy, median
-   configured-port recognition fell from 969 ms to 42 ms, and median editor
-   readiness from 3,394 ms to 2,755 ms. Normal logging also passed same-boot
-   adoption on monitor 2. [Measurements](../_backyard/windows-btx-startup-optimization/REPORT.md)
-2. **Foundation complete in native fixtures.** The binary envelope, handshake,
-   message IDs, request lifecycle and priority STOP admission are implemented.
-   Production message migration and cutover follow in the steps below.
+   service tick and retains bounded rediscovery after failure.
+   [Measurements](../_backyard/windows-btx-startup-optimization/REPORT.md)
+2. **Complete.** The binary envelope, handshake, request lifecycle and priority
+   STOP are integrated into production.
+3. **Complete.** Binary Pattern publication, preview, sparse edits, prepared
+   targets, block readback and receipt reconciliation support production PAT
+   navigation and realtime editing.
+4. **Complete.** BTT transfer, session ownership, storage, Instrument,
+   transport and telemetry are routed through the binary production dispatcher.
+   Reset-safe named-save receipts and broader hardware qualification remain open.
+5. **Complete.** The shared link uses a 16-byte header with a 64-bit Connection
+   Session ID. RESTART supplies the released proof and persisted lineage
+   together. Checked readback and unchanged checkpoint reuse remain in place.
+   Persistent BTX caching remains deferred.
    [Binary USB wire contract](USB_APPLICATION_PROTOCOL.md)
-3. Implement binary Pattern publication, preview, sparse edits, prepared
-   targets, block readback, and state and receipt reconciliation in fixtures.
-   Production CDC integration and timing qualification remain for cutover.
-   [Binary USB wire contract](USB_APPLICATION_PROTOCOL.md#pattern-messages)
-4. Migrate the remaining communication families while preserving SD and
-   ownership gates.
-   - **4A. Binary BTT transfer.** Shared pump and binary endpoints implemented
-     in fixtures. Production cutover and hardware qualification remain.
-   - **4B. Session and ownership.** Typed session, checkpoint, restart and
-     recovery exchanges implemented for native fixtures. Coordinated CDC
-     integration and physical verification remain.
-   - **4C. Storage operations.** Binary storage exchanges and BTX
-     reconciliation implemented in native fixtures, including named
-     direct-write completion, failure and cancellation, and checked
-     standalone Pattern import. D0066 named backups remain recovery files.
-     Reset-safe receipts, production cutover and hardware qualification
-     remain deferred.
-   - **4D. Instrument communication.** Complete at the native fixture boundary.
-     Covers collection and parameter readback, stopped mutations, retained-Tune
-     visit ownership and rollback, Sample Browser audition, and cooperative
-     waveform scheduling into the BTX cache. Production cutover, hardware
-     qualification and deferred Instrument features remain open.
-   - **4E. Transport and telemetry.** Complete at the native fixture boundary.
-     Includes transport commands and confirmed controls, priority STOP,
-     position, meters, performance, device and resource diagnostics, and
-     startup SD/WAV preparation and inspection. The shared-link regression
-     covers partial TX, congestion, lifecycle and operation-result delivery.
-     Production dispatcher integration remains part of the coordinated cutover.
-5. **Complete at the native fixture boundary.** Optimize the binary protocol and session recovery.
-   - The native fixture uses the version 2.0 envelope with a 16-byte header
-     and a 64-bit Connection Session ID. Ordinary frames save 12 bytes for
-     equivalent application data. The handshake keeps the full Boot ID.
-   - The 576-byte buffers fit 552 payload bytes in the worst case. The four
-     512-byte BTT slots and 512-byte storage scratch cap BTT blocks at 512
-     bytes each and grant at 2,048 bytes. The 512-byte packet scratch fits
-     496 aligned PCM bytes after the 14-byte prefix. Playback permits up to
-     64 PCM bytes per 25 ms.
-   - RESTART supplies the released proof and persisted lineage together.
-     Production BTX reuses the validated download document during recovery.
-     It reuses verified Pattern and instrument state after CLAIM and checks
-     the raw CRC of the copied Tune.
-     Keep verified CLAIM, unchanged checkpoint reuse, and explicit
-     confirmation for recovery that replaces a live context.
-   - Retained the device-side Boot ID seeded sequence. Direct nonce reuse
-     would allow a replayed same-boot HELLO and STATE_PROBE to reestablish
-     an old connection ID. The replay regression covers the host and device
-     confirmation checks.
-   - Native fixtures measured changed-checkpoint activation and the
-     follow-on CDC editor-readiness path for both an updated checkpoint
-     and a reboot. Physical binary USB timing, realtime qualification
-     and the linked footprint of the binary dispatcher belong to cutover.
-     Persistent BTX caching remains deferred.
-6. Coordinated binary-only USB cutover completed for Teensy and Windows.
+
+6. Coordinated binary-only USB cutover completed for Teensy, Windows and dArkOS.
    Physical tests verified live PAT handoffs and realtime edits, audio-confirmed
    STOP, fresh and unchanged checkpoints, ordinary and contextual same-boot
    reopening, D0068 rollback, audition, and named storage write/readback.
@@ -171,11 +116,19 @@ tests and dArkOS build/package checks do not replace physical dArkOS qualificati
    frame retention when reproducible. See the consolidated cutover report for
    close durations, linked memory footprint, and deployment hashes.
 
+   The follow-up binary 2.1 STOP regression covers admission and audio
+   application with device TX blocked, separate audio acknowledgement
+   collection, and terminal delivery after TX recovers. Physical CDC
+   blockage and proof of on-device frame retention remain open.
+
 7. Measure and optimize production Teensy resources. Compare ELF/map Flash, ITCM
    banks, DTCM and RAM2, plus stack, heap, queue peaks, foreground processing,
    USB throughput, audio/MIDI timing and sample-refill deadlines. Preserve the
    eight-bank ITCM budget and eight channels without PSRAM. Verify the RAM1
    initializer candidate in a linked build before claiming savings.
+   Follow up the measured-source opportunities from the pre-merge review:
+   reuse the named overwrite validation pass for the raw CRC (O1), and size
+   production Pattern notice storage from measured occupancy (O2).
 8. Simplify the playback engine and BTX navigation for fixed 32-row Patterns
    under D0063. Remove paging and page suffixes in stages, preserve four rows
    per quarter note and 384 PPQ, and retain mixed-length behavior until migration.

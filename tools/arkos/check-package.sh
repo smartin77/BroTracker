@@ -40,18 +40,14 @@ python3 -I - "$package" "$repo" <<'PY'
 import hashlib, json, sys
 from pathlib import Path
 p=Path(sys.argv[1]); repo=Path(sys.argv[2]); manifest=json.loads((p/'bridge-clicks-artifacts.json').read_text())
-required_sources = {
-    'src/ui/bringup_serial.cpp', 'src/ui/bringup_serial.h',
-    'src/bulk/binary_usb.cpp', 'src/bulk/binary_usb.h',
-    'src/bulk/binary_btt.cpp', 'src/bulk/binary_btt.h',
-    'src/bringup/binary_transport.cpp', 'src/bringup/binary_transport.h',
-}
-assert required_sources <= manifest['source_sha256'].keys(), (
-    'Missing binary USB source provenance', required_sources - manifest['source_sha256'].keys())
+sys.path.insert(0, str(repo / 'tools/arkos'))
+from source_provenance import verify_sources
+try:
+    verify_sources(repo, manifest['source_sha256'])
+except ValueError as error:
+    raise SystemExit(str(error))
 for name,digest in manifest['sha256'].items():
     assert hashlib.sha256((p/name).read_bytes()).hexdigest()==digest, name
-for name,digest in manifest['source_sha256'].items():
-    assert hashlib.sha256((repo/name).read_bytes().replace(b'\r\n',b'\n')).hexdigest()==digest, name
 for name,digest in manifest['assets_sha256'].items():
     data=(p/name).read_bytes()
     if Path(name).suffix in ('.json','.btf'): data=data.replace(b'\r\n',b'\n')
