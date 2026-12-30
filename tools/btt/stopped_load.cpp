@@ -30,7 +30,11 @@ bool StoppedLoad::ResumeDirectSource(bool completed) noexcept {
     const char* path=direct_saved_path_;
     bool session=direct_saved_session_;
     if(completed && direct_storage_.Session()){path=kSessionPath;session=true;}
-    else if(direct_storage_.Rotated() && BttPathEqual(path,kSessionPath))path=kSessionPreviousPath;
+    else if(direct_storage_.Rotated()) {
+        if(direct_storage_.Session() && BttPathEqual(path,kSessionPath))path=kSessionPreviousPath;
+        else if(!completed && !direct_storage_.Session() && BttPathEqual(path,direct_storage_.Target()) &&
+                !DirectStorage::NamedBackupPath(path,direct_saved_path_))return false;
+    }
     if(!*path)return true; // New Tune has its bounded empty-RAM source.
     CompleteSessionInfo info;
     const auto result=direct_files_[active_].Open(path,session,document_,work_,completed && direct_storage_.Session()?&info:nullptr);
@@ -45,11 +49,11 @@ bool StoppedLoad::ResumeDirectSource(bool completed) noexcept {
 }
 bool StoppedLoad::BeginDirect(const Bulk::Descriptor& d,bool ready) noexcept {
     if(!ready || upload_owned_ || Busy() || ExportActive() || SaveRecoveryPending() || !d.path.data ||
-       d.path.size<6 || d.path.size>sizeof(direct_path_) || PatternFileU32(d.path.data+1)!=accepted_generation_)return false;
+       d.path.size<6 || d.path.size>sizeof(direct_path_) || (d.path.data[0]!='C' && PatternFileU32(d.path.data+1)!=accepted_generation_))return false;
     for(unsigned i=0;i<2;++i)if(int(i)!=active_ && !direct_files_[i].Close())return false;
     if(!PrepareDirectSource())return false;
     std::memcpy(direct_path_,d.path.data,d.path.size);direct_descriptor_=d;direct_descriptor_.path={direct_path_,d.path.size};
-    if(!direct_storage_.Begin(direct_descriptor_,document_,work_)) {
+    if(!direct_storage_.Begin(direct_descriptor_,document_,work_,direct_saved_path_)) {
         ReleaseDocument();(void)direct_storage_.Release();
         if(!ResumeDirectSource(false)){playback_blocked_=true;reason_="source-reconciliation-required";}
         return false;
@@ -58,6 +62,7 @@ bool StoppedLoad::BeginDirect(const Bulk::Descriptor& d,bool ready) noexcept {
 }
 Bulk::Outcome StoppedLoad::CommitDirect(WorkingSession* metadata) noexcept {
     if(!upload_owned_ || !direct_storage_.Verified())return Bulk::Outcome::Failed;
+    if(direct_path_[0]=='C' && !direct_storage_.Finalize(document_,work_))return Bulk::Outcome::Failed;
     if(direct_storage_.Session()) {
         CompleteSessionInfo info;if(!DecodeCompleteSession(direct_path_+5,info))return Bulk::Outcome::Failed;
         std::strcpy(active_path_,info.destination); // Match the verified session before emitting its receipt/CONTEXT.
@@ -185,6 +190,7 @@ bool StoppedLoad::PatternAdoptCommand(std::string_view line,const Bulk::Descript
 
 #endif
 }
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
 bool StoppedLoad::PatternExportCommand(std::string_view line,const Bulk::Id& operation,const Bulk::Descriptor& d,
     bool verified,bool ready,RealtimePattern& scratch,void* context,PatternWriter writer,char* reply,unsigned capacity) noexcept {
     BttCommitFacts f;uint32_t pattern;char path[256];
@@ -209,6 +215,7 @@ bool StoppedLoad::PatternExportCommand(std::string_view line,const Bulk::Id& ope
     }
     FormatBttPatternExport(f,path,reply,capacity);return true;
 }
+#endif
 bool StoppedLoad::HandoffCommand(std::string_view line,bool ready,char* reply,unsigned capacity) noexcept {
 #ifdef BTT_RAM_SESSION
     (void)line;(void)ready;(void)reply;(void)capacity;return false;
@@ -263,20 +270,34 @@ bool StoppedLoad::BindNamed(std::string_view line,const Bulk::Id& operation,cons
     (void)line;(void)operation;(void)d;(void)verified;(void)ready;(void)reply;(void)capacity;return false;
 #else
     BttCommitFacts request;char path[256];if(!ParseBttBind(line,request,path,sizeof(path)))return false;
+    FormatBttCommit("BOUND",BindNamed(request,path,operation,d,verified,ready),path,reply,capacity);return true;
+#endif
+}
+BttCommitFacts StoppedLoad::BindNamed(const BttCommitFacts& facts,const char* path,const Bulk::Id& operation,
+                                     const Bulk::Descriptor& d,bool verified,bool ready) noexcept {
+    auto request=facts;
+#ifdef BTT_RAM_SESSION
+    (void)path;(void)operation;(void)d;(void)verified;(void)ready;
+    request.state=BttCommitState::Rejected;return request;
+#else
+    if(!path || !request.id || request.length<32 || request.length>1048576 ||
+       (request.present?(request.base_length<32 || request.base_length>1048576):
+        (request.base_length || request.base_raw || request.base_btt))) {
+        request.state=BttCommitState::Rejected;return request;
+    }
     if(request.id==named_.id && request.operation==named_.operation && !std::strcmp(path,path_) &&
        request.length==named_.length && request.raw==named_.raw && request.btt==named_.btt &&
        request.present==named_.present && request.base_length==named_.base_length && request.base_raw==named_.base_raw && request.base_btt==named_.base_btt) {
-        FormatBttCommit("BOUND",named_,path_,reply,capacity);return true;
+        return named_;
     }
     if(!ready || !verified || !upload_owned_ || upload_release_ || !sealed_ || !save_.CanDestroy() ||
        request.id<=named_last_ || !ValidBttTarget(path,BTT_BACKING_DIRECTORY) || request.operation!=operation ||
        request.length!=d.total || request.raw!=d.raw_crc || request.btt!=d.btt_crc || named_.state==BttCommitState::Bound) {
-        request.state=BttCommitState::Rejected;FormatBttCommit("BOUND",request,path,reply,capacity);return true;
+        request.state=BttCommitState::Rejected;return request;
     }
     ReleaseDocument(); // FsSave owns its own validation/comparison phases from here.
     named_=request;named_context_=accepted_generation_;named_.state=BttCommitState::Bound;named_last_=request.id;named_reply_=false;std::strcpy(path_,path);
-    FormatBttCommit("BOUND",named_,path_,reply,capacity);return true;
-
+    return named_;
 #endif
 }
 Bulk::Outcome StoppedLoad::CommitNamed(bool ready) noexcept {
@@ -303,6 +324,7 @@ unsigned StoppedLoad::NamedReply(char* out,unsigned capacity) noexcept {
     if(!named_reply_)return 0;
     const auto n=FormatBttCommit("COMMITTED",named_,path_,out,capacity);if(n)named_reply_=false;return n;
 }
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
 bool StoppedLoad::TargetCommand(std::string_view line,bool ready,char* reply,unsigned capacity) noexcept {
     uint32_t id=0;char path[256];
     if(!ParseBttTargetRequest(line,id,path,sizeof(path)))return false;
@@ -311,6 +333,7 @@ bool StoppedLoad::TargetCommand(std::string_view line,bool ready,char* reply,uns
     if(status!=BttTargetStatus::Pending)FormatBttTargetReply({id,status},path,reply,capacity);
     return true;
 }
+#endif
 BttTargetStatus StoppedLoad::InspectTarget(uint32_t id,const char* path,bool ready) noexcept {
     if(!id || !path || !ValidBttTarget(path,BTT_BACKING_DIRECTORY))return BttTargetStatus::Rejected;
     if(!ready || Busy() || upload_owned_ || ExportActive() || PrivateCleanupPending() ||
@@ -359,12 +382,14 @@ void StoppedLoad::StepTarget(bool ready) noexcept {
         target_reply_=true;
     }
 }
+#ifndef BROTRACKER_BTT_STOPPED_LOAD
 unsigned StoppedLoad::TargetReply(char* out,unsigned capacity) noexcept {
     if(!target_reply_)return 0;
-    if(!target_facts_.id){target_reply_=false;if(target_phase_==6)target_phase_=0;return 0;}
+    if(!target_facts_.id){ConsumeTargetReply();return 0;}
     const auto n=FormatBttTargetReply(target_facts_,path_,out,capacity);
-    if(n){target_reply_=false;if(target_phase_==6)target_phase_=0;}return n;
+    if(n)ConsumeTargetReply();return n;
 }
+#endif
 bool StoppedLoad::CanEdit(const RealtimePattern& p) const noexcept {
     if(upload_owned_ || !RetainsTune() || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || SaveRecoveryPending() || PlaybackBlocked() ||
        accepted_generation_==UINT32_MAX ||
@@ -758,6 +783,37 @@ bool StoppedLoad::CloseInput() noexcept {
     LoadWriteScope lease;
     return lease && input_.close();
 }
+#ifdef BTT_RAM_SESSION
+bool StoppedLoad::InspectCanonical(CompleteSessionInfo& info,uint32_t& stamp,unsigned& ordinal) noexcept {
+    if(Busy() || upload_owned_ || ExportActive() || PrivateCleanupPending())return false;
+    auto& reader=direct_files_[active_==0?1:0];
+    ReleaseDocument();
+    const auto result=reader.Open(kSessionPath,true,document_,work_,&info,&stamp);
+    ordinal=0;
+    if(result==PatternFileResult::Ok)for(unsigned i=0;i<document_.count;++i) {
+        const auto& entry=document_.entries[i];
+        if(std::memcmp(entry.type,"PATT",4))continue;
+        ++ordinal;
+        if(entry.id==info.pattern)break;
+    }
+    ReleaseDocument();
+    return reader.Close() && result==PatternFileResult::Ok;
+}
+bool StoppedLoad::BeginCanonical(uint32_t pattern,uint32_t stamp,bool ready) noexcept {
+    if(!pattern || PrivateCleanupPending() || !Begin("checkpoint-recovery",pattern,ready))return false;
+    canonical_recovery_=true;canonical_stamp_=stamp;return true;
+}
+bool StoppedLoad::FinishCanonical(WorkingSession& session) noexcept {
+    if(!canonical_recovery_)return false;
+    canonical_recovery_=false;
+    if(phase_!=LoadPhase::Complete)return false;
+    recovered_=owners_[active_].backing();
+    session_generation_=accepted_generation_;
+    session.view=canonical_view_;session.mute_mask=canonical_mute_;
+    session.RestoreLineage(canonical_lineage_);
+    return true;
+}
+#endif
 bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready,BttLoadIdentity request,const ExpectedArtifact* expected) noexcept {
     if(upload_owned_ || !ready || Busy() || private_scanning_ || private_code_==Code::Io || backings_.RetirementPending() || ExportActive() || accepted_generation_==UINT32_MAX || SaveRecoveryPending() || !path || !ValidSamplePath(path))return false;
 #ifdef BTT_RAM_SESSION
@@ -783,6 +839,9 @@ bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready,Btt
 #endif
     staging_=active_==0?1:0;
     if(token_live_[staging_] || !owners_[staging_].CanDestroy() || input_.isOpen())return false;
+#ifdef BTT_RAM_SESSION
+    canonical_recovery_=false;
+#endif
     expected_artifact_=expected!=nullptr;expected_=expected?*expected:ExpectedArtifact{};
     definitions_.Reset(false);bindings_={};ReleaseDocument();sealed_.reset();UsePattern();
     new_tune_=new_session_pending_=false;
@@ -792,12 +851,14 @@ bool StoppedLoad::Begin(const char* path,uint32_t initial_pattern,bool ready,Btt
     if(path!=path_)std::strcpy(path_,path);committed_cleanup_=false;reason_="pending";phase_=LoadPhase::Open;return true;
 }
 bool StoppedLoad::BeginNew(unsigned rows,const char* identity,bool ready) noexcept {
-    if(!identity || !ValidSessionLineage(identity) || (rows!=16 && rows!=32 && rows!=64))return false;
-    bool nonzero=false;for(unsigned i=0;i<32;++i)nonzero|=identity[i]!='0';if(!nonzero)return false;
+    Bulk::Id decoded{};
+    return identity && rows==kNativeRows && BttCommitId(identity,decoded) && BeginNew(decoded,ready);
+}
+bool StoppedLoad::BeginNew(const Bulk::Id& identity,bool ready) noexcept {
+    if(identity==Bulk::Id{})return false;
     if(!Begin("new-tune",1,ready))return false;
-    new_tune_=true;new_rows_=rows;path_[0]=0;
-    const auto hex=[](char c){return c<='9'?c-'0':c-'a'+10;};
-    for(unsigned i=0;i<16;++i)new_identity_[i]=uint8_t(hex(identity[2*i])*16+hex(identity[2*i+1]));
+    new_tune_=true;new_rows_=kNativeRows;path_[0]=0;
+    std::memcpy(new_identity_,identity.data(),identity.size());
     return true;
 }
 PatternFileResult StoppedLoad::CheckpointNew(WorkingSession& metadata) noexcept {
@@ -860,9 +921,17 @@ void StoppedLoad::Step(bool ready) noexcept {
             if(!empty_sources_[staging_].Reset(new_rows_,new_identity_,kDefaultTempo,work_)){Fail("new-tune-compose");return;}
             sealed_=ReaderOwner::Pin(empty_sources_[staging_]);
         }else {
-            const auto result=direct_files_[staging_].Open(path_,false,document_,work_);
+            CompleteSessionInfo info;uint32_t stamp=0;
+            const auto result=direct_files_[staging_].Open(canonical_recovery_?kSessionPath:path_,
+                canonical_recovery_,document_,work_,&info,&stamp);
             if(result!=PatternFileResult::Ok){Fail("input-validation-or-io");return;}
-            direct_sources_session_[staging_]=false;sealed_=document_.backing;ReleaseDocument();
+            if(canonical_recovery_) {
+                if(stamp!=canonical_stamp_ || info.pattern!=pattern_id_){Fail("checkpoint-changed");return;}
+                std::strcpy(path_,info.destination);
+                canonical_view_=info.view;canonical_mute_=info.mute;
+                std::memcpy(canonical_lineage_,info.lineage,sizeof(canonical_lineage_));
+            }
+            direct_sources_session_[staging_]=canonical_recovery_;sealed_=document_.backing;ReleaseDocument();
         }
         phase_=LoadPhase::Validate;return;
 #else
@@ -1033,16 +1102,22 @@ bool StoppedLoad::Project() noexcept {
     return true;
 }
 bool StoppedLoad::Submit(SelectedPatternBringUpControl& control,PatternPublication& publication,uint32_t now) noexcept {
-    if(phase_!=LoadPhase::Ready || !control.StorageReady() || publication.Busy())return false;
+    return control.StorageReady() && StageSubmission(publication,now) && EnqueueSubmission(control,publication);
+}
+bool StoppedLoad::StageSubmission(PatternPublication& publication,uint32_t now) noexcept {
+    if(phase_!=LoadPhase::Ready || publication.Busy())return false;
     if(handoff_phase_==2 && (handoff_.generation!=accepted_generation_ || active_<0 ||
        maps_[active_].count!=maps_[staging_].count ||
        std::memcmp(maps_[active_].ids,maps_[staging_].ids,sizeof(maps_[active_].ids)))) {
         Fail("saved-context-instrument-map-changed");return false;
     }
     if(!StageStoredPattern(publication,projection_,tempo_,now)){Fail("publication-capacity-or-identity");return false;}
+    return true;
+}
+bool StoppedLoad::EnqueueSubmission(SelectedPatternBringUpControl& control,PatternPublication& publication) noexcept {
     // Native BTT has no mute settings. Explicit Tune replacement starts unmuted;
     // an internal Save/Pattern-import handoff retains the same document's mask.
-    if(control.SubmitStoppedTune(*publication.Frozen(),bindings_,publication.Identity(),tempo_,!SameDocumentHandoff())!=PatternRequestStatus::Accepted){
+    if(control.SubmitStoppedTune(*publication.Frozen(),bindings_,publication.Identity(),tempo_,!SameDocumentHandoff(),true)!=PatternRequestStatus::Accepted){
         publication.Finish();Fail("publication-rejected");return false;
     }
     publication_=publication.Identity();phase_=LoadPhase::Submitted;return true;
@@ -1092,7 +1167,7 @@ StoppedLoad::BootProof StoppedLoad::BootContextDigest(uint32_t generation,uint32
 StoppedLoad::BootProof StoppedLoad::CurrentContextDigest(uint32_t generation,uint32_t pattern,
     const RealtimePattern& published,const RealtimePattern& working,uint32_t published_tempo,
     const PatternBringUpStatus& status,const InstrumentDefinitions& definitions,
-    const VariableRateSampleBindings& bindings,uint32_t& digest) const noexcept {
+    const VariableRateSampleBindings& bindings,uint32_t& digest,bool verify_working) const noexcept {
     if(!status.boot_configured || status.fault!=PatternFault::None ||
        status.transport!=PatternTransportState::Stopped || status.pending_preview_id || status.pending_tempo_id ||
        !RetainsTune() || Busy() || PlaybackBlocked() || generation!=accepted_generation_ ||
@@ -1101,7 +1176,8 @@ StoppedLoad::BootProof StoppedLoad::CurrentContextDigest(uint32_t generation,uin
        status.active_rows!=working.active_rows || status.active_channels!=working.active_channels ||
        !SamePattern(working,edit_pattern_) || definitions.Count()!=maps_[active_].count)
         return BootProof::Unavailable;
-    if(!SamePattern(published,working) || published_tempo!=status.tempo)return BootProof::Diverged;
+    if(!verify_working && (!SamePattern(published,working) || published_tempo!=status.tempo))
+        return BootProof::Diverged;
     // Use the acknowledged runtime definitions and bindings, including kept
     // Sample replacements, when verifying the current context.
     digest=ComputeRuntimeDigest(working,status.tempo,definitions,bindings,maps_[active_]);
@@ -1232,7 +1308,7 @@ void StoppedLoad::ServiceUploadCleanup(bool ready) noexcept {
 #ifdef BTT_RAM_SESSION
     if(!ready || !upload_release_)return;
     ReleaseDocument();sealed_.reset();
-    const bool completed=direct_storage_.Verified();
+    const bool completed=direct_path_[0]=='C'?direct_receipt_:direct_storage_.Verified();
     if(!direct_storage_.Release()){upload_code_=Code::Io;upload_cleanup_blocked_=true;return;}
     if(!ResumeDirectSource(completed)){upload_code_=Code::Io;playback_blocked_=true;reason_="source-reconciliation-required";}
     upload_owned_=upload_release_=false;

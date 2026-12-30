@@ -416,10 +416,13 @@ int main(int argc, char* argv[])
             if(browser_input.Handle(event,controls,SDL_GetTicks(),[&](int x,int y,int& fx,int& fy) {
                 return display.MouseEventToFramebuffer(x,y,fx,fy);
             })){if(browser_input.ExitGestureConsumed())editor_input.ConsumeExitChord(browser_input.HeldButtons());input_event.Decision("shared browser/modal","handled-or-filtered");continue;}
+            editor_input.SetPatternTrigger(game_controller &&
+                SDL_GameControllerGetAxis(game_controller,SDL_CONTROLLER_AXIS_TRIGGERRIGHT)>=16384);
             LocalPatternEditor blocked_editor;
             const bool blocked=serial.UserActionsBlocked() || controls.PatternInputBlocked();
             if(blocked)editor_input.Cancel();
-            auto result=editor_input.Handle(event,SDL_GetTicks(),!blocked,blocked?blocked_editor:editor);
+            auto result=editor_input.Handle(event,SDL_GetTicks(),!blocked,
+                blocked || controls.PatternCellsBlocked()?blocked_editor:editor);
             if(blocked) {
                 input_event.Decision("serial/screen readiness barrier","blocked");
                 const auto transport=result.transport;
@@ -430,12 +433,20 @@ int main(int argc, char* argv[])
                 if(AllowArkOSBlockedTransport(transport,serial,controls))result.transport=transport;
                 editor_input.Cancel();
             }
+            if(result.pattern!=PatternNavigation::None) {
+                input_event.Decision("PAT navigation");
+                controls.BeginPatternNavigation(result.pattern,SDL_GetTicks());
+            }
             if(result.mute_channel>=0) (void)serial.ToggleChannelMute(unsigned(result.mute_channel));
             if(const auto step=editor_input.TakeTempoStep()) (void)serial.StepTempo(step);
             if(result.transport!=BringUpAction::None) {
                 input_event.Decision("mapped transport/action");controls.Request(result.transport,"ArkOS mapped input",SDL_GetTicks());
             }
         }
+        editor_input.SetPatternTrigger(game_controller &&
+            SDL_GameControllerGetAxis(game_controller,SDL_CONTROLLER_AXIS_TRIGGERRIGHT)>=16384);
+        if(!editor_input.PatternNavigationHeld()) controls.EndPatternNavigation();
+        if(controls.PatternCellsBlocked()) editor_input.Cancel();
         if(diagnostic.Enabled()) diagnostic_cancel.ObserveReleased(DiagnosticButtonsReleased(),SDL_GetTicks());
         if(const auto step=volume_input.Poll(SDL_GetTicks(),!diagnostic.Enabled() && serial.VolumeAvailable() && !controls.Exiting()))
             (void)serial.StepVolume(step);
@@ -453,7 +464,7 @@ int main(int argc, char* argv[])
         midi_exchange.Tick(serial.MidiHealth(SDL_GetTicks()),serial.Playing()?"playing":serial.Paused()?"paused":serial.MidiRecoveryStopped()?"stopped":"unknown",BroTracker::MidiStatusExchange::Now());
         panel.midi_route_status=midi_exchange.route;panel.midi_usb_status=midi_exchange.usb;
         panel.midi_status+=std::string(" | ")+serial.MidiDelayStatus();
-        if(serial.WorkingTune().Ready()) {panel.btt_pattern_id=serial.BttPatternId();panel.btt_tempo_hundredths=serial.WorkingTune().Bpm();}
+        controls.DescribePattern(panel);
         panel.btt_destination=serial.BttDestination();
         panel.text=warning_text;
         panel.instrument_original_number=controls.OriginalInstrumentNumber();

@@ -1,5 +1,9 @@
 # BroTracker File Formats
 
+The [binary USB application wire contract](USB_APPLICATION_PROTOCOL.md) describes
+the transport foundation for the coordinated cutover. Native file encodings and
+the currently deployed USB transfer protocol are described here.
+
 The [native instrument-file foundation](INSTRUMENT_FILE_FOUNDATION.md) is a focused
 draft for standalone presets and shared BTT definitions with engine-scoped
 parameters. It introduces no implemented format or change to existing BTT tags.
@@ -31,6 +35,25 @@ host validator/rewriter subset below is implemented; `.btproj`/ZIP BTM
 details remain open. Existing working-session formats below retain their
 separately documented behavior.
 
+## Native BTT v2
+
+BTT v2.0 implements the fixed 32-row format approved in D0063. The four-byte
+family magic remains `BTT1`. The little-endian major at byte 4 is 2 and the
+minor at byte 6 is 0. Directory layout, CRC coverage, section and TLV framing,
+Tune metadata, stable IDs, instruments, Order List and cell codecs retain
+their v1 layout. A v2 `PATT` requires TLVs 2 (cells) and 3 (codec) and reserves
+the former row-count tag 1. Dense payloads contain exactly 32 ? Tune channels
+cells. Sparse indices address that same range.
+
+New native Tunes use v2. During migration, existing v1 Tunes remain loadable,
+editable and explicitly saveable in v1 with their stored geometry. Checkpoint
+and recovery continue to carry the accepted BTT version through the existing
+BTSC envelope. Boot and reconnect never convert a BTT. The legacy MOD importer
+continues to emit v1, which can be passed through the offline migrator.
+
+See [offline BTT migration](BTT_MIGRATION.md) for conversion limits, backup
+handling and usage. The v1 layout and earlier implementation notes follow.
+
 ## Approved two-session/direct-Save implementation (2026-12-21)
 
 The owner's latest storage approval takes precedence over historical candidate,
@@ -49,9 +72,16 @@ created. Startup/reconnect adoption does not write an equivalent representation.
 Named Tune Save/Save As writes the frozen validated BTX snapshot directly to the
 chosen `.btt`; Pattern export transfers only selected BTDP bytes directly to
 `.btp`. Neither forces a session checkpoint or named-file playback handoff.
-Overwrites are non-atomic and may leave an incomplete target; recovery uses the
-last successfully saved session. Coalesced stopped checkpoints and normal-exit
-persistence remain independent. Playback-time persistence is not implemented.
+Named Tune overwrites validate the expected baseline and rename the valid
+destination to its single `.previous` sibling (for example
+`Tune.btt.previous`) before writing the new file. A failed rotation leaves
+the current destination untouched. An interrupted write may leave an
+incomplete destination alongside the previous valid Tune. A retry against
+an incomplete destination fails baseline validation and leaves the backup
+available for explicit recovery. A newly created Tune has no prior version
+to back up. Pattern export writes directly without creating a backup.
+Coalesced stopped checkpoints and normal-exit persistence remain independent.
+Playback-time persistence is not implemented.
 
 Save As changes the host's named destination first. A later independent session
 checkpoint persists that destination and updates device `CONTEXT` from the
@@ -1741,7 +1771,10 @@ are not the BroTracker project workspace.
 
 Host runtime configuration is separate: `<executable-directory>/config/config.ini`,
 resolved independently of the process working directory on both hosts. Windows
-delivery is portable; its location is not a project-storage root. Existing host
+delivery is portable; its location is not a project-storage root. Future
+[BTX-local runtime overrides](ARCHITECTURE_DECISIONS.md#approved-future-btx-local-runtime-overrides)
+remain installation-local, outside Tune/project data and the Teensy SD session.
+Existing host
 logs and diagnostic evidence retain their documented paths; see
 [host path/deployment boundaries](PLATFORM_DEPLOYMENT.md#application-location).
 
@@ -1882,6 +1915,17 @@ occur exactly once with the stated encoding and required flag.
 | `ORDR` | 1: order (6), consecutive uint32 pattern IDs; length divisible by 4, each ID nonzero |
 | `PATT` | 1: row count (2); 2: cell payload (6), sized by its codec; 3: pattern codec selector (2) |
 | `INST` | 1: instrument type (2), 1 Sample / 2 MIDI / 3 Sine Synth |
+
+The current BTT format stores the row count in each `PATT` section and
+supports Tunes with mixed Pattern lengths. The unpublished native schema
+may change for fixed 32 rows, including making the row count implicit after
+evaluation. Legacy decoding remains available as needed for migration tools.
+Migration splits every 64-row Pattern, keeps its ID for the first half, gives
+the second half a fresh ID and expands every Order List occurrence. Protect
+source files and retained sessions. Defer 16-row migration until appropriate
+playback-flow FX exist. The current schema, validation and imports remain in
+use until migration is implemented.
+[D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns)
 
 Each logical row-major cell starts with uint8 note, uint8 NOTE OFF timing and
 uint32 stable instrument ID, followed by **all three FX slots**. The earlier
@@ -3127,7 +3171,7 @@ post-cleanup owners; allocator/MSP snapshots do not measure runtime peaks. The
 diagnostic's larger linker DTCM gap is not a measured stack reserve or evidence
 that all production and candidate state fits together at runtime.
 
-#### Proposed current/next-pattern buffering and deferred validation
+#### Current, working and next Pattern buffering
 
 The earlier device-file prefetch proposal is superseded by the approved
 2026-11-29 ownership boundary: BTX plans orders and sends complete prepared
@@ -3139,6 +3183,21 @@ individual-note delivery. Tune/Project/Module Load/Save remain stopped-only;
 confirmed device IDLE/no pending transport remains sufficient for the stopped
 precondition, with Sample/instrument exceptions as documented.
 
+The [realtime Pattern player](SCHEDULER.md#prepared-pattern-transitions) owns
+three fixed DTCM metadata slots for active playback, a staged working edit
+and a prepared transition target. The internal production interface prepares
+either candidate against a versioned snapshot while the other is pending.
+Acceptance uses the audio-owner queue. A valid edit keeps a compatible
+target and cancels an incompatible one. When edit application and activation
+coincide, the edit belongs to the outgoing Pattern and the target inherits the
+actual playback state. The submitter retains the accepted edit payload for
+future Tune integration and consumes the internal disposition in its original
+Pattern context. These runtime slots leave the stored Pattern format and the
+ownership of PCM and streaming resources unchanged. Contextual USB targets
+reuse the publication transfer and file scratch without a stored-format change.
+BTX delivery, FX lanes
+and prefetch policy remain integration work.
+
 A transition requires a complete validated target and prepared playable sources;
 preloading an instrument definition alone does not meet that condition. Unknown
 FX are retained without execution. Future jumps can invalidate sequential
@@ -3148,8 +3207,9 @@ store to Teensy to fulfill this requirement. FX runtime state (effect memory,
 slides, delayed events, loops and channel/voice state) may outlive a buffer and
 must remain separate from saved cell storage. Do not clear it merely on reuse.
 
-On-device memory admission, active/candidate coexistence, prefetch deadlines,
-storage contention and failure/late-transition behavior remain unvalidated.
+Physical qualification of active/candidate coexistence, on-device memory
+admission, prefetch deadlines, storage contention and failure/late-transition
+behavior remain open.
 Whether to block Start, stop at a safe boundary or report another explicit
 failure requires design and device evidence; do not silently use stale data,
 skip a pattern or promise gapless playback. No firmware pattern streaming or FX
@@ -3214,6 +3274,11 @@ on the samples' original locations. Unavailable samples must remain visible as
 unresolved references; collection must not silently drop them or claim a
 complete project. References to external instruments or modules do not imply
 that their assets or required hardware have been collected.
+
+Under the approved future [Session lifecycle policy](ARCHITECTURE_DECISIONS.md#d0069---session-validity-and-lifecycle),
+opening a Project activates a separate Session. Saved Project and Tune content
+excludes workspace mute, editing cursor, and playback or browsing position and
+selection. Close Project and Close Tune remain deferred.
 
 The project waveform cache is rebuildable derived data, separate from the BTT
 and source samples. Its absence or invalidation must not lose tune or instrument
@@ -3366,6 +3431,10 @@ These details shall be specified separately once the internal data model and sto
 
 ## Working session: separate from tunes/projects
 
+The approved future [Session lifecycle policy](ARCHITECTURE_DECISIONS.md#d0069---session-validity-and-lifecycle)
+defines which working state can be restored and when a Session becomes invalid.
+This decision leaves the existing file formats and codecs in effect.
+
 The following describes the current bounded SD implementation. The
 [Teensy SD ownership contract](#teensy-sd-current-session-ownership-contract-2026-11-28)
 requires complete recoverable music and portable UI independently of BTT Save;
@@ -3481,8 +3550,8 @@ before destination mutation. Malformed definitions invalidate the whole session.
 Missing/unprepared WAVs do not invalidate definitions: retain slots, references and
 notes, omit unavailable playback bindings, and never substitute another instrument.
 Sample assets are prepared by their saved SD-relative WAV path rather than saved
-slot, using the shared streamed-source owner. This includes picker paths under
-`BroTracker/Samples/` as well as legacy development paths under `Samples/`. Missing,
+slot, using the shared streamed-source owner. The flat picker uses the SD root
+`/Samples` directory and stores SD-relative paths such as `Samples/kick.wav`. Missing,
 unsupported or source-capacity-exhausted WAVs retain definitions but no playable
 binding. No BTM layout/version change is needed.
 The one trailing undefined slot remains selectable and can remain referenced in a
@@ -3795,7 +3864,7 @@ saves nor changes mutes or musical data. Physical validation remains pending.
 ## Sample WAV picker protocol
 
 `BTINS1 WAVCAP 1` advertises stopped-only Sample Load and path preparation.
-Legacy `BTSTORE1 WAVLIST 1 request offset` pages the fixed `/BroTracker/Samples/` SD
+Legacy `BTSTORE1 WAVLIST 1 request offset` pages the fixed `/Samples/` SD
 directory, returning up to eight `BTSTORE1 WAVFILE 1 request filename` lines and
 `BTSTORE1 WAVEND 1 request next_offset done`, or `BTSTORE1 WAVERROR 1 request reason`.
 The existing read lease, 64-entry scan limit, aligned opaque directory offsets,

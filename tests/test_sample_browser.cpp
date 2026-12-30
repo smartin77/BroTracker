@@ -232,7 +232,7 @@ TEST_CASE(FileListNavigationClampsScrollsAndIgnoresEmptyRows) {
 
 TEST_CASE(SampleBrowserEndKeepsItsScrolledSelectionWhenBatchesAppend) {
     WavBrowser browser;
-    const std::string directory="/"+std::string(90,'a');
+    const std::string directory="/"+std::string(SampleBrowserColumns(SCREEN_WIDTH)+10,'a');
     const auto area=SampleBrowserListArea(directory);
     CHECK(area.top>kSampleBrowserLineHeight);
     browser.Begin(directory);
@@ -273,7 +273,7 @@ TEST_CASE(GeneralFileBrowserUsesSharedParentNavigationAndReadsNoFileContents) {
     browser.Begin("/",9);std::strcpy(request.directory,"/");CHECK_EQ(ReadWavBrowsePage(backend,request,page),WavDirectoryResult::Ok);
     CHECK(browser.Accept(page));CHECK(std::find(browser.View().names.begin(),browser.View().names.end(),"..")==browser.View().names.end());
 }
-TEST_CASE(LoadSaveUsesIdenticalPatternHeaderAndSharedBrowserPixelsWithoutDiagnostics) {
+TEST_CASE(LoadSaveUsesAuxiliaryHeaderTypographyAndSharedBrowserPixelsWithoutDiagnostics) {
     CHECK(LoadUiFont("assets/fonts/brotracker.btf"));
     HostPanelInformation host;host.btt_destination="BoTracker/audit-current-session.btt";host.btt_pattern_id=1;
     Tune tune;Pattern pattern;Framebuffer pattern_frame(640,480),load(640,480),save(640,480),clean(640,480);
@@ -281,7 +281,7 @@ TEST_CASE(LoadSaveUsesIdenticalPatternHeaderAndSharedBrowserPixelsWithoutDiagnos
     host.load_save_screen=true;host.browser_directory="/BoTracker";host.pattern_browser_list.names={"..","Projects/","Tunes/","audit-current-session.btt"};
     host.pattern_browser_text="4 files read";host.load_save_action=4;host.load_save_enabled[4]=true;host.load_save_enabled[6]=true;
     RenderMainScreen(load,tune,pattern,std::nullopt,nullptr,host);
-    CHECK_EQ(std::memcmp(pattern_frame.PixelData(),load.PixelData(),640*26*sizeof(Color)),0);
+    CHECK(std::memcmp(pattern_frame.PixelData(),load.PixelData(),640*26*sizeof(Color))!=0);
     host.diagnostic_status="MUST NOT APPEAR";host.connection_status="MUST NOT APPEAR";host.transport_hints="MUST NOT APPEAR";
     RenderMainScreen(clean,tune,pattern,std::nullopt,nullptr,host);CHECK_EQ(std::memcmp(load.PixelData(),clean.PixelData(),640*480*sizeof(Color)),0);
     const auto area=FileBrowserListArea(host.browser_directory,LoadSaveBrowserBounds());

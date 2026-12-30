@@ -72,7 +72,8 @@ void WindowsWindowPlacement::Observe(SDL_Window* window) {
         !(flags&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_MAXIMIZED|SDL_WINDOW_FULLSCREEN_DESKTOP));
     if(!normal || !GetWindowRect(hwnd,&rect))return;
     const auto display=WorkArea(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST));
-    if(RememberWindowPlacement(normal_,true,display,rect.left,rect.top))have_normal_=true;
+    if(RememberWindowPlacement(normal_,true,display,rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top))
+        have_normal_=true;
 }
 void WindowsWindowPlacement::Save() {
     if(enabled_ && have_normal_)HostLog(log_,HostLogLevel::Basic,"Window placement",

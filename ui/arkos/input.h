@@ -3,6 +3,7 @@
 #include "ui/sdl/handheld_exit_gesture.h"
 #include "ui/editor_step_input.h"
 #include "ui/navigation_repeat.h"
+#include "ui/pattern_navigation.h"
 #include "ui/tempo_repeat.h"
 #include "ui/bringup_controls.h"
 #include "ui/handheld_control_hints.h"
@@ -23,7 +24,19 @@ struct ArkOSInputResult {
     bool restore = false;
     int mute_channel = -1;
     BringUpSerial::FileAction file = BringUpSerial::FileAction::None;
+    PatternNavigation pattern=PatternNavigation::None;
 };
+
+inline PatternNavigation MapArkOSPatternNavigation(unsigned button,bool right_trigger) noexcept {
+    if(!right_trigger) return PatternNavigation::None;
+    switch(button) {
+    case SDL_CONTROLLER_BUTTON_DPAD_UP: return PatternNavigationDirection(false,false);
+    case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return PatternNavigationDirection(true,false);
+    case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return PatternNavigationDirection(false,true);
+    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return PatternNavigationDirection(true,true);
+    default: return PatternNavigation::None;
+    }
+}
 
 static_assert(SDL_CONTROLLER_BUTTON_MAX <= 32, "Handheld held-state mask must cover all SDL buttons");
 class ArkOSEditorInput {
@@ -39,11 +52,24 @@ public:
             pressed_[i]=false; bindings_[i]=bindings ? bindings[i] : SDL_GameControllerButtonBind{};
         }
         blocked_=consumed_blocked_=0; focused_=true;start_pending_=false;
+        pattern_trigger_=false;pattern_direction_=-1;
     }
     void SetActionBarrier(bool blocked,bool stop_available=false,bool recovery_available=false,bool publication_readback_available=false,bool screen_navigation_available=false,bool browser_available=false,bool instrument_cancel_available=false) noexcept {
         if(blocked!=action_barrier_) {Cancel();start_pending_=false;}
         action_barrier_=blocked;stop_available_=stop_available;recovery_available_=recovery_available;
         publication_readback_available_=publication_readback_available;screen_navigation_available_=screen_navigation_available;browser_available_=browser_available;instrument_cancel_available_=instrument_cancel_available;
+    }
+    void SetPatternTrigger(bool held) noexcept {
+        if(pattern_trigger_!=held) {
+            Cancel();
+            pattern_direction_=-1;
+        }
+        pattern_trigger_=held;
+    }
+    bool PatternNavigationHeld() const noexcept {
+        return focused_ && pattern_trigger_ && pattern_direction_>=0 && Held(unsigned(pattern_direction_)) &&
+            !Held(SDL_CONTROLLER_BUTTON_LEFTSHOULDER) && !Held(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) &&
+            !Held(SDL_CONTROLLER_BUTTON_BACK) && !Held(SDL_CONTROLLER_BUTTON_START);
     }
     void SetWavAudition(bool enabled)noexcept {wav_audition_=enabled;}
     void SetInstrumentFields(bool enabled)noexcept {instrument_fields_=enabled;}
@@ -129,7 +155,7 @@ public:
                     const bool desired=(event.jhat.value & binding.value.hat.hat_mask)!=0;
                     if(desired==down) {
                         const auto action=Button(b,down,now,connected,editor);
-                        if(action.transport!=BringUpAction::None)result=action;
+                        if(action.transport!=BringUpAction::None || action.pattern!=PatternNavigation::None)result=action;
                     }
                 }
             return result;
@@ -204,6 +230,8 @@ private:
             }
         }
         if(action_barrier_) {
+            if(down && b>=SDL_CONTROLLER_BUTTON_DPAD_UP && b<=SDL_CONTROLLER_BUTTON_DPAD_RIGHT)
+                pattern_direction_=-1;
             Cancel();
             // Keep existing connected STOP and explicit recovery chords, never normal actions.
             if(down && focused_ && b==SDL_CONTROLLER_BUTTON_B && stop_available_)return {BringUpAction::ResetStop,false};
@@ -266,6 +294,17 @@ private:
         if(b==SDL_CONTROLLER_BUTTON_LEFTSHOULDER) { Cancel(); return {}; }
         if(!focused_) { if(direction) blocked_|=1u<<b; return {}; }
         const bool modifier=Held(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+        if(direction && pattern_trigger_ && !modifier && !Held(SDL_CONTROLLER_BUTTON_BACK) &&
+           !instrument_fields_ && !Held(SDL_CONTROLLER_BUTTON_START)) {
+            const bool was_blocked=(blocked_ & (1u<<b))!=0;
+            Cancel();
+            ArkOSInputResult result;
+            if(connected && !was_blocked) {
+                result.pattern=MapArkOSPatternNavigation(b,true);
+                pattern_direction_=static_cast<int>(b);
+            }
+            return result;
+        }
         if(direction) {
             const unsigned opposite=b==SDL_CONTROLLER_BUTTON_DPAD_UP ? SDL_CONTROLLER_BUTTON_DPAD_DOWN :
                 b==SDL_CONTROLLER_BUTTON_DPAD_DOWN ? SDL_CONTROLLER_BUTTON_DPAD_UP :
@@ -300,7 +339,8 @@ private:
     }
     HandheldExitGesture exit_gesture_;
     bool shared_exit_route_=false;
-    bool wav_audition_=false;
+    bool wav_audition_=false,pattern_trigger_=false;
+    int pattern_direction_=-1;
     bool instrument_fields_=false,instrument_transport_=false,instrument_start_=false;
     BroTracker::ValueStepDirection value_direction_;
     bool action_barrier_=false,stop_available_=false,recovery_available_=false;

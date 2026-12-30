@@ -20,6 +20,19 @@ namespace BroTracker
         std::uint64_t loop_index = 0;
     };
 
+    struct VariableRatePatternTransition
+    {
+        std::uint64_t absolute_tick = UINT64_MAX;
+        std::uint64_t sample_position = 0;
+        std::uint8_t entry_row = 0;
+    };
+
+    struct VariableRatePatternCoordination
+    {
+        bool target_canceled_by_edit = false;
+        bool edit_retained_on_outgoing = false;
+    };
+
     enum class VariableRatePatternPlayerStatus
     {
         Success, NotConfigured, InvalidTempo, InvalidSampleRate,
@@ -28,7 +41,7 @@ namespace BroTracker
         SampleRateMismatch, RangeOverflow, InvalidDestination, InvalidFrameCount,
         MissingInstrument, UnknownInstrument,
         ArithmeticExhausted, TickBudgetExceeded, CommandCapacityExceeded,
-        ComponentError, InvalidTransportState, InvalidNoteOffTiming, InvalidGain
+        ComponentError, InvalidTransportState, InvalidNoteOffTiming, InvalidGain, StalePreparation
     };
     enum class VariableRatePatternTransportState { Stopped, Playing, Paused };
 
@@ -73,24 +86,36 @@ namespace BroTracker
             if (sample_rate_hz == 0) return VariableRatePatternPlayerStatus::InvalidSampleRate;
             const auto pattern_status = ValidatePattern(pattern);
             if (pattern_status != VariableRatePatternPlayerStatus::Success) return pattern_status;
-            MusicalTickCursor cursor;
-            (void)cursor.Configure(tempo_hundredths, sample_rate_hz);
             VariableRateSampleCommandPreparer preparer;
             const auto status = preparer.Configure(sample_rate_hz, bindings);
             if (status != VariableSampleCommandStatus::Success) return SampleStatus(status);
+            return ConfigureAdmitted(tempo_hundredths, sample_rate_hz, pattern, bindings);
+        }
+
+        // Audio commit for the frozen projection and bindings admitted by the
+        // stopped-tune loader. The caller supplies the same validated rate.
+        VariableRatePatternPlayerStatus ConfigureAdmitted(std::uint32_t tempo_hundredths,
+            std::uint32_t sample_rate_hz, const RealtimePattern& pattern,
+            const VariableRateSampleBindings& bindings) noexcept {
+            MusicalTickCursor cursor;
+            (void)cursor.Configure(tempo_hundredths, sample_rate_hz);
             auto renderer=renderer_;
             (void)renderer.Configure(sample_rate_hz);
             tempo_hundredths_ = tempo_hundredths; pending_tempo_=0;
             sample_rate_hz_ = sample_rate_hz;
             pending_ = {};
-            preview_pending_ = false;
-            pattern_ = pattern;
+            ResetTransition();
+            coordination_ = {};
+            preview_slot_ = kNoSlot;
+            ActivePattern() = pattern;
             cursor_ = cursor;
-            preparer_ = preparer;
+            preparer_.UseValidatedBindings(sample_rate_hz, bindings);
+            preparer_.Reset();
             renderer_ = renderer;
             midi_reset_=true; midi_commands_.count=0; midi_cancel_mask_=0;sounding_instrument_.fill(kNoInstrumentUpdate);
             gains_ = {}; // Successful configuration restores exact unity.
             mute_mask_=mute_releases_=mute_history_=0;
+            ++validation_revision_;
             configured_ = true;
             transport_ = VariableRatePatternTransportState::Stopped;
             next_sample_ = 0;
@@ -114,6 +139,12 @@ namespace BroTracker
         [[nodiscard]] VariableRatePatternPlayerStatus SetMuteMask(unsigned mask) noexcept {
             if(mask>255) return VariableRatePatternPlayerStatus::InvalidGain;
             if(!configured_) return VariableRatePatternPlayerStatus::NotConfigured;
+            // Replay compatibility was projected using the previous mute
+            // state. Leave later mute changes to the existing render rules.
+            if (mask != mute_mask_) {
+                ++validation_revision_;
+                cancel_on_preview_replay_ = false;
+            }
             const auto entered=mask & ~mute_mask_;
             mute_releases_|=entered; mute_history_|=entered;
             for(unsigned c=0;c<8;++c) if(entered & (1u<<c)) {
@@ -158,7 +189,7 @@ namespace BroTracker
         // Preflight two complete logical passes from cleared channel state: the
         // first establishes selections; the second checks loop continuation.
         // Instrument-only updates remain selections (no sample lookup until a note).
-        // Bound: <=32 rows, <=256 events, <=4096 binding comparisons, fixed copies.
+        // Bound: two passes over the stored Pattern, with fixed storage.
         // No rendering or cursor advancement. Existing block/tick/command limits
         // and arithmetic exhaustion remain Render-time checks, not acceptance guarantees.
         // Rejection preserves ALL state. Success copies even inactive metadata,
@@ -167,107 +198,57 @@ namespace BroTracker
         {
             if (!configured_) return VariableRatePatternPlayerStatus::NotConfigured;
             if (transport_ != VariableRatePatternTransportState::Stopped) return VariableRatePatternPlayerStatus::InvalidTransportState;
-            const auto validation = ValidatePattern(pattern);
-            if (validation != VariableRatePatternPlayerStatus::Success) return validation;
-            auto tentative = preparer_;
-            tentative.Reset();
-            const auto compatibility = ApplyLogicalRows(pattern, tentative, 2 * pattern.active_rows);
-            if (compatibility != VariableRatePatternPlayerStatus::Success) return compatibility;
-            preview_pending_ = false;
-            pattern_ = pattern;
-            Stop();
-            return VariableRatePatternPlayerStatus::Success;
+            return PrepareAndAccept(PreparationKind::Publication, pattern);
         }
 
         // Paused-only replacement; dimensions, tempo/rate/bindings are retained.
-        // Validate two logical passes from cleared state, then rebuild NEW-pattern
-        // continuation immediately before the reported row. Loop zero uses only
-        // its prefix; later loops use one full pass plus that prefix, never elapsed
-        // loops. No consumed tick means cleared state. Prepared audio commands are
-        // discarded: no rendering, cursor movement or deferred scheduling here.
-        // <=63 logical rows total (validation + reconstruction), fixed storage.
+        // Validate continuation, then rebuild NEW-pattern state immediately
+        // before the reported local row. Use the activation's inherited state
+        // and only the logical passes reached by playback. Prepared audio commands
+        // are discarded: no rendering, cursor movement or deferred scheduling here.
         // Success remains Paused/silent, preserving position and next sample;
         // failure preserves ALL state. PCM ownership is unchanged from Configure.
         [[nodiscard]] VariableRatePatternPlayerStatus ReplacePausedPattern(const RealtimePattern& pattern) noexcept {
             if (!configured_) return VariableRatePatternPlayerStatus::NotConfigured;
             if (transport_ != VariableRatePatternTransportState::Paused) return VariableRatePatternPlayerStatus::InvalidTransportState;
-            if (pattern.active_rows != pattern_.active_rows || pattern.active_channels != pattern_.active_channels)
-                return VariableRatePatternPlayerStatus::InvalidDimensions;
-            const auto validation = ValidatePattern(pattern);
-            if (validation != VariableRatePatternPlayerStatus::Success) return validation;
-            auto tentative = preparer_;
-            tentative.Reset();
-            const auto compatibility = ApplyLogicalRows(pattern, tentative, 2 * pattern.active_rows);
-            if (compatibility != VariableRatePatternPlayerStatus::Success) return compatibility;
-            tentative.Reset();
-            if (position_.valid) {
-                const auto absolute_row = position_.absolute_tick / kTicksPerRow;
-                const auto prefix = absolute_row % pattern.active_rows;
-                const auto rows = (absolute_row / pattern.active_rows ? pattern.active_rows : 0) + prefix;
-                const auto reconstruction = ApplyLogicalRows(pattern, tentative, rows, mute_mask_|mute_history_);
-                tentative.PreserveChannels(preparer_,mute_mask_|mute_history_);
-                if (reconstruction != VariableRatePatternPlayerStatus::Success) return reconstruction;
-            }
-            preview_pending_ = false;
-            pattern_ = pattern;
-            tentative.PreserveChannels(preparer_,mute_mask_|mute_history_);
-            preparer_ = tentative;
-            renderer_.Reset();
-            pending_ = {};
-            return VariableRatePatternPlayerStatus::Success;
+            if (HasPendingPatternTransition()) return VariableRatePatternPlayerStatus::InvalidTransportState;
+            return PrepareAndAccept(PreparationKind::Publication, pattern);
         }
 
         // Volatile working-pattern update, separate from publication. Caller keeps
         // input immutable/disjoint during this call. Same active dimensions only.
-        // Complete two-pass validation from cleared state before acceptance.
+        // Validate two full passes and any nonzero entry suffix before acceptance.
         // Stopped/Paused use their existing replacement semantics. Playing stages
         // one fixed candidate; newer accepted candidates replace it. Apply at the
         // next unconsumed row-start tick (including tick zero), never mid-row.
-        // Reconstruct NEW logical state before that absolute row: loop zero prefix,
-        // later loops one complete pass + prefix. Do not synthesize past audio.
+        // Reconstruct NEW logical state before the mapped local row, from the
+        // activation's inherited state and reached rows. Do not synthesize past audio.
         // Old due end-of-row Stops execute BEFORE new row commands; cancel any
         // remaining old deferred work at application. Sounding voices otherwise
         // continue, including deletion of a note (deletion is not implicit OFF).
         // Pause retains staged work for Continue's replay boundary; Stop/Start
         // adopt it immediately while clearing playback. Configure/publication
         // supersede it. No baseline/persistence is owned by this player.
-        // <=32 validation rows here, <=31 reconstruction rows once per Render.
+        // Validation and reconstruction each visit at most an entry suffix
+        // plus two full passes. Reconstruction runs at most once per Render.
         [[nodiscard]] VariableRatePatternPlayerStatus ReplaceWorkingPattern(const RealtimePattern& pattern) noexcept {
             if (!configured_) return VariableRatePatternPlayerStatus::NotConfigured;
-            if (pattern.active_rows != pattern_.active_rows || pattern.active_channels != pattern_.active_channels)
-                return VariableRatePatternPlayerStatus::InvalidDimensions;
-            if (transport_ == VariableRatePatternTransportState::Stopped) {
-                // Working editor metadata may retain unavailable IDs. Validate
-                // syntax/pitch normally, but do not require every ID to be playable
-                // merely to inspect/save a stopped draft. Live render stays strict.
-                const auto validation=ValidatePattern(pattern);
-                if(validation!=VariableRatePatternPlayerStatus::Success)return validation;
-                auto tentative=preparer_;tentative.Reset();
-                const auto compatibility=ApplyLogicalRows(pattern,tentative,2*pattern.active_rows,0,true);
-                if(compatibility!=VariableRatePatternPlayerStatus::Success)return compatibility;
-                preview_pending_=false;pattern_=pattern;Stop();return VariableRatePatternPlayerStatus::Success;
-            }
-            if (transport_ == VariableRatePatternTransportState::Paused) return ReplacePausedPattern(pattern);
-            const auto validation = ValidatePattern(pattern);
-            if (validation != VariableRatePatternPlayerStatus::Success) return validation;
-            auto tentative = preparer_;
-            tentative.Reset();
-            const auto compatibility = ApplyLogicalRows(pattern, tentative, 2 * pattern.active_rows);
-            if (compatibility != VariableRatePatternPlayerStatus::Success) return compatibility;
-            preview_pattern_ = pattern;
-            preview_pending_ = true;
-            return VariableRatePatternPlayerStatus::Success;
+            if (HasPendingPatternTransition()) return VariableRatePatternPlayerStatus::InvalidTransportState;
+            return PrepareAndAccept(PreparationKind::Working, pattern);
         }
         bool AppendInstrumentBinding(const VariableRateSampleBinding& binding) noexcept {
-            return configured_ && transport_==VariableRatePatternTransportState::Stopped && !preview_pending_ && !pending_tempo_ && preparer_.AppendBinding(binding);
+            ++validation_revision_;
+            return configured_ && transport_==VariableRatePatternTransportState::Stopped && !HasPendingWorkingPattern() && !pending_tempo_ && preparer_.AppendBinding(binding);
         }
         bool ReplaceInstrumentBinding(const VariableRateSampleBinding& binding) noexcept {
-            return configured_ && transport_==VariableRatePatternTransportState::Stopped && !preview_pending_ && !pending_tempo_ && preparer_.ReplaceBinding(binding);
+            ++validation_revision_;
+            return configured_ && transport_==VariableRatePatternTransportState::Stopped && !HasPendingWorkingPattern() && !pending_tempo_ && preparer_.ReplaceBinding(binding);
         }
         // Foreground caller excludes the audio owner. No I/O, transport reset,
         // or PCM replacement: only existing MIDI/Synth slots qualify.
         bool ReplaceLiveInstrumentType(const VariableRateSampleBinding& binding) noexcept {
-            if(!configured_ || (binding.type!=InstrumentType::MIDI && binding.type!=InstrumentType::Synth))return false;
+            ++validation_revision_;
+            if(!configured_ || HasPendingPatternTransition() || (binding.type!=InstrumentType::MIDI && binding.type!=InstrumentType::Synth))return false;
             const auto old=preparer_.BindingType(binding.instrument);
             if(old!=InstrumentType::MIDI && old!=InstrumentType::Synth)return false;
             if(!preparer_.ReplaceBinding(binding))return false;
@@ -277,20 +258,129 @@ namespace BroTracker
             return true;
         }
         bool ReplaceLiveInstrumentBinding(const VariableRateSampleBinding& binding)noexcept {
-            if(!configured_ || !preparer_.ReplaceBinding(binding))return false;
+            ++validation_revision_;
+            if(!configured_ || HasPendingPatternTransition() || !preparer_.ReplaceBinding(binding))return false;
             ReleaseInstrumentVoices(binding.instrument);return true;
         }
         bool SetSampleTuning(unsigned id, SampleTuning tuning) noexcept {
-            return configured_ && preparer_.SetSampleTuning(id,tuning);
+            ++validation_revision_;
+            return configured_ && !HasPendingPatternTransition() && preparer_.SetSampleTuning(id,tuning);
         }
         bool RemoveLiveInstrumentBinding(unsigned id)noexcept {
-            if(!configured_ || id>=99)return false;
+            ++validation_revision_;
+            if(!configured_ || HasPendingPatternTransition() || id>=99)return false;
             preparer_.RemoveBinding(id);ReleaseInstrumentVoices(id);return true;
         }
         bool ReplaceSampleBinding(const VariableRateSampleBinding& binding) noexcept {
-            return configured_ && transport_==VariableRatePatternTransportState::Stopped && !preview_pending_ && !pending_tempo_ && preparer_.ReplaceSampleBinding(binding);
+            ++validation_revision_;
+            return configured_ && transport_==VariableRatePatternTransportState::Stopped && !HasPendingWorkingPattern() && !pending_tempo_ && preparer_.ReplaceSampleBinding(binding);
         }
-        bool HasPendingWorkingPattern() const noexcept { return preview_pending_; }
+        bool HasPendingWorkingPattern() const noexcept { return preview_slot_ != kNoSlot; }
+
+        enum class PreparationKind { Working, Target, Publication };
+        struct ValidationSnapshot {
+            const VariableRatePatternPlayer* owner;
+            std::uint64_t revision, first_row, origin;
+            VariableRateConsumedPatternPosition position;
+            ChannelPlaybackState logical, inherited;
+            std::uint32_t rate;
+            unsigned mute, mute_history;
+            std::uint8_t rows, channels, entry, target_entry;
+            VariableRatePatternTransportState transport;
+            bool configured, preview, target;
+        };
+        struct PreparedPattern {
+            const VariableRatePatternPlayer* owner = nullptr;
+            const RealtimePattern* pattern = nullptr;
+            std::uint64_t revision = 0, first_row = 0, consumed_row = UINT64_MAX;
+            ChannelPlaybackState paused_logical;
+            VariableRatePatternPlayerStatus result = VariableRatePatternPlayerStatus::NotConfigured;
+            PreparationKind kind = PreparationKind::Working;
+            std::uint8_t entry = 0;
+            bool projects_boundary = false, cancel_target = false, cancel_on_replay = false;
+        };
+
+        // Owner exclusion is needed only for this small value snapshot.
+        ValidationSnapshot CaptureValidation() const noexcept {
+            return {this, validation_revision_, NextPlaybackRow(), origin_row_, position_,
+                preparer_.GetLogicalState(), inherited_, sample_rate_hz_, mute_mask_, mute_history_,
+                ActivePattern().active_rows, ActivePattern().active_channels, entry_row_, transition_entry_,
+                transport_, configured_, HasPendingWorkingPattern(), HasPendingPatternTransition()};
+        }
+
+        // All patterns and the binding mirror belong to the caller. They must
+        // represent the revisions captured together with the scalar snapshot.
+#ifdef __IMXRT1062__
+        // This projection only runs in the foreground. Keep it out of ITCM.
+        __attribute__((section(".flashmem.pattern_prepare"), noinline))
+#endif
+        static PreparedPattern Prepare(const ValidationSnapshot& state, PreparationKind kind,
+            const RealtimePattern& candidate, const VariableRateSampleBindings& bindings,
+            const RealtimePattern* active, const RealtimePattern* pending,
+            const RealtimePattern* target, std::uint8_t entry = 0) noexcept {
+            VariableRateSampleCommandPreparer preparer;
+            preparer.UseValidatedBindings(state.rate, bindings);
+            preparer.SetLogicalState(state.logical);
+            return PrepareCandidate(state, kind, candidate, preparer, active, pending, target, entry);
+        }
+
+        // Audio owner only. A stale result releases no existing role and never
+        // stops playback. A matching candidate uses one Pattern copy at most.
+        VariableRatePatternPlayerStatus AcceptPrepared(const PreparedPattern& prepared) noexcept {
+            if (prepared.owner != this || prepared.revision != validation_revision_ ||
+                (prepared.projects_boundary && (prepared.first_row != NextPlaybackRow() ||
+                    prepared.consumed_row != ConsumedRow(position_))))
+                return VariableRatePatternPlayerStatus::StalePreparation;
+            if (prepared.result != VariableRatePatternPlayerStatus::Success) return prepared.result;
+            const auto& pattern = *prepared.pattern;
+            if (prepared.kind == PreparationKind::Target) {
+                ++validation_revision_;
+                if (!HasPendingPatternTransition()) target_slot_ = FreePatternSlot();
+                patterns_[target_slot_] = pattern;
+                transition_entry_ = prepared.entry;
+            } else if (transport_ == VariableRatePatternTransportState::Stopped) {
+                preview_slot_ = kNoSlot;
+                ActivePattern() = pattern;
+                Stop();
+            } else if (transport_ == VariableRatePatternTransportState::Paused) {
+                CommitPausedEdit(pattern, prepared.paused_logical);
+            } else StageWorkingEdit(pattern);
+            if (prepared.cancel_target) {
+                target_slot_ = kNoSlot;
+                coordination_.target_canceled_by_edit = true;
+            }
+            cancel_on_preview_replay_ = prepared.cancel_on_replay;
+            return VariableRatePatternPlayerStatus::Success;
+        }
+
+        // Single-owner convenience entry points use the same preparation.
+        [[nodiscard]] VariableRatePatternPlayerStatus PrepareWorkingPattern(const RealtimePattern& pattern) noexcept {
+            return PrepareAndAccept(PreparationKind::Working, pattern);
+        }
+        [[nodiscard]] VariableRatePatternPlayerStatus RequestPatternTransition(
+            const RealtimePattern& pattern, std::uint8_t entry_row) noexcept {
+            return PrepareAndAccept(PreparationKind::Target, pattern, entry_row);
+        }
+        bool HasPendingPatternTransition() const noexcept { return target_slot_ != kNoSlot; }
+
+        // Coalesced internal notices. The submitter owns the accepted edit
+        // payload and can keep it for the outgoing Pattern on a coincident wrap.
+        VariableRatePatternCoordination TakePatternCoordination() noexcept
+        {
+            const auto result = coordination_;
+            coordination_ = {};
+            return result;
+        }
+
+        // Take after a successful Render. The latest committed occurrence remains
+        // available across renders and Pause, until taken or transport reset.
+        bool TakePatternTransition(VariableRatePatternTransition& occurrence) noexcept
+        {
+            if (transition_.absolute_tick == UINT64_MAX) return false;
+            occurrence = transition_;
+            transition_ = {};
+            return true;
+        }
 
         // Always restart at tick/sample zero, including repeated Start.
         [[nodiscard]] VariableRatePatternPlayerStatus Start() noexcept
@@ -303,12 +393,16 @@ namespace BroTracker
         // Idempotent, also valid before configuration. Retain pattern/bindings.
         void Stop() noexcept
         {
+            ++validation_revision_;
             midi_reset_=true; midi_commands_.count=0; midi_cancel_mask_=0;sounding_instrument_.fill(kNoInstrumentUpdate);
-            if (preview_pending_) pattern_ = preview_pattern_;
-            preview_pending_ = false;
+            if (HasPendingWorkingPattern()) active_slot_ = preview_slot_;
+            ResetTransition();
+            preview_slot_ = kNoSlot;
             pending_ = {};
             renderer_.Reset();
-            auto selected=preparer_; preparer_.Reset(); preparer_.PreserveChannels(selected,mute_mask_);
+            const auto selected=preparer_.GetLogicalState();
+            preparer_.Reset();
+            preparer_.PreserveLogicalChannels(selected,mute_mask_);
             mute_releases_=0; mute_history_ &= mute_mask_;
             pending_tempo_=0;
             if (configured_) (void)cursor_.Configure(tempo_hundredths_,sample_rate_hz_);
@@ -329,6 +423,7 @@ namespace BroTracker
             if(pending_tempo_) { tempo_hundredths_=pending_tempo_; pending_tempo_=0; }
             pending_ = {};
             midi_reset_=true; midi_commands_.count=0; midi_cancel_mask_=0;sounding_instrument_.fill(kNoInstrumentUpdate);
+            ++validation_revision_;
             renderer_.Reset(); transport_ = VariableRatePatternTransportState::Paused;
             return VariableRatePatternPlayerStatus::Success;
         }
@@ -350,6 +445,7 @@ namespace BroTracker
             const auto status = cursor.ResetAtTick(tick, sample);
             if (status != TickCursorStatus::Success) return VariableRatePatternPlayerStatus::RangeOverflow;
             if(cursor.GetTempo()!=tempo_hundredths_) (void)cursor.BeginSegment(tempo_hundredths_,sample_rate_hz_,tick,sample);
+            ++validation_revision_;
             cursor_ = cursor; next_sample_ = sample;
             transport_ = VariableRatePatternTransportState::Playing;
             return VariableRatePatternPlayerStatus::Success;
@@ -361,8 +457,8 @@ namespace BroTracker
         // and rejected renders preserve it; tick-free blocks retain it. Configure,
         // Start and Stop clear validity until a tick is successfully consumed.
         VariableRateConsumedPatternPosition GetPlaybackPosition() const noexcept { return position_; }
-        std::uint32_t GetActiveRows() const noexcept { return configured_ ? pattern_.active_rows : 0; }
-        std::uint32_t GetActiveChannels() const noexcept { return configured_ ? pattern_.active_channels : 0; }
+        std::uint32_t GetActiveRows() const noexcept { return configured_ ? ActivePattern().active_rows : 0; }
+        std::uint32_t GetActiveChannels() const noexcept { return configured_ ? ActivePattern().active_channels : 0; }
 
         // Zero frames always succeeds as a no-op (nullptr allowed). Positive
         // spans require configuration, <=128 frames and a destination. Stopped
@@ -378,8 +474,8 @@ namespace BroTracker
         // Bound: 513 cursor pulls (each <=64 conversion iterations), <=512*8*16
         // binding comparisons, <=16 audio commands, 8*128 channel frames + mixing
         // and output copying, plus <=513*64 pending-entry checks and <=512*8
-        // absolute OFF-boundary conversions. A preview adds <=31 logical row preparations
-        // once per block and one fixed pattern copy. Fixed stereo mixer and 128-frame output spans.
+        // absolute OFF-boundary conversions. A preview adds bounded logical row reconstruction
+        // once per block. A transition switches metadata slots in constant time. Fixed stereo mixer and 128-frame output spans.
         // Callers MUST handle rejection; no firmware underrun policy or measured
         // Teensy processing budget is established. A smaller retry may succeed;
         // unresolved bindings require reconfiguration or Stop.
@@ -419,9 +515,14 @@ namespace BroTracker
             auto position = position_;
             auto pending = pending_;
             auto sounding=sounding_instrument_;
-            auto working_pattern = pattern_;
-            bool preview_pending = preview_pending_;
-            bool consumed_tick = false;
+            auto slot = active_slot_;
+            auto origin_row = origin_row_;
+            auto entry_row = entry_row_;
+            VariableRatePatternTransition occurrence;
+            ChannelPlaybackState inherited;
+            auto preview_slot = preview_slot_;
+            auto target_slot = target_slot_;
+            auto coordination = coordination_;
             if (frame_count > std::numeric_limits<std::uint64_t>::max() - next_sample_)
                 return VariableRatePatternPlayerStatus::RangeOverflow;
             const auto begin = cursor.BeginBlock(next_sample_, frame_count);
@@ -461,7 +562,12 @@ namespace BroTracker
                 if (emitted == kVariableRatePatternTickBudget) return VariableRatePatternPlayerStatus::TickBudgetExceeded;
                 const auto flushed = flush(tick.sample_position, true);
                 if (flushed != VariableRatePatternPlayerStatus::Success) return flushed;
-                if(next_tempo && tick.tick_index%kTicksPerRow==0) {
+                if (tick.tick_index % kTicksPerRow != 0) {
+                    position.valid = true;
+                    position.absolute_tick = tick.tick_index;
+                    continue;
+                }
+                if(next_tempo) {
                     if(cursor.SetTempoAtTick(tick.tick_index,next_tempo)!=TickCursorStatus::Success)
                         return VariableRatePatternPlayerStatus::ComponentError;
                     tempo=next_tempo; next_tempo=0;
@@ -469,24 +575,40 @@ namespace BroTracker
                         cursor.SampleAtTick(stop.tick,stop.sample)!=TickCursorStatus::Success)
                         return VariableRatePatternPlayerStatus::RangeOverflow;
                 }
-                if (preview_pending && tick.tick_index % kTicksPerRow == 0) {
-                    auto rebuilt = preparer;
-                    rebuilt.Reset();
-                    const auto absolute_row = tick.tick_index / kTicksPerRow;
-                    const auto prefix = absolute_row % preview_pattern_.active_rows;
-                    const auto rows = (absolute_row / preview_pattern_.active_rows ? preview_pattern_.active_rows : 0) + prefix;
-                    const auto reconstruction = ApplyLogicalRows(preview_pattern_, rebuilt, rows, mute_mask_|mute_history_);
-                    rebuilt.PreserveChannels(preparer,mute_mask_|mute_history_);
-                    if (reconstruction != VariableRatePatternPlayerStatus::Success) return reconstruction;
-                    working_pattern = preview_pattern_;
-                    preparer = rebuilt;
-                    pending = {}; // Due old Stops already precede new row triggers.
-                    preview_pending = false;
+                auto local = MapPosition(tick.tick_index, patterns_[slot].active_rows, origin_row, entry_row);
+                const bool activate = target_slot != kNoSlot && AtTransitionBoundary(local, position);
+                if (preview_slot != kNoSlot) {
+                    if (activate) {
+                        // This row belongs to the target. Preserve the accepted
+                        // outgoing edit without applying its logical history.
+                        coordination.edit_retained_on_outgoing = true;
+                    } else {
+                        const auto reconstruction = RebuildWorkingContinuation(patterns_[preview_slot], preparer,
+                            local.pattern_row, local.loop_index);
+                        if (reconstruction != VariableRatePatternPlayerStatus::Success) return reconstruction;
+                        slot = preview_slot;
+                        pending = {}; // Due old Stops already precede new row triggers.
+                        if (target_slot != kNoSlot && cancel_on_preview_replay_ &&
+                            position.valid && local.absolute_row == position.absolute_tick / kTicksPerRow) {
+                            target_slot = kNoSlot;
+                            coordination.target_canceled_by_edit = true;
+                        }
+                    }
+                    preview_slot = kNoSlot;
                 }
-                position.absolute_tick = tick.tick_index;
-                consumed_tick = true;
+                if (activate) {
+                    slot = target_slot;
+                    target_slot = kNoSlot;
+                    origin_row = local.absolute_row;
+                    entry_row = transition_entry_;
+                    local.pattern_row = entry_row;
+                    local.loop_index = 0;
+                    occurrence = {tick.tick_index, tick.sample_position, entry_row};
+                    inherited = preparer.GetLogicalState();
+                }
+                position = {true, tick.tick_index, local.pattern_row, local.loop_index};
                 RowEventBatch rows{};
-                if (GenerateRowEvents(tick, working_pattern, rows) != RowEventStatus::Success)
+                if (GenerateRowEvents(tick, patterns_[slot], local, rows) != RowEventStatus::Success)
                     return VariableRatePatternPlayerStatus::ComponentError;
                 SuppressRows(rows,mute_mask_);
                 for (std::size_t i = 0; i < rows.count; ++i) {
@@ -515,12 +637,10 @@ namespace BroTracker
             }
             const auto flushed = flush(next_sample_ + frame_count, false);
             if (flushed != VariableRatePatternPlayerStatus::Success) return flushed;
-            if (consumed_tick)
-            {
-                PatternPosition mapped;
-                if (TickToPatternPosition(position.absolute_tick, pattern_.active_rows, mapped) !=
-                    PatternPositionStatus::Success) return VariableRatePatternPlayerStatus::ComponentError;
-                position = {true, position.absolute_tick, mapped.pattern_row, mapped.loop_index};
+            if (position.valid && position.absolute_tick % kTicksPerRow != 0) {
+                const auto local = MapPosition(position.absolute_tick, patterns_[slot].active_rows, origin_row, entry_row);
+                position.pattern_row = local.pattern_row;
+                position.loop_index = local.loop_index;
             }
             if(!right) {
                 for(unsigned c=0;c<kRealtimePatternChannelCapacity;++c)
@@ -530,8 +650,18 @@ namespace BroTracker
             }
             if(renderer.RenderStereo(left_scratch_,right_scratch_,frame_count,commands,gains_,mix_scratch_,diagnostic)
                 !=VariableRateBlockStatus::Success) return VariableRatePatternPlayerStatus::ComponentError;
-            pattern_ = working_pattern;
-            preview_pending_ = preview_pending;
+            if (slot != active_slot_ || preview_slot != preview_slot_ || target_slot != target_slot_)
+                ++validation_revision_;
+            active_slot_ = slot;
+            origin_row_ = origin_row;
+            entry_row_ = entry_row;
+            if (occurrence.absolute_tick != UINT64_MAX) {
+                transition_ = occurrence;
+                inherited_ = inherited;
+            }
+            preview_slot_ = preview_slot;
+            target_slot_ = target_slot;
+            coordination_ = coordination;
             pending_ = pending;
             cursor_ = cursor;
             tempo_hundredths_=tempo; pending_tempo_=next_tempo;
@@ -565,8 +695,9 @@ namespace BroTracker
             rows.count=n;
         }
         static VariableRatePatternPlayerStatus ApplyLogicalRows(const RealtimePattern& pattern,
-            VariableRateSampleCommandPreparer& preparer, std::uint64_t row_count,unsigned mask=0,bool metadata_only=false) noexcept {
-            for (std::uint64_t row=0; row<row_count; ++row) {
+            VariableRateSampleCommandPreparer& preparer, std::uint64_t row_count,unsigned mask=0,bool metadata_only=false,
+            std::uint64_t first_row=0) noexcept {
+            for (std::uint64_t row=first_row; row<row_count; ++row) {
                 RowEventBatch events{};
                 const MusicalTick tick{row * kTicksPerRow, 0, 0};
                 if (GenerateRowEvents(tick,pattern,events) != RowEventStatus::Success)
@@ -621,9 +752,209 @@ namespace BroTracker
         std::uint32_t tempo_hundredths_ = 0, sample_rate_hz_ = 0, pending_tempo_=0;
         unsigned mute_mask_=0,mute_releases_=0,mute_history_=0;
         Pcm16ChannelGains gains_;
-        RealtimePattern pattern_;
-        RealtimePattern preview_pattern_; // Single bounded pending volatile candidate.
-        bool preview_pending_ = false;
+        static constexpr std::uint8_t kNoSlot = UINT8_MAX;
+        static PatternPosition MapPosition(std::uint64_t tick, std::uint32_t length,
+            std::uint64_t origin_row, std::uint8_t entry_row) noexcept
+        {
+            const auto absolute_row = tick / kTicksPerRow;
+            const auto local_row = absolute_row - origin_row + entry_row;
+            return {absolute_row, static_cast<std::uint32_t>(tick % kTicksPerRow),
+                local_row % length, local_row / length};
+        }
+        static bool AtTransitionBoundary(const PatternPosition& local,
+            const VariableRateConsumedPatternPosition& position) noexcept
+        {
+            return local.pattern_row == 0 && local.loop_index != 0 &&
+                (!position.valid || local.absolute_row > position.absolute_tick / kTicksPerRow);
+        }
+        std::uint64_t NextPlaybackRow() const noexcept
+        {
+            if (transport_ == VariableRatePatternTransportState::Paused)
+                return position_.absolute_tick / kTicksPerRow;
+            const auto tick = cursor_.GetNextTick();
+            return tick / kTicksPerRow + (tick % kTicksPerRow != 0);
+        }
+        static std::uint64_t ConsumedRow(const VariableRateConsumedPatternPosition& position) noexcept {
+            return position.valid ? position.absolute_tick / kTicksPerRow : UINT64_MAX;
+        }
+        VariableRatePatternPlayerStatus PrepareAndAccept(PreparationKind kind,
+            const RealtimePattern& candidate, std::uint8_t entry=0) noexcept {
+            return AcceptPrepared(PrepareCandidate(CaptureValidation(), kind, candidate, preparer_,
+                &ActivePattern(), HasPendingWorkingPattern() ? &patterns_[preview_slot_] : nullptr,
+                HasPendingPatternTransition() ? &patterns_[target_slot_] : nullptr, entry));
+        }
+
+#ifdef __IMXRT1062__
+        __attribute__((section(".flashmem.pattern_candidate"), noinline))
+#endif
+        static PreparedPattern PrepareCandidate(const ValidationSnapshot& s, PreparationKind kind,
+            const RealtimePattern& candidate, const VariableRateSampleCommandPreparer& preparer,
+            const RealtimePattern* active, const RealtimePattern* pending,
+            const RealtimePattern* target, std::uint8_t entry) noexcept {
+            using Status = VariableRatePatternPlayerStatus;
+            using Transport = VariableRatePatternTransportState;
+            PreparedPattern result;
+            result.owner = s.owner;
+            result.pattern = &candidate;
+            result.revision = s.revision;
+            result.first_row = s.first_row;
+            result.consumed_row = ConsumedRow(s.position);
+            result.projects_boundary = s.target || kind == PreparationKind::Target;
+            result.kind = kind;
+            result.entry = entry;
+            if (!s.configured) return result;
+            result.result = Status::InvalidTransportState;
+            if ((kind == PreparationKind::Target && s.transport == Transport::Stopped) ||
+                (kind == PreparationKind::Publication && (s.transport == Transport::Playing || s.target)))
+                return result;
+
+            result.result = Status::InvalidDimensions;
+            if (kind == PreparationKind::Target) {
+                if (candidate.active_rows != 16 && candidate.active_rows != 32 && candidate.active_rows != 64)
+                    return result;
+                if (entry != 0 && (entry != 32 || candidate.active_rows != 64)) return result;
+            } else if ((kind == PreparationKind::Working || s.transport == Transport::Paused) &&
+                (candidate.active_rows != s.rows || candidate.active_channels != s.channels)) return result;
+            result.result = ValidatePattern(candidate);
+            if (result.result != Status::Success) return result;
+
+            result.result = Status::StalePreparation;
+            if (!active || (pending != nullptr) != s.preview || (target != nullptr) != s.target) return result;
+            auto tentative = preparer;
+            if (kind == PreparationKind::Target) {
+                const auto& outgoing = pending ? *pending : *active;
+                result.result = ValidateTransitionContinuation(s, candidate, entry, outgoing,
+                    tentative, s.first_row, s.preview);
+                if (result.result == Status::Success && pending)
+                    result.cancel_on_replay = IncompatiblePreviewReplay(s, candidate, entry, outgoing, *active, preparer);
+                return result;
+            }
+            if (s.transport == Transport::Stopped) {
+                tentative.Reset();
+                result.result = ApplyLogicalRows(candidate, tentative, 2 * candidate.active_rows,
+                    0, kind == PreparationKind::Working);
+                return result;
+            }
+            result.result = ValidateWorkingContinuation(candidate, s.inherited, s.entry, tentative);
+            if (result.result != Status::Success) return result;
+            tentative.SetLogicalState(s.logical);
+            const bool paused = s.transport == Transport::Paused;
+            if (paused) {
+                result.result = RebuildWorking(candidate, tentative, s.position.pattern_row,
+                    s.position.loop_index, s.inherited, s.entry, s.mute | s.mute_history);
+                if (result.result != Status::Success) return result;
+                result.paused_logical = tentative.GetLogicalState();
+            }
+            if (target) {
+                const auto projection = ValidateTransitionContinuation(s, *target, s.target_entry,
+                    candidate, tentative, s.first_row, !paused);
+                const auto& previous = pending ? *pending : *active;
+                result.cancel_target = projection != Status::Success &&
+                    ValidateTransitionContinuation(s, *target, s.target_entry, previous,
+                        preparer, s.first_row, s.preview) == Status::Success;
+                result.cancel_on_replay = !result.cancel_target && !paused &&
+                    IncompatiblePreviewReplay(s, *target, s.target_entry, candidate, *active, preparer);
+            }
+            return result;
+        }
+
+#ifdef __IMXRT1062__
+        __attribute__((section(".flashmem.pattern_transition_projection"), noinline))
+#endif
+        static VariableRatePatternPlayerStatus ValidateTransitionContinuation(const ValidationSnapshot& s,
+            const RealtimePattern& target, std::uint8_t entry, const RealtimePattern& outgoing,
+            VariableRateSampleCommandPreparer tentative, std::uint64_t first_row, bool preview) noexcept {
+            if (first_row > UINT64_MAX / kTicksPerRow) return VariableRatePatternPlayerStatus::RangeOverflow;
+            const auto local = MapPosition(first_row * kTicksPerRow, outgoing.active_rows, s.origin, s.entry);
+            if (!AtTransitionBoundary(local, s.position)) {
+                if (preview) {
+                    const auto status = RebuildWorking(outgoing, tentative, local.pattern_row,
+                        local.loop_index, s.inherited, s.entry, s.mute | s.mute_history);
+                    if (status != VariableRatePatternPlayerStatus::Success) return status;
+                }
+                const auto status = ApplyLogicalRows(outgoing, tentative, outgoing.active_rows,
+                    s.mute, false, local.pattern_row);
+                if (status != VariableRatePatternPlayerStatus::Success) return status;
+            }
+            return ApplyLogicalRows(target, tentative, (entry ? 3 : 2) * target.active_rows, s.mute, false, entry);
+        }
+#ifdef __IMXRT1062__
+        __attribute__((section(".flashmem.pattern_replay_projection"), noinline))
+#endif
+        static bool IncompatiblePreviewReplay(const ValidationSnapshot& s, const RealtimePattern& target,
+            std::uint8_t entry, const RealtimePattern& outgoing, const RealtimePattern& active,
+            const VariableRateSampleCommandPreparer& preparer) noexcept {
+            const auto replay_row = s.position.absolute_tick / kTicksPerRow;
+            return s.position.valid && replay_row < s.first_row &&
+                ValidateTransitionContinuation(s, target, entry, outgoing, preparer, replay_row, true)
+                    != VariableRatePatternPlayerStatus::Success &&
+                ValidateTransitionContinuation(s, target, entry, active, preparer, replay_row, false)
+                    == VariableRatePatternPlayerStatus::Success;
+        }
+        static VariableRatePatternPlayerStatus ValidateWorkingContinuation(const RealtimePattern& pattern,
+            const ChannelPlaybackState& inherited, std::uint8_t entry,
+            VariableRateSampleCommandPreparer& tentative) noexcept {
+            tentative.SetLogicalState(inherited);
+            return ApplyLogicalRows(pattern, tentative, (entry ? 3 : 2) * pattern.active_rows, 0, false, entry);
+        }
+        static VariableRatePatternPlayerStatus RebuildWorking(const RealtimePattern& pattern,
+            VariableRateSampleCommandPreparer& rebuilt, std::uint64_t row, std::uint64_t loop,
+            const ChannelPlaybackState& inherited, std::uint8_t entry, unsigned preserve) noexcept {
+            const auto current = rebuilt.GetLogicalState();
+            rebuilt.SetLogicalState(inherited);
+            const auto complete = entry ? std::min<std::uint64_t>(loop, 2) : (loop != 0 ? 1 : 0);
+            const auto status = ApplyLogicalRows(pattern, rebuilt, complete * pattern.active_rows + row,
+                preserve, false, entry);
+            rebuilt.PreserveLogicalChannels(current, preserve);
+            return status;
+        }
+        VariableRatePatternPlayerStatus RebuildWorkingContinuation(const RealtimePattern& pattern,
+            VariableRateSampleCommandPreparer& rebuilt, std::uint64_t row, std::uint64_t loop) const noexcept {
+            return RebuildWorking(pattern, rebuilt, row, loop, inherited_, entry_row_, mute_mask_ | mute_history_);
+        }
+        void ResetTransition() noexcept
+        {
+            target_slot_ = kNoSlot;
+            cancel_on_preview_replay_ = false;
+            transition_ = {};
+            origin_row_ = 0;
+            entry_row_ = 0;
+            inherited_.Reset();
+        }
+        const RealtimePattern& ActivePattern() const noexcept { return patterns_[active_slot_]; }
+        RealtimePattern& ActivePattern() noexcept { return patterns_[active_slot_]; }
+        std::uint8_t FreePatternSlot() const noexcept
+        {
+            for (std::uint8_t slot = 0; slot < 3; ++slot)
+                if (slot != active_slot_ && slot != preview_slot_ && slot != target_slot_) return slot;
+            return kNoSlot; // Callers acquire only when their role has no slot.
+        }
+        void StageWorkingEdit(const RealtimePattern& pattern) noexcept
+        {
+            ++validation_revision_;
+            if (!HasPendingWorkingPattern()) preview_slot_ = FreePatternSlot();
+            patterns_[preview_slot_] = pattern;
+        }
+        void CommitPausedEdit(const RealtimePattern& pattern,
+            const ChannelPlaybackState& rebuilt) noexcept
+        {
+            ++validation_revision_;
+            preview_slot_ = kNoSlot;
+            ActivePattern() = pattern;
+            preparer_.SetLogicalState(rebuilt);
+            renderer_.Reset();
+            pending_ = {};
+        }
+
+        std::uint64_t validation_revision_ = 0;
+        RealtimePattern patterns_[3];
+        std::uint64_t origin_row_ = 0; // Absolute row at the latest activation.
+        VariableRatePatternTransition transition_;
+        ChannelPlaybackState inherited_;
+        std::uint8_t active_slot_ = 0, preview_slot_ = kNoSlot, target_slot_ = kNoSlot;
+        std::uint8_t entry_row_ = 0, transition_entry_ = 0;
+        bool cancel_on_preview_replay_ = false;
+        VariableRatePatternCoordination coordination_;
         MusicalTickCursor cursor_;
         VariableRateSampleCommandPreparer preparer_;
         VariableRateVoiceBlockRenderer renderer_;

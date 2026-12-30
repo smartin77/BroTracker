@@ -29,6 +29,7 @@ public:
     bool Synchronized() const noexcept {return Available() && !current_ && goal_==mask_ && !read_;}
     bool Known() const noexcept { return supported_ && known_; }
     unsigned Mask() const noexcept { return mask_; }
+    std::uint32_t NextIdentity() const noexcept { return next_; }
     const char* Status() const noexcept {
         return !supported_?"Mute unavailable":!known_?"Reading channel mute":uncertain_?"Mute uncertain; reading state":
             rejected_?"Mute rejected":(!next_ || last_id_==UINT32_MAX)?"Mute identities exhausted":current_ || goal_!=mask_?"Mute pending":"Mute synchronized";
@@ -41,6 +42,17 @@ public:
     bool NeedsRead(unsigned now) const noexcept {return supported_ && read_ && (!read_sent_ || now-read_at_>=1000);}
     void ReadSent(unsigned now) noexcept {read_at_=now;read_sent_=true;}
     bool Sending() const noexcept {return sending_;}
+    unsigned BinaryValue() const noexcept {return frozen_;}
+    void BinaryState(unsigned value,bool settled) noexcept {
+        if(!known_) {next_=1;goal_=value;}
+        if(settled && current_) {
+            rejected_=value!=frozen_;
+            goal_=value ^ (goal_^frozen_);
+            next_=current_==UINT32_MAX?0:current_+1;
+            current_=0;sending_=uncertain_=read_=false;
+        } else if(!current_ && goal_==mask_)goal_=value;
+        supported_=known_=true;previous_=mask_=value;
+    }
     bool Begin() noexcept {
         if(!Available() || current_ || goal_==mask_ || !next_ || last_id_==UINT32_MAX || read_) return false;
         current_=next_>last_id_?next_:last_id_+1;last_id_=current_; base_=mask_; frozen_=goal_; sending_=true; rejected_=false; attempted_=false; return true;

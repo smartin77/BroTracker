@@ -24,13 +24,19 @@ inline bool DecodeWindowPlacement(const std::string& text,WindowPlacementRecord&
     if(!(s>>magic>>std::quoted(r.identity)>>r.dx>>r.dy) || magic!="BTXWINDOW1" || s>>extra || !ValidWindowPlacement(r))return false;
     out=std::move(r);return true;
 }
+inline bool WindowPlacementFits(const WindowPlacementRecord& r,const WindowWorkArea& display,
+                                int width,int height) {
+    return width>0 && height>0 && display.width>=width && display.height>=height &&
+        r.dx>=0 && r.dy>=0 && r.dx<=std::int64_t(display.width)-width &&
+        r.dy<=std::int64_t(display.height)-height;
+}
 // Persist offsets from the usable monitor origin; desktop coordinates may be negative.
 // Only normal geometry may replace the cached normal position (including at close).
 inline bool RememberWindowPlacement(WindowPlacementRecord& out,bool normal,
-                                    const WindowWorkArea& display,int x,int y) {
+                                    const WindowWorkArea& display,int x,int y,int width,int height) {
     if(!normal)return false;
     WindowPlacementRecord r{display.identity,std::int64_t(x)-display.x,std::int64_t(y)-display.y};
-    if(!ValidWindowPlacement(r))return false;
+    if(!ValidWindowPlacement(r) || !WindowPlacementFits(r,display,width,height))return false;
     out=std::move(r);return true;
 }
 inline bool ResolveWindowPlacement(const WindowPlacementRecord& r,
@@ -38,8 +44,7 @@ inline bool ResolveWindowPlacement(const WindowPlacementRecord& r,
     if(!ValidWindowPlacement(r) || width<=0 || height<=0)return false;
     const WindowWorkArea* match=nullptr;
     for(const auto& d:displays)if(d.identity==r.identity){if(match)return false;match=&d;}
-    if(!match || match->width<width || match->height<height || r.dx<0 || r.dy<0 ||
-       r.dx>std::int64_t(match->width)-width || r.dy>std::int64_t(match->height)-height)return false;
+    if(!match || !WindowPlacementFits(r,*match,width,height))return false;
     const auto px=std::int64_t(match->x)+r.dx,py=std::int64_t(match->y)+r.dy;
     if(px<INT32_MIN || px>INT32_MAX || py<INT32_MIN || py>INT32_MAX)return false;
     x=int(px);y=int(py);return true;

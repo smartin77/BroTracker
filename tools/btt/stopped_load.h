@@ -60,7 +60,7 @@ class StoppedLoad : private Reader,private ReaderControl {
     DirectFile direct_files_[2];
     DirectStorage direct_storage_;
     bool direct_sources_session_[2]{};
-    uint8_t direct_path_[325]{};
+    uint8_t direct_path_[329]{};
     Bulk::Descriptor direct_descriptor_{};
     bool direct_receipt_=false;
     char direct_saved_path_[256]{};
@@ -100,12 +100,13 @@ class StoppedLoad : private Reader,private ReaderControl {
             return WriteEmptyTune(slice,scratch,rows_,identity_,bpm_)==Result::Ok?n:0;
         }
     } empty_sources_[2];
-    bool PrepareDirectSource() noexcept;
-    bool ResumeDirectSource(bool completed) noexcept;
+    BTT_FLASHMEM("direct_source_prepare") bool PrepareDirectSource() noexcept;
+    BTT_FLASHMEM("direct_source_resume") bool ResumeDirectSource(bool completed) noexcept;
 public:
-    bool BeginDirect(const Bulk::Descriptor&,bool ready) noexcept;
+    BTT_FLASHMEM("direct_upload_begin") bool BeginDirect(const Bulk::Descriptor&,bool ready) noexcept;
+    const Bulk::Descriptor& DirectDescriptor()const noexcept{return direct_descriptor_;}
     bool DirectCommitReady()const noexcept{return direct_storage_.Verified();}
-    Bulk::Outcome CommitDirect(WorkingSession* metadata=nullptr) noexcept;
+    BTT_FLASHMEM("direct_upload_commit") Bulk::Outcome CommitDirect(WorkingSession* metadata=nullptr) noexcept;
 private:
 #endif
     FsBackend backend_{true};
@@ -167,6 +168,13 @@ private:
     char active_path_[kSamplePathMaximum+1]{};
     ExpectedArtifact expected_;
     bool expected_artifact_=false;
+#ifdef BTT_RAM_SESSION
+    bool canonical_recovery_=false;
+    uint32_t canonical_stamp_=0;
+    SessionView canonical_view_{};
+    uint8_t canonical_mute_=0;
+    char canonical_lineage_[kSessionLineageSize+1]{};
+#endif
     BttHandoff handoff_;
     uint32_t named_context_=0;
     uint32_t upload_context_=0;
@@ -226,6 +234,8 @@ public:
         const auto result=Checkpoint(metadata,ready);schedule.Completed(result);return result;
     }
     BTT_FLASHMEM("named_bind") bool BindNamed(std::string_view,const Bulk::Id&,const Bulk::Descriptor&,bool verified,bool ready,char*,unsigned) noexcept;
+    BTT_FLASHMEM("named_bind_checked") BttCommitFacts BindNamed(const BttCommitFacts&,const char*,
+        const Bulk::Id&,const Bulk::Descriptor&,bool verified,bool ready) noexcept;
     bool NamedBound()const noexcept{return named_.state==BttCommitState::Bound;}
     BTT_FLASHMEM("named_commit") Bulk::Outcome CommitNamed(bool ready) noexcept;
     BTT_FLASHMEM("named_step") void StepNamed(bool ready) noexcept;
@@ -234,6 +244,8 @@ public:
     BTT_FLASHMEM("target_begin") BttTargetStatus InspectTarget(uint32_t,const char*,bool ready) noexcept;
     bool TargetActive()const noexcept{return target_phase_!=0;}
     BttTargetFacts TargetFacts()const noexcept{return target_facts_;}
+    bool TargetReplyReady()const noexcept{return target_reply_;}
+    void ConsumeTargetReply() noexcept {target_reply_=false;if(target_phase_==6)target_phase_=0;}
     BTT_FLASHMEM("target_reply") unsigned TargetReply(char* out,unsigned capacity) noexcept;
     BTT_FLASHMEM("target_command") bool TargetCommand(std::string_view,bool ready,char*,unsigned) noexcept;
     explicit StoppedLoad(SdSampleStreaming& producer) noexcept:sources_(producer){}
@@ -257,6 +269,7 @@ public:
     // sealed private copy before runtime preparation/Submit; no wire API change.
     BTT_FLASHMEM("load_begin") bool Begin(const char* path,uint32_t initial_pattern,bool ready,BttLoadIdentity request={},const ExpectedArtifact* expected=nullptr) noexcept;
     BTT_FLASHMEM("new_begin") bool BeginNew(unsigned rows,const char* identity,bool ready) noexcept;
+    BTT_FLASHMEM("new_begin_typed") bool BeginNew(const Bulk::Id& identity,bool ready) noexcept;
     bool NewSessionPending()const noexcept{return new_session_pending_;}
     BTT_FLASHMEM("new_checkpoint") PatternFileResult CheckpointNew(WorkingSession&) noexcept;
     bool RuntimeDigest(BttLoadIdentity request,uint32_t generation,uint32_t pattern,
@@ -277,7 +290,7 @@ public:
     BTT_FLASHMEM("current_proof") BootProof CurrentContextDigest(uint32_t generation,uint32_t pattern,
         const RealtimePattern& published,const RealtimePattern& working,uint32_t published_tempo,
         const PatternBringUpStatus&,const InstrumentDefinitions&,const VariableRateSampleBindings&,
-        uint32_t& digest) const noexcept;
+        uint32_t& digest, bool verify_working = false) const noexcept;
     bool Busy() const noexcept {return BackingRelocationActive() || TargetActive() ||
 #ifdef BTT_WORKING_FILES
         private_scanning_ ||
@@ -306,6 +319,17 @@ public:
     }
     bool BinaryExportActive()const noexcept{return export_.BinaryActive();}
     Export& ExportLease()noexcept{return export_;}
+#ifdef BTT_RAM_SESSION
+    BTT_FLASHMEM("load_session_export") bool AcquireCheckpointExport(uint32_t crc) noexcept {
+        return CheckpointBacking(crc) && !upload_owned_ && !Busy() && !ExportActive() &&
+            !SaveRecoveryPending() && export_.AcquireBinary(recovered_,accepted_generation_,crc);
+    }
+    bool CheckpointBacking(uint32_t crc) const noexcept {
+        return active_>=0 && !edited_ && !edit_dirty_ && recovered_ && direct_sources_session_[active_] &&
+            BttPathEqual(direct_files_[active_].Path(),kSessionPath) && AcceptedCrc()==crc &&
+            recovered_->identity()==direct_files_[active_].identity() && !PlaybackBlocked();
+    }
+#endif
     BTT_FLASHMEM("load_binary_export") bool AcquireBinaryExport(bool ready) noexcept {
         if(upload_owned_ || !ready || Busy() || private_scanning_ || private_code_==Code::Io || ExportActive() || SaveRecoveryPending() || !RetainsTune() || !SnapshotEdits())return false;
         return export_.AcquireBinary(AcceptedBacking(),accepted_generation_,AcceptedCrc());
@@ -347,6 +371,11 @@ public:
     // Only boot, before any audio callbacks/live owners. Music recovery succeeds
     // independently of playback admission; reason/PlaybackBlocked expose that gap.
     BTT_FLASHMEM("session_restore") PatternFileResult RestoreSession(const char*,WorkingSession&) noexcept;
+#ifdef BTT_RAM_SESSION
+    BTT_FLASHMEM("checkpoint_inspect") bool InspectCanonical(CompleteSessionInfo&,uint32_t&,unsigned&) noexcept;
+    BTT_FLASHMEM("checkpoint_begin") bool BeginCanonical(uint32_t,uint32_t,bool) noexcept;
+    BTT_FLASHMEM("checkpoint_finish") bool FinishCanonical(WorkingSession&) noexcept;
+#endif
     BTT_FLASHMEM("session_save") PatternFileResult Checkpoint(WorkingSession&,bool ready) noexcept;
     void BlockPlayback(const char* reason) noexcept {playback_blocked_=true;reason_=reason;}
     const char* active_path() const noexcept {return active_path_;}
@@ -377,6 +406,8 @@ public:
     // Caller excludes audio. Uses the ordinary publication identity/frozen
     // pattern owner and FIFO; no separate publication-ID domain.
     BTT_FLASHMEM("load_submit") bool Submit(SelectedPatternBringUpControl& control,PatternPublication& publication,uint32_t now) noexcept;
+    bool StageSubmission(PatternPublication& publication,uint32_t now) noexcept;
+    bool EnqueueSubmission(SelectedPatternBringUpControl& control,PatternPublication& publication) noexcept;
     // Exactly this transaction's ACK, before ordinary readback synchronization.
     BTT_FLASHMEM("load_complete") bool Complete(const PatternAppliedRequest&,InstrumentDefinitions&,VariableRateSampleBindings&,
                   InstrumentAvailability*) noexcept;

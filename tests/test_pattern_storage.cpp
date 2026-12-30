@@ -9,8 +9,61 @@
 #include "bringup/variable_rate_player_adapter.h"
 #include "bringup/pattern_preview.h"
 #include "bringup/pattern_storage_protocol.h"
+#include "bringup/binary_storage.h"
 #include <array>
 using namespace BroTracker;
+
+TEST_CASE(BinaryPatternFileReadUsesCheckedSdAndExistingPatternFrames) {
+    namespace Storage=BinaryStorage;
+    FakePatternSd::Reset();
+    FakePatternSd::files["/"].directory=true;
+    SdPatternFiles backend;backend.ready=true;
+    PatternFileStore<SdPatternFiles> files;
+    auto source=MakeDevelopmentPattern();
+    source.cells[0][0].note=72;
+    CHECK_EQ(files.SaveRelative(backend,"Import.BTP",source,15500),PatternFileResult::Ok);
+    if(!FakePatternSd::files.count("/Import.BTP"))return;
+    const auto original=FakePatternSd::files.at("/Import.BTP").bytes;
+    BinaryUsb::Host host;
+    BinaryUsb::Device device(BinaryUsb::BootId{1});
+    BinaryUsb::Control hello,response,probe,confirmed,unused;
+    device.Connect();
+    CHECK(host.Start(1,hello));
+    CHECK(device.Receive(hello.View(),response));
+    CHECK(host.Receive(response.View(),probe));
+    CHECK(device.Receive(probe.View(),confirmed));
+    CHECK(host.Receive(confirmed.View(),unused));
+    std::array<uint8_t,Bulk::kPayload> bytes{};
+    Storage::Packet packet{bytes.data()};
+    const auto id=host.IssueStorage();
+    Storage::Query request{Storage::Operation::ReadPatternFile,0,false,false,"Import.BTP"};
+    CHECK(Storage::WriteQuery(host,packet,id,request));
+    Storage::Query decoded;
+    CHECK_EQ(Storage::Admit(device,packet.frame,decoded),BinaryUsb::Result::Accepted);
+    const BinaryPattern::Context context{1,2,3};
+    PatternPublication publication;
+    BinaryPattern::Readback readback(publication);
+    RealtimePattern scratch;
+    CHECK_EQ(Storage::OpenPatternFile(decoded,id,device.ReadyEpoch(),true,100,context,files,backend,scratch,readback),
+             PatternFileResult::Ok);
+    PatternSnapshotAssembler snapshots;
+    BinaryPattern::Reader reader(snapshots);
+    CHECK(reader.BeginRead(host, id,context,100));
+    for(unsigned i=0;i<16 && readback.Active();++i) {
+        CHECK(readback.Next(packet,device,context,0,101+i));
+        CHECK(device.StampPattern(packet.frame));
+        CHECK(reader.Receive(host,packet.frame,101+i)!=SnapshotAssemblyStatus::Rejected);
+    }
+    const auto* received=reader.VerifiedFor(context);
+    CHECK(received);
+    if(received) {
+        CHECK_EQ(received->pattern.cells[0][0].note,72u);
+        CHECK_EQ(received->tempo_hundredths,15500u);
+    }
+    CHECK(device.FinishStorage(device.ReadyEpoch(),id));
+    CHECK(host.FinishStorage(id));
+    CHECK(FakePatternSd::files.at("/Import.BTP").bytes==original);
+}
 TEST_CASE(PatternExplicitDirectoriesRoundTripCheckedReplacementAndProtocol) {
     for(const char* target:{"root.btp","Songs/take.btdev","Songs/With Spaces/my take.BTP"}) {
         FakePatternSd::Reset();SdPatternFiles backend;backend.ready=true;PatternFileStore<SdPatternFiles> store;
@@ -650,12 +703,18 @@ TEST_CASE(TemporaryBtmMaximumTableAndOwnedReferencesSurviveCopy) {
 
 TEST_CASE(WavPickerListsOnlyBoundedSdFilenamesWithoutChangingFiles) {
     FakePatternSd::Reset();SdPatternFiles backend;backend.ready=true;
-    FakePatternSd::files[kWavDirectory].directory=true;
-    for(const char* name:{"other.wav","OTHER.WAV","unsupported.wav","notwav.txt","../bad.wav"})FakePatternSd::files[std::string(kWavDirectory)+"/"+name].bytes={1,2,3};
-    FakePatternSd::files[std::string(kWavDirectory)+"/folder.wav"].directory=true;
+    FakePatternSd::files["/Samples"].directory=true;
+    for(const char* name:{"other.wav","OTHER.WAV","unsupported.wav","notwav.txt","../bad.wav"})FakePatternSd::files[std::string("/Samples/")+name].bytes={1,2,3};
+    FakePatternSd::files["/Samples/folder.wav"].directory=true;
     WavDirectoryPage page;CHECK_EQ(ReadWavDirectoryPage(backend,0,page),PatternFileResult::Ok);
     CHECK_EQ(page.count,3u);CHECK(page.done);CHECK_EQ(FakePatternSd::rename_calls,0u);
-    char resource[64];CHECK(BuildWavResource("other.wav",resource,sizeof(resource)));CHECK_EQ(std::string(resource),std::string("BroTracker/Samples/other.wav"));
+    PatternDirectoryPage binary_page;
+    CHECK_EQ(BinaryStorage::ReadList(backend, {BinaryStorage::Operation::SampleList}, binary_page),
+             BinaryStorage::Status::Ok);
+    CHECK_EQ(binary_page.count, page.count);
+    CHECK_EQ(binary_page.next, page.next);
+    CHECK(binary_page.done);
+    char resource[64];CHECK(BuildWavResource("other.wav",resource,sizeof(resource)));CHECK_EQ(std::string(resource),std::string("Samples/other.wav"));
     for(const char* invalid:{"../bad.wav","a/b.wav","with space.wav",".wav","other.wav.candidate"})CHECK(!BuildWavResource(invalid,resource,sizeof(resource)));
 }
 
@@ -669,7 +728,7 @@ TEST_CASE(SampleRelinkPreparesBeforeAtomicDefinitionAndBindingReplacement) {
         const auto count=bindings.count;const auto before=bindings;
         RealtimePattern pattern;pattern.active_rows=16;pattern.active_channels=1;pattern.cells[0][0]={60,0};
         VariableRateBringUpPlayer player;CHECK_EQ(player.Configure(13725,44100,pattern,bindings),PatternPlayerStatus::Success);
-        InstrumentDefineRequest request;const char* line="BTINS1 RELINK 1 23 0 1 BroTracker/Samples/located.wav";
+        InstrumentDefineRequest request;const char* line="BTINS1 RELINK 1 23 0 1 Samples/located.wav";
         CHECK(ParseInstrumentRelink(line,std::strlen(line),request));
         VariableRateSampleBinding candidate;candidate.sample={new_pcm,32,44100};candidate.reference_note=60;candidate.sample_level_percent=80;
         const auto install=[&](const auto& binding){return player.MidiPlayer().ReplaceSampleBinding(binding);};
@@ -703,7 +762,7 @@ TEST_CASE(HierarchicalWavBrowserConfirmsReadableFallbackAndDirectoriesWithoutWri
     FakePatternSd::files["/BroTracker/Nested"].directory=true;
     FakePatternSd::files["/BroTracker/Nested/tone.wav"].bytes={1};
     FakePatternSd::files["/BroTracker/readme.txt"].bytes={1};
-    WavOpenRequest request;std::strcpy(request.directory,kWavDirectory);request.fallback=true;WavBrowsePage page;
+    WavOpenRequest request;std::strcpy(request.directory,"/BroTracker/Absent");request.fallback=true;WavBrowsePage page;
     CHECK_EQ(ReadWavBrowsePage(backend,request,page),WavDirectoryResult::Ok);
     CHECK_EQ(std::string(page.directory),std::string("/BroTracker"));CHECK_EQ(page.fallback,1u);CHECK_EQ(page.count,1u);CHECK_EQ(page.scanned,2u);CHECK(page.entries[0].kind==WavEntryKind::Directory);
     request.fallback=false;std::strcpy(request.directory,"/BroTracker/Nested");
@@ -715,7 +774,7 @@ TEST_CASE(HierarchicalWavBrowserConfirmsReadableFallbackAndDirectoriesWithoutWri
     CHECK_EQ(ReadWavBrowsePage(backend,request,page),WavDirectoryResult::Ok);CHECK_EQ(std::string(page.directory),std::string("/"));CHECK_EQ(FakePatternSd::rename_calls,0u);
 }
 TEST_CASE(WavBrowserDirectoryRequestAndResourceBoundsAreTransactional) {
-    WavOpenRequest request;const auto valid=std::string("BTSTORE1 WAVOPEN 2 4294967295 0 1 /BroTracker/Samples");
+    WavOpenRequest request;const auto valid=std::string("BTSTORE1 WAVOPEN 2 4294967295 0 1 /Samples");
     CHECK(ParseWavOpen(valid.data(),valid.size(),request));CHECK_EQ(request.request,UINT32_MAX);
     for(const auto line:{"BTSTORE1 WAVOPEN 2 1 0 0 /../bad","BTSTORE1 WAVOPEN 2 1 1 0 /","BTSTORE1 WAVOPEN 2 1 32 1 /","BTSTORE1 WAVOPEN 2 0 0 1 /"}) {
         CHECK(!ParseWavOpen(line,std::strlen(line),request));CHECK_EQ(request.request,UINT32_MAX);

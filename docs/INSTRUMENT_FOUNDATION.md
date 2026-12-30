@@ -80,16 +80,22 @@ already playing retain their source. BTX applies the resource edit after
 the correlated application acknowledgement and requests fresh Sample identity
 and waveform data. Native and imported BTT files use this same path.
 
+Keep confirms the visit. BTX stages live WAV replacements until that confirmation.
+Escape restores the last confirmed state. If BTX terminates or the connection
+drops, Teensy cancels pending preparation and rolls back unconfirmed changes
+using the original binding and source pins. BTX checks the retained Tune before
+settling a lost Keep reply. Discarded changes never enter a save or checkpoint.
+
 Keep waits for visit-end acknowledgement before Save and checkpoint become
 available. Escape restores the original binding and resource reference.
 Rejected or unresolved changes cannot enter a Save or checkpoint. Type and
 parameter mutations remain gated for retained Tunes.
 
 Capable firmware pairs the visit number with a separate BTX process identity.
-The originating process can resume its visit on the same Teensy boot after a
-connection interruption. A new process uses the Pattern recovery menu to
-review and explicitly roll back an abandoned visit. Recovery restores only
-touched instrument bindings. Reconnect leaves the transport and Tune alone.
+A visit ends when its connection is lost. Automatic rollback restores touched
+Instrument bindings and releases their affected voices. The original source
+pins remain until restoration finishes. Reconnect leaves the transport and
+unrelated Tune edits alone.
 See [session continuity](RECONNECT_CONTINUITY.md) for the ownership contract.
 
 When the device rejects a live EDIT or RESTORE before dispatch, it returns the
@@ -325,7 +331,7 @@ and folders on Teensy SD, using the BTX startup chain `/Samples` -> `/BroTracker
 -> `/`. Only missing candidates trigger fallback; an empty directory is valid and
 other SD errors remain visible. It uses the existing bordered list and paging controls. Hosts never browse their local filesystem. Up/Down selects an entry;
 Enter/A opens a folder or chooses a WAV and returns to Instrument, setting only the draft SD-relative
-path (for example `BroTracker/Samples/kick.wav`). Escape, Backspace or B in the
+path (for example `Samples/kick.wav`). Escape, Backspace or B in the
 picker returns to Instrument with the previous draft intact. Escape/B in Instrument
 discards the draft and returns to Pattern with its source cell unchanged.
 
@@ -736,3 +742,35 @@ discontinuous reads. Paused and Stopped acquisition continues with their
 existing bounded credit size. No waveform aggregation runs in the audio callback.
 See [D0041](ARCHITECTURE_DECISIONS.md#d0041--host-responsibilities-and-realtime-authority).
 Hardware timing and underrun margins still require device measurements.
+
+### Deferred short-sample waveform fidelity
+
+The owner observed visually rough Instrument waveforms after importing JOES04.
+The cause remains unverified. Evaluate preferring complete PCM acquisition
+for eligible short samples, with sparse initial acquisition and progressive
+refinement retained for longer samples. Start the evaluation with samples
+around one to two seconds, especially those originating from 8-bit sources.
+
+Base eligibility on actual prepared PCM geometry, including frame count,
+channel count, bytes per frame and estimated transfer cost under the current
+transport limits. Duration and original source bit depth guide test selection.
+Measurements on Windows and dArkOS will determine the final thresholds.
+
+FIT displays the full sample duration even with partial PCM coverage. Complete
+coverage means BTX holds every prepared PCM frame and can evaluate accurate
+per-pixel extrema over each displayed interval. Evaluate sample-level drawing
+where future zoom resolution permits it. Reuse the existing BTX waveform
+acquisition, cache and renderer, and keep waveform processing on BTX.
+Preserve Teensy's realtime playback and refill priority, bounded SD access
+and transport-dependent acquisition limits.
+
+### Binary USB fixtures
+
+The native binary fixtures use the existing Instrument collection and
+binding commits, SD preparation, retained Tune stable-ID map, visit
+rollback, and cooperative Sample Browser audition. They also connect the
+BTX waveform scheduler and cache to the bounded foreground PCM pull
+fixture. The production CDC handlers continue to use their current wire
+format. See the [binary USB Instrument messages](USB_APPLICATION_PROTOCOL.md#instrument-fixture-messages).
+
+Instrument-screen note audition remains separate deferred work.

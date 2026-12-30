@@ -31,3 +31,4 @@ Project documentation is located in the `docs` directory.
 - [TODO List](./TODO_LIST.md)
 
 - [Working-session persistence and reconnect continuity](RECONNECT_CONTINUITY.md)
+- [Binary USB application wire contract](USB_APPLICATION_PROTOCOL.md)

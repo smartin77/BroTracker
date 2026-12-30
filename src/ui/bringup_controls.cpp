@@ -1,5 +1,6 @@
 #include "bringup_controls.h"
 #include "editor_repeat.h"
+#include "pattern_screen.h"
 #include "host_logging.h"
 #include <algorithm>
 #include <sstream>
@@ -246,7 +247,7 @@ void BringUpControls::OpenGeneralBrowser(std::uint32_t now) {
 }
 FileListView BringUpControls::BrowserList()const {
     if(replace_prompt_)return FileListView{};
-    if(recovery_screen_) {FileListView view;view.names={serial_.AbandonedInstrumentVisit()?"Roll back abandoned Instrument visit":"Recover retained host work"};return view;}
+    if(recovery_screen_) {FileListView view;view.names={"Recover retained host work"};return view;}
     return file_browser_.View();
 }
 bool BringUpControls::FileListNavigationAvailable()const {
@@ -295,13 +296,12 @@ void BringUpControls::ClickFileList(int x,int y,bool confirm,std::uint32_t now) 
     if(confirm)Request(BringUpAction::BrowserConfirm,"File browser double-click",now);
 }
 std::string BringUpControls::BrowserText()const {
+    if(recovery_screen_ && saved_recovery_screen_)return serial_.SavedRecoveryText();
     if(tune_save_confirm_)return std::string(tune_save_target_==serial_.BttDestination()?"Save Tune":"Save As")+
         "\n/"+tune_save_target_+"\n\nOK saves this Tune. Cancel keeps the draft.";
     if(replace_prompt_)return std::string(serial_.LiveEditSupported()?"Replace current Sample WAV?\nOld: ":"Replace saved Sample WAV?\nOld: ")+SavedInstrumentPath()+"\nNew: "+replacement_candidate_+(serial_.LiveEditSupported()?"\n\nEnter / A: prepare and apply\nEscape / B: keep current path":"\n\nEnter / A: stage replacement\nEscape / B: keep saved path");
     if(wav_picker_)return !audition_feedback_.empty()?audition_feedback_:
         serial_.WavAuditionError().empty()?file_browser_.Message():serial_.WavAuditionError();
-    if(recovery_screen_ && serial_.AbandonedInstrumentVisit())
-        return recovery_confirm_?"Confirm again to restore the Instrument visit's original bindings.":"Select the abandoned Instrument visit to review rollback.";
     if(recovery_screen_)return recovery_confirm_?"Confirm recovery: replace device RAM with retained host work? Confirm again, or Cancel to keep both unchanged.":"Host work retained. Select recovery to review before replacing device RAM. No pattern file is overwritten.";
     if(browser_saving_)return "Saving pattern; waiting for confirmed result...";
     if(browser_loading_)return serial_.PublicationStatus();
@@ -671,7 +671,7 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
         Log(serial_.MidiDelayStatus());return;
     }
     if(load_save_screen_ && action==BringUpAction::ScreenLeft)action=BringUpAction::BrowserBack;
-    if(serial_.BttMismatch() && !serial_.AbandonedInstrumentVisit() && action==BringUpAction::ScreenLeft && !load_save_screen_ && serial_.MidiRecoveryStopped()) {
+    if(serial_.BttMismatch() && !serial_.SavedRecoveryAvailable() && action==BringUpAction::ScreenLeft && !load_save_screen_ && serial_.MidiRecoveryStopped()) {
         // Do not save an old host draft onto a different device document. Keep
         // the prior durable checkpoint; explicit file confirmation is still required.
         recovery_screen_=false;load_save_screen_=true;browser_initialized_=browser_confirm_=false;show_all_files_=false;
@@ -680,7 +680,18 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
     const bool recovery_available=serial_.RecoveryMenuAvailable();
     // Instrument owns Left for browsing; explicit recovery is entered from Pattern.
     if(action==BringUpAction::ScreenLeft && recovery_available && !load_save_screen_ && !instrument_screen_) {
+        saved_recovery_screen_=serial_.SavedRecoveryAvailable();
+        if(saved_recovery_screen_ && !serial_.BeginSavedRecovery(now))return;
         recovery_screen_=load_save_screen_=true;recovery_confirm_=false;return;
+    }
+    if(recovery_screen_ && saved_recovery_screen_) {
+        if(action==BringUpAction::BrowserConfirm) {
+            if(serial_.ConfirmSavedRecovery(now))saved_recovery_screen_=recovery_screen_=load_save_screen_=false;
+        }else if(action==BringUpAction::BrowserCancel || action==BringUpAction::BrowserBack || action==BringUpAction::ScreenRight) {
+            serial_.CancelSavedRecovery();
+            saved_recovery_screen_=recovery_screen_=load_save_screen_=false;
+        }
+        return;
     }
     if(recovery_screen_) {
         if(action==BringUpAction::BrowserCancel || action==BringUpAction::BrowserBack || action==BringUpAction::ScreenRight) {
@@ -957,6 +968,7 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
         if(!ScreenPending()) {serial_.CancelWavDirectory();wav_collecting_=false;browser_confirm_=false;load_save_screen_=false;screen_status_="";}
         return;
     }
+    if(action==BringUpAction::ScreenUp && PatternCellsBlocked()) return;
     if(action==BringUpAction::ScreenLeft || action==BringUpAction::ScreenUp) {
         if(PatternInputBlocked())return;
         instrument_destination_=action==BringUpAction::ScreenUp;
@@ -1037,6 +1049,14 @@ void BringUpControls::Request(BringUpAction action, const char* source, std::uin
 void BringUpControls::Tick(std::uint32_t now) {
     ControlTraceState trace(*this,"automatic tick/result");
     serial_.Tick(now);
+    const bool handoff=HoldingPatternBrowse() && serial_.TunePatternHandoffPending();
+    if(!serial_.Playing() || serial_.TransportPending() || PatternInputBlocked() ||
+       (!handoff && (!serial_.TuneEditorOwnsActivation() || serial_.UserActionsBlocked())))
+        EndPatternNavigation();
+    // Keep the cadence through handoff. NavigatePattern still admits only
+    // verified edits and targets, and missed repeats carry no work forward.
+    if(held_pattern_navigation_!=PatternNavigation::None && pattern_repeat_.Due(now))
+        (void)NavigatePattern(held_pattern_navigation_,now);
     if(serial_.TakeInstrumentVisitBootLost() && instrument_screen_) {
         wav_picker_=wav_collecting_=replace_prompt_=definition_return_=replacement_return_=false;
         replacement_candidate_.clear();
@@ -1185,4 +1205,134 @@ void BringUpControls::Tick(std::uint32_t now) {
         stop_pending_ = false;
         quit_ = exit_after_stop_;
     }
+}
+
+void BringUpControls::ObserveEditor(LocalPatternEditor& editor) {
+    editor_=&editor;
+    if(!serial_.Playing()) {
+        EndPatternNavigation();
+        pattern_browse_.reset();
+        editor_->FollowPlaybackPage();
+        return;
+    }
+    if(!serial_.TuneEditorOwnsActivation() || serial_.UserActionsBlocked()) {
+        if(!HoldingPatternBrowse() || !serial_.TunePatternHandoffPending()) EndPatternNavigation();
+        return;
+    }
+    if(!pattern_browse_) return;
+    const auto current=serial_.PatternTarget().Activation();
+    if(current && (current->boot!=pattern_browse_->origin.boot ||
+                   current->context!=pattern_browse_->origin.context)) {
+        pattern_browse_.reset();
+        if(!HoldingPatternBrowse()) EndPatternNavigation();
+        return;
+    }
+    const auto* state=serial_.PatternTarget().State();
+    if(!state) return;
+    const auto request=serial_.PatternTarget().Request();
+    using Phase=BroTracker::TargetPhase;
+    const bool settled_without_target=request.request==pattern_browse_->request &&
+        (request.phase==Phase::Rejected || request.phase==Phase::Stale ||
+         request.phase==Phase::Canceled || request.phase==Phase::Busy ||
+         request.phase==Phase::Malformed || request.phase==Phase::Identity ||
+         request.phase==Phase::Timeout || request.phase==Phase::NotOpen);
+    if(!settled_without_target) return;
+    pattern_browse_.reset();
+    if(state->pending && current) {
+        PatternBrowse accepted;
+        if(serial_.ReadTuneTarget(state->pending_pattern,accepted.snapshot.pattern)) {
+            accepted.page={state->pending_pattern,state->entry};
+            accepted.origin=*current;
+            accepted.request=state->pending;
+            accepted.snapshot.version=2;
+            accepted.snapshot.tempo_hundredths=serial_.WorkingTune().Bpm();
+            accepted.snapshot.transfer_id=state->pending;
+            pattern_browse_=std::move(accepted);
+        }
+    }
+    if(!pattern_browse_) editor_->FollowPlaybackPage();
+}
+
+PatternPage BringUpControls::DisplayedPatternPage() const {
+    if(pattern_browse_) return pattern_browse_->page;
+    const auto owned=serial_.OwnedTunePattern();
+    return {owned?owned:serial_.BttPatternId(),editor_?editor_->PageStart():0};
+}
+
+bool BringUpControls::NavigatePattern(PatternNavigation action,std::uint32_t now) {
+    if(action==PatternNavigation::None || !editor_ || !editor_->Ready() || PatternInputBlocked() ||
+       serial_.UserActionsBlocked()) return false;
+    const bool page=action==PatternNavigation::PreviousPage || action==PatternNavigation::NextPage;
+    const bool forward=action==PatternNavigation::NextPage || action==PatternNavigation::NextPattern;
+    if(!serial_.Playing()) return !pattern_browse_ && !page && editor_->SelectPage(forward);
+    if(!serial_.TuneEditorOwnsActivation() || !serial_.WorkingTune().Ready()) return false;
+
+    auto displayed=DisplayedPatternPage();
+    const auto* state=serial_.PatternTarget().State();
+    const bool page_of_pending=page && state && state->pending;
+    if(page_of_pending && !pattern_browse_) displayed={state->pending_pattern,state->entry};
+    const auto& tune=serial_.WorkingTune();
+    const auto rows=[&](std::uint32_t id) {
+        btt::Pattern p;
+        return tune.ReadPattern(id,p)==btt::Result::Ok?unsigned(p.rows):0;
+    };
+    std::optional<PatternPage> next;
+    if(!page) {
+        next=AdjacentPatternPage(tune.PatternList(),displayed,forward,rows);
+    } else if(rows(displayed.pattern)==64 && displayed.first_row==(forward?0u:32u)) {
+        next=PatternPage{displayed.pattern,forward?32u:0u};
+    }
+    if(!next) return false;
+    if(!pattern_browse_ && !page_of_pending && next->pattern==serial_.OwnedTunePattern()) {
+        if(!editor_->BrowsePlayingPage(next->first_row)) return false;
+        temporary_playback_page_=page;
+        return true;
+    }
+
+    serial_.SyncEditor(*editor_,now);
+    const auto origin=serial_.PatternTarget().Activation();
+    if(!origin) return false;
+    PatternBrowse browse;
+    if(!serial_.PrepareTunePatternTarget(next->pattern,next->first_row,*editor_,now,&browse.snapshot.pattern))
+        return false;
+    browse.page=*next;
+    browse.origin=*origin;
+    browse.request=serial_.PatternTarget().Request().request;
+    browse.snapshot.version=2;
+    browse.snapshot.transfer_id=browse.request;
+    browse.snapshot.tempo_hundredths=tune.Bpm();
+    pattern_browse_=std::move(browse);
+    return true;
+}
+
+void BringUpControls::BeginPatternNavigation(PatternNavigation action,std::uint32_t now) {
+    EndPatternNavigation();
+    if(NavigatePattern(action,now) && serial_.Playing()) {
+        held_pattern_navigation_=action;
+        pattern_repeat_.Begin(now);
+    }
+}
+
+void BringUpControls::EndPatternNavigation() noexcept {
+    held_pattern_navigation_=PatternNavigation::None;
+    if(temporary_playback_page_ && editor_) editor_->FollowPlaybackPage();
+    temporary_playback_page_=false;
+}
+
+void BringUpControls::DescribePattern(HostPanelInformation& panel) const {
+    panel.tune_title_state=serial_.TuneTitleStatus();
+    const auto& tune=serial_.WorkingTune();
+    if(!tune.Ready()) return;
+    const auto& patterns=tune.PatternList();
+    const auto displayed=std::find(patterns.begin(),patterns.end(),DisplayedPatternPage().pattern);
+    if(displayed!=patterns.end()) {
+        panel.btt_pattern_id=static_cast<unsigned>(displayed-patterns.begin()+1);
+        panel.btt_displayed_pattern=*displayed;
+    }
+    panel.btt_tempo_hundredths=tune.Bpm();
+    unsigned digits=1;
+    for(auto count=patterns.size();count>=10;count/=10) ++digits;
+    panel.btt_pattern_digits=std::max(2u,digits);
+    panel.browsed_pattern=BrowsedPattern();
+    if(pattern_browse_) panel.browsed_page=pattern_browse_->page.first_row;
 }

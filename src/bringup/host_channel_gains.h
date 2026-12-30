@@ -64,6 +64,18 @@ public:
     }
     bool Synchronized() const noexcept { return Available() && phase_==HostGainPhase::Ready && !desired_valid_ && !current_; }
     bool Sending() const noexcept { return phase_==HostGainPhase::Sending; }
+    const Pcm16ChannelGains& BinaryValue() const noexcept {return frozen_;}
+    void BinaryState(const Pcm16ChannelGains& value,bool settled) noexcept {
+        if(!verified_)state_.next_id=1;
+        if(settled && current_) {
+            if(desired_valid_ && Equal(desired_,frozen_))desired_valid_=false;
+            state_.applied_id=current_;
+            state_.next_id=current_==UINT32_MAX?0:current_+1;
+            phase_=Equal(value,frozen_)?HostGainPhase::Ready:HostGainPhase::Rejected;
+            current_=0;read_needed_=false;
+        } else if(!verified_)phase_=HostGainPhase::Ready;
+        supported_=verified_=true;state_.gains=value;
+    }
     bool NeedsRead(std::uint32_t now) const noexcept {
         return supported_ && read_needed_ && (!read_sent_ || now-read_at_>=1000);
     }

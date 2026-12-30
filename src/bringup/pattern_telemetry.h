@@ -23,6 +23,7 @@ namespace BroTracker
         std::uint32_t rows = 0, channels = 0;
         bool paused = false;
         unsigned version = 1;
+        bool contextual = false;
     };
     constexpr std::size_t kPatternTelemetryLineCapacity = 128;
     // Prefix/version/flags + three maximum uint64 decimals + dimensions + LF/NUL.
@@ -36,9 +37,19 @@ namespace BroTracker
         if (value.rows == 0 || value.rows > kRealtimePatternRowCapacity ||
             value.channels == 0 || value.channels > kRealtimePatternChannelCapacity) return false;
         if (!value.valid) return value.tick == 0 && value.row == 0 && value.loop == 0;
+        if(!value.running && !value.paused) return false;
         const auto absolute_row = value.tick / kTicksPerRow;
-        return (value.running || value.paused) && value.row == absolute_row % value.rows &&
-            value.loop == absolute_row / value.rows;
+        if(value.contextual)
+            return value.version==2 && value.row<value.rows && value.loop<=(absolute_row+32)/value.rows;
+        return value.row==absolute_row%value.rows && value.loop==absolute_row/value.rows;
+    }
+
+    // COMMITTED supplies the new Pattern's origin without changing the POS wire format.
+    inline bool MatchesPatternActivation(const PatternTelemetry& value,std::uint64_t tick,unsigned entry) noexcept {
+        if(!value.valid) return true;
+        if(value.tick<tick || !value.rows || entry>=value.rows) return false;
+        const auto row=value.tick/kTicksPerRow-tick/kTicksPerRow+entry;
+        return value.row==row%value.rows && value.loop==row/value.rows;
     }
 
     // Main-loop only. Validated fixed storage, including LF and terminating NUL.
@@ -59,7 +70,7 @@ namespace BroTracker
     // output unchanged. Bounded length and checked multiply/add prevent overflow;
     // no sscanf, signs, tabs, missing/extra fields or partial field acceptance.
     inline bool ParsePatternTelemetry(const char* line, std::size_t length,
-        PatternTelemetry& output) noexcept
+        PatternTelemetry& output,bool contextual=false) noexcept
     {
         constexpr char prefix[] = "BTPATTERN1 POS ";
         if (!line || length >= kPatternTelemetryLineCapacity || length < sizeof(prefix) ||
@@ -84,7 +95,7 @@ namespace BroTracker
         if (fields[0] > (version == 2 ? 2u : 1u) || fields[1] > 1 || fields[5] > kRealtimePatternRowCapacity ||
             fields[6] > kRealtimePatternChannelCapacity) return false;
         const PatternTelemetry value{fields[0] == 1, fields[1] != 0, fields[2], fields[3], fields[4],
-            static_cast<std::uint32_t>(fields[5]), static_cast<std::uint32_t>(fields[6]), fields[0] == 2, version};
+            static_cast<std::uint32_t>(fields[5]), static_cast<std::uint32_t>(fields[6]), fields[0] == 2, version, contextual};
         if (!ValidPatternTelemetry(value)) return false;
         output = value;
         return true;

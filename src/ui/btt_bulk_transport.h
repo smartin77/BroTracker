@@ -1,7 +1,8 @@
 #pragma once
 #include "serial_transport.h"
 #include "btt_working_tune.h"
-#include "bulk/bulk.h"
+#include "bulk/binary_btt.h"
+#include "bringup/binary_pattern.h"
 #include "bringup/btt_commit_protocol.h"
 #include "bringup/sample_waveform_protocol.h"
 #include "../../tools/btt/foundation.h"
@@ -9,14 +10,31 @@
 #include <string>
 #include <vector>
 
-// Host-only decorator: exactly one native serial owner, legacy until explicit
-// capability-gated entry; all subsequent command/reply traffic is framed TEXT.
+// Host-only decorator. Production owns one binary connection and one native
+// CDC transport. Native fixtures can still exercise the retired text path.
 class BttBulkTransport final:public SerialTransport,private BroTracker::Bulk::Endpoint,
-    private BroTracker::Bulk::Transport,private BroTracker::Bulk::Clock {
+    private BroTracker::Bulk::Transport,private BroTracker::Bulk::Clock,
+    private BroTracker::BinaryBtt::Link::Application {
 public:
     enum class Result {Idle,Pending,Ready,Verified,Released,Failed,Saved,Unconfirmed};
-    explicit BttBulkTransport(std::unique_ptr<SerialTransport>);
+    using FrameReceiver = void (*)(void*, const BroTracker::BinaryUsb::Frame&);
+    explicit BttBulkTransport(std::unique_ptr<SerialTransport>, FrameReceiver = nullptr, void* = nullptr);
+    bool UsesBinaryUsb() const {
+#ifdef BROTRACKER_BTX_BINARY_ONLY
+        return true;
+#else
+        return receiver_ != nullptr;
+#endif
+    }
+    BroTracker::BinaryUsb::Host& BinaryHost() { return binary_host_; }
+    const BroTracker::BinaryUsb::Host& BinaryHost() const { return binary_host_; }
+    BroTracker::BinaryBtt::Link& BinaryLink() { return binary_link_; }
+    BroTracker::BinaryPattern::Packet& BinaryPacket() { return binary_packet_; }
+    bool BinaryTxIdle() const { return binary_packet_.frame.message == BroTracker::BinaryUsb::Message::Invalid; }
     bool Open(FILE*,const char*)override;
+    OpenState RequestOpen(FILE*,const char*) override;
+    OpenState OpenProgress() override;
+    void ResetOpenedLink();
     void Close()override;
     bool Healthy()override;
     int Read(char*,unsigned)override;
@@ -25,7 +43,13 @@ public:
     // Transport loss and a failed download are independent outcomes.
     const char* Error()const override{return lost_?error_.c_str():native_->Error();}
     // Existing credit-independent STOP lane; does not replace an owned TEXT write.
-    bool PriorityStop(){return Framed() && pump_.Stop();}
+    bool PriorityStop(){
+#ifdef BROTRACKER_BTX_BINARY_ONLY
+        return false;
+#else
+        return Framed() && pump_.Stop();
+#endif
+    }
     void Poll(uint32_t now);
     bool Download(const char* boot,uint64_t generation,uint32_t now);
     // Explicit backend-only upload. Naming/commit is separately capability gated;
@@ -44,19 +68,27 @@ public:
     bool CommitSubmitted()const{return commit_sent_;}
     bool CommitUpload(uint32_t,const char*,const BroTracker::BttTargetFacts&,uint32_t now);
     const BroTracker::BttCommitFacts& CommitResult()const{return commit_;}
-    bool UploadActive()const{return uploading_ && (opening_ || pump_.Active() || commit_.state==BroTracker::BttCommitState::Pending);}
+    bool UploadActive()const{return uploading_ && (opening_ || Transfer().Active() || commit_.state==BroTracker::BttCommitState::Pending);}
     Result UploadResult()const{return uploading_?result_:upload_result_;}
     uint64_t UploadRevision()const{return upload_revision_;}
     uint32_t UploadLength()const{return upload_length_;}
     uint32_t UploadRawCrc()const{return upload_raw_;}
     uint32_t UploadBttCrc()const{return upload_btt_;}
-    BroTracker::Bulk::Id UploadOperation()const{return pump_.Operation();}
+    BroTracker::Bulk::Id UploadOperation()const{return Transfer().Operation();}
     bool Negotiate(const char* boot,uint32_t now);
     void CancelDownload();
     Result DownloadResult()const{return result_;}
     const char* DownloadError()const{return error_.c_str();}
-    btt::ReaderOwner TakeCandidate();
-    bool Framed()const{return pump_.LinkMode()==BroTracker::Bulk::Mode::Framed;}
+    std::unique_ptr<const btt::Document> TakeVerifiedCandidate();
+    bool Framed()const{
+#ifdef BROTRACKER_BTX_BINARY_ONLY
+        return binary_link_.Ready();
+#else
+        return UsesBinaryUsb() ? binary_link_.Ready() : pump_.LinkMode()==BroTracker::Bulk::Mode::Framed;
+#endif
+    }
+    bool TransferAdmissionIdle()const{return !Transfer().Active() && !opening_ && !text_pending_ && BinaryTxIdle();}
+    const BroTracker::Bulk::Id& LinkIdentity()const{return Transfer().LinkIdentity();}
     uint32_t VerifiedRawCrc()const{return raw_crc_;}
 private:
     FILE* trace_log_=nullptr;
@@ -64,7 +96,37 @@ private:
     BroTracker::BulkDiagnostic::HostDriver driver_;
     BroTracker::Bulk::Buffers buffers_;
     std::array<uint8_t, BroTracker::kWaveformLineCapacity> text_{};
+#ifndef BROTRACKER_BTX_BINARY_ONLY
     BroTracker::Bulk::Pump pump_{BroTracker::Bulk::Role::Host,buffers_,text_};
+#endif
+    BroTracker::BinaryUsb::Host binary_host_;
+    BroTracker::BinaryBtt::Link binary_link_{binary_host_, buffers_, this};
+    BroTracker::BinaryPattern::Packet binary_packet_{text_.data()};
+    bool binary_open_pending_ = false;
+    FrameReceiver receiver_;
+    void* receiver_context_;
+    bool Receive(const BroTracker::BinaryUsb::Frame& frame) override {
+        if(receiver_)receiver_(receiver_context_, frame);
+        return true;
+    }
+    bool Next(BroTracker::BinaryUsb::Frame& frame) override { frame = binary_packet_.frame; return !BinaryTxIdle(); }
+    void Queued(const BroTracker::BinaryUsb::Frame&) override { binary_packet_.frame = {}; }
+    void Disconnected() override { binary_packet_.frame = {}; }
+    const BroTracker::Bulk::Pump& Transfer() const {
+#ifdef BROTRACKER_BTX_BINARY_ONLY
+        return binary_link_.Transfer();
+#else
+        return UsesBinaryUsb() ? binary_link_.Transfer() : pump_;
+#endif
+    }
+    bool CancelTransfer() {
+#ifdef BROTRACKER_BTX_BINARY_ONLY
+        return binary_link_.Cancel();
+#else
+        return UsesBinaryUsb() ? binary_link_.Cancel() : pump_.Cancel();
+#endif
+    }
+    void PollBinary(uint32_t now);
     BroTracker::Bulk::Id nonce_{},boot_{};
     std::string received_,legacy_,entry_,expected_ready_,error_;
     unsigned read_at_=0,entry_at_=0,text_pending_=0;
@@ -88,7 +150,7 @@ private:
     uint32_t upload_length_=0,upload_raw_=0,upload_btt_=0;
     Result result_=Result::Idle;
     std::vector<uint8_t> bytes_;
-    btt::ReaderOwner candidate_;
+    std::unique_ptr<const btt::Document> candidate_;
     void Fail(const char*);
     void Append(const char*,unsigned);
     int Read(uint8_t* p,unsigned n)override{return driver_.Read(p,n);}

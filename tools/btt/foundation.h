@@ -8,6 +8,7 @@
 #include <utility>
 
 namespace btt {
+inline constexpr unsigned kLegacyVersion=1, kNativeVersion=2, kNativeRows=32;
 enum class Result { Ok, Invalid, Unsupported, Capacity, Io, Backing };
 // Implementations guarantee immutable bytes for their entire owned lifetime.
 // identity() names the underlying storage, including across wrapper objects.
@@ -78,7 +79,7 @@ struct Document {
     unsigned count=0, channels=0;
     uint32_t bpm=0, next_instrument=0, next_pattern=0;
     uint32_t saved_bytes=0, whole_crc=0;
-    uint16_t minor=0;
+    uint16_t major=0, minor=0;
     Status status{};
     bool accepted=false;
 };
@@ -150,7 +151,7 @@ struct NewTune {
     const NewSample* samples=nullptr; unsigned sample_count=0;
     const NewPattern* patterns=nullptr; unsigned pattern_count=0;
 };
-Result WriteTune(Writer&,const NewTune&);
+Result WriteTune(Writer&,const NewTune&,unsigned version=kNativeVersion);
 struct SampleResourceEdit {
     uint32_t instrument_id;
     std::string_view path;

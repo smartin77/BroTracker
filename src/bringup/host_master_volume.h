@@ -26,6 +26,16 @@ public:
         current_=next_>last_?next_:last_+1;last_=current_;frozen_=goal_;sending_=true;attempted_=false;return true;
     }
     bool Sending() const noexcept {return sending_;}
+    unsigned BinaryValue() const noexcept {return frozen_;}
+    void BinaryState(unsigned value,bool settled) noexcept {
+        if(!known_) {next_=1;goal_=value;}
+        if(settled && current_) {
+            if(goal_==frozen_ || uncertain_)goal_=value;
+            next_=current_==UINT32_MAX?0:current_+1;
+            current_=0;sending_=uncertain_=read_=false;
+        } else if(!current_ && goal_==percent_)goal_=value;
+        supported_=known_=true;previous_=percent_=value;
+    }
     void BeforeWrite(std::uint32_t now) noexcept {if(!attempted_){attempted_=true;started_=now;}}
     void LineComplete() noexcept {sending_=false;}
     bool FormatLine(char* p,std::size_t cap,std::size_t& size) const noexcept {

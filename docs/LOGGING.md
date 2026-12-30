@@ -66,6 +66,11 @@ with a diagnostic, rather than silently appearing complete.
 
 ### Teensy wall-clock exchange
 
+The current production path uses the exchange below. Binary USB v2 specifies
+typed clock GET and SET operations for the production cutover. The same RTC,
+clock quality and filesystem calendar rules apply. See
+[the binary transport contract](USB_APPLICATION_PROTOCOL.md#transport-and-telemetry-fixtures).
+
 Production firmware advertises `BTCLOCK1 CAP 1` on HELLO. BTX queries with
 `BTCLOCK1 GET 1 <id>` and receives
 `BTCLOCK1 STATE 1 <id> <connection> <utc-seconds> <quality>`.

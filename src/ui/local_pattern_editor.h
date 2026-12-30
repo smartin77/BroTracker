@@ -50,7 +50,7 @@ class LocalPatternEditor
 public:
     void Sync(const std::optional<LivePlaybackView>& live) noexcept
     {
-        if (!live) { ClearCaptured(); instrument_cycle_empty_=false; ready_=false; locked_=false; playing_=false; ChangePage(0); baseline_={}; draft_={}; return; }
+        if (!live) { ClearCaptured(); FollowPlaybackPage(); instrument_cycle_empty_=false; ready_=false; locked_=false; playing_=false; ChangePage(0); baseline_={}; draft_={}; return; }
         if (ready_) { ObservePlayback(live); return; }
         const auto display = ResolvePatternDisplay(live);
         if (!display.device_pattern) return;
@@ -118,6 +118,25 @@ public:
         cursor_=cursor;
         ChangePage((cursor.row / PatternGrid::visible_rows) * PatternGrid::visible_rows);
     }
+    bool BrowsePlayingPage(unsigned first_row) noexcept {
+        if(!ready_ || !UsesPlayingPage() || first_row>=draft_.active_rows ||
+           first_row%PatternGrid::visible_rows || first_row==first_row_) return false;
+        browse_playing_page_=true;
+        RestorePageCursor(cursor_,first_row);
+        return true;
+    }
+    void FollowPlaybackPage() noexcept { browse_playing_page_=false; }
+    // A verified activation supplies the destination page independently of
+    // the source cursor's absolute row and of playback highlighting.
+    void RestorePageCursor(EditCursor cursor,unsigned first_row) noexcept {
+        if(!ready_ || first_row>=draft_.active_rows || first_row%PatternGrid::visible_rows) return;
+        const auto relative=cursor.row%PatternGrid::visible_rows;
+        cursor.row=cursor.header?0:std::min(first_row+relative,unsigned(draft_.active_rows)-1);
+        cursor.channel=std::min(cursor.channel,unsigned(draft_.active_channels)-1);
+        if(cursor.field!=EditField::Note && cursor.field!=EditField::Instrument) cursor.field=EditField::Note;
+        cursor_=cursor;
+        ChangePage(first_row);
+    }
     const BroTracker::RealtimePattern* Draft() const noexcept { return ready_ ? &draft_ : nullptr; }
     std::optional<LocalNoteOffTiming> OffTiming(unsigned row, unsigned channel) const noexcept
     {
@@ -137,6 +156,7 @@ public:
     // Clear edit/history context; file Load can retain the current cursor for Sync to clamp.
     void ResetContext(bool retain_cursor=false) noexcept {
         ClearCaptured();
+        FollowPlaybackPage();
         instrument_cycle_empty_=false; ready_=locked_=playing_=false; ChangePage(0); baseline_={}; draft_={}; if(!retain_cursor)cursor_={}; history_.Clear();
     }
     bool CanUndo() const noexcept { return ready_ && !locked_ && history_.CanUndo(); }
@@ -382,8 +402,10 @@ private:
         first_row_ = first_row; ++page_revision_; instrument_cycle_empty_=false;
     }
     void ObservePlayback(const std::optional<LivePlaybackView>& live) noexcept {
-        playing_ = live && live->telemetry_available && live->position.running && !live->position.paused;
-        if(!playing_) return;
+        playing_ = live && (live->device_playing ||
+            (live->telemetry_available && live->position.running && !live->position.paused));
+        if(!playing_) { FollowPlaybackPage(); return; }
+        if(browse_playing_page_) return;
         const auto display=ResolvePatternDisplay(live);
         // Follow only validated, fresh telemetry for this same selected Pattern.
         if(!display.playback_highlight || !display.device_pattern ||
@@ -396,7 +418,7 @@ private:
     }
     unsigned first_row_=0;
     std::uint32_t page_revision_=0;
-    bool playing_=false;
+    bool playing_=false,browse_playing_page_=false;
     // Input interaction only: an empty reached by cycling is not fresh field entry.
     bool collection_supported_=false,collection_known_=false;unsigned collection_count_=0;
     bool instrument_cycle_empty_ = false;

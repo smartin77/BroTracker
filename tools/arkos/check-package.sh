@@ -35,16 +35,19 @@ done
 cmp "$repo/third_party/nanosvg/LICENSE.txt" "$package/licenses/NanoSVG.txt"
 cmp "$repo/third_party/stb/LICENSE.txt" "$package/licenses/stb_image.txt"
 cmp "$repo/tools/arkos/launch.sh" "$package/launch.sh"
-# Test the shipped executable's embedded protocol, in addition to ARM64 functional tests.
-strings "$package/BroTrackerTerminal" | grep -F 'BTINS1 EDIT 3 %u %u 2 %u' >/dev/null
-if strings "$package/BroTrackerTerminal" | grep -F 'BTMIDI1 SET 1 %u' >/dev/null; then
-    echo 'Obsolete terminal-wide MIDI channel command in delivery' >&2
-    exit 1
-fi
-python3 - "$package" "$repo" <<'PY'
+bash "$repo/tools/arkos/check-terminal-protocol.sh" "$package/BroTrackerTerminal"
+python3 -I - "$package" "$repo" <<'PY'
 import hashlib, json, sys
 from pathlib import Path
 p=Path(sys.argv[1]); repo=Path(sys.argv[2]); manifest=json.loads((p/'bridge-clicks-artifacts.json').read_text())
+required_sources = {
+    'src/ui/bringup_serial.cpp', 'src/ui/bringup_serial.h',
+    'src/bulk/binary_usb.cpp', 'src/bulk/binary_usb.h',
+    'src/bulk/binary_btt.cpp', 'src/bulk/binary_btt.h',
+    'src/bringup/binary_transport.cpp', 'src/bringup/binary_transport.h',
+}
+assert required_sources <= manifest['source_sha256'].keys(), (
+    'Missing binary USB source provenance', required_sources - manifest['source_sha256'].keys())
 for name,digest in manifest['sha256'].items():
     assert hashlib.sha256((p/name).read_bytes()).hexdigest()==digest, name
 for name,digest in manifest['source_sha256'].items():
@@ -53,5 +56,5 @@ for name,digest in manifest['assets_sha256'].items():
     data=(p/name).read_bytes()
     if Path(name).suffix in ('.json','.btf'): data=data.replace(b'\r\n',b'\n')
     assert hashlib.sha256(data).hexdigest()==digest, name
-print('Packaged ARM64 identities, required assets, Git visibility and MIDI protocol capability verified')
+print('Packaged ARM64 identities, required assets, Git visibility and binary USB provenance verified')
 PY

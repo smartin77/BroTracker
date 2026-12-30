@@ -1,4 +1,5 @@
 #pragma once
+#include "bringup/binary_transport.h"
 #include "bringup/wall_clock.h"
 #include <chrono>
 #include <ctime>
@@ -43,7 +44,10 @@ inline OsClockSample ReadOsClock() {
 
 class HostWallClock {
 public:
-    void Disconnect() { phase_=Phase::Idle; supported_=false; have_baseline_=false; attempted_=false; }
+    void Disconnect() {
+        phase_=Phase::Idle; supported_=false; have_baseline_=false; attempted_=false;
+        binary_request_=0; binary_epoch_=0;
+    }
     void Advertise() { supported_=true; }
     bool NeedsSet() const { return phase_==Phase::Set; }
     template<class Reader>
@@ -52,10 +56,7 @@ public:
         if(phase_!=Phase::Idle && now-at_>=kClockExchangeMs)phase_=Phase::Idle;
         if(phase_==Phase::Query || phase_==Phase::Ack)return 0;
         if(phase_==Phase::Idle) {
-            if(attempted_ && now-polled_<(have_baseline_?2000u:10000u))return 0;
-            attempted_=true;polled_=now;
-            const auto sample=read();
-            if(have_baseline_ && !ClockChanged(sample,now))return 0;
+            if(!Poll(now,read))return 0;
             if(sequence_==UINT32_MAX)return 0;
             const auto size=std::snprintf(line,capacity,"BTCLOCK1 GET 1 %lu\n",(unsigned long)(sequence_+1));
             if(size<=0 || std::size_t(size)>=capacity)return 0;
@@ -69,8 +70,7 @@ public:
             (unsigned long)sequence_,(unsigned long)generation_,(unsigned long)(sample.milliseconds/1000),
             unsigned(sample.quality),unsigned(sample.offset+kClockOffsetLimit));
         if(size<=0 || std::size_t(size)>=capacity)return 0;
-        submitted_=sample;submitted_at_=now;
-        phase_=Phase::Ack;at_=now;
+        Submitted(sample,now);
         return size;
     }
     bool Response(std::string_view line) {
@@ -84,10 +84,73 @@ public:
         }
         if(phase_==Phase::Ack && (parse("BTCLOCK1 ACK ") || parse("BTCLOCK1 KEPT ")) &&
            fields[2]==generation_) {
-            baseline_=submitted_;baseline_at_=submitted_at_;have_baseline_=true;
-            phase_=Phase::Idle;return true;
+            Confirmed();return true;
         }
         return false;
+    }
+
+    template<class Reader>
+    bool BinaryCommand(BinaryUsb::Host& host, BinaryTransport::Packet& packet,
+                       std::uint32_t now, Reader read) {
+        using namespace BinaryTransport;
+        const auto epoch=host.ReadyEpoch();
+        if(binary_epoch_!=epoch) {
+            Disconnect();
+            binary_epoch_=epoch;
+        }
+        if(!epoch)return false;
+        if(phase_!=Phase::Idle && now-at_>=kClockExchangeMs) {
+            if(binary_request_)host.FinishPattern(binary_request_);
+            binary_request_=0;
+            phase_=Phase::Idle;
+        }
+        if(phase_==Phase::Query || phase_==Phase::Ack)return false;
+        const bool setting=phase_==Phase::Set;
+        if(!setting && !Poll(now,read))return false;
+        OsClockSample sample;
+        BinaryTransport::Command command{setting?Operation::ClockSet:Operation::ClockGet};
+        if(setting) {
+            sample=read();
+            if(!sample.valid) { phase_=Phase::Idle; return false; }
+            command.clock={sequence_, std::uint32_t(sample.milliseconds/1000),
+                           sample.quality, std::uint16_t(sample.offset+kClockOffsetLimit)};
+        }
+        const auto id=host.IssuePattern();
+        if(!id)return false;
+        if(!WriteCommand(host,packet,id,command)) {
+            host.FinishPattern(id);
+            return false;
+        }
+        binary_request_=id;
+        if(setting)Submitted(sample,now);
+        else {
+            sequence_=id;
+            phase_=Phase::Query;
+            at_=now;
+        }
+        return true;
+    }
+
+    bool BinaryRequestPending() const { return binary_request_ != 0; }
+    void CancelUnsentBinaryRequest(BinaryUsb::Host& host, BinaryUsb::RequestId staged) {
+        if (!staged || staged != binary_request_) return;
+        host.FinishPattern(staged);
+        Disconnect();
+    }
+
+    bool BinaryResponse(BinaryUsb::Host& host,const BinaryUsb::Frame& frame) {
+        using namespace BinaryTransport;
+        if(!binary_request_ || binary_epoch_!=host.ReadyEpoch())return false;
+        const bool queried=phase_==Phase::Query;
+        ClockReply reply;
+        if(!ReadClockReply(host,frame,binary_request_,
+                           queried?Operation::ClockGet:Operation::ClockSet,reply))
+            return false;
+        binary_request_=0;
+        if(queried && reply.result==ClockResult::State)phase_=Phase::Set;
+        else if(reply.result==ClockResult::Applied || reply.result==ClockResult::Kept)Confirmed();
+        else phase_=Phase::Idle;
+        return true;
     }
 private:
     enum class Phase { Idle, Query, Set, Ack };
@@ -97,8 +160,30 @@ private:
         return correction>=2000 || correction<=-2000 || sample.offset!=baseline_.offset ||
             sample.quality!=baseline_.quality;
     }
+    template<class Reader>
+    bool Poll(std::uint32_t now,Reader& read) {
+        if(attempted_ && now-polled_<(have_baseline_?2000u:10000u))return false;
+        attempted_=true;
+        polled_=now;
+        const auto sample=read();
+        return !have_baseline_ || ClockChanged(sample,now);
+    }
+    void Submitted(const OsClockSample& sample,std::uint32_t now) {
+        submitted_=sample;
+        submitted_at_=now;
+        phase_=Phase::Ack;
+        at_=now;
+    }
+    void Confirmed() {
+        baseline_=submitted_;
+        baseline_at_=submitted_at_;
+        have_baseline_=true;
+        phase_=Phase::Idle;
+    }
     OsClockSample baseline_{},submitted_{};
     std::uint32_t sequence_=0,generation_=0,at_=0,polled_=0,baseline_at_=0,submitted_at_=0;
+    BinaryUsb::ConnectionSessionId binary_epoch_=0;
+    BinaryUsb::RequestId binary_request_=0;
     Phase phase_=Phase::Idle;
     bool supported_=false,have_baseline_=false,attempted_=false;
 };

@@ -1841,9 +1841,11 @@ playback implementation or changes to the native-rate baseline.
 
 ## D0056 — Pattern Length and Playback Flow
 
-Each pattern has its own stored length: 16, 32 or 64 rows. The tune provides a
-default length of 32 rows for newly created patterns; changing that default does not resize
-existing patterns. Stored length is distinct from playback flow and from the
+The current engine and file formats support stored lengths of 16, 32 or 64
+rows per Pattern, including mixed-length Tunes. The BTX host default for
+blank Pattern creation is 32 rows and leaves existing Patterns intact.
+[D0063](#d0063---fixed-32-row-native-patterns) defines the future
+native Tune authoring rule. Stored length is distinct from playback flow and from the
 number of rows visible in the UI. Row numbering remains a presentation choice
 per [D0016](#d0016---pattern-row-numbering), with zero-based internal indices.
 
@@ -1859,7 +1861,7 @@ order entry and destination row; exact combination rules remain pending.
 These FX do not resize patterns or delete skipped events. For example, a stored
 64-row pattern with a break on displayed row 16 (decimal one-based) plays its first
 16 rows before continuing elsewhere, retaining all 64 stored rows. Break also
-permits shorter played sections, such as 12 rows within a stored 16-row pattern.
+permits shorter played sections, such as 12 rows within a stored 32-row Pattern.
 
 Keep four rows per quarter note per
 [D0029](#d0029---timing-model-and-microtiming). Variable pattern length does not
@@ -1872,18 +1874,73 @@ decision does not adopt an external format's FX encoding or combination rules.
 The owner-approved [Pattern navigation/playback contract](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented)
 is the canonical UI specification: fixed 32-row pages, independent edit/playback
 positions, state-specific arrows and PgUp/PgDn, one pending Pattern target with
-selected-page entry and a four-row lock from actual transition, and display-only
-Tune POS browsing until the playing POS completes. Teensy remains authoritative
-for timing/transitions; BTX handles UI/preparation. No new protocol is specified.
+independent page selection, and display-only Tune POS browsing until the
+playing POS completes. Teensy remains authoritative for committed transitions.
+BTX handles UI and preparation.
+
+Use state-based transition protection to prevent inconsistent playback and UI
+state during accelerated Pattern browsing. Keep displayed, playing and pending
+Pattern contexts distinct. Maintain one accepted pending target that a newer
+accepted request can replace. During unresolved playback-context handover,
+ignore additional Pattern-change requests without queuing them. Release
+protection when the new playback context is consistent and confirmed.
+Realtime playback and ordinary editing continue. Apply the same protection
+in either navigation direction, at any Pattern distance and for either entry
+page.
+
+Retire the fixed four-row lock as the preferred design, subject to successful
+qualification of state-based protection during production integration.
+Production integration will define the handshake and protocol and qualify
+accelerated browsing. If state-based protection proves insufficient, consult
+the owner before adopting another lock policy.
 
 D0054 remains unchanged: Continue replays the beginning of the reported paused
 row with its loop index and exactly-once commands. Returning the display to the
 original paused playback Pattern/page is intended UI behavior consistent with
 D0054, not an implemented claim. Editor browsing never selects the resume point.
 Live mode and explicit Play Page remain separate deferred proposals; 16-row UI
-work is deferred without removing format support. Unspecified browsing order,
-lock/input and Pause interaction policies require owner review as listed in the
-canonical contract.
+work is deferred. Existing format support remains. The canonical contract
+lists held-input, release-barrier and cross-Pattern Pause UI details still
+requiring qualification or decisions.
+
+### Prepared Pattern transition foundation
+
+The realtime foundation, production handoff and capability-gated USB target
+delivery are implemented. The production controller validates foreground
+snapshots and preserves the originating playback context in ordered edit and
+transition feedback. A new activation creates a new context even when it
+targets the same Pattern. BTX binds confirmed activations to stable Pattern
+IDs in the working Tune, with separate target request and Pattern revision
+records. It preserves outgoing edits under their original Pattern ID and
+binds the editor to the incoming Pattern after matching contextual readback.
+When the confirmed incoming activation still carries the committed target
+revision and the local Pattern has a newer revision, BTX may send that revision
+once as a fresh contextual edit. Verified application releases the handoff.
+Ambiguity retains the draft and protection. Navigation and Tune sequencing
+remain deferred.
+
+The realtime player finishes the stored Pattern independently of the visible
+page. It holds one prepared target. A newer accepted request replaces it and a
+rejected request preserves it. Entry is at internal row 0 or, for a 64-row
+Pattern, row 32. Skipped rows contribute neither commands nor logical instrument
+selections. Local loop index starts at zero on either page. The first natural
+wrap starts at row zero with loop index one.
+
+The global timeline continues across the boundary. Due outgoing EndOfPosition
+OFF commands precede incoming row commands. Sounding Sample, Synth and MIDI
+voices, logical instrument selections, mute and gain carry forward under the
+existing musical command rules. Pending tempo follows the existing row-boundary
+order. Pause retains the target and Continue follows D0054. STOP cancels the
+target and resets playback of the active Pattern.
+
+Successful render commit makes the transition actual and publishes an internal
+occurrence. Internal foreground preparation supports a staged working edit
+and a prepared target together. A valid edit cancels an incompatible target.
+When their application boundaries coincide, the accepted edit belongs to
+the outgoing Pattern and the target starts from actual inherited playback state.
+See [Scheduler](SCHEDULER.md#prepared-pattern-transitions) for ownership and
+editing behavior. PAT and TUN both require realtime editing. LIVE arrangement
+remains a separate mode proposal.
 
 ### Approved playback modes and transitions
 
@@ -1901,8 +1958,8 @@ preserved playback POS, wrapping to POS 01 as needed.
 Use authoritative playback context for these transitions. Browsed PAT/POS
 display context does not determine the transition source or destination. Teensy
 owns realtime timing and transitions. BTX owns UI and preparation. Existing
-approved PAT/POS browsing, selected-page entry, and the four-row display lock on
-Pattern switching still apply. Continue follows D0054.
+approved PAT/POS browsing and selected-page entry still apply. Pattern switching
+uses the state-based protection above. Continue follows D0054.
 
 Pending mode request behavior, interactions with Pause and overlapping
 transitions, and pending-mode indication require separate owner decisions. See
@@ -1914,9 +1971,6 @@ the [mode controls and header](UI_SCREEN_MAP.md#playback-mode-controls-and-heade
 - Conflict resolution for multiple flow commands on one row.
 - Invalid destination handling.
 - Configurable Stop At End behavior. Default Tune looping and POS wrap are approved.
-- Sounding audio/MIDI notes, instrument continuation and deferred EndOfPosition
-  OFF handling at transitions. Interaction with paused current-row replay per
-  [D0054](#d0054---paused-pattern-row-replay) must also be defined.
 - Live length changes, resizing/data retention and undo semantics.
 - Remaining navigation interactions listed in the approved contract; fixed pages
   and the state-specific browsing lifecycle are decided, not scrolling.
@@ -1926,8 +1980,11 @@ the [mode controls and header](UI_SCREEN_MAP.md#playback-mode-controls-and-heade
 The earlier 16-row capacity note is superseded by current bounded 64-row support
 and the 32-row default fixture/display. Single-pattern looping remains the runtime
 baseline. Single-Pattern paging and editing are implemented and physically accepted by
-the owner. Multi-Pattern transitions, Tune sequencing, playback mode selection
-and transitions, and flow FX remain future work.
+the owner. The internal prepared transition player supports working and paused
+editing with a pending target and after row-0 or row-32 entry. Native regressions
+cover slot coordination and continuation. Production multi-Pattern delivery,
+Tune sequencing, playback mode selection and transitions, and flow FX remain
+future work.
 
 ## D0057 — Host Configuration and Safe Recovery
 
@@ -1936,9 +1993,9 @@ manual `[audio] output=bridge/pt8211/audio_shield` extension requests the Teensy
 route through serial negotiation; it is not a host playback-device selector.
 See `TEENSY_AUDIO_ARCHITECTURE.md` for precedence and restart requirements.
 Built-in defaults are always available: schema version 1 and new-pattern length
-32 rows per D0056. Supported lengths are 16, 32 and 64. This exposes a default for
-future creation; it does not resize existing patterns, change the 16-row device
-fixture/realtime capacity or implement project creation.
+32 rows. The current host creation preference accepts 16, 32 and 64 rows and
+leaves existing Patterns intact. The approved future native geometry is fixed
+under [D0063](#d0063---fixed-32-row-native-patterns).
 
 Windows and ArkOS resolve `config/config.ini` beside the loaded executable using
 SDL_GetBasePath, independent of launch working directory (location corrected
@@ -1968,6 +2025,27 @@ failure must not block startup, transport or existing input controls. Configurab
 input mappings, profile identification and final handheld/keyboard bindings remain
 future work; this foundation reserves no controls.
 
+
+### Approved future BTX-local runtime overrides
+
+System Settings, reached through Info, will apply validated BTX-local runtime
+overrides above `config/config.ini`, which takes precedence over built-in
+defaults. Preserve the INI file unchanged. Save overrides alongside normal
+session persistence in a separate local BTX file. Restore them at subsequent
+startup of the same installation. This state belongs to that BTX installation
+and platform. It stays outside portable Tune and Teensy SD session data and
+does not synchronize automatically across platforms.
+
+Future controls remove individual overrides or reset all overrides to the
+underlying configuration. Keep existing validation and require safe
+initialization or restart for startup-only changes. `--safe-config` bypasses
+both the INI and runtime overrides. File name, schema, persistence timing,
+eligible settings and implementation remain deferred.
+
+The planned `keep_session_forever=false` directive controls Session validity
+after an explicit save. Its behavior and activation rules are defined in
+[D0069](#d0069---session-validity-and-lifecycle). The current configuration
+schema does not accept this directive.
 
 ## D0058 - BTX Logging Modes and Startup Log Retention
 
@@ -2095,3 +2173,253 @@ requires half the SD streaming payload bandwidth of stereo.
 Agree on final mixing gain options, clipping and phase handling, destination
 naming, and instrument reassignment before implementation. This decision
 records design only.
+
+## D0062 - Uniform Pattern length within a Tune
+
+Historical decision. Superseded by [D0063](#d0063---fixed-32-row-native-patterns).
+
+A future native Tune will have one configured Pattern length in Project/Tune
+settings. All its Patterns will use that length. Users will choose 32 or 64
+rows for the Tune as a whole. A 16-row Tune setting remains deferred.
+
+Future length conversion follows these rules.
+
+- **64 to 32 rows.** Split each Pattern into two consecutive 32-row Patterns.
+  Replace each corresponding Order List reference with the ordered pair,
+  including every repeated occurrence.
+- **32 to 64 rows.** Keep each Pattern's original 32 rows and leave rows
+  33–64 empty. Neighboring Patterns remain separate.
+
+Future Pattern Break provides shorter effective playback within the common
+stored length, as described in [D0056](#d0056--pattern-length-and-playback-flow).
+Detailed conversion rules, stable identity handling, 16-row conversion, FX
+references and data-protection workflows belong to the future Project/Tune
+settings design. Import normalization and migration of mixed-length Tunes
+require separate decisions.
+
+The current engine, file formats, import behavior, runtime validation and
+navigation retain their mixed-length capabilities and regression coverage.
+Playback scheduling remains as implemented.
+
+## D0063 - Fixed 32-row native Patterns
+
+All native Patterns will contain exactly 32 stored rows. Project and Tune
+share this fixed geometry. Future implementation stages remove variable
+stored length and Pattern paging from native authoring and playback.
+Future playback-flow FX such as Pattern Break provide shorter effective
+playback. The current implementation retains its mixed lengths and paging
+until those stages land.
+
+At four rows per quarter note, a Pattern spans two bars in 4/4. The geometry
+supports sequencer-oriented composition and realtime editing, with reusable
+Patterns and variations arranged through the Order List. Matching geometry
+simplifies whole-Pattern and single-channel Copy/Paste in BTX and reduces
+Teensy memory and implementation complexity. A 32-row by 16-channel Pattern
+has the same cell payload capacity as 64 rows by eight channels. Realtime
+channel scaling and optional PSRAM require separate evaluation. Preserve
+eight-channel operation without PSRAM.
+
+### Fixed-32 PAT playback and display
+
+The active Pattern loops until another prepared target commits or transport
+pauses or stops. A PAT change selects one replaceable pending transition
+target. Teensy completes the current Pattern first. The latest successfully
+accepted target takes precedence. If a newer selection is still being
+prepared at the boundary, Teensy uses the previous accepted compatible
+target if available, or continues the active Pattern. Playback never waits
+for BTX or USB. Preserve state-based handoff protection, realtime editing,
+voice continuation, authoritative Teensy timing and the paused-row replay
+contract in D0054. A fixed four-row lock remains outside this contract.
+
+PAT identifies the displayed Pattern. Invert its label and value using the
+existing playback-mode colors only while the displayed Pattern is actually
+playing. An uncommitted browsed or accepted target has no playing inversion.
+Both highlights are 20 logical pixels high and vertically centered, with two
+logical pixels of the original header background at the top and bottom.
+Remove page suffixes when fixed-32 navigation is implemented.
+
+### BTT and migration
+
+Updating the unpublished native BTT schema for fixed 32 rows is approved.
+Evaluate making the row count implicit. Keep legacy decoding as needed for
+migration tooling. Permanent legacy realtime compatibility is outside the
+target architecture.
+
+Split every 64-row Pattern into two independent 32-row Patterns. Keep its
+stable ID for the first half and allocate a fresh ID for the second half.
+Replace every Order List occurrence with the ordered pair, including repeated
+occurrences. Update existing project Tunes and the MOD importer in future
+tasks. Protect source data and retained sessions during migration, and defer
+16-row migration until appropriate playback-flow FX exist.
+
+Fixed-32 PAT intentionally loops only the selected 32-row Pattern. Migration
+can proceed before TUN playback. Full converted arrangement playback requires
+future POS sequencing.
+
+### Resource verification
+
+The production-profile ARM ELF used in the analysis measured 128,832 bytes
+of static DTCM and 223,552 bytes of static RAM2. The modeled reduction from
+shrinking nine eight-channel Pattern copies is 6,912 payload bytes of DTCM.
+That reduction remains an estimate until a fixed-32 build is linked. CPU,
+Flash, ITCM bank recovery and wider-channel feasibility remain unverified.
+
+## D0064 - Session persistence and explicit recovery
+
+Realtime playback and STOP keep priority. Use bounded foreground work and
+reuse existing buffers and transfer mechanisms. Avoid disproportionate
+memory, CPU, storage and protocol costs to guarantee preservation of
+uncheckpointed changes.
+
+STOP is the primary checkpoint trigger. Normal BTX shutdown is the secondary
+trigger. Closing during playback requests STOP first, waits for acknowledged
+settlement, reconciles the working state, confirms the checkpoint and releases
+ownership before exit. A still-valid, unchanged checkpoint is reused without an
+SD write or rollback rotation. Checkpoint work stays outside the audio callback.
+Other automatic triggers are secondary and can be optimized separately.
+
+System consistency and recoverability take precedence over guaranteed
+preservation of uncheckpointed work. Unexpected failures can lose unsaved
+changes. BTX must report unresolved normal shutdown and must never silently
+replace a live Tune. If ordinary ownership adoption is unavailable, an
+explicit recovery may replace the stopped live context with the verified
+canonical checkpoint. Show the saved Tune and PAT and warn about unsaved
+changes before OK or Cancel. Cancel keeps the live context. OK uses the
+existing stopped Tune admission and checked activation path.
+
+Preserve checkpoint integrity checks, canonical and rollback data, and
+unrelated ownership and mutation safeguards.
+
+On binary BTX startup, the confirmed saved session supplies the working
+Tune. The existing checked runtime readback verifies that working state.
+The published playback baseline may differ after realtime edits.
+
+## D0065 - Diagnostic logging and performance measurement
+
+Optional Debug logging may add measurable host processing and communication
+overhead. This cost is acceptable when users can disable Debug for normal
+operation. Diagnostics must preserve Teensy realtime playback and bounded
+work in realtime paths. Record the active logging level in performance results
+and compare equivalent logging configurations when reporting gains.
+
+The Windows startup measurements show lower editor-ready times in optimized
+normal-logging runs than in optimized Debug runs. The measured startup
+improvement uses matched Debug runs. The observed timings describe those
+test runs and do not set performance targets.
+[Windows startup measurements](../_backyard/windows-btx-startup-optimization/REPORT.md)
+
+## D0066 - Direct named Tune Save with one backup
+
+The owner approved one previous valid version for a named BTT Save or Save As
+overwrite. After validating the existing destination against the expected
+baseline, Teensy retires any validated older backup and renames the current
+file to the same path with `.previous` appended. It opens the destination
+for direct writing only after the rename succeeds. A failed write leaves the
+backup intact. An incomplete destination cannot replace the backup on retry.
+An unreadable or invalid backup blocks rotation so that an unrelated or
+uncertain file is preserved.
+
+This uses one rename, with no staged payload, file copy, additional permanent
+buffer, automatic restoration, or version history. Pattern export remains a
+direct write without automatic backup. The canonical session and its existing
+single rollback remain independent.
+
+## D0067 - 64-bit binary USB connection identity
+
+Use the version 2.0 binary envelope with a 64-bit Connection Session ID and
+a 16-byte header. The device allocates a fresh ID on open from the sequence
+seeded by its hardware-generated Boot ID. The mutual handshake binds the
+connection ID to the full Boot ID and the host's attempt nonce. Ordinary
+payloads omit the Boot ID. Reboot detection and application ownership and
+recovery checks still use the full Boot ID where needed.
+
+The Connection Session ID identifies one CDC connection. Request retirement
+and asynchronous result delivery use the full ID alongside the 32-bit request
+ID. Saved Tune lineage, Pattern activation, transfer operation identity and
+restart ownership retain their own scopes. CRC, COBS and the dedicated STOP
+lane remain part of the link. Production switches only at the coordinated
+binary cutover.
+
+Keep the device-assigned sequence independently of the host nonce. A replayed
+HELLO would otherwise reproduce the old connection ID. Its recorded
+STATE_PROBE would then still match on the same boot. The device sequence
+uses the existing connection ID field, with no additional buffer, random
+read per open, or audio-path work.
+
+## D0068 - Confirmed consistency takes precedence over transient recovery
+
+System consistency and realtime performance take precedence over recovering
+transient, unconfirmed user edits. Losing unconfirmed work is acceptable
+when preserving it would introduce disproportionate resource costs,
+complexity, recovery delays or failure modes. Confirmed edits and persisted
+Tune and session data remain protected according to existing policies.
+
+Keep confirms an Instrument visit. BTX stages live Instrument changes until
+Keep. Escape and loss of the BTX connection restore the last confirmed state
+using the existing device rollback snapshot and source pins. Normal close
+continues to require visit settlement before checkpointing. When a Keep reply
+is lost, BTX uses the existing read-only Tune verification before it accepts
+or saves the staged Instrument changes. Discarded changes never enter a
+checkpoint or named Tune save.
+
+## D0069 - Session validity and lifecycle
+
+This owner-approved policy is for future implementation. The current
+persistence, startup and configuration behavior remains in effect.
+
+### Activation and replacement
+
+Opening a Project activates a Session. New Tune and loading an existing
+Tune start with no active Session for that Tune. The first actual musical
+edit or confirmed Instrument modification activates a Session. Merely
+opening, browsing or playing a Tune, moving the editor cursor, or changing
+the displayed position leaves Session activation unchanged.
+
+Track the editing cursor from the first actual Note or FX event write in
+the Pattern screen. This applies even when a Project open or an Instrument
+confirmation activated the Session earlier. Once active, the Session
+retains its applicable workspace state and confirmed unsaved musical changes.
+
+New Tune, loading another Tune, and opening another Project replace the
+preceding Session according to the incoming context's activation rules.
+
+### Saved content and workspace state
+
+A saved Project or Tune contains its musical content. Channel mute, the
+editing cursor, and current playback or browsing POS and PAT selection
+belong to the Session. Loading a saved Project or Tune starts at
+`POS:01` and `PAT:01` with all channels unmuted. A valid Session also
+restores its mute state, eligible editing cursor, current POS and PAT,
+and confirmed unsaved musical changes.
+
+### Explicit save
+
+The planned configuration directive defaults to
+`keep_session_forever=false`. Both values use the same activation rules.
+
+- With `false`, a successful explicit Project or Tune save invalidates
+  the Session and leaves the current Project or Tune open. A subsequent
+  musical edit or confirmed Instrument modification activates a new
+  Session.
+- With `true`, an already active Session stays valid after an explicit
+  save. Reopening BTX restores that Session and its workspace state.
+  Saving or loading a Tune without an activating edit leaves an inactive
+  Session inactive.
+
+### Startup, recovery and write policy
+
+Restore a valid Session at startup. When none is valid, start with an
+empty New Tune. Rollback and reconnect recovery must honor invalidation
+and cannot resurrect the invalidated Session.
+
+Session validity belongs to the saved working context and is independent
+of USB connection identity or continuity. For a valid Session, STOP
+remains the primary checkpoint trigger and normal close the secondary
+trigger. Reuse an unchanged verified checkpoint and avoid unnecessary
+SD writes, following [D0064](#d0064---session-persistence-and-explicit-recovery).
+Instrument changes enter a Session only after confirmation, with rollback
+and normal-close settlement governed by
+[D0068](#d0068---confirmed-consistency-takes-precedence-over-transient-recovery).
+
+Close Project and Close Tune are deferred. Their detailed behavior remains
+to be designed.

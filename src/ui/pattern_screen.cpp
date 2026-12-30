@@ -118,14 +118,19 @@ namespace
         pattern_tempo_stream << pattern_hundredths / 100 << '.' << std::setfill('0') << std::setw(2) << pattern_hundredths % 100;
         const std::string tempo = pattern_tempo_stream.str();
         const Color tempo_color = live && live->tempo_pending ? editing_frame : header_value;
-        const std::string title(BroTracker::ResolveTuneTitle(host.project_name,host.btt_destination));
+        const std::string title(BroTracker::ResolveTuneTitle(
+            host.project_name,host.btt_destination,host.tune_title_state));
 
         {
             constexpr int y = 9;
             constexpr int cell_width = 6;
+            constexpr int field_gap = 6;
             constexpr int title_x = 43;
             constexpr int title_gap = 4;
-            constexpr int mode_width = 36;
+            constexpr int highlight_left = 6;
+            constexpr int highlight_right = 4;
+            constexpr int mode_label_offset = 14;
+            constexpr int mode_width = mode_label_offset + 3*cell_width + highlight_right;
 
             const int width = static_cast<int>(framebuffer.Width());
             framebuffer.Rectangle(layout.pattern_x, 0, width - layout.pattern_x, layout.header_height, border);
@@ -133,9 +138,15 @@ namespace
             const auto text_width = [](const std::string& text) {
                 return static_cast<int>(text.size()) * cell_width;
             };
+            const auto ink_text = [&](int x,const std::string& text,Color color) {
+                if(host.load_save_screen) {
+                    const auto& face=HostBitmap::SmallTerminus();
+                    HostBitmap::Text(framebuffer,face,x,y+(9-face.line)/2+face.ascent,text,color);
+                }else DrawFixedText(framebuffer,x,y,text,color);
+            };
             const auto draw_field = [&](int x, const std::string& label, const std::string& value, Color color) {
-                DrawFixedText(framebuffer, x, y, label, header_name);
-                DrawFixedText(framebuffer, x + text_width(label), y, value, color);
+                ink_text(x,label,header_name);
+                ink_text(x+text_width(label),value,color);
             };
 
             // Current telemetry reports rows within a pattern, not tune-order position.
@@ -144,31 +155,53 @@ namespace
                 : !display.device_mode && pattern.number ? pattern.number : 1;
             const std::string tempo_label = "BPM:";
             const std::string position_text = FormatHeaderNumber(position);
-            const std::string pattern_text = FormatHeaderNumber(pattern_id);
+            std::string pattern_text = FormatHeaderNumber(pattern_id);
+            const auto digits=std::max<std::size_t>(host.btt_pattern_digits,pattern_text.size());
+            const bool page_suffix=display.rows==64;
+            if(page_suffix) pattern_text+=display.first_row==0?'a':'b';
+            const std::string pat_label = "PAT:";
+            const std::string pos_label = "POS:";
             const int mode_x = width - 1 - mode_width;
-            const int pos_x = mode_x - cell_width - text_width("POS:") - text_width(position_text);
-            const int pat_x = pos_x - cell_width - text_width("PAT:") - text_width(pattern_text);
+            const int pos_x = mode_x - field_gap - text_width(pos_label) - text_width(position_text);
+            const int pat_width = highlight_left + text_width(pat_label) +
+                static_cast<int>(digits + 1)*cell_width + highlight_right;
+            const int pat_x = pos_x - field_gap - pat_width;
             const int tempo_value_width = std::max(6 * cell_width, text_width(tempo));
-            const int tempo_x = pat_x - cell_width - text_width(tempo_label) - tempo_value_width;
-            DrawText(framebuffer, 7, y, "TUNE:", header_name);
-            DrawClippedText(framebuffer, title_x, y, tempo_x - title_gap - title_x, title, header_value);
-            draw_field(tempo_x, tempo_label, tempo, tempo_color);
-            draw_field(pat_x, "PAT:", pattern_text, header_value);
-            draw_field(pos_x, "POS:", position_text, header_value);
-
-            const bool playing = live && live->device_playing;
-            const Color mode_ink = playing ? Color{0, 0, 0} : row_header_bright;
-            if (playing) {
-                framebuffer.FilledRectangle(mode_x, 1, mode_width, layout.header_height - 2, row_header_bright);
+            const int tempo_x = pat_x - field_gap - text_width(tempo_label) - tempo_value_width;
+            if(host.load_save_screen) {
+                const auto& face=HostBitmap::SmallTerminus();
+                ink_text(7,"TUNE:",header_name);
+                HostBitmap::Text(framebuffer,face,title_x,y+(9-face.line)/2+face.ascent,title,header_value,
+                    tempo_x-title_gap-title_x);
+            }else {
+                DrawText(framebuffer, 7, y, "TUNE:", header_name);
+                DrawClippedText(framebuffer, title_x, y, tempo_x - title_gap - title_x, title, header_value);
             }
+            draw_field(tempo_x, tempo_label, tempo, tempo_color);
+            constexpr Color inverse_ink{0, 0, 0};
+            const bool playing = live && live->device_playing;
+            const bool playing_pattern = playing && host.btt_displayed_pattern &&
+                live->playing_tune_pattern==host.btt_displayed_pattern;
+            const auto inverse_background = [&](int x, int item_width) {
+                constexpr int inset = 3; // Keep two background pixels inside each header border.
+                framebuffer.FilledRectangle(x, inset, item_width, layout.header_height - 2*inset, row_header_bright);
+            };
+            if(playing_pattern) {
+                inverse_background(pat_x, pat_width);
+                ink_text(pat_x+highlight_left,pat_label+pattern_text,inverse_ink);
+            } else draw_field(pat_x + highlight_left, pat_label, pattern_text, header_value);
+            draw_field(pos_x, pos_label, position_text, header_value);
+
+            const Color mode_ink = playing ? inverse_ink : row_header_bright;
+            if (playing) inverse_background(mode_x, mode_width);
             constexpr int triangle_half_height = 3;
             constexpr int triangle_center_y = y + 4;
             for (int column = 0; column <= triangle_half_height; ++column) {
                 const int half_height = triangle_half_height - column;
-                framebuffer.VerticalLine(mode_x + 6 + column,
+                framebuffer.VerticalLine(mode_x + highlight_left + column,
                     triangle_center_y - half_height, triangle_center_y + half_height, mode_ink);
             }
-            DrawFixedText(framebuffer, mode_x + 14, y, "PAT", mode_ink);
+            ink_text(mode_x+mode_label_offset,"PAT",mode_ink);
             return;
         }
 
@@ -793,9 +826,9 @@ static void DrawSampleWaveform(Framebuffer& fb, int top, int bottom,
 
 static void DrawInstrumentScreen(Framebuffer& fb,const HostPanelInformation& host,
     const std::optional<LivePlaybackView>& live) {
-    static const auto face=HostBitmap::Bdf("assets/fonts/terminus/ter-u14n.bdf");
-    static const auto bold=HostBitmap::Bdf("assets/fonts/terminus/ter-u14b.bdf");
-    static const auto small=HostBitmap::Bdf("assets/fonts/terminus/ter-u12n.bdf");
+    const auto& face=HostBitmap::SmallTerminus();
+    const auto& bold=face;
+    const auto& small=face;
     constexpr Color dim{143,143,159};
     constexpr int left=layout.pattern_x, inset=layout.content_padding;
     const int width=fb.Width(), height=fb.Height(), panel_width=width-2*left;
@@ -959,7 +992,7 @@ static void RenderPatternScreen(
     framebuffer.Clear(background);
     if(host.sample_picker) {
         DrawSampleBrowser(framebuffer,host.pattern_browser_list,host.browser_directory,host.sample_browser_confirmation?std::string{}:host.pattern_browser_text);
-        if(host.sample_browser_confirmation)DrawWrappedFixedText(framebuffer,8,kSampleBrowserLineHeight+8,framebuffer.Width()-16,framebuffer.Height()-2*kSampleBrowserLineHeight-16,host.pattern_browser_text,header_name);
+        if(host.sample_browser_confirmation)HostBitmap::WrappedText(framebuffer,HostBitmap::SmallTerminus(),8,kSampleBrowserLineHeight+8,framebuffer.Width()-16,framebuffer.Height()-2*kSampleBrowserLineHeight-16,host.pattern_browser_text,header_name);
         return;
     }
 
@@ -971,6 +1004,12 @@ static void RenderPatternScreen(
         editor->Draft()->active_rows != display.rows ||
         editor->Draft()->active_channels != display.channels)) editor = nullptr;
     if(editor) display = ResolvePatternDisplay(live, !live, editor->PageStart());
+    if(const auto* browsed=host.browsed_pattern) {
+        const auto rows=browsed->pattern.active_rows;
+        const auto page=rows==64 && host.browsed_page==32 ? 32u : 0u;
+        display={true,false,0,rows,browsed->pattern.active_channels,browsed,page};
+        editor=nullptr;
+    }
 
     DrawMainHeader(
         framebuffer,
@@ -978,8 +1017,8 @@ static void RenderPatternScreen(
         pattern, display, live, host);
 
     if(host.load_save_screen) {
-        static const auto face=HostBitmap::Bdf("assets/fonts/terminus/ter-u14n.bdf");
-        static const auto action_face=HostBitmap::Bdf("assets/fonts/terminus/ter-u12n.bdf");
+        const auto& face=HostBitmap::SmallTerminus();
+        const auto& action_face=face;
         constexpr Color turquoise{0,255,255},disabled{90,90,90};
         HostBitmap::Text(framebuffer,face,8,kLoadSaveTextTop+face.ascent,"Load / Save",turquoise);
         constexpr const char* labels[]={"New Project","New Tune","Load Project","Save Project","Load Tune","Save Tune","Load Pattern","Save Pattern"};
@@ -1025,7 +1064,7 @@ static void RenderPatternScreen(
             }
         }else if(host.sample_browser_confirmation) {
             const auto browser=LoadSaveBrowserBounds();
-            DrawWrappedFixedText(framebuffer,browser.x,browser.y+4,browser.width,browser.height-4,host.pattern_browser_text,header_value);
+            HostBitmap::WrappedText(framebuffer,face,browser.x,browser.y+4,browser.width,browser.height-4,host.pattern_browser_text,header_value);
         } else DrawFileBrowser(framebuffer,host.pattern_browser_list,host.browser_directory,host.pattern_browser_text,LoadSaveBrowserBounds());
         const auto checkbox=LoadSaveFilterBounds();
         const auto square=LoadSaveCheckboxBounds();

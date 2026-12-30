@@ -1,4 +1,7 @@
 #include "foundation.h"
+#if !defined(ARDUINO)
+#include "migration.h"
+#endif
 #include <algorithm>
 #include <cstring>
 
@@ -72,7 +75,9 @@ unsigned Encoding(const Entry& e,unsigned tag) {
 unsigned Required(const Entry& e) { return Type(e,"TUNE")?6:Type(e,"PATT")?3:1; }
 // Complete TLV framing/duplicates, including unknown tags. Only seven known spans
 // survive this scan; optional payloads stay in immutable backing.
-Result Fields(const Reader& r,const Entry& e,Workspace& w,Status& status) {
+Result Fields(const Reader& r,const Entry& e,Workspace& w,Status& status,unsigned version=kLegacyVersion) {
+    const unsigned last_required=Required(e);
+    const unsigned first_required=version==kNativeVersion && Type(e,"PATT")?2:1;
     w.fields={};w.field_count=0; unsigned count=0; uint32_t at=e.offset,end=at+e.length;
     while(at<end) {
         uint8_t h[8]; if(end-at<8)return Result::Invalid;
@@ -84,7 +89,8 @@ Result Fields(const Reader& r,const Entry& e,Workspace& w,Status& status) {
         for(unsigned i=0;i<count;++i)if(w.tags[i]==tag)return Result::Invalid;
         w.tags[count++]=uint16_t(tag);
         if(flags&~1u)return Result::Unsupported;
-        const auto expected=Encoding(e,tag); const bool required=tag && tag<=Required(e);
+        if(tag==1 && first_required==2)return Result::Unsupported;
+        const auto expected=Encoding(e,tag); const bool required=tag>=first_required && tag<=last_required;
         if(required && flags!=1)return Result::Invalid;
         if(!expected && flags)return Result::Unsupported;
         if(expected && encoding!=expected) {
@@ -99,7 +105,7 @@ Result Fields(const Reader& r,const Entry& e,Workspace& w,Status& status) {
         if(expected)w.fields[tag]={at,n,uint8_t(encoding),true};
         at+=n;
     }
-    for(unsigned tag=1;tag<=Required(e);++tag)if(!w.fields[tag].present)return Result::Invalid;
+    for(unsigned tag=first_required;tag<=last_required;++tag)if(!w.fields[tag].present)return Result::Invalid;
     w.field_count=count;
     return Result::Ok;
 }
@@ -110,9 +116,9 @@ Result Scalar(const Reader& r,Span s,uint32_t& value) {
 }
 Result Cells(const Document& d,const Entry& e,Workspace& w,Status& status,Pattern* out,unsigned capacity) {
     const auto& r=*d.backing;
-    auto result=Fields(r,e,w,status);if(result!=Result::Ok)return result;
-    uint32_t rows,codec;
-    if((result=Scalar(r,w.fields[1],rows))!=Result::Ok)return result;
+    auto result=Fields(r,e,w,status,d.major);if(result!=Result::Ok)return result;
+    uint32_t rows=kNativeRows,codec;
+    if(d.major==kLegacyVersion && (result=Scalar(r,w.fields[1],rows))!=Result::Ok)return result;
     if((result=Scalar(r,w.fields[3],codec))!=Result::Ok)return result;
     if(!rows)return Result::Invalid;
     if(rows>64 || rows*d.channels>capacity)return Result::Capacity;
@@ -164,7 +170,8 @@ Result Validate(ReaderOwner source,Document& d,Workspace& w,Limits limits,uint32
     if(r.size()>1048576)return Result::Capacity;
     if(!Read(r,0,h,32))return Result::Io;
     if(std::memcmp(h,"BTT1",4))return Result::Invalid;
-    if(LE(h+4,2)!=1 || LE(h+24,4))return Result::Unsupported;
+    d.major=uint16_t(LE(h+4,2));
+    if((d.major!=kLegacyVersion && d.major!=kNativeVersion) || LE(h+24,4))return Result::Unsupported;
     const unsigned count=LE(h+12,2);d.minor=uint16_t(LE(h+6,2));
     d.saved_bytes=r.size();d.whole_crc=LE(h+20,4);
     if(LE(h+8,4)!=32 || LE(h+14,2)!=24 || LE(h+16,4)!=r.size() || LE(h+28,4) || !count)return Result::Invalid;
@@ -294,14 +301,14 @@ BTT_FLASHMEM("copy") Result Copy(const Reader& r,uint32_t at,uint32_t n,Workspac
     }
     return Result::Ok;
 }
+bool DenseCells(Sink&,const Pattern&,unsigned first,unsigned count);
 BTT_FLASHMEM("emit") Result Emit(const Document& d,const Entry& e,Workspace& w,uint32_t bpm,Sink& sink,
     uint32_t pattern_id,const Pattern* pattern,const SampleResourceEdit* sample,bool insert_sample_defaults) {
     auto& r=*d.backing;
     if(pattern && Type(e,"PATT") && e.id==pattern_id) {
-        Status status;auto result=Fields(r,e,w,status);if(result!=Result::Ok)return result;
-        uint32_t rows=0;if((result=Scalar(r,w.fields[1],rows))!=Result::Ok)return result;
-        if(!pattern->ready || !pattern->rows || pattern->rows>64 || pattern->channels!=d.channels)return Result::Invalid;
-        rows=pattern->rows;
+        Status status;auto result=Fields(r,e,w,status,d.major);if(result!=Result::Ok)return result;
+        const unsigned rows=pattern->rows;
+        if(!pattern->ready || !rows || rows>64 || pattern->channels!=d.channels)return Result::Invalid;
         // Preserve all TLVs and their order. Only cells and their codec change.
         for(uint32_t at=e.offset;at<e.offset+e.length;) {
             uint8_t h[8];if(!Read(r,at,h,8))return Result::Io;
@@ -309,11 +316,7 @@ BTT_FLASHMEM("emit") Result Emit(const Document& d,const Entry& e,Workspace& w,u
             if(tag==2)Put(h+4,rows*d.channels*15,4);
             if(!sink.bytes(h,8))return Result::Io;
             if(tag==2) {
-                for(unsigned i=0;i<rows*d.channels;++i) {
-                    const auto c=pattern->At(i);uint8_t b[15];b[0]=c.note;b[1]=c.timing;Put(b+2,c.instrument,4);
-                    for(unsigned f=0;f<3;++f){Put(b+6+f*3,c.fx[f],2);b[8+f*3]=c.values[f];}
-                    if(!sink.bytes(b,15))return Result::Io;
-                }
+                if(!DenseCells(sink,*pattern,0,rows*d.channels))return Result::Io;
             } else if(tag==1) {uint8_t b[4];Put(b,rows,n);if(!sink.bytes(b,n))return Result::Io;}
             else if(tag==3) {uint8_t b[2]={3,0};if(!sink.bytes(b,2))return Result::Io;}
             else if((result=Copy(r,at,n,w,sink))!=Result::Ok)return result;
@@ -362,11 +365,47 @@ BTT_FLASHMEM("emit") Result Emit(const Document& d,const Entry& e,Workspace& w,u
 BTT_FLASHMEM("wire") void Wire(const Entry& e,uint8_t* b) {
     std::memcpy(b,e.type,4);Put(b+4,e.id,4);Put(b+8,e.offset,4);Put(b+12,e.length,4);Put(b+16,e.crc,4);Put(b+20,e.flags,4);
 }
+template<class EmitSection>
+Result WriteSections(Writer& output,unsigned version,Entry* entries,unsigned count,EmitSection emit) {
+    uint32_t end=32+count*24;
+    for(unsigned i=0;i<count;++i) {
+        auto& e=entries[i];e.offset=end;
+        Sink dry{nullptr,end};if(const auto result=emit(i,dry);result!=Result::Ok)return result;
+        e.length=dry.at-end;e.crc=dry.crc^0xffffffffu;end=dry.at;
+        if(e.length>65536)return Result::Capacity;
+    }
+    // Same existing 1 MiB profile as Validate/Rewrite; refuse composition
+    // before touching the destination, without changing document acceptance.
+    if(end>1048576)return Result::Capacity;
+    if(!output.resize(end))return Result::Io;
+    uint8_t h[32]{};std::memcpy(h,"BTT1",4);Put(h+4,version,2);Put(h+8,32,4);
+    Put(h+12,count,2);Put(h+14,24,2);Put(h+16,end,4);
+    uint32_t whole=Step(0xffffffffu,h,20);whole=Step(whole,h+24,8);
+    for(unsigned i=0;i<count;++i) {
+        uint8_t b[24];Wire(entries[i],b);whole=Step(whole,b,24);
+        if(output.write(32+i*24,b,24)!=24)return Result::Io;
+    }
+    Sink sink{&output,32+count*24};sink.crc=whole;
+    for(unsigned i=0;i<count;++i)
+        if(const auto result=emit(i,sink);result!=Result::Ok)return result;
+    Put(h+20,sink.crc^0xffffffffu,4);
+    return output.write(0,h,32)==32?Result::Ok:Result::Io;
+}
+bool DenseCells(Sink& sink,const Pattern& pattern,unsigned first,unsigned count) {
+    for(unsigned i=first;i<first+count;++i) {
+        const auto c=pattern.At(i);uint8_t b[15];b[0]=c.note;b[1]=c.timing;Put(b+2,c.instrument,4);
+        for(unsigned f=0;f<3;++f){Put(b+6+f*3,c.fx[f],2);b[8+f*3]=c.values[f];}
+        if(!sink.bytes(b,15))return false;
+    }
+    return true;
+}
+
 }
 Result Rewrite(const Document& d,Writer& output,Workspace& w,uint32_t bpm,uint32_t pattern_id,const Pattern* pattern,
     const SampleResourceEdit* sample,bool insert_sample_defaults) {
     if(!d.accepted || !d.backing || !output.identity() || output.identity()==d.backing->identity())return Result::Backing;
     if(pattern && (!pattern_id || !Find(d,"PATT",pattern_id)))return Result::Invalid;
+    if(pattern && d.major==kNativeVersion && pattern->rows!=kNativeRows)return Result::Unsupported;
     if(sample && (!Find(d,"INST",sample->instrument_id) || sample->path.empty() ||
        sample->path.size()>255 || sample->path.find('\0')!=std::string_view::npos))return Result::Invalid;
     // Check immutable backing integrity again before touching temporary output.
@@ -404,7 +443,8 @@ Result Rewrite(const Document& d,Writer& output,Workspace& w,uint32_t bpm,uint32
     return Result::Ok;
 }
 Result WriteEmptyTune(Writer& output,Workspace& work,unsigned rows,const uint8_t (&identity)[16],uint32_t bpm) {
-    if((rows!=16 && rows!=32 && rows!=64) || bpm<3200 || bpm>30000)return Result::Invalid;
+    if(rows!=kNativeRows)return Result::Unsupported;
+    if(bpm<3200 || bpm>30000)return Result::Invalid;
     bool nonzero=false;for(auto b:identity)nonzero|=b!=0;if(!nonzero)return Result::Invalid;
     auto& b=work.block;b.fill(0);unsigned at=104;
     auto field=[&](unsigned tag,unsigned encoding,const void* bytes,unsigned n) {
@@ -421,8 +461,8 @@ Result WriteEmptyTune(Writer& output,Workspace& work,unsigned rows,const uint8_t
     std::memcpy(sections[1].type,"ORDR",4);sections[1].offset=at;
     uint8_t order[4]={1,0,0,0};field(1,6,order,4);sections[1].length=at-sections[1].offset;
     std::memcpy(sections[2].type,"PATT",4);sections[2].id=1;sections[2].offset=at;
-    scalar(1,2,rows);uint8_t empty[2]{};field(2,6,empty,2);scalar(3,2,4);sections[2].length=at-sections[2].offset;
-    std::memcpy(b.data(),"BTT1",4);Put(b.data()+4,1,2);Put(b.data()+8,32,4);Put(b.data()+12,3,2);Put(b.data()+14,24,2);Put(b.data()+16,at,4);
+    uint8_t empty[2]{};field(2,6,empty,2);scalar(3,2,4);sections[2].length=at-sections[2].offset;
+    std::memcpy(b.data(),"BTT1",4);Put(b.data()+4,kNativeVersion,2);Put(b.data()+8,32,4);Put(b.data()+12,3,2);Put(b.data()+14,24,2);Put(b.data()+16,at,4);
     for(unsigned i=0;i<3;++i) {
         auto& e=sections[i];e.flags=1;e.crc=Step(0xffffffffu,b.data()+e.offset,e.length)^0xffffffffu;
         Wire(e,b.data()+32+i*24);
@@ -430,7 +470,8 @@ Result WriteEmptyTune(Writer& output,Workspace& work,unsigned rows,const uint8_t
     auto crc=Step(0xffffffffu,b.data(),20);crc=Step(crc,b.data()+24,at-24);Put(b.data()+20,crc^0xffffffffu,4);
     return output.resize(at) && output.write(0,b.data(),at)==at?Result::Ok:Result::Io;
 }
-Result WriteTune(Writer& output,const NewTune& tune) {
+Result WriteTune(Writer& output,const NewTune& tune,unsigned version) {
+    if(version!=kLegacyVersion && version!=kNativeVersion)return Result::Unsupported;
     if(!tune.title || std::strlen(tune.title)>255 || !tune.channels || tune.channels>8 ||
        tune.bpm<3200 || tune.bpm>30000 || !tune.pattern_count || tune.pattern_count>32 ||
        tune.sample_count>99 || tune.order_count>1024 || !tune.patterns ||
@@ -449,6 +490,7 @@ Result WriteTune(Writer& output,const NewTune& tune) {
         const auto& p=tune.patterns[i];
         if(!p.id || p.id==UINT32_MAX || !p.pattern || !p.pattern->ready ||
            !p.pattern->rows || p.pattern->rows>64 || p.pattern->channels!=tune.channels)return Result::Invalid;
+        if(version==kNativeVersion && p.pattern->rows!=kNativeRows)return Result::Unsupported;
         for(unsigned j=0;j<i;++j)if(tune.patterns[j].id==p.id)return Result::Invalid;
         next_pattern=std::max(next_pattern,p.id+1);
     }
@@ -484,41 +526,22 @@ Result WriteTune(Writer& output,const NewTune& tune) {
                    (!s.name || !*s.name || field(6,5,s.name,unsigned(std::strlen(s.name)),false));
         }
         const auto& p=*tune.patterns[index-2-tune.sample_count].pattern;
-        if(!scalar(1,2,p.rows))return false;
+        if(version==kLegacyVersion && !scalar(1,2,p.rows))return false;
         uint8_t h[8]={2,0,6,1};Put(h+4,p.rows*tune.channels*15,4);
         if(!sink.bytes(h,8))return false;
-        for(unsigned i=0;i<p.rows*tune.channels;++i) {
-            const auto c=p.At(i);uint8_t b[15]{};b[0]=c.note;b[1]=c.timing;Put(b+2,c.instrument,4);
-            for(unsigned f=0;f<3;++f){Put(b+6+f*3,c.fx[f],2);b[8+f*3]=c.values[f];}
-            if(!sink.bytes(b,15))return false;
-        }
-        return scalar(3,2,3);
+        return DenseCells(sink,p,0,p.rows*tune.channels) && scalar(3,2,3);
     };
-    std::array<Entry,133> entries{};uint32_t end=32+count*24;
+    std::array<Entry,133> entries{};
     for(unsigned i=0;i<count;++i) {
-        auto& e=entries[i];e.flags=1;e.offset=end;
+        auto& e=entries[i];e.flags=1;
         std::memcpy(e.type,i==0?"TUNE":i==1?"ORDR":i<2+tune.sample_count?"INST":"PATT",4);
         e.id=i<2?0:i<2+tune.sample_count?tune.samples[i-2].id:tune.patterns[i-2-tune.sample_count].id;
-        Sink dry{nullptr,end};if(!emit(i,dry))return Result::Io;
-        e.length=dry.at-end;e.crc=dry.crc^0xffffffffu;end=dry.at;
-        if(e.length>65536)return Result::Capacity;
     }
-    // Same existing 1 MiB profile as Validate/Rewrite; refuse composition
-    // before touching the destination, without changing document acceptance.
-    if(end>1048576)return Result::Capacity;
-    if(!output.resize(end))return Result::Io;
-    uint8_t h[32]{};std::memcpy(h,"BTT1",4);Put(h+4,1,2);Put(h+8,32,4);
-    Put(h+12,count,2);Put(h+14,24,2);Put(h+16,end,4);
-    uint32_t whole=Step(0xffffffffu,h,20);whole=Step(whole,h+24,8);
-    for(unsigned i=0;i<count;++i) {
-        uint8_t b[24];Wire(entries[i],b);whole=Step(whole,b,24);
-        if(output.write(32+i*24,b,24)!=24)return Result::Io;
-    }
-    Sink sink{&output,32+count*24};sink.crc=whole;
-    for(unsigned i=0;i<count;++i)if(!emit(i,sink))return Result::Io;
-    Put(h+20,sink.crc^0xffffffffu,4);
-    return output.write(0,h,32)==32?Result::Ok:Result::Io;
+    return WriteSections(output,version,entries.data(),count,[&](unsigned i,Sink& sink) {
+        return emit(i,sink)?Result::Ok:Result::Io;
+    });
 }
+
 namespace {
 class CompareWriter final : public Writer {
     const Reader& reader;
@@ -532,6 +555,150 @@ public:
     }
 };
 }
+#if !defined(ARDUINO)
+Result MigrateFixed32(const Document& d,Writer& output,Workspace& work,MigrationMap& mapping,const char*& reason) {
+    mapping={};
+    reason="source backing";
+    if(!d.accepted || !d.backing || !output.identity() || output.identity()==d.backing->identity())return Result::Backing;
+    reason="expected legacy BTT v1.0";
+    if(d.major!=kLegacyVersion || d.minor)return Result::Unsupported;
+    reason="unresolved Pattern or instrument reference";
+    if(d.status.unresolved_patterns || d.status.unresolved_instruments)return Result::Invalid;
+
+    MigrationMap plan;
+    uint32_t next=d.next_pattern;
+    bool has_fx=false;
+    const auto& source=*d.backing;
+    Pattern pattern;
+    std::array<Entry,133> entries{};
+    std::array<const Entry*,133> originals{};
+    unsigned count=0, pattern_count=0;
+    for(unsigned i=0;i<d.count;++i) {
+        const auto& e=d.entries[i];
+        reason="opaque section or tagged extension";
+        if(!Known(e))return Result::Unsupported;
+        Status status;
+        auto result=Fields(source,e,work,status);
+        if(result!=Result::Ok)return result;
+        for(unsigned j=0;j<work.field_count;++j)
+            if(!Encoding(e,work.tags[j]))return Result::Unsupported;
+        if(status.unsupported_values)return Result::Unsupported;
+        if(Type(e,"INST")) {
+            uint32_t type;
+            if((result=Scalar(source,work.fields[1],type))!=Result::Ok)return result;
+            if(type<1 || type>3){reason="unknown instrument type";return Result::Unsupported;}
+            if(work.fields[2].present) {
+                uint8_t base;
+                if(!Read(source,work.fields[2].offset,&base,1))return Result::Io;
+                if(base>1){reason="unknown instrument resource base";return Result::Unsupported;}
+            }
+        }
+        reason="expanded directory or Pattern capacity";
+        if(count==entries.size())return Result::Capacity;
+        entries[count]=e;
+        originals[count++]=&e;
+        if(!Type(e,"PATT"))continue;
+        if(++pattern_count>32)return Result::Capacity;
+        reason="Pattern decoding failed";
+        if((result=Materialize(d,e.id,pattern,work))!=Result::Ok)return result;
+        reason="unsupported legacy Pattern geometry";
+        if(pattern.rows!=32 && pattern.rows!=64)return Result::Unsupported;
+        auto& ids=plan.patterns[plan.count++];
+        ids.original=e.id;
+        for(unsigned cell=0;cell<pattern.rows*d.channels;++cell)
+            for(auto fx:pattern.fx[cell])has_fx|=fx!=0;
+        if(pattern.rows==64) {
+            reason="expanded directory, Pattern or stable ID capacity";
+            if(++pattern_count>32 || count==entries.size() || next==UINT32_MAX)return Result::Capacity;
+            ids.second=next++;
+            entries[count]=e;
+            entries[count].id=ids.second;
+            originals[count++]=&e;
+        }
+    }
+    if(has_fx && next!=d.next_pattern) {
+        reason="unassigned FX IDs could refer to changed row or Order List positions";
+        return Result::Unsupported;
+    }
+
+    std::array<uint32_t,1024> orders{};
+    unsigned order_count=0;
+    const auto* order=Find(d,"ORDR",0);
+    Status status;
+    auto result=Fields(source,*order,work,status);
+    if(result!=Result::Ok)return result;
+    const auto span=work.fields[1];
+    Cursor cursor(source,work,span.offset,span.length);
+    for(unsigned at=0;at<span.length;at+=4) {
+        uint8_t bytes[4];
+        reason="Order List read failed";
+        if(!cursor.bytes(bytes,4))return Result::Io;
+        const auto id=LE(bytes,4);
+        const auto end=plan.patterns.begin()+plan.count;
+        const auto match=std::find_if(plan.patterns.begin(),end,[id](const auto& pair){return pair.original==id;});
+        reason="invalid Order List reference";
+        if(match==end)return Result::Invalid;
+        reason="expanded Order List capacity";
+        if(order_count+1+unsigned(match->second!=0)>orders.size())return Result::Capacity;
+        orders[order_count++]=id;
+        if(match->second)orders[order_count++]=match->second;
+    }
+
+    reason="candidate encoding or output failed";
+    result=WriteSections(output,kNativeVersion,entries.data(),count,[&](unsigned index,Sink& sink) {
+        const auto& e=*originals[index];
+        if(Type(e,"INST"))return Copy(source,e.offset,e.length,work,sink);
+        if(Type(e,"TUNE")) {
+            if(next==d.next_pattern)return Copy(source,e.offset,e.length,work,sink);
+            auto copy=Fields(source,e,work,status);
+            if(copy!=Result::Ok)return copy;
+            const auto next_id=work.fields[6].offset;
+            if((copy=Copy(source,e.offset,next_id-e.offset,work,sink))!=Result::Ok)return copy;
+            uint8_t bytes[4];Put(bytes,next,4);
+            if(!sink.bytes(bytes,4))return Result::Io;
+            return Copy(source,next_id+4,e.offset+e.length-next_id-4,work,sink);
+        }
+        if(Type(e,"ORDR")) {
+            uint8_t header[8]={1,0,6,1};Put(header+4,order_count*4,4);
+            if(!sink.bytes(header,8))return Result::Io;
+            for(unsigned i=0;i<order_count;++i) {
+                uint8_t bytes[4];Put(bytes,orders[i],4);
+                if(!sink.bytes(bytes,4))return Result::Io;
+            }
+            return Result::Ok;
+        }
+        auto decoded=Materialize(d,e.id,pattern,work);
+        if(decoded!=Result::Ok)return decoded;
+        if(pattern.rows==kNativeRows) {
+            const auto row_tag=work.fields[1].offset-8;
+            auto copy=Copy(source,e.offset,row_tag-e.offset,work,sink);
+            if(copy!=Result::Ok)return copy;
+            return Copy(source,row_tag+10,e.offset+e.length-row_tag-10,work,sink);
+        }
+        const unsigned cells=kNativeRows*d.channels;
+        const unsigned start=entries[index].id==e.id?0:cells;
+        uint8_t header[8]={2,0,6,1};Put(header+4,cells*15,4);
+        const uint8_t codec[]={3,0,2,1,2,0,0,0,3,0};
+        return sink.bytes(header,8) && DenseCells(sink,pattern,start,cells) &&
+            sink.bytes(codec,sizeof(codec))?Result::Ok:Result::Io;
+    });
+    if(result==Result::Ok){mapping=plan;reason="ok";}
+    return result;
+}
+
+Result VerifyFixed32Migration(const Document& source,ReaderOwner reopened,Workspace& work,MigrationMap& map,const char*& reason) {
+    map={};
+    Document candidate;
+    reason="reopened candidate validation";
+    const auto result=Validate(std::move(reopened),candidate,work);
+    if(result!=Result::Ok)return result;
+    if(candidate.major!=kNativeVersion || candidate.status.unresolved_patterns ||
+       candidate.status.unresolved_instruments)return Result::Invalid;
+    CompareWriter compare(*candidate.backing);
+    return MigrateFixed32(source,compare,work,map,reason);
+}
+#endif
+
 Result Save(const Document& d,Writer& output,Store& store,Document& candidate,Workspace& w,uint32_t bpm) {
     if(&d==&candidate)return Result::Backing;
     candidate.accepted=false;

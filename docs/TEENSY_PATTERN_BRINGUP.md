@@ -302,10 +302,18 @@ is the revised message version. `state` is 0=Stopped, 1=Playing, 2=Paused;
 with a 0/1 `running` flag (no paused state). `tick`, `row` and `loop`
 support the full uint64 range. Active dimensions must be 1..64 rows and 1..8
 channels, the current implementation capacities. A valid position requires
-Playing or Paused, `row = (tick / 96) % rows` and `loop = (tick / 96) / rows`.
+Playing or Paused. In ordinary playback, `row = (tick / 96) % rows` and
+`loop = (tick / 96) / rows`. A contextual transition keeps `tick` absolute.
+Its row and loop come from the new activation, starting at its selected entry
+row in loop zero. For a live transition, BTX checks the received position against
+the committed origin using `local = tick / 96 - committed_tick / 96 + entry`,
+`row = local % rows` and `loop = local / rows`. A fresh START resets the
+position origin. Reconnect uses the current authoritative state, since a
+historical occurrence can predate a later START on the same boot.
 When invalid, tick/row/loop are all zero; Playing/Paused can be reported before the first
-tick has been rendered. Row and loop indices are zero-based in the protocol;
-BTX displays the row as one-based POS and keeps LOOP zero-based.
+tick has been rendered. Row and loop indices are zero-based in the protocol.
+BTX uses the row for the Pattern ribbon. The PAT screen's POS field represents
+the Tune order position and is independent of the playback row.
 
 Position is the **latest musical tick actually consumed within successfully
 rendered audio**, including empty rows. It is not the next sample/block position
@@ -1221,11 +1229,22 @@ using cells. An outcome timeout after submission is uncertainty, never cancellat
 After reconnect, discover STATE/NEXT and read applied/pending contents to resolve it;
 no automatic START, baseline restore or resend occurs.
 
-Main loop owns two fixed transaction staging objects, applied/pending metadata and
-one frozen readback source. Only one transfer can freeze at a time. Audio exclusively
-validates/replaces the player; staging stays immutable until its acceptance/rejection
-ack is consumed. ACCEPTED releases transfer storage after copying pending metadata;
-APPLIED copies that accepted metadata to working readback. Successful stopped/paused
+The main loop owns separate publication and preview transactions and separate
+applied and pending Pattern readback. Preview staging also holds the frozen
+snapshot payload for published, working, pending and stored-Pattern reads.
+Existing busy checks exclude snapshot sending and preview staging in both
+directions, including between window grants and while a partial line drains.
+Disconnect clears the sender and cancels unsubmitted preview staging.
+With the audio owner excluded, the foreground captures the player's validation
+version and logical playback state. It then validates the frozen candidate with
+the foreground binding and Pattern mirrors outside interrupt exclusion. The
+audio request accepts a matching plan with a bounded version check and slot
+copy. A stale plan produces a rejection through the existing handoff-error
+reply. Submitted staging stays immutable until the main loop consumes the audio
+acknowledgement. ACCEPTED copies the payload into pending readback before
+releasing preview staging for a new edit. APPLIED copies pending readback to
+working readback. Sparse edits can start from the independent accepted pending
+payload while the player awaits the application boundary. Successful stopped/paused
 publication updates published and working sources before its APPLIED response and
 supersedes pending preview. Playing publication remains rejected. Preview follows
 core Pause/Continue and Stop/Start semantics, without clock/sync changes or persistence.
@@ -1234,16 +1253,140 @@ RX is bounded to 128 bytes/one complete line per main-loop service; TX to 64 byt
 16 fixed lines, and unchanged complete-line arbitration with ACK priority and
 alternating telemetry/readback. Discovery now reserves 12 lines (including preview CAP/NEXT/STATE
 and gain CAP/STATE). Formatting buffers cover uint32 extrema. The audio ACK FIFO retains
-ordered lifecycle events; requests wait for sufficient space, and one completion
-notification slot prevents loss if rendering finishes under ACK backpressure.
+ordered lifecycle events. Requests wait for sufficient space, and fixed overflow
+slots retain edit and transition dispositions if rendering finishes under ACK
+backpressure. Internal target delivery uses the same queue and has no USB command.
 No formatting, serial I/O, allocation or blocking occurs in audio processing.
 
 Portable tests cover strict identities/order/checksum/timing, timeout/cancellation,
 frozen ownership, actual boundary application, supersession, reconnect retention,
 Pause/Continue/Stop, publication exclusion/rejection and partial readback writes
-interleaved with telemetry. Teensy compilation/hardware behavior remains unvalidated;
-Windows sending/F4 restore/F5 promotion is implemented below, with hardware pending.
+interleaved with telemetry. The shared staging payload is covered by the native
+variable-rate bring-up suite and the production `teensy41_dev` build.
 
+
+### USB prepared Pattern targets and contextual preview
+
+Discovery advertises BTTARGET1 CAP 1 on the production profile. The client
+opens contextual operations with BTTARGET1 OPEN 1 followed by the exact boot
+nonce from device facts. A USB reconnect requires another OPEN. An accepted
+pending target and its disposition belong to that boot and survive reconnect.
+OPEN and GET query state. Neither schedules playback.
+
+Target requests reuse the publication assembler, cell ordering, timeout, and
+FNV-1a checksum over dimensions and cell triples. The request namespace is
+shared with BTPUBLISH1. Request IDs advance across sessions. A nonzero
+Pattern ID identifies the client's logical Pattern. The playback context
+identifies an activation on this boot. Acceptance leaves the active context
+unchanged. Each committed transition advances it, including a transition to
+the same Pattern ID. Entry is 0 or 32, with 32 limited to 64 rows.
+
+    BTTARGET1 BEGIN 1 <request> <context> <pattern> <entry> <rows> <channels> <count>
+    BTTARGET1 CELL 1 <request> <index> <note> <instrument> <off_timing>
+    BTTARGET1 COMMIT 1 <request> <count> <checksum> <context>
+    BTTARGET1 GET 1
+    BTTARGET1 GET 1 <request>
+
+Firmware with framed block support also advertises `BTTARGET1 BLOCKCAP 1`.
+On the framed link a capable BTX may replace CELL lines with:
+
+    BTTARGET1 BLOCK 1 <request> <context> <first_index> <hex_cells>
+
+The payload is one to 64 consecutive row-major cells. Each cell has six
+lowercase hexadecimal digits encoding note, instrument and OFF timing bytes
+in that order. The payload length determines the count. One complete BLOCK
+line fits in one existing TEXT frame. BEGIN fixes the identity, origin, shape
+and total count and COMMIT still checks the total and the original checksum.
+The assembler applies the same cell validation and strict next-index check
+to both routes. A malformed payload, duplicate or out-of-range index invalidates
+the matching unsubmitted transfer. Submitted and accepted storage follows the
+existing lifecycle. A stale context cannot advance staging or reach playback.
+BEGIN and COMMIT remain separate commands. Peers without BLOCKCAP and legacy
+links continue using CELL.
+
+RECEIVING, SUBMITTED, ACCEPTED, REJECTED, STALE, CANCELED and REPLACED carry
+the version, request, originating context and Pattern ID. REPLACED appends
+the replacement request ID. STALE indicates a context or prepared-state
+mismatch. BUSY, MALFORMED, IDENTITY, TIMEOUT and NOTOPEN are admission
+outcomes. A rejected replacement leaves the earlier accepted target intact.
+On a coincident boundary, OUTGOING identifies the accepted outgoing edit
+(its request, context and outgoing Pattern ID) before COMMITTED.
+The foreground refreshes the coalesced POS snapshot after queuing COMMITTED.
+BTX waits for the live occurrence if STATE announces the incoming activation
+first and rejects positions older than the committed tick.
+
+    BTTARGET1 COMMITTED 1 <request> <old_context> <target_pattern> <new_context> <entry> <absolute_tick> <sample_position> <outgoing_edit_or_0>
+    BTTARGET1 DONE 1 <request> <old_context> <target_pattern>
+    BTTARGET1 STATE 1 <context> <pattern_or_0> <published> <working> <pending_edit_or_0> <pending_target_or_0> <target_pattern_or_0> <target_entry_or_0> <next_request_or_0> <protected>
+
+SETTLING asks the caller to query again once the foreground has caught up.
+GET returns the current state, latest committed occurrence and latest
+target receipt. A request query for the most recent committed transition
+returns COMMITTED with the full occurrence. DONE confirms a commit recorded
+as a receipt only. It carries the originating context and Pattern ID and
+provides no destination context, entry row, timing or outgoing-edit ID.
+The general GET may also include DONE as its latest receipt alongside COMMITTED.
+
+A request query for the current accepted pending target returns ACCEPTED
+from the live pending record, even after its original receipt is evicted.
+Other request queries can return an in-flight state or a retained receipt.
+UNKNOWN means the device has no retained outcome for that request. Receipt
+eviction never reauthorizes a consumed ID. An uncertain caller reconciles
+state and readback without replaying the request.
+
+The versioned preview envelope uses `BTPREVIEW2 <context> <verb> 1 ...`
+with the existing BEGIN/CELL/COMMIT, DBEGIN/DCELL/DCOMMIT and GET fields.
+The context is checked at reception and completion. Replies carry the context
+envelope. A contextual READ label precedes the existing v2 snapshot data
+frames, which remain frozen for that read. A snapshot of an outgoing context
+can finish draining with its original label. It cannot authorize edits on
+the new context. Contextual previews use the existing preview request IDs
+and edit semantics, including ordered acceptance and application.
+
+After an actual transition, legacy preview writes and working readback are
+rejected even on reconnect. Status and transport remain available. BTPATTERN1
+GET remains published-baseline readback. Legacy Tune writes are protected.
+Only a successful explicit publication establishes a new single-Pattern
+baseline. The USB path never restarts, reloads or republishes on reconnect.
+
+Incoming targets use publication staging. The accepted mirror uses file
+scratch and is reserved through foreground consumption of cancellation or
+commit. Both leases survive disconnect after submission or acceptance. The
+foreground adopts target readback after recording the coincident outgoing
+edit. Ordinary previews retain their own storage and can be received while
+a target transfer is open. The existing audio FIFO serializes submissions.
+Foreground ownership updates happen before replies and do not depend on
+successful USB transmission. SD and BTT file access observe the scratch lease.
+
+### BTX contextual Pattern communication
+
+BTX negotiates contextual support through the existing USB service. Prepared
+targets share publication serialization, checksums and the publication request
+namespace. The internal interface exposes authoritative active and pending
+state, correlated target feedback, an outgoing edit notice and the latest full
+commit occurrence. ACCEPTED leaves the playback activation as-is. DONE records
+historical completion. COMMITTED includes the destination activation, entry and
+Teensy timing. An OUTGOING notice is recorded before its coincident live commit,
+and the commit retains the outgoing edit ID for reconnect recovery.
+
+On capable firmware BTX wraps the existing full and differential preview flows
+with BTPREVIEW2 and resumes readback on the confirmed activation after a
+transition. Snapshot frames retain the ordinary v2 format. The existing
+single-Pattern behavior uses BTPREVIEW1 on older firmware. See the
+[reconnect contract](RECONNECT_CONTINUITY.md#btx-contextual-pattern-recovery)
+for readback and recovery rules.
+
+For an adopted Tune, BTX prepares target cells from the stable Pattern ID and
+the existing instrument-slot map. Preparation captures the Pattern revision and
+respects the 32- and 64-row entry rules. The text transfer carries note,
+instrument and OFF timing. Targets containing FX are held for the future FX
+path. An accepted target leaves ordinary editing on the outgoing activation
+available. During an unresolved handoff, additional Pattern-change requests
+are ignored. The editor follows a verified activation only after the incoming
+readback agrees with the current working Tune. An unambiguous newer Tune
+revision can synchronize through one fresh contextual preview during playback
+or after STOP. BTX verifies application and readback before releasing the
+editor. An uncertain result keeps the host draft and the editor on hold.
 
 ### Windows automatic volatile preview (host-tested; hardware pending)
 

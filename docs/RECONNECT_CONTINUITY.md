@@ -6,6 +6,11 @@ accepted audio-owner notifications. Audio and connected hardware service continu
 while Teensy remains powered. Physical USB removal can independently disrupt USB
 MIDI/audio endpoints; CDC continuity is not a guarantee of external delivery.
 
+The approved future [Session lifecycle policy](ARCHITECTURE_DECISIONS.md#d0069---session-validity-and-lifecycle)
+governs activation, validity across explicit saves, and startup fallback.
+USB continuity and ownership verification remain separate from Session validity.
+The behavior below describes the current implementation.
+
 ## Current two-session/direct-Save review corrections (2026-12-21)
 
 The approved two-path implementation uses `/BroTracker/current.btsession` and
@@ -30,32 +35,28 @@ not-saved/uncertain without replaying or claiming to undo transmitted writes.
 Other command/transfer timeouts remain unchanged. This is cooperative host service,
 not a hard realtime bound on an individual OS/logging call.
 
+### BTT version during recovery
+
+The BTSC envelope is unchanged and can carry either BTT v1 or fixed 32-row BTT
+v2. Recovery and reconnect adopt the verified payload in its original format.
+New Tune starts a v2 payload. Use the separate
+[offline migration tool](BTT_MIGRATION.md) for named Tune files. Keep retained
+session and draft files as recovery copies.
+
 ### Retained Tune Instrument visits
 
 Instrument rollback ownership lasts for one visit. BTX sends a process
 identity independently of its visit number, and Teensy retains the original
-bindings while application or rollback is unresolved. The originating process
-may resume ownership after a connection loss on the same Teensy boot. A
-different process with the same visit number cannot resume the visit.
+bindings until Keep or automatic rollback. On connection loss, Teensy closes
+pending preparation and restores touched bindings using their pinned sources.
+A new visit can start after rollback completes. No STOP, restart, or Tune Load
+is needed for that rollback.
 
-If the surviving BTX process sees a verified new boot from the same Teensy,
-it retires the obsolete visit and returns to Pattern with its working Tune
-and unsaved edits retained for explicit reconciliation. The original boot's
-rollback outcome stays unconfirmed. Missing or invalid identity, or a
-different board, leaves the original visit unresolved.
-After a verified same-boot reconnect, BTX can resume or settle the original
-visit while the document mismatch guard continues to protect other work.
-
-A new BTX process can explicitly confirm **Roll back abandoned Instrument
-visit** in the existing Pattern recovery menu. A device-issued recovery
-ticket identifies the abandoned visit. Teensy restores the touched bindings
-and acknowledges completion. If restoration fails partway, the remaining
-rollback ownership stays on Teensy for an explicit retry. The recovery
-does not replace the Tune, Pattern edits or tempo. Reconnect never starts
-this recovery automatically or sends STOP, restart or Tune Load for it.
-
-BTX waits for correlated results and visit completion before persisting a
-replacement. The rollback snapshot is transaction state for this visit.
+BTX stages WAV replacements until Keep. If the Keep reply is lost, the
+surviving BTX process verifies the retained Tune on the same boot before
+committing or discarding the staged candidate. A different boot or an
+unverified result leaves saving blocked by the existing reconciliation guard.
+Normal close waits for visit settlement before checkpointing.
 
 ## Corrected product ownership and lifecycle
 
@@ -597,3 +598,146 @@ ascending increment was not exercised. Post-exit export is exact golden. The ear
 exFAT btt-validation-or-io remains a separate unresolved device-stage observation;
 FAT32/native results cannot establish its resolution. See
 build/btt-audit-load-fix/REPORT.md for evidence and current physical status.
+
+### BTX contextual Pattern recovery
+
+With BTTARGET1 capability and a valid boot nonce, BTX opens the context and
+reads authoritative state and the retained commit and receipt. When a target
+outcome was uncertain at disconnect, the same BTX process also queries that
+request on the same boot. A fresh process can query a known request ID. UNKNOWN
+or an unanswered query leaves the historical outcome unknown. Pending target
+state remains authoritative even if the corresponding receipt has been evicted.
+BTX does not replay a target, an uncertain contextual edit request, START or
+CONTINUE during reconnect. Before a transition, the single-Pattern editor can
+recover its retained draft as a new contextual full preview after a verified
+new boot on the same board. The matching published baseline, zero working
+revisions, verified readback and IDLE checks above still apply. BTX authorizes
+one automatic recovery attempt per verified boot while retaining that draft.
+A same-boot reconnect reads back the result and keeps a differing draft on hold.
+For an adopted Tune before any transition, BTX also verifies the retained Tune
+identity, selected stable Pattern and instrument-slot map through the existing
+read-only Tune recovery workflow. The live host Tune is preserved during this
+check. Once verified, the same stopped retained-draft recovery checks apply.
+
+The internal activation key combines the boot nonce and Teensy's context ID.
+BTX validates that key for target preparation, edits and working readback.
+A newly observed activation invalidates the old preview transaction and view.
+The contextual READ label and unique snapshot transfer ID identify the frozen
+working or pending data. Delayed frames from a previous read cannot update the
+current activation. A surviving BTX can rebind the working Tune on the same
+boot by matching the original activation or a retained full occurrence for a
+submitted target, plus verified contextual readback. The outgoing editor draft
+is recorded under its stable Pattern ID before rebinding. Acknowledged outgoing
+edits and uncertain preview identities remain distinct from the latest local
+draft. After a transition, a different boot or missing occurrence leaves the
+host Tune and editor on hold.
+
+When a retained occurrence proves the incoming activation and its verified
+working image still has revision zero, a newer local Pattern revision can be
+submitted once as a full contextual preview. It uses a fresh edit identity
+in the incoming context. This works while playing and after STOP. BTX releases
+handoff protection after the device reports that edit as working and complete
+readback matches the retained local revision. If delivery or application is
+uncertain, reconnect checks device state and readback. A differing or ambiguous
+result keeps protection in place without retransmission. A PAT handoff issues
+no boundary write.
+
+The owning BTX process can checkpoint a complete Tune once transport is
+stopped. BTX requires a matched boot and activation, a verified working
+Pattern matching the retained stable Pattern, and settled target, edit and
+recovery state. It freezes the complete working Tune, including outgoing and
+incoming Pattern edits, and records the active stable Pattern in the session.
+Protected contexts still reject named Tune and legacy storage writes.
+Unreleased live Tunes remain unavailable to a fresh process. Cold restart
+still uses the saved canonical session and the existing previous-session fallback.
+
+Firmware advertises `BTBULK1 CONTEXTSESSION 1` for this session-only upload.
+In the boot-bound direct upload, the 329-byte descriptor path contains
+`C`, a little-endian 32-bit activation ID, the existing 320-byte BTSC header,
+and a little-endian 32-bit working edit ID. The header carries the selected
+stable Pattern and mute mask. Firmware matches these fields to the stopped
+activation, including the absence of pending targets and edits, at admission
+and again before commit. This is a consistency check on a trusted BTX client.
+BTX establishes complete Tune ownership through its retained document and
+verified handoff.
+
+The upload streams through the existing rollback rotation and validates
+the full BTT before it reports the body verified. The session header stays
+invalid until the checked commit. If the upload ends early, the previous
+valid session remains available to recovery. BTX confirms save and normal
+close only after the commit result. An uncertain reply is never replayed
+automatically.
+
+### Same-boot restart after normal close
+
+The device advertises `BTBTT1 RESTARTCAP 1`. On the framed link, the owning
+process sends `BTBTT1 RESTART RELEASE 1 <context> <working-edit> <BTT-CRC>`
+after confirmed checkpointing and after input has been frozen for exit.
+The device binds the release to the writer's framed connection and its
+verified canonical checkpoint. A repeated RELEASE from that writer is
+idempotent. A lost release reply does not erase the recorded release.
+An automatic checkpoint without RELEASE does not transfer ownership.
+
+A fresh connection requests `BTBTT1 RESTART GET 1`. An eligible reply
+`BTBTT1 RESTART READY 1` supplies the proof sequence, activation, stable
+Pattern, working edit, retained generation, length, raw CRC, BTT CRC, BPM
+and mute mask in that order. The proof lives only on that Teensy boot. The
+reader uses the existing CONTEXT, MAP, framed current download and contextual
+working readback. The download reads the verified canonical backing. It
+does not snapshot the live document or rotate storage. BTX validates the
+complete BTT and compares the mapped active Pattern against readback.
+
+BTX sends `BTBTT1 RESTART CLAIM 1 <sequence>` after validation. The device
+rechecks the stopped activation and requires a complete verified download on
+the claiming connection. Interrupted downloads leave the release available
+on a new connection. Successful claim consumes the release and binds the
+checkpoint to the new owner. The same framed connection can repeat the
+same CLAIM after a missing reply. The device acknowledges the existing
+claim only while the same proof still matches. BTX reuses the already verified active Pattern and
+instrument map after CLAIM, rechecks the live scope, and validates the copied
+Tune bytes against the checkpoint wire CRC. BTX sends at most three
+attempts, 250 ms apart, and holds the editor if it cannot confirm the
+outcome. Playback, a new checkpoint attempt, and re-release end claim
+replay eligibility. A normal unchanged close can release the same
+checkpoint again. Context protection remains active throughout; adoption
+does not load a Tune, replay an edit, change transport, or start playback.
+
+A newer checkpoint attempt invalidates the proof. A playback request after
+release revokes it. At admission and claim the device compares the retained
+generation, activation, working and published edits, applied tempo and mute
+identities, and canonical checkpoint identity. A mutation that returns a
+visible setting to its prior value still changes its operation identity.
+Pending targets, unsettled state and a changed canonical backing block claim.
+
+While startup discovery or verified adoption is in progress, the Pattern
+header shows `Loading...`. It shows `Tune unavailable` after a failed restore
+or when the protected live context remains unresolved. The title returns to
+the accepted Tune name after adoption. Existing readiness and verification
+checks determine when the status changes.
+
+### Explicit saved checkpoint recovery
+
+[D0064](ARCHITECTURE_DECISIONS.md#d0064---session-persistence-and-explicit-recovery)
+sets the durability and resource priorities. After a fresh BTX is held for
+lack of release, the recovery menu can read the canonical checkpoint and show
+the saved Tune and PAT. The device validates the checkpoint before presenting
+the offer. Cancel leaves the protected live context unchanged. OK explicitly
+accepts possible loss of uncheckpointed work. The device checks the same
+framed connection, stopped activation and saved checkpoint again before
+using the stopped loader. Canonical and rollback files are kept in place.
+BTX verifies the restored BTT and working Pattern before enabling editing.
+
+STOP requests the primary checkpoint. Normal close waits for device settlement
+and reconciles canceled targets before its secondary checkpoint. It reuses an
+unchanged valid checkpoint. Neither trigger puts storage work on the audio path.
+
+The [binary session fixture](USB_APPLICATION_PROTOCOL.md#session-ownership-and-recovery)
+uses the same restart lease, contextual checkpoint guard and canonical loader.
+The handshake verifies the full Boot ID and the 64-bit Connection Session ID.
+Ordinary frames carry only the connection identity in their header. A successful
+binary RESTART returns the released checkpoint proof and persisted lineage in
+one response. The reader still needs a verified download on its own connection
+and verified context before CLAIM. A fresh process obtains the data required to
+open a valid working Tune. A changed checkpoint or replacement of protected live
+context follows the existing explicitly confirmed recovery path. Coordinated cutover will connect the binary messages to the
+production CDC service.

@@ -7,10 +7,24 @@ namespace BroTracker {
 // InvalidReferenceNote maps to the existing binding-note validation status.
 class VariableRateBringUpPlayer {
 public:
+    using PreparedPattern = VariableRatePatternPlayer::PreparedPattern;
+    auto CaptureValidation() const noexcept { return player_.CaptureValidation(); }
+    PatternPlayerStatus AcceptPrepared(const PreparedPattern& prepared) noexcept {
+        return Map(player_.AcceptPrepared(prepared));
+    }
+    auto TakePatternCoordination() noexcept { return player_.TakePatternCoordination(); }
+    bool TakePatternTransition(VariableRatePatternTransition& transition) noexcept {
+        return player_.TakePatternTransition(transition);
+    }
+    bool HasPendingPatternTransition() const noexcept { return player_.HasPendingPatternTransition(); }
     VariableRatePatternPlayer& MidiPlayer() noexcept { return player_; }
     PatternPlayerStatus Configure(std::uint32_t tempo_hundredths, std::uint32_t rate,
         const RealtimePattern& pattern, const VariableRateSampleBindings& bindings) noexcept {
         return Map(player_.Configure(tempo_hundredths,rate,pattern,bindings));
+    }
+    PatternPlayerStatus ConfigureAdmitted(std::uint32_t tempo_hundredths, std::uint32_t rate,
+        const RealtimePattern& pattern, const VariableRateSampleBindings& bindings) noexcept {
+        return Map(player_.ConfigureAdmitted(tempo_hundredths,rate,pattern,bindings));
     }
     PatternPlayerStatus SetMuteMask(unsigned mask) noexcept { return Map(player_.SetMuteMask(mask)); }
     std::uint32_t GetTempo() const noexcept { return player_.GetTempo(); }
@@ -80,6 +94,7 @@ private:
         case VariableRatePatternPlayerStatus::InvalidTransportState: return PatternPlayerStatus::InvalidTransportState;
         case VariableRatePatternPlayerStatus::InvalidNoteOffTiming: return PatternPlayerStatus::InvalidNoteOffTiming;
         case VariableRatePatternPlayerStatus::InvalidGain: return PatternPlayerStatus::InvalidGain;
+        case VariableRatePatternPlayerStatus::StalePreparation: return PatternPlayerStatus::StalePreparation;
         }
         return PatternPlayerStatus::ComponentError;
     }

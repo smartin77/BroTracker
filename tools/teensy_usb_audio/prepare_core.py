@@ -13,9 +13,8 @@ original, patched = prepare(framework, env.subst("$BUILD_DIR"), trace=trace)
 from midi_core import prepare_midi, prepare_lifecycle
 midi_original,midi_patched=prepare_midi(framework,env.subst("$BUILD_DIR"))
 
-usb_original,usb_patched=prepare_lifecycle(framework,env.subst("$BUILD_DIR"),trace)
-
 production_link=any((d[0] if isinstance(d,(tuple,list)) else d)=="BROTRACKER_BTT_STOPPED_LOAD" for d in defines)
+usb_original,usb_patched=prepare_lifecycle(framework,env.subst("$BUILD_DIR"),trace,cdc_lifecycle=production_link)
 serial_original=serial_patched=None
 if production_link:
     from serial_core import prepare_serial

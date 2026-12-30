@@ -399,10 +399,11 @@ void SampleWaveformTransfer::Tick(std::uint32_t now,bool playing) {
     }
     if(playing && !playing_)AdmitPlaying();
     last_tick_=now;ticked_=true;playing_=playing;
-    if(!Deferred() && awaiting && now-sent_at_>=12000)Fail();
+    if(!Deferred() && awaiting && now-sent_at_>=kWaveformResponseTimeoutMs)Fail();
     ServiceDisk(now);
 }
 
+#ifndef BROTRACKER_BTX_BINARY_ONLY
 std::size_t SampleWaveformTransfer::Get(char* line,std::size_t capacity,std::uint32_t now) {
     if(sequence_==UINT32_MAX){Fail();return 0;}
     const auto id=sequence_+1;
@@ -413,8 +414,8 @@ std::size_t SampleWaveformTransfer::Get(char* line,std::size_t capacity,std::uin
        !EncodePathToken(path_.c_str(),line+n,capacity-n-1)){Fail();return 0;}
     const auto end=std::strlen(line);
     line[end]='\n';line[end+1]=0;
-    fingerprint_request_=fingerprint?id:0;
-    sequence_=id_=id;phase_=Phase::Metadata;sent_at_=now;metadata_playing_ms_=0;
+    sequence_=id;
+    BeginMetadata(id,fingerprint,now);
     return end+1;
 }
 
@@ -427,16 +428,9 @@ std::size_t SampleWaveformTransfer::Command(char* line,std::size_t capacity,std:
     if(phase_==Phase::Get)return Get(line,capacity,now);
     if(phase_!=Phase::Next || Deferred())return 0;
 
-    const auto source=active_->Metadata();
-    const bool refining=active_->OverviewReady();
-    const auto window=active_->RefinementWindow(playing_?kWaveformPlayingBytes:kWaveformIdleBytes);
-    const auto frame=refining?window.first:active_->NextOverviewFrame();
-    const auto offset=frame*source.Stride();
-    const bool bounded=ranged_ && (refining || disk_bounded_);
+    const auto [offset,limit,bounded]=PlanCredit(kWaveformIdleBytes);
     if(!bounded && offset!=cursor_ && !first_credit_)return Get(line,capacity,now);
-    const auto end=refining?window.end:active_->EndMissing(frame,frame+
-        WaveformReadBytes(source,offset,playing_?kWaveformPlayingBytes:kWaveformIdleBytes)/source.Stride());
-    requested_limit_=bounded?(end-frame)*source.Stride():kWaveformIdleBytes;
+    requested_limit_=limit;
     const auto n=bounded
         ? std::snprintf(line,capacity,"BTWAVE1 RANGE 1 %lu %lu %u\n",
             (unsigned long)id_,(unsigned long)offset,requested_limit_)
@@ -446,7 +440,27 @@ std::size_t SampleWaveformTransfer::Command(char* line,std::size_t capacity,std:
     requested_offset_=offset;first_credit_=false;phase_=Phase::Data;sent_at_=now;
     return n;
 }
+#endif
 
+SampleWaveformTransfer::Credit SampleWaveformTransfer::PlanCredit(unsigned idle_limit) const {
+    const auto source=active_->Metadata();
+    const bool refining=active_->OverviewReady();
+    const auto window=active_->RefinementWindow(playing_?kWaveformPlayingBytes:idle_limit);
+    const auto frame=refining?window.first:active_->NextOverviewFrame();
+    const auto offset=frame*source.Stride();
+    const bool bounded=ranged_ && (refining || disk_bounded_);
+    const auto end=refining?window.end:active_->EndMissing(frame,frame+
+        WaveformReadBytes(source,offset,playing_?kWaveformPlayingBytes:idle_limit)/source.Stride());
+    return {offset,bounded?(end-frame)*source.Stride():idle_limit,bounded};
+}
+
+
+void SampleWaveformTransfer::BeginMetadata(uint32_t id,bool fingerprint,uint32_t now) {
+    fingerprint_request_=fingerprint?id:0;
+    id_=id;phase_=Phase::Metadata;sent_at_=now;metadata_playing_ms_=0;
+}
+
+#ifndef BROTRACKER_BTX_BINARY_ONLY
 void SampleWaveformTransfer::Response(std::string_view line) {
     if(line==kWaveformRangeCapability) {ranged_=true;return;}
     if(line==kWaveformFingerprintCapability) {fingerprint_supported_=true;return;}
@@ -455,45 +469,56 @@ void SampleWaveformTransfer::Response(std::string_view line) {
     if(fingerprint_request_ && active_ &&
        SnapshotFields(line.data(),line.size(),"BTWAVE1 FP ",fields,9) &&
        fields[0]==1 && fields[1]==fingerprint_request_ && fields[2]==active_->Metadata().token) {
-        const auto bytes=active_->Metadata().Bytes();
-        const auto file_bytes=(std::uint64_t(fields[3])<<32)|fields[4];
-        if(fields[6]==std::min<std::uint64_t>(4096,bytes) &&
-           file_bytes>=std::uint64_t(fields[5])+bytes) {
-            fingerprint_={file_bytes,(std::uint64_t(fields[7])<<32)|fields[8],fields[5],fields[6]};
-            fingerprint_token_=fields[2];
-            fingerprint_request_=0;
-            if(phase_==Phase::Fingerprint)StartHydration();
-        }
+        AcceptFingerprint(fields[2],{(std::uint64_t(fields[3])<<32)|fields[4],
+            (std::uint64_t(fields[7])<<32)|fields[8],fields[5],fields[6]});
         return;
     }
     if(SnapshotFields(line.data(),line.size(),"BTWAVE1 ERROR ",fields,2) &&
        fields[0]==1 && fields[1]==id_) {Fail();return;}
     if(phase_==Phase::Metadata && SnapshotFields(line.data(),line.size(),"BTWAVE1 META ",fields,7) &&
        fields[0]==1 && fields[1]==id_) {
-        const WaveformSource source{fields[2],fields[3],fields[4],fields[5],fields[6]};
-        auto entry=std::find_if(cache_.begin(),cache_.end(),[&](const auto& cached) {
-            return source.token && SameSource(cached.Metadata(),source);
-        });
-        if(entry==cache_.end()) {
-            SampleWaveformCache fresh;
-            if(!fresh.Begin(source)){Fail();return;}
-            entry=cache_.begin()+next_cache_;
-            *entry=std::move(fresh);
-            next_cache_=(next_cache_+1)%cache_.size();
-        }
-        if(fingerprint_token_!=source.token || (active_ && active_!=&*entry))fingerprint_token_=0;
-        active_=&*entry;
-        used_=&Allowance(source.token);
-        *used_=std::min(kPlayingAllowanceMs,*used_+metadata_playing_ms_);
-        cursor_=0;first_credit_=true;
-        if(fingerprint_request_ && disk_ && !lineage_.empty())phase_=Phase::Fingerprint;
-        else ScheduleData();
+        AcceptMetadata({fields[2],fields[3],fields[4],fields[5],fields[6]});
         return;
     }
     std::uint8_t pcm[kWaveformIdleBytes];
     std::uint32_t id,offset;
     unsigned bytes;
     if(phase_!=Phase::Data || !ParseWaveformData(line,id,offset,pcm,bytes) || id!=id_)return;
+    AcceptData(offset,pcm,bytes);
+}
+#endif
+
+void SampleWaveformTransfer::AcceptMetadata(const WaveformSource& source) {
+    auto entry=std::find_if(cache_.begin(),cache_.end(),[&](const auto& cached) {
+        return source.token && SameSource(cached.Metadata(),source);
+    });
+    if(entry==cache_.end()) {
+        SampleWaveformCache fresh;
+        if(!fresh.Begin(source)){Fail();return;}
+        entry=cache_.begin()+next_cache_;
+        *entry=std::move(fresh);
+        next_cache_=(next_cache_+1)%cache_.size();
+    }
+    if(fingerprint_token_!=source.token || (active_ && active_!=&*entry))fingerprint_token_=0;
+    active_=&*entry;
+    used_=&Allowance(source.token);
+    *used_=std::min(kPlayingAllowanceMs,*used_+metadata_playing_ms_);
+    cursor_=0;first_credit_=true;
+    if(fingerprint_request_ && disk_ && !lineage_.empty())phase_=Phase::Fingerprint;
+    else ScheduleData();
+}
+
+void SampleWaveformTransfer::AcceptFingerprint(uint32_t token,const WaveformFingerprint& facts) {
+    const auto bytes=active_->Metadata().Bytes();
+    if(facts.prefix_bytes!=std::min<std::uint64_t>(4096,bytes) ||
+       facts.file_bytes<std::uint64_t(facts.pcm_offset)+bytes)return;
+    fingerprint_=facts;
+    fingerprint_token_=token;
+    fingerprint_request_=0;
+    if(phase_==Phase::Fingerprint)StartHydration();
+}
+
+void SampleWaveformTransfer::AcceptData(uint32_t offset,const uint8_t* pcm,unsigned bytes) {
     if(offset!=requested_offset_ || bytes>requested_limit_ || !active_->Append(offset,pcm,bytes)) {
         if(active_->StorageLimited())phase_=Phase::Complete;
         else Fail();

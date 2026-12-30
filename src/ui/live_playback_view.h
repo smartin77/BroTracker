@@ -28,6 +28,7 @@ struct LivePlaybackView
     std::uint32_t tempo_hundredths=0,desired_tempo=0; bool tempo_pending=false;
     std::array<float,8> channel_meter_levels{};
     bool device_playing = false;
+    std::uint32_t playing_tune_pattern = 0; // Verified stable Tune Pattern ID.
 };
 constexpr std::uint32_t kLivePositionStaleMs = 500;
 constexpr std::uint32_t kCallbackPerformanceStaleMs = 3000;

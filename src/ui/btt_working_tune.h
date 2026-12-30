@@ -2,6 +2,7 @@
 
 #include "../../tools/btt/foundation.h"
 #include "bringup/pattern_file_store.h"
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,8 @@ public:
         friend class BttWorkingTune;
         btt::ReaderOwner base_;
         btt::Document document_;
+    public:
+        const btt::Document& Document() const noexcept { return document_; }
     };
     BttWorkingTune();
     ~BttWorkingTune();
@@ -45,20 +48,27 @@ public:
 
     // Pass BttCandidateReceiver::Candidate() or BringUpSerial::BttCandidate().
     // Copy complete bytes, validate, then replace. Every failure preserves state.
-    btt::Result AdoptCandidate(const btt::ReaderOwner&);
+    btt::Result AdoptCandidate(const btt::ReaderOwner&, std::optional<uint32_t> expected_raw_crc = {});
     bool Ready() const noexcept {return bool(state_);}
     uint64_t Revision() const noexcept {return revision_;}
     uint64_t SnapshotRevision() const noexcept {return snapshot_revision_;}
     btt::Result Settings(BttTuneSettings&) const;
     uint32_t Bpm() const noexcept;
+    bool SameTuneIdentity(const btt::Document&) const;
     std::vector<uint32_t> PatternIds() const;
+    // Borrowed stable definition order for PAT navigation. Valid until Tune adoption.
+    const std::vector<uint32_t>& PatternList() const noexcept;
     std::vector<uint32_t> InstrumentIds() const;
     std::vector<uint32_t> Order() const;
     btt::Result ReadPattern(uint32_t stable_id,btt::Pattern&) const;
+    uint64_t PatternRevision(uint32_t stable_id) const noexcept;
+    bool TransitionPattern(uint32_t stable_id,const uint32_t* slots,unsigned count,RealtimePattern&) const;
     btt::Result ReadInstrument(uint32_t stable_id,btt::SavedInstrument&) const;
+    const btt::Document* InstrumentDocument() const noexcept;
     // Validate and allocate before requesting device application. Commit is
     // allocation-free and refuses a candidate from another instrument baseline.
-    btt::Result PrepareSampleEdit(uint32_t stable_id,std::string_view path,PreparedSampleEdit&) const;
+    btt::Result PrepareSampleEdit(uint32_t stable_id,std::string_view path,PreparedSampleEdit&,
+                                 const PreparedSampleEdit* staged = nullptr) const;
     btt::Result CommitSampleEdit(PreparedSampleEdit&&) noexcept;
     // Original validated section bytes, including opaque TLVs/resource paths.
     // TUNE/PATT bytes describe the adopted source; use Settings/ReadPattern for

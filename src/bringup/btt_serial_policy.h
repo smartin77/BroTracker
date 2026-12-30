@@ -64,7 +64,7 @@ inline BttSerialCommand ClassifyBttSerialCommand(std::string_view line) noexcept
     if(line=="BTSTORE1 READY 1")return C::StorageReady;
     uint32_t request[2]{};
     if(SnapshotFields(line.data(),line.size(),"BTMUTE1 SET 1 ",request,2) && request[0] && request[1]<=255)return C::Mute;
-    for(const auto verb:{"BTINS1 VISIT BEGIN ","BTINS1 VISIT END ","BTINS1 VISIT RECOVER "}) {
+    for(const auto verb:{"BTINS1 VISIT BEGIN ","BTINS1 VISIT END "}) {
         uint32_t owner[6]{};
         if(SnapshotFields(line.data(),line.size(),verb,owner,6) && owner[0]==2 && owner[1] &&
            (owner[2] || owner[3] || owner[4] || owner[5]))return C::Visit;
@@ -192,11 +192,10 @@ inline unsigned FormatBttSerialRejection(std::string_view line,char* out,unsigne
     if(command==BttSerialCommand::Mute && SnapshotFields(line.data(),line.size(),"BTMUTE1 SET 1 ",f,2))
         return std::snprintf(out,capacity,"BTMUTE1 REJECTED 1 %lu\n",(unsigned long)f[0]);
     if(command==BttSerialCommand::Visit) {
-        for(const auto verb:{"BTINS1 VISIT BEGIN ","BTINS1 VISIT END ","BTINS1 VISIT RECOVER "}) {
+        for(const auto verb:{"BTINS1 VISIT BEGIN ","BTINS1 VISIT END "}) {
             uint32_t owner[6]{};
             if(SnapshotFields(line.data(),line.size(),verb,owner,6))
-                return std::snprintf(out,capacity,"BTINS1 VISIT %s 1 %lu\n",
-                    std::string_view(verb)=="BTINS1 VISIT RECOVER "?"ABANDONED":"BUSY",(unsigned long)owner[1]);
+                return std::snprintf(out,capacity,"BTINS1 VISIT BUSY 1 %lu\n",(unsigned long)owner[1]);
             if(SnapshotFields(line.data(),line.size(),verb,f,2))
                 return std::snprintf(out,capacity,"BTINS1 VISIT BUSY 1 %lu\n",(unsigned long)f[1]);
         }

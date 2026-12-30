@@ -1,0 +1,766 @@
+#include "bringup/variable_rate_player_adapter.h"
+#include "bringup/binary_pattern.h"
+#include "bringup/binary_transport.h"
+#include "test_framework.h"
+#include "bulk/binary_btt.h"
+#include "bringup/pattern_control.h"
+#include "bringup/variable_rate_player_adapter.h"
+#include "btt_pattern_layout.h"
+#include "foundation.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <deque>
+#include <fstream>
+#include <iterator>
+#include <stdexcept>
+
+namespace {
+using namespace BroTracker;
+using namespace Bulk;
+namespace Usb = BinaryUsb;
+
+void RequireAt(bool condition, const char* text) {
+    CHECK(condition);
+    if (!condition) throw std::runtime_error(text);
+}
+#define REQUIRE(condition) RequireAt((condition), #condition)
+
+uint32_t FullCrc(const std::vector<uint8_t>& bytes) {
+    return Crc(0xffffffffu, bytes.data(), unsigned(bytes.size())) ^ 0xffffffffu;
+}
+
+struct Memory final : btt::Reader, btt::Writer {
+    std::vector<uint8_t> bytes;
+    const void* identity() const override { return this; }
+    uint32_t size() const override { return uint32_t(bytes.size()); }
+    bool resize(uint32_t length) override { bytes.resize(length); return true; }
+    unsigned read(uint32_t at, void* dst, unsigned count) const override {
+        if (at > size() || count > size() - at) return 0;
+        std::memcpy(dst, bytes.data() + at, count);
+        return count;
+    }
+    unsigned write(uint32_t at, const void* src, unsigned count) override {
+        if (at > size() || count > size() - at) return 0;
+        std::memcpy(bytes.data() + at, src, count);
+        return count;
+    }
+};
+
+std::shared_ptr<Memory> Native() {
+    auto backing = std::make_shared<Memory>();
+    btt::Workspace work;
+    const uint8_t uuid[16]{1};
+    REQUIRE(btt::WriteEmptyTune(*backing, work, 32, uuid, 12000) == btt::Result::Ok);
+    return backing;
+}
+
+std::shared_ptr<Memory> Legacy() {
+    namespace Layout = btt_layout;
+    std::vector<Layout::Section> sections{{"TUNE", 0, {}}, {"ORDR", 0, {}}, {"PATT", 1, {}}};
+    auto& tune = sections[0].bytes;
+    Layout::Tlv(tune, 1, 4, std::vector<uint8_t>(16, 1));
+    Layout::Tlv(tune, 2, 5, {'T', 'u', 'n', 'e'});
+    Layout::Scalar(tune, 3, 4, 12000);
+    Layout::Scalar(tune, 4, 1, 8);
+    Layout::Scalar(tune, 5, 4, 1);
+    Layout::Scalar(tune, 6, 4, 2);
+    Layout::Tlv(sections[1].bytes, 1, 6, {1, 0, 0, 0});
+    Layout::Pattern pattern;
+    pattern.Clear(16);
+    REQUIRE(Layout::Encode(pattern, 4, sections[2].bytes));
+    auto backing = std::make_shared<Memory>();
+    backing->bytes = Layout::Envelope(sections);
+    return backing;
+}
+
+struct SinkSource final : Endpoint {
+    std::shared_ptr<Memory> source, sink;
+    Descriptor facts;
+    std::array<uint8_t, 329> path{};
+    unsigned written = 0, stops = 0, cancels = 0, commits = 0, abandonments = 0, opens = 0, major = 0;
+    bool blocked = false, validate_btt = false, commit_allowed = true;
+    Outcome finished = Outcome::Pending;
+
+    void Save(Descriptor value) {
+        facts = value;
+        if (value.path.size) std::copy_n(value.path.data, value.path.size, path.begin());
+        facts.path.data = path.data();
+    }
+    bool Open(const Descriptor& descriptor, bool sender) override {
+        ++opens;
+        finished = Outcome::Pending;
+        Save(descriptor);
+        written = 0;
+        if (sender) {
+            REQUIRE(source != nullptr);
+            if (!facts.total) facts.total = source->size();
+        } else sink = std::make_shared<Memory>();
+        return true;
+    }
+    Descriptor Describe() const override { return facts; }
+    bool Accepted(const Descriptor& descriptor) override { Save(descriptor); return true; }
+    int Source(uint32_t offset, uint8_t* dst, unsigned count) override {
+        return int(source->read(offset, dst, std::min(count, 307u)));
+    }
+    int Sink(uint32_t offset, const uint8_t* src, unsigned count) override {
+        if (blocked) return 0;
+        REQUIRE(offset == written && offset + count <= facts.total);
+        count = std::min(count, 337u);
+        sink->bytes.insert(sink->bytes.end(), src, src + count);
+        written += count;
+        return int(count);
+    }
+    Outcome Verify(uint32_t total, uint32_t crc) override {
+        if (written != total || FullCrc(sink->bytes) != crc) return Outcome::Failed;
+        if (validate_btt) {
+            btt::Document document;
+            btt::Workspace work;
+            if (btt::Validate(sink, document, work) != btt::Result::Ok ||
+                document.whole_crc != facts.btt_crc) return Outcome::Failed;
+            major = document.major;
+        }
+        return Outcome::Ok;
+    }
+    bool CommitSupported() const override { return commit_allowed; }
+    Outcome Commit() override { ++commits; return Outcome::Ok; }
+    Outcome Cancel() override { ++cancels; sink.reset(); return Outcome::Ok; }
+    void Stop() override { ++stops; }
+    void Text(Bytes) override { CHECK(false); }
+    void Finished(Outcome outcome) override { finished = outcome; }
+    void Abandoned() override { ++abandonments; sink.reset(); }
+};
+
+struct Pipe {
+    std::deque<uint8_t> bytes;
+    std::vector<uint8_t> log;
+};
+struct Port final : Transport {
+    Pipe& rx;
+    Pipe& tx;
+    unsigned quantum = 97;
+    bool stalled = false, partial = false;
+    Port(Pipe& in, Pipe& out) : rx(in), tx(out) {}
+    int Read(uint8_t* dst, unsigned count) override {
+        const auto size = std::min<unsigned>(count, unsigned(rx.bytes.size()));
+        for (unsigned i = 0; i < size; ++i) {
+            dst[i] = rx.bytes.front();
+            rx.bytes.pop_front();
+        }
+        return int(size);
+    }
+    int Write(const uint8_t* src, unsigned count) override {
+        if (stalled) return 0;
+        const auto size = std::min(quantum, count);
+        partial |= size < count;
+        tx.bytes.insert(tx.bytes.end(), src, src + size);
+        tx.log.insert(tx.log.end(), src, src + size);
+        return int(size);
+    }
+};
+struct Time final : Clock { uint32_t Micros() override { return 0; } };
+
+struct Pair {
+    Buffers hbuf, dbuf;
+    Usb::BootId boot{1};
+    Usb::Host host;
+    Usb::Device device{boot};
+    BinaryBtt::Link a, b;
+    SinkSource he, de;
+    Pipe ab, ba;
+    Port hp{ba, ab}, dp{ab, ba};
+    Time clock;
+    uint32_t now = 0;
+    Descriptor desc;
+    Id operation{9};
+
+    Pair(BinaryBtt::Link::Application* host_app = nullptr,
+         BinaryBtt::Link::Application* device_app = nullptr)
+        : a(host, hbuf, host_app), b(device, dbuf, device_app) { Connect(10); }
+
+    void Connect(uint64_t nonce) {
+        REQUIRE(b.StartDevice(now));
+        REQUIRE(a.StartHost(nonce, now));
+        Until([&]{return a.Ready() && b.Ready();});
+        ab.log.clear();
+        ba.log.clear();
+    }
+    void Tick() {
+        a.Tick(hp, he, clock, now);
+        b.Tick(dp, de, clock, now++);
+    }
+    template<class Predicate> void Until(Predicate predicate) {
+        for (unsigned i = 0; i < 12000 && !predicate(); ++i) Tick();
+        REQUIRE(predicate());
+    }
+    void Start(std::shared_ptr<Memory> data, Direction direction, bool validate = false,
+               uint32_t advertised_crc = 0, bool override_crc = false) {
+        static constexpr uint8_t path[]{'T', 'u', 'n', 'e'};
+        desc = {};
+        desc.path = {path, sizeof(path)};
+        desc.revision = 8;
+        desc.total = data->size();
+        desc.raw_crc = override_crc ? advertised_crc : FullCrc(data->bytes);
+        if (validate && data->size() >= 24) {
+            for (unsigned i = 0; i < 4; ++i) desc.btt_crc |= uint32_t(data->bytes[20 + i]) << (8 * i);
+        }
+        he.validate_btt = de.validate_btt = validate;
+        auto requested = desc;
+        if (direction == Direction::Download) {
+            de.source = data;
+            requested.total = 0;
+        } else he.source = data;
+        REQUIRE(a.Open(operation, direction, requested, he, now));
+    }
+    void Complete(Direction direction) {
+        if (direction == Direction::Upload) {
+            Until([&]{return a.Transfer().OperationPhase() == Phase::Verified;});
+            CHECK_EQ(de.commits, 0u);
+            REQUIRE(a.Commit());
+        }
+        Until([&]{return !a.Handle() && !b.Handle();});
+        CHECK_EQ(he.finished, Outcome::Ok);
+        CHECK_EQ(de.finished, Outcome::Ok);
+    }
+    void Inject(Usb::Message kind, Usb::RequestId handle, uint64_t epoch, const std::vector<uint8_t>& body,
+                bool corrupt = false) {
+        std::array<uint8_t, 576> wire{};
+        const auto size = Usb::Encode({kind, 0, handle, epoch, {body.data(), uint16_t(body.size())}},
+                                      wire.data(), wire.size());
+        REQUIRE(size > 2);
+        if (corrupt) wire[size - 2] ^= 0x80;
+        ab.bytes.insert(ab.bytes.end(), wire.begin(), wire.begin() + size);
+    }
+};
+
+TEST_CASE(BinaryBttHandshakeUsesSharedBuffersAcrossBackpressureAndReopen) {
+    Pair pair;
+    const auto old_epoch = pair.host.ReadyEpoch();
+    pair.a.Disconnect(pair.he);
+    pair.b.Disconnect(pair.de);
+    pair.hp.stalled = true;
+    REQUIRE(pair.b.StartDevice(pair.now));
+    REQUIRE(pair.a.StartHost(11, pair.now));
+    pair.Until([&]{return pair.host.phase() == Usb::Phase::Closed &&
+                           pair.device.phase() == Usb::Phase::Closed;});
+    CHECK(pair.ab.log.empty());
+    CHECK(!pair.a.Ready() && !pair.b.Ready());
+
+    pair.hp.stalled = false;
+    pair.hp.quantum = 1;
+    pair.dp.quantum = 2;
+    // The host's leading delimiter ends an incomplete frame from a prior open.
+    pair.ab.bytes.insert(pair.ab.bytes.end(), {8, 1, 2});
+    REQUIRE(pair.b.StartDevice(pair.now));
+    REQUIRE(pair.a.StartHost(12, pair.now));
+    pair.Until([&]{return pair.a.Ready() && pair.b.Ready();});
+    CHECK(pair.hp.partial && pair.dp.partial);
+    CHECK(pair.host.ReadyEpoch() != old_epoch);
+    CHECK_EQ(pair.host.ReadyEpoch(), pair.device.ReadyEpoch());
+    CHECK(pair.host.Boot() == pair.boot);
+}
+
+std::shared_ptr<Memory> RawObject(unsigned size) {
+    auto data = std::make_shared<Memory>();
+    data->resize(size);
+    for (unsigned i = 0; i < size; ++i) data->bytes[i] = uint8_t(i * 73 + i / 31);
+    return data;
+}
+
+TEST_CASE(BinaryBttSharesWireWithApplicationsAndPriorityStop) {
+    struct Application final : BinaryBtt::Link::Application {
+        Usb::Frame pending{};
+        Usb::RequestId received = 0;
+        unsigned queued = 0, disconnected = 0;
+        bool Receive(const Usb::Frame& frame) override {
+            CHECK(frame.message == Usb::Message::TransportCommand);
+            CHECK_EQ(frame.body.size, 1u);
+            received = frame.request;
+            return true;
+        }
+        bool Next(Usb::Frame& out) override {
+            out = pending;
+            return pending.message != Usb::Message::Invalid;
+        }
+        void Queued(const Usb::Frame&) override { ++queued; pending = {}; }
+        void Disconnected() override { ++disconnected; pending = {}; received = 0; }
+    } host_app, device_app;
+
+    Pair pair(&host_app, &device_app);
+    pair.hp.quantum = 11;
+    pair.Start(RawObject(2048), Direction::Upload);
+    pair.Until([&]{return pair.b.Transfer().Active();});
+    const uint8_t query = 0;
+    const auto request = pair.host.IssuePattern();
+    host_app.pending = {Usb::Message::TransportCommand, 0, request, 0, {&query, 1}};
+    REQUIRE(pair.host.StampTransport(host_app.pending));
+    pair.Until([&]{return device_app.received == request;});
+    CHECK_EQ(host_app.queued, 1u);
+    CHECK(pair.b.Transfer().Active());
+    REQUIRE(pair.a.Stop());
+    pair.Until([&]{return pair.de.stops == 1;});
+    REQUIRE(pair.b.CompleteStop(pair.b.PendingStop(), Usb::Result::Completed));
+    pair.Complete(Direction::Upload);
+    pair.a.Disconnect(pair.he);
+    pair.b.Disconnect(pair.de);
+    CHECK_EQ(host_app.disconnected, 1u);
+    CHECK_EQ(device_app.disconnected, 1u);
+}
+
+TEST_CASE(BinaryBttRetainsConsecutiveRequestsAndMultipartPatternDuringBlockedWrites) {
+    using namespace BroTracker;
+    namespace Pattern = BinaryPattern;
+    uint32_t short_write_admission = 0, short_write_confirmation = 0;
+    for (const unsigned quantum : {1024u, 7u}) {
+        for (const unsigned stall_ms : {0u, 20u}) {
+            struct DeviceApplication final : BinaryBtt::Link::Application {
+                Usb::Device* device = nullptr;
+                std::array<uint8_t, Usb::kMaxPayload> payload{};
+                Pattern::Packet packet{payload.data()};
+                PatternPublication publication, preview;
+                Pattern::Receiver receiver{publication, preview};
+                RealtimePattern working{};
+                std::vector<Usb::RequestId> queries;
+                unsigned blocked = 0, submitted = 0;
+
+                bool Receive(const Usb::Frame& frame) override {
+                    if (packet.frame.message != Usb::Message::Invalid) {
+                        ++blocked;
+                        return false;
+                    }
+                    if (frame.message == Usb::Message::TransportCommand) {
+                        BinaryTransport::Command query;
+                        REQUIRE(BinaryTransport::Admit(*device, frame, query) == Usb::Result::Accepted);
+                        queries.push_back(frame.request);
+                        BinaryTransport::Reply reply;
+                        reply.tempo = reply.published_tempo = kDefaultTempo;
+                        REQUIRE(BinaryTransport::WriteReply(*device, packet, frame.request, query.operation, reply));
+                        REQUIRE(device->FinishPattern(frame.epoch, frame.request));
+                        return true;
+                    }
+                    if (frame.message == Usb::Message::PatternBegin)
+                        REQUIRE(device->AdmitPattern(frame) == Usb::Result::Accepted);
+                    const auto submit = [](void* owner, const PatternPublication&, const Pattern::Begin&) {
+                        ++static_cast<DeviceApplication*>(owner)->submitted;
+                        return PatternRequestStatus::Accepted;
+                    };
+                    const auto status = receiver.Receive(*device, frame, {}, PatternTransportState::Stopped,
+                                                         working, false, 1, submit, this);
+                    if (frame.message == Usb::Message::PatternCommit) {
+                        CHECK_EQ(status, PublicationStatus::Ready);
+                        Pattern::WriteStatus(packet, frame.request, 1, Usb::Result::Completed, status);
+                        packet.frame.epoch = frame.epoch;
+                        REQUIRE(device->FinishPattern(frame.epoch, frame.request));
+                    } else CHECK_EQ(status, PublicationStatus::Receiving);
+                    return true;
+                }
+
+                bool Next(Usb::Frame& frame) override {
+                    frame = packet.frame;
+                    return frame.message != Usb::Message::Invalid;
+                }
+                void Queued(const Usb::Frame&) override { packet.frame = {}; }
+                void Disconnected() override { packet.frame = {}; receiver.Cancel(); }
+            } app;
+
+            Pair pair(nullptr, &app);
+            app.device = &pair.device;
+            std::vector<Usb::RequestId> queries;
+            for (unsigned i = 0; i < 3; ++i) {
+                const auto id = pair.host.IssuePattern();
+                REQUIRE(id);
+                queries.push_back(id);
+                pair.Inject(Usb::Message::TransportCommand, id, pair.host.ReadyEpoch(), {0});
+            }
+            const auto id = pair.host.IssuePattern();
+            REQUIRE(id);
+            std::array<uint8_t, Usb::kMaxPayload> payload{};
+            Pattern::Packet packet{payload.data()};
+            const auto inject = [&] {
+                pair.Inject(packet.frame.message, id, pair.host.ReadyEpoch(),
+                            {packet.frame.body.data, packet.frame.body.data + packet.frame.body.size});
+            };
+            RealtimePattern pattern{};
+            pattern.active_rows = 32;
+            pattern.active_channels = 8;
+            Pattern::Begin begin;
+            begin.kind = Pattern::Kind::Publication;
+            begin.identity = 1;
+            begin.rows = pattern.active_rows;
+            begin.channels = pattern.active_channels;
+            Pattern::WriteBegin(packet, id, begin);
+            inject();
+            auto hash = Pattern::BeginHash(begin);
+            for (unsigned first = 0; first < pattern.active_rows * pattern.active_channels;) {
+                const auto count = Pattern::WriteBlock(packet, id, pattern, first, Usb::Message::PatternBlock, hash);
+                REQUIRE(count);
+                first += count;
+                inject();
+            }
+            Pattern::WriteCommit(packet, id, hash);
+            inject();
+            using Control = BasicPatternBringUpControl<VariableRateBringUpPlayer, VariableRateSampleBindings, true>;
+            Control control;
+            REQUIRE(control.InitializeAudio(kDefaultTempo, 44100, pattern, {}) == PatternPlayerStatus::Success);
+            REQUIRE(control.Submit(PatternRequest::Start) == PatternRequestStatus::Accepted);
+            int16_t output[128]{};
+            control.AudioBlock(output, 128, true);
+            PatternAppliedRequest applied;
+            REQUIRE(control.TakeApplied(applied));
+            REQUIRE(applied.request == PatternRequest::Start);
+            REQUIRE(control.Snapshot().transport == PatternTransportState::Playing);
+
+            pair.dp.stalled = true;
+            pair.Until([&]{return app.blocked > 0;});
+            const auto requested_at = pair.now;
+            struct Completion {
+                Usb::Result result = Usb::Result::Ignored;
+                unsigned deliveries = 0;
+            } completion;
+            REQUIRE(pair.a.Stop(nullptr, [](void* result, uint64_t, Usb::RequestId, Usb::Result code) noexcept {
+                auto& complete = *static_cast<Completion*>(result);
+                complete.result = code;
+                ++complete.deliveries;
+            }, &completion));
+            const auto queued = pair.ab.bytes.size();
+            REQUIRE(queued > 0);
+            for (unsigned i = 0; i < stall_ms; ++i) pair.Tick();
+            CHECK(pair.ab.bytes.size() >= queued);
+            CHECK_EQ(app.submitted, 0u);
+            CHECK_EQ(pair.de.stops, 0u);
+
+            const auto writable_at = pair.now;
+            pair.dp.stalled = false;
+            pair.dp.quantum = quantum;
+            pair.Until([&]{return pair.de.stops == 1;});
+            const auto admitted_at = pair.now;
+            const auto stop = pair.b.PendingStop();
+            BinaryTransport::StopCompletion audio;
+            REQUIRE(audio.Track(stop.epoch, stop.request));
+            audio.Submit(pair.device, control);
+            CHECK(!audio.SendLinkResult(pair.b));
+            CHECK_EQ(completion.deliveries, 0u);
+
+            // One 128-frame callback period, rounded up to the fixture's 1 ms turns.
+            for (unsigned tick = 0; tick < 3; ++tick) pair.Tick();
+            control.AudioBlock(output, 128, true);
+            REQUIRE(control.TakeApplied(applied));
+            REQUIRE(applied.request == PatternRequest::Stop);
+            REQUIRE(applied.result == PatternPlayerStatus::Success);
+            REQUIRE(audio.Applied(applied));
+            const auto applied_at = pair.now;
+            REQUIRE(control.Snapshot().transport == PatternTransportState::Stopped);
+            REQUIRE(audio.SendLinkResult(pair.b));
+            CHECK(!audio.SendLinkResult(pair.b));
+            pair.Until([&]{return completion.result == Usb::Result::Completed;});
+            const auto confirmed_at = pair.now;
+            for (unsigned i = 0; i < 10; ++i) pair.Tick();
+            CHECK(app.queries == queries);
+            CHECK_EQ(app.submitted, 1u);
+            CHECK_EQ(pair.de.stops, 1u);
+            CHECK_EQ(completion.deliveries, 1u);
+            CHECK_EQ(applied_at - admitted_at, 3u);
+            if (quantum == 1024) {
+                CHECK(admitted_at - writable_at <= 12u);
+                CHECK(confirmed_at - writable_at <= 18u);
+            } else if (!stall_ms) {
+                short_write_admission = admitted_at - writable_at;
+                short_write_confirmation = confirmed_at - writable_at;
+                CHECK(short_write_confirmation <= 50u);
+            } else {
+                CHECK_EQ(admitted_at - writable_at, short_write_admission);
+                CHECK_EQ(confirmed_at - requested_at, short_write_confirmation + stall_ms);
+            }
+            std::cout << "STOP fixture ms: write quantum=" << quantum << ", sink blocked=" << stall_ms
+                      << ", writable to admission=" << admitted_at - writable_at
+                      << ", request to audio applied=" << applied_at - requested_at
+                      << ", request to host confirmed=" << confirmed_at - requested_at << '\n';
+            }
+        }
+}
+
+TEST_CASE(BinaryBttStopCanWriteWhileRxBudgetIsSaturated) {
+    Pair pair;
+    for (unsigned i = 0; i < Usb::Requests::kNormal; ++i)
+        REQUIRE(pair.host.IssuePattern() != 0);
+    pair.ba.bytes.resize(4096, 0); // Delimiters keep RX continuously readable.
+    REQUIRE(pair.a.Stop());
+    pair.Tick();
+    CHECK_EQ(pair.de.stops, 1u);
+    CHECK(!pair.ba.bytes.empty());
+    REQUIRE(pair.b.CompleteStop(pair.b.PendingStop(), Usb::Result::Completed));
+    pair.ab.bytes.resize(4096, 0);
+    pair.Tick();
+    CHECK(!pair.ba.log.empty()); // The reply got a TX turn before draining RX.
+    CHECK(!pair.ab.bytes.empty());
+}
+
+std::vector<uint8_t> DataBody(unsigned count, uint32_t offset = 0) {
+    std::vector<uint8_t> bytes;
+    for (unsigned i = 0; i < 4; ++i) bytes.push_back(uint8_t(offset >> (8 * i)));
+    bytes.resize(4 + count, 0xa5);
+    return bytes;
+}
+
+struct Counts { unsigned frames, data, bytes; };
+Counts Measure(const Pipe& pipe, bool binary) {
+    Usb::Decoder modern;
+    Decoder old;
+    std::array<uint8_t, 576> raw{};
+    Counts counts{0, 0, unsigned(pipe.log.size())};
+    for (const auto byte : pipe.log) {
+        if (binary) {
+            Usb::Frame frame;
+            if (modern.Feed(byte, raw.data(), frame) == Decoder::Event::Frame) {
+                ++counts.frames;
+                counts.data += frame.message == Usb::Message::TransferData;
+            }
+        } else if (old.Feed(byte, raw.data()) == Decoder::Event::Frame) {
+            ++counts.frames;
+            counts.data += ReadHeader(raw.data()).kind == Kind::Data;
+        }
+    }
+    return counts;
+}
+}
+
+TEST_CASE(BinaryBttExactUploadAndDownloadWithSharedV1V2Validation) {
+    for (auto object : {Legacy(), Native()}) {
+        for (const auto direction : {Direction::Upload, Direction::Download}) {
+            Pair pair;
+            pair.Start(object, direction, true);
+            pair.Complete(direction);
+            const auto& sink = direction == Direction::Upload ? pair.de : pair.he;
+            REQUIRE(sink.sink && sink.sink->bytes == object->bytes);
+            CHECK_EQ(sink.major, unsigned(object->bytes[4]));
+            CHECK(pair.hp.partial || pair.dp.partial);
+        }
+    }
+}
+
+TEST_CASE(BinaryBttAdmitsExactSessionDescriptorShapes) {
+    for (const bool contextual : {false, true}) {
+        Pair pair;
+        std::array<uint8_t, 329> path{};
+        path[0] = contextual ? 'C' : 'S';
+        Descriptor descriptor;
+        descriptor.object = 3;
+        descriptor.revision = 2;
+        descriptor.total = 955;
+        pair.he.source = RawObject(descriptor.total);
+        descriptor.path = {path.data(), uint16_t(contextual ? 325 : 329)};
+        CHECK(!pair.a.Open(pair.operation, Direction::Upload, descriptor, pair.he, pair.now));
+        CHECK_EQ(pair.he.opens, 0u);
+        descriptor.path.size = contextual ? 329 : 325;
+        CHECK(pair.a.Open(pair.operation, Direction::Upload, descriptor, pair.he, pair.now));
+        CHECK_EQ(pair.he.opens, 1u);
+        pair.a.Disconnect(pair.he);
+    }
+}
+
+TEST_CASE(BinaryBttQuantumAndFourSlotBackpressureKeepStopIndependent) {
+    for (const auto size : {24u, BinaryBtt::kData, BinaryBtt::kData + 1}) {
+        Pair pair;
+        auto data = RawObject(size);
+        pair.Start(data, Direction::Upload);
+        pair.Complete(Direction::Upload);
+        CHECK(pair.de.sink->bytes == data->bytes);
+        CHECK_EQ(Measure(pair.ab, true).data, (size + BinaryBtt::kData - 1) / BinaryBtt::kData);
+    }
+
+    Pair pair;
+    const auto data = RawObject(3 * BinaryBtt::kCredit + 17);
+    pair.de.blocked = true;
+    pair.Start(data, Direction::Upload);
+    pair.Until([&]{return pair.b.Transfer().Occupied() == 4;});
+    for (unsigned i = 0; i < 10; ++i) pair.Tick();
+    CHECK_EQ(pair.a.Transfer().Sent(), BinaryBtt::kCredit);
+    CHECK_EQ(pair.b.Transfer().Grant(), BinaryBtt::kCredit);
+    CHECK_EQ(pair.b.Transfer().Staged(), 0u);
+
+    const auto competing = pair.host.IssueTransfer();
+    REQUIRE(competing != 0);
+    std::vector<uint8_t> open;
+    open.push_back(uint8_t(Direction::Upload));
+    auto other_operation = pair.operation;
+    ++other_operation[0];
+    open.insert(open.end(), other_operation.begin(), other_operation.end());
+    const auto descriptor = DescribePayload(pair.desc);
+    for (unsigned i = 0; i < descriptor.size; ++i) open.push_back(descriptor.byte(descriptor.context, i));
+    pair.Inject(Usb::Message::TransferOpen, competing, pair.host.ReadyEpoch(), open);
+    for (unsigned i = 0; i < 10; ++i) pair.Tick();
+    Usb::Decoder status_decoder;
+    std::array<uint8_t, 576> raw{};
+    bool busy = false;
+    for (auto byte : pair.ba.log) {
+        Usb::Frame status;
+        if (status_decoder.Feed(byte, raw.data(), status) == Decoder::Event::Frame &&
+            status.message == Usb::Message::TransferStatus && status.request == competing)
+            busy = status.body.data[0] == 9;
+    }
+    CHECK(busy);
+    CHECK_EQ(pair.de.opens, 1u);
+    CHECK_EQ(pair.b.Transfer().Occupied(), 4u);
+    REQUIRE(pair.host.FinishTransfer(competing));
+
+    BasicPatternBringUpControl<VariableRateBringUpPlayer, VariableRateSampleBindings, true> control;
+    RealtimePattern pattern;
+    VariableRateSampleBindings bindings;
+    REQUIRE(control.InitializeAudio(12500, 44100, pattern, bindings) == PatternPlayerStatus::Success);
+    REQUIRE(control.Submit(PatternRequest::Start) == PatternRequestStatus::Accepted);
+    int16_t samples[32]{};
+    control.AudioBlock(samples, 32, true);
+    PatternAppliedRequest applied;
+    REQUIRE(control.TakeApplied(applied));
+    REQUIRE(control.Snapshot().running);
+
+    REQUIRE(pair.a.Stop());
+    pair.Until([&]{return pair.de.stops == 1;});
+    REQUIRE(control.Submit(PatternRequest::Stop) == PatternRequestStatus::Accepted);
+    control.AudioBlock(samples, 32, true);
+    REQUIRE(control.TakeApplied(applied));
+    CHECK_EQ(applied.request, PatternRequest::Stop);
+    REQUIRE(applied.result == PatternPlayerStatus::Success);
+    CHECK_EQ(control.Snapshot().transport, PatternTransportState::Stopped);
+    const auto stop = pair.b.PendingStop();
+    CHECK(!pair.b.CompleteStop({stop.epoch ^ (uint64_t{1} << 32), stop.request}, Usb::Result::Completed));
+    REQUIRE(pair.b.CompleteStop(stop, Usb::Result::Completed));
+    CHECK_EQ(pair.b.Transfer().Occupied(), 4u);
+    pair.de.blocked = false;
+    pair.Complete(Direction::Upload);
+    CHECK(pair.de.sink->bytes == data->bytes);
+}
+
+TEST_CASE(BinaryBttOpeningStopPreservesAdmissionOrderAndRetiredHandles) {
+    Pair pair;
+    pair.hp.quantum = 11;
+    auto bytes = RawObject(1500);
+    pair.Start(bytes, Direction::Upload);
+    REQUIRE(pair.a.Stop());
+    const auto retired = pair.a.Handle();
+    pair.Until([&]{return pair.de.stops == 1;});
+    CHECK_EQ(pair.de.opens, 1u);
+    const auto stop = pair.b.PendingStop();
+    CHECK(!pair.b.CompleteStop({stop.epoch ^ (uint64_t{1} << 32), stop.request}, Usb::Result::Completed));
+    REQUIRE(pair.b.CompleteStop(stop, Usb::Result::Completed));
+    pair.Complete(Direction::Upload);
+
+    pair.de.commits = 0;
+    pair.Start(bytes, Direction::Upload);
+    CHECK(pair.a.Handle() > retired);
+    pair.Until([&]{return pair.b.Transfer().OperationPhase() == Phase::Receiving;});
+    const auto discarded = DataBody(BinaryBtt::kData, 1);
+    pair.Inject(Usb::Message::TransferData, retired, pair.host.ReadyEpoch(), discarded);
+    pair.Complete(Direction::Upload);
+    CHECK(pair.de.sink->bytes == bytes->bytes);
+}
+
+TEST_CASE(BinaryBttRejectsStaleScopeAndMalformedData) {
+    for (unsigned fault = 0; fault < 4; ++fault) {
+        Pair pair;
+        pair.Start(RawObject(BinaryBtt::kData + 3), Direction::Upload);
+        pair.Until([&]{return pair.b.Transfer().OperationPhase() == Phase::Receiving;});
+        pair.hp.stalled = true;
+        const auto handle = pair.a.Handle();
+        const auto epoch = pair.host.ReadyEpoch();
+        auto body = DataBody(BinaryBtt::kData);
+        pair.Inject(Usb::Message::TransferData, handle, epoch ^ (uint64_t{1} << 32), body);
+        pair.Inject(Usb::Message::TransferData, handle + 1, epoch, body);
+        for (unsigned i = 0; i < 8; ++i) pair.Tick();
+        CHECK_EQ(pair.b.Transfer().Accepted(), 0u);
+        CHECK_EQ(pair.b.Transfer().OperationPhase(), Phase::Receiving);
+        if (fault == 0) body[0] = 1; // Missing first ordinal.
+        if (fault == 1) body.pop_back(); // Valid CRC, invalid block length.
+        pair.Inject(Usb::Message::TransferData, handle, epoch, body, fault == 2);
+        if (fault == 3) pair.Inject(Usb::Message::TransferData, handle, epoch, body); // Duplicate.
+        pair.Until([&]{return pair.b.Transfer().OperationPhase() == Phase::Retained;});
+        CHECK(pair.b.Transfer().Accepted() <= BinaryBtt::kData);
+        pair.b.Disconnect(pair.de);
+        CHECK(!pair.de.sink);
+        CHECK_EQ(pair.de.abandonments, 1u);
+    }
+}
+
+TEST_CASE(BinaryBttIntegrityCancellationAndUnknownCompletion) {
+    for (const bool alter_bytes : {false, true}) {
+        Pair pair;
+        auto object = Native();
+        const auto original_crc = FullCrc(object->bytes);
+        if (alter_bytes) object->bytes[0] ^= 0x80;
+        pair.Start(object, Direction::Upload, true, original_crc ^ 1, !alter_bytes);
+        pair.Until([&]{return pair.b.Transfer().OperationPhase() == Phase::Retained;});
+        CHECK_EQ(pair.de.commits, 0u);
+        CHECK(!pair.a.Commit());
+    }
+    Pair pair;
+    pair.de.blocked = true;
+    pair.Start(RawObject(4096), Direction::Upload);
+    pair.Until([&]{return pair.b.Transfer().Occupied() == 4;});
+    REQUIRE(pair.a.Cancel());
+    pair.Until([&]{return !pair.a.Handle() && !pair.b.Handle();});
+    CHECK_EQ(pair.de.cancels, 1u);
+    CHECK_EQ(pair.he.finished, Outcome::Failed);
+
+    Pair lost;
+    lost.Start(RawObject(2048), Direction::Upload);
+    lost.Until([&]{return lost.a.Transfer().OperationPhase() == Phase::Verified;});
+    REQUIRE(lost.a.Commit());
+    lost.dp.stalled = true;
+    lost.Until([&]{return lost.de.commits == 1;});
+    lost.a.Disconnect(lost.he);
+    lost.b.Disconnect(lost.de);
+    CHECK_EQ(lost.he.finished, Outcome::Pending);
+    CHECK_EQ(lost.he.abandonments, 1u);
+    CHECK_EQ(lost.de.abandonments, 1u);
+}
+
+TEST_CASE(BinaryBttMeasuresBulkWireUsingReferenceSizedObject) {
+    auto object = RawObject(95381);
+    bool actual = false;
+    if (const auto* path = std::getenv("BROTRACKER_BTT_REFERENCE")) {
+        std::ifstream file(path, std::ios::binary);
+        REQUIRE(file.good());
+        object->bytes.assign(std::istreambuf_iterator<char>(file), {});
+        REQUIRE(object->size() == 95381);
+        actual = true;
+    }
+    Pair binary;
+    binary.Start(object, Direction::Download, actual);
+    binary.Complete(Direction::Download);
+    REQUIRE(binary.he.sink->bytes == object->bytes);
+
+    Buffers hb, db;
+    TextStorage ht, dt;
+    Pump host(Role::Host, hb, ht), device(Role::Device, db, dt);
+    SinkSource hs, ds;
+    ds.source = object;
+    Pipe ab, ba;
+    Port hp(ba, ab), dp(ab, ba);
+    Time clock;
+    const Id nonce{3}, boot{4};
+    REQUIRE(host.BeginEntry(nonce, 0) && device.Enter(nonce, boot, 0, true, true));
+    REQUIRE(host.Ready(nonce, boot, 0, true));
+    uint32_t now = 0;
+    while (now < 20 && host.LinkMode() != Mode::Framed) {
+        host.Tick(hp, hs, clock, now);
+        device.Tick(dp, ds, clock, now++);
+    }
+    REQUIRE(host.LinkMode() == Mode::Framed);
+    ab.log.clear(); ba.log.clear();
+    auto request = binary.desc;
+    request.total = 0;
+    REQUIRE(host.Open(binary.operation, Direction::Download, request, hs, now));
+    while (now < 12000 && (hs.finished == Outcome::Pending || ds.finished == Outcome::Pending)) {
+        host.Tick(hp, hs, clock, now);
+        device.Tick(dp, ds, clock, now++);
+    }
+    REQUIRE(hs.finished == Outcome::Ok && ds.finished == Outcome::Ok && hs.sink->bytes == object->bytes);
+    const auto old_host = Measure(ab, false), old_device = Measure(ba, false);
+    const auto new_host = Measure(binary.ab, true), new_device = Measure(binary.ba, true);
+    CHECK_EQ(old_device.data, 187u);
+    CHECK_EQ(new_device.data, old_device.data);
+    std::printf("95381-byte %s download, old: %u frames (%u DATA), %u bytes; binary: %u frames (%u DATA), %u bytes\n",
+        actual ? "JOES04" : "synthetic",
+        old_host.frames + old_device.frames, old_device.data, old_host.bytes + old_device.bytes,
+        new_host.frames + new_device.frames, new_device.data, new_host.bytes + new_device.bytes);
+}

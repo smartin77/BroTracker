@@ -12,6 +12,7 @@ public:
         virtual bool Acquire()=0; // Confirm stopped/settled before snapshotting.
         virtual Export& Lease()=0;
         virtual uint32_t Micros()=0;
+        virtual void DownloadFinished(bool) {}
     };
 private:
     Provider& provider_;
@@ -52,10 +53,13 @@ public:
     int Sink(uint32_t,const uint8_t*,unsigned)override{return -1;}
     BroTracker::Bulk::Outcome Verify(uint32_t,uint32_t)override{return BroTracker::Bulk::Outcome::Failed;}
     BroTracker::Bulk::Outcome Commit()override{return BroTracker::Bulk::Outcome::Failed;}
-    BroTracker::Bulk::Outcome Cancel()override{provider_.Lease().ReleaseBinary();return BroTracker::Bulk::Outcome::Ok;}
+    BroTracker::Bulk::Outcome Cancel()override{provider_.DownloadFinished(false);provider_.Lease().ReleaseBinary();return BroTracker::Bulk::Outcome::Ok;}
     void Stop()override{} // Production owner submits the actual transport request.
     void Text(BroTracker::Bulk::Bytes)override{}
-    void Finished(BroTracker::Bulk::Outcome)override{provider_.Lease().ReleaseBinary();}
-    void Abandoned()override{provider_.Lease().ReleaseBinary();} // Drops only our pin; registry owns quarantine.
+    void Finished(BroTracker::Bulk::Outcome result)override{
+        provider_.DownloadFinished(result==BroTracker::Bulk::Outcome::Ok);
+        provider_.Lease().ReleaseBinary();
+    }
+    void Abandoned()override{provider_.DownloadFinished(false);provider_.Lease().ReleaseBinary();}
 };
 }

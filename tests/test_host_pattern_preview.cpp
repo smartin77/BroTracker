@@ -4,6 +4,7 @@
 #include "ui/host_logging.h"
 #include "bringup/host_pattern_preview.h"
 #include "bringup/pattern_preview.h"
+#include "bringup/pattern_target_usb.h"
 #include "bringup/pattern_control.h"
 #include "ui/bringup_serial.h"
 #include "ui/bringup_controls.h"
@@ -77,9 +78,22 @@ struct PreviewPort : SerialTransport {
     PatternPreviewReadback metadata; DevicePatternSnapshot baseline=PreviewBaseline();
     std::int16_t pcm[64]{}; bool online=true, capability=true; unsigned limit=3;
     std::string input, output, partial; std::vector<std::int16_t> audio; unsigned writes=0;
-    bool asynchronous=false,ownership_violation=false,hold_snapshot=false;
+    bool asynchronous=false,ownership_violation=false,hold_snapshot=false,reject_stale_preview=false;
     std::string delayed_snapshot;
     std::string owned_write; unsigned completed_write=0;
+    void SubmitPreview() {
+        CHECK(preview.Freeze());
+        const auto id=preview.Identity();
+        input+="BTPREVIEW1 SUBMITTED 1 "+std::to_string(id)+"\n";
+        if (reject_stale_preview) {
+            reject_stale_preview=false;
+            CHECK(metadata.Accepted(preview,id,false));
+            input+="BTPREVIEW1 REJECTED 1 "+std::to_string(id)+" handoff-error\n";
+            return;
+        }
+        CHECK_EQ(control.SubmitPreview(*preview.Frozen(),id),PatternRequestStatus::Accepted);
+        Advance(0);
+    }
     void CompleteWrite(unsigned count=96) {
         CHECK(!owned_write.empty()); CHECK(!completed_write);
         completed_write=std::min<unsigned>(count,static_cast<unsigned>(owned_write.size()));
@@ -140,7 +154,7 @@ struct PreviewPort : SerialTransport {
         PatternSnapshotSender sender(pattern,working?control.Snapshot().tempo:control.Snapshot().published_tempo); CHECK(sender.SetWorkingNamespace(working)); CHECK(sender.Begin(id,0,2));
         while(sender.HasData()) { std::size_t n=0; const auto* data=sender.Data(n); if(hold_snapshot) delayed_snapshot.append(data,n); else input.append(data,n); sender.Consume(n); }
     }
-    void Handle(const std::string& line) {
+    virtual void Handle(const std::string& line) {
         std::uint32_t tempo_fields[2]{};
         if(tempo_capability && SnapshotFields(line.data(),line.size(),"BTTEMPO1 SET 1 ",tempo_fields,2)) {
             CHECK_EQ(control.SubmitTempo(tempo_fields[1],tempo_fields[0]),PatternRequestStatus::Accepted);Advance(0);return;
@@ -172,8 +186,7 @@ struct PreviewPort : SerialTransport {
             const auto base=metadata.pending_id?metadata.pending_id:metadata.working_id;
             const auto result=preview.AcceptSparse(delta,0,metadata.pending_id?metadata.pending:metadata.working,base,publication.Busy());
             if(result==PublicationStatus::Ready) {
-                CHECK(preview.Freeze()); CHECK_EQ(control.SubmitPreview(*preview.Frozen(),preview.Identity()),PatternRequestStatus::Accepted);
-                input+="BTPREVIEW1 SUBMITTED 1 "+std::to_string(delta.fields[0])+"\n"; Advance(0);
+                SubmitPreview();
             } else if(result==PublicationStatus::Receiving && delta.kind==PublicationKind::Begin)
                 input+="BTPREVIEW1 RECEIVING 1 "+std::to_string(delta.fields[0])+"\n";
             else if(result!=PublicationStatus::Receiving)
@@ -184,9 +197,10 @@ struct PreviewPort : SerialTransport {
         if(!ParsePublication(line.data(),line.size(),m,is_preview)) { CHECK(false); return; }
         auto& transfer=is_preview?preview:publication; const auto result=transfer.Accept(m,0,(is_preview?publication:preview).Busy());
         const auto prefix=is_preview?"BTPREVIEW1":"BTPUBLISH1";
-        if(result==PublicationStatus::Ready) {
+        if(result==PublicationStatus::Ready && is_preview) SubmitPreview();
+        else if(result==PublicationStatus::Ready) {
             CHECK(transfer.Freeze());
-            CHECK_EQ(is_preview?control.SubmitPreview(*transfer.Frozen(),transfer.Identity()):control.SubmitPattern(*transfer.Frozen(),transfer.Identity(),transfer.Tempo()),PatternRequestStatus::Accepted);
+            CHECK_EQ(control.SubmitPattern(*transfer.Frozen(),transfer.Identity(),transfer.Tempo()),PatternRequestStatus::Accepted);
             input+=std::string(prefix)+" SUBMITTED 1 "+std::to_string(m.fields[0])+"\n"; Advance(0);
         } else if(result==PublicationStatus::Receiving && is_preview && m.kind==PublicationKind::Begin)
             input+="BTPREVIEW1 RECEIVING 1 "+std::to_string(m.fields[0])+"\n";
@@ -604,6 +618,49 @@ TEST_CASE(HostPreviewUnknownInstrumentStaysExplicitAndDoesNotBecomeApplied) {
     CHECK_EQ(baseline.pattern.cells[0][0].instrument,7);
 }
 
+TEST_CASE(HostSerialStalePreviewReadsBackWithoutReplayingDraftOrInterruptingPlayback) {
+    for (const bool sparse : {false,true}) {
+        PreviewSession s;
+        s.port->sparse_capability=sparse;
+        s.Pump();
+        CHECK(s.editor.Ready());
+        CHECK(s.serial.Start());
+        s.Pump(30);
+        CHECK(s.serial.Playing());
+        s.port->Advance(4);
+        const auto sample=s.port->control.Snapshot().next_sample;
+        const auto baseline=*s.editor.Baseline();
+        const auto mark=s.port->output.size();
+        s.port->reject_stale_preview=true;
+        CHECK(s.editor.Apply(EditorAction::Down));
+        s.Note(60);
+        const auto draft=*s.editor.Draft();
+        s.Pump(500);
+        CHECK(!s.port->reject_stale_preview);
+        const auto wire=s.port->output.substr(mark);
+        const auto begin=wire.find(sparse ? "BTPREVIEW1 DBEGIN " : "BTPREVIEW1 BEGIN ");
+        CHECK(begin!=std::string::npos);
+        const auto commit=wire.find(sparse ? "BTPREVIEW1 DCOMMIT " : "BTPREVIEW1 COMMIT ",begin);
+        CHECK(commit!=std::string::npos);
+        CHECK(wire.find("BTPREVIEW1 GET 1 ",commit)!=std::string::npos);
+        CHECK(wire.find("BTPREVIEW1 BEGIN ",commit)==std::string::npos);
+        CHECK(wire.find("BTPREVIEW1 DBEGIN ",commit)==std::string::npos);
+        CHECK(wire.find("BTPUBLISH1 BEGIN")==std::string::npos);
+        for (const auto* command : {"START","STOP","PAUSE","CONTINUE"})
+            CHECK(wire.find(std::string("BTTEST1 ")+command)==std::string::npos);
+        CHECK(s.editor.Dirty());
+        CHECK(!s.editor.Locked());
+        CHECK(SamePattern(*s.editor.Draft(),draft));
+        CHECK(SamePattern(s.port->metadata.working,baseline.pattern));
+        CHECK(s.serial.Playing());
+        CHECK_EQ(s.port->control.Snapshot().transport,PatternTransportState::Playing);
+        CHECK_EQ(s.port->control.Snapshot().fault,PatternFault::None);
+        CHECK_EQ(s.port->control.Snapshot().next_sample,sample);
+        s.port->Advance(4);
+        CHECK_EQ(s.port->control.Snapshot().next_sample,sample+4);
+    }
+}
+
 TEST_CASE(SparseSerialAsyncCrossChannelLatestStopAndReconnect) {
     for(unsigned fragment:{3u,96u}) {
         PreviewSession s; s.port->sparse_capability=true;
@@ -942,4 +999,434 @@ TEST_CASE(NormalConfiguredSessionLaunchPlayingEditPowerLossRecoversWithoutF3) {
         controls.Request(BringUpAction::PatternToggle,"Space after STOP",s.now);s.Pump(50);CHECK(s.serial.Playing());
         CHECK(s.editor.Apply(EditorAction::SetValue,60));
     }
+}
+
+namespace {
+struct ContextPort : PreviewPort {
+    static constexpr char boot[]="0123456789abcdef0123456789abcdef";
+    std::string nonce=boot;
+    UsbPatternTarget target;
+    unsigned context=0, pattern=0, pending=0, pending_pattern=0, entry=0;
+    bool opened=false, settle=false, lose_commit_reply=false, drop_preview_commit=false;
+    const char* disposition="ACCEPTED";
+    std::string retained_commit, receipt, replacement, outgoing_tail;
+    RealtimePattern accepted;
+    ContextPort() { limit=512; sparse_capability=true; }
+    void StateTarget() {
+        if(settle) { input+="BTTARGET1 SETTLING 1\n"; settle=false; return; }
+        input+="BTTARGET1 STATE 1 "+std::to_string(context)+" "+std::to_string(pattern)+" "+
+            std::to_string(metadata.published_id)+" "+std::to_string(metadata.working_id)+" "+
+            std::to_string(metadata.pending_id)+" "+std::to_string(pending)+" "+
+            std::to_string(pending_pattern)+" "+std::to_string(entry)+" "+
+            std::to_string(publication.NextIdentity())+" "+std::to_string(context!=0)+"\n";
+    }
+    void WrapFeedback(std::size_t offset,unsigned origin) {
+        while(offset<input.size()) {
+            const auto end=input.find('\n',offset);
+            CHECK(end!=std::string::npos);
+            if(input.compare(offset,11,"BTPREVIEW1 ")==0 &&
+               input.compare(offset+11,6,"BEGIN ") && input.compare(offset+11,5,"CELL ") &&
+               input.compare(offset+11,4,"END ")) {
+                const auto prefix="BTPREVIEW2 "+std::to_string(origin)+" ";
+                input.replace(offset,11,prefix);
+                offset=end+1+prefix.size()-11;
+            } else offset=end+1;
+        }
+    }
+    void AdvanceContext(unsigned samples) {
+        const auto offset=input.size();
+        Advance(samples);
+        WrapFeedback(offset,context);
+    }
+    void NotifyOutgoing(unsigned outgoing) {
+        input+="BTTARGET1 OUTGOING 1 "+std::to_string(outgoing)+" "+
+            std::to_string(context)+" "+std::to_string(pattern)+"\n";
+    }
+    void Commit(unsigned outgoing=0) {
+        CHECK(pending);
+        const auto old=context++;
+        const auto key=std::to_string(pending)+" "+std::to_string(old)+" "+std::to_string(pending_pattern);
+        retained_commit="BTTARGET1 COMMITTED 1 "+key+" "+std::to_string(context)+" "+
+            std::to_string(entry)+" 4294967320 4294967390 "+std::to_string(outgoing)+"\n";
+        receipt="BTTARGET1 DONE 1 "+key+"\n";
+        if(!lose_commit_reply) input+=retained_commit;
+        pattern=pending_pattern; pending=pending_pattern=entry=0;
+        metadata.working=accepted; metadata.working_id=metadata.pending_id=0;
+    }
+    void Handle(const std::string& line) override {
+        if(line=="BTTEST1 HELLO") {
+            opened=false;
+            PreviewPort::Handle(line);
+            input+=std::string("BTDEVICE1 CAP 1\nBTDEVICE1 FACTS 1 123 ")+nonce+
+                " uninitialized default\nBTTARGET1 CAP 1\n";
+            return;
+        }
+        if(line==std::string("BTTARGET1 OPEN 1 ")+nonce) { opened=true; StateTarget(); return; }
+        if(line=="BTTARGET1 GET 1") { CHECK(opened); StateTarget(); input+=retained_commit+receipt; return; }
+        std::uint32_t id=0;
+        if(SnapshotFields(line.data(),line.size(),"BTTARGET1 GET 1 ",&id,1)) {
+            CHECK(opened);
+            if(id==pending) input+="BTTARGET1 ACCEPTED 1 "+std::to_string(pending)+" "+
+                std::to_string(context)+" "+std::to_string(pending_pattern)+"\n";
+            else if(retained_commit.find("COMMITTED 1 "+std::to_string(id)+" ")!=std::string::npos)
+                input+=retained_commit;
+            else if(replacement.find("REPLACED 1 "+std::to_string(id)+" ")!=std::string::npos)
+                input+=replacement;
+            else if(id==999) input+="BTTARGET1 DONE 1 999 0 42\n";
+            else input+="BTTARGET1 UNKNOWN 1 "+std::to_string(id)+" 0 0\n";
+            return;
+        }
+        UsbTargetMessage message;
+        if(ParseUsbTarget(line.data(),line.size(),message)) {
+            CHECK(opened);
+            const auto kind=message.publication.kind;
+            if(kind==PublicationKind::Begin) target=message.target;
+            if(kind!=PublicationKind::Cell) CHECK_EQ(message.target.context,context);
+            const auto status=publication.Accept(message.publication,0);
+            const auto key=std::to_string(target.request)+" "+std::to_string(target.context)+" "+std::to_string(target.pattern);
+            if(kind==PublicationKind::Begin) input+="BTTARGET1 RECEIVING 1 "+key+"\n";
+            if(kind==PublicationKind::Commit) {
+                CHECK_EQ(status,PublicationStatus::Ready);
+                CHECK(publication.Freeze());
+                input+="BTTARGET1 SUBMITTED 1 "+key+"\n";
+                if(std::strcmp(disposition,"ACCEPTED")==0) {
+                    if(pending) {
+                        replacement="BTTARGET1 REPLACED 1 "+std::to_string(pending)+" "+
+                            std::to_string(context)+" "+std::to_string(pending_pattern)+" "+std::to_string(target.request)+"\n";
+                        input+=replacement;
+                    }
+                    pending=target.request; pending_pattern=target.pattern; entry=target.entry;
+                    accepted=*publication.Frozen();
+                }
+                receipt="BTTARGET1 "+std::string(disposition)+" 1 "+key+"\n";
+                input+=receipt; publication.Finish();
+            }
+            return;
+        }
+        if(line.find("BTPREVIEW2 ")==0) {
+            CHECK(opened);
+            auto plain=line;
+            auto size=plain.size();
+            std::uint32_t wire_context=0;
+            CHECK(UnwrapContextualPreview(plain.data(),size,wire_context));
+            plain.resize(size);
+            CHECK_EQ(wire_context,context);
+            if(drop_preview_commit && plain.find("BTPREVIEW1 COMMIT ")==0) return;
+            const auto offset=input.size();
+            PreviewPort::Handle(plain);
+            WrapFeedback(offset,context);
+            if(!outgoing_tail.empty() && plain.find("BTPREVIEW1 GET ")==0) {
+                const auto end=input.find('\n',offset);
+                CHECK(end!=std::string::npos);
+                if(end!=std::string::npos) input.insert(end+1,outgoing_tail);
+                outgoing_tail.clear();
+            }
+            return;
+        }
+        if(line=="BTTEST1 STOP" && pending) {
+            receipt="BTTARGET1 CANCELED 1 "+std::to_string(pending)+" "+
+                std::to_string(context)+" "+std::to_string(pending_pattern)+"\n";
+            input+=receipt; pending=pending_pattern=entry=0;
+        }
+        PreviewPort::Handle(line);
+    }
+};
+}
+
+TEST_CASE(ContextualTargetBlockNegotiatesAndReusesCellOrderingAndCommit) {
+    for(bool framed:{false,true}) for(bool capability:{false,true}) {
+        HostPatternTarget host;
+        CHECK(host.Response("BTTARGET1 CAP 1"));
+        if(capability) CHECK(host.Response("BTTARGET1 BLOCKCAP 1"));
+        char line[512];
+        const auto command=[&] {
+            const auto size=host.Command(ContextPort::boot,line,sizeof(line),1,framed);
+            return std::string_view(line,size?size-1:0);
+        };
+        CHECK(command().find("BTTARGET1 OPEN 1 ")==0);
+        CHECK(host.Response("BTTARGET1 STATE 1 4 1 0 0 0 0 0 0 1 1"));
+        auto draft=PreviewBaseline().pattern;
+        draft.active_rows=32;
+        draft.active_channels=8;
+        CHECK(host.Begin(1,2,0,draft,1));
+        PatternPublication stage;
+        unsigned writes=0, blocks=0;
+        while(host.Sending() && writes<260) {
+            const auto wire=command();
+            TargetCellBlock block;
+            if(ParseTargetCellBlock(wire,block)) {
+                CHECK_EQ(block.context,4u);
+                CHECK_EQ(AcceptTargetCellBlock(stage,block,1),PublicationStatus::Receiving);
+                ++blocks;
+            } else {
+                UsbTargetMessage message;
+                CHECK(ParseUsbTarget(wire.data(),wire.size(),message));
+                const auto expected=message.publication.kind==PublicationKind::Commit?
+                    PublicationStatus::Ready:PublicationStatus::Receiving;
+                CHECK_EQ(stage.Accept(message.publication,1),expected);
+            }
+            host.BeforeWrite();
+            host.LineComplete();
+            ++writes;
+        }
+        CHECK_EQ(blocks,framed && capability?4u:0u);
+        CHECK_EQ(writes,framed && capability?6u:258u);
+        CHECK(stage.Freeze());
+        if(stage.Frozen()) CHECK(SamePattern(*stage.Frozen(),draft));
+    }
+}
+
+TEST_CASE(ContextualTargetBlockRejectsInvalidOrIncompleteStaging) {
+    PatternPublication stage;
+    std::uint32_t request=0;
+    const auto begin=[&] {
+        ++request;
+        CHECK_EQ(stage.Accept({PublicationKind::Begin,{request,32,1,32}},0),PublicationStatus::Receiving);
+    };
+    for(const auto cells:{"", "ff", "ggff00", "ffff02"}) {
+        begin();
+        CHECK(AcceptTargetCellBlock(stage,{request,1,0,cells},0)!=PublicationStatus::Receiving);
+        CHECK(!stage.Busy());
+    }
+    begin();
+    CHECK_EQ(AcceptTargetCellBlock(stage,{request-1,1,0,"ffff00"},0),PublicationStatus::Identity);
+    CHECK(stage.Busy());
+    CHECK_EQ(AcceptTargetCellBlock(stage,{request,1,0,"ffff00"},0),PublicationStatus::Receiving);
+    CHECK_EQ(AcceptTargetCellBlock(stage,{request,1,0,"ffff00"},0),PublicationStatus::Cell);
+    CHECK(!stage.Busy());
+    begin();
+    CHECK_EQ(AcceptTargetCellBlock(stage,{request,1,512,"ffff00"},0),PublicationStatus::Malformed);
+    begin();
+    CHECK_EQ(AcceptTargetCellBlock(stage,{request,1,0,"ffff00"},0),PublicationStatus::Receiving);
+    CHECK_EQ(stage.Accept({PublicationKind::Commit,{request,32,0}},0),PublicationStatus::Completion);
+    CHECK(!stage.Freeze());
+}
+
+TEST_CASE(ContextualTargetAndPreviewThroughExistingSerialOwner) {
+    auto activation=[](unsigned context) {
+        PatternActivation key{};
+        std::memcpy(key.boot.data(),ContextPort::boot,sizeof(ContextPort::boot));
+        key.context=context;
+        return key;
+    };
+    auto* port=new ContextPort;
+    BringUpSerial serial(nullptr,std::unique_ptr<SerialTransport>(port));
+    LocalPatternEditor editor;
+    unsigned now=0;
+    auto pump=[&](unsigned steps=140) {
+        for(unsigned i=0;i<steps;++i) {
+            serial.Tick(now); serial.SyncEditor(editor,now); now+=10;
+        }
+    };
+    const auto& targets=serial.PatternTarget();
+    port->settle=true;
+    pump();
+    CHECK(targets.supported);
+    CHECK(targets.Settled());
+    if(!targets.Settled()) return;
+    CHECK(serial.ReadPatternContext(activation(0)));
+    CHECK(port->output.find(std::string("BTTARGET1 OPEN 1 ")+ContextPort::boot+"\n")!=std::string::npos);
+    CHECK(port->output.find("BTPREVIEW1 GET")==std::string::npos);
+    CHECK(serial.Start()); pump();
+    auto draft=port->baseline.pattern;
+    draft.active_rows=64;
+    CHECK(serial.PreparePatternTarget(activation(0),42,32,draft,now));
+    pump();
+    const auto first=targets.Request().request;
+    CHECK_EQ(targets.Request().phase,TargetPhase::Accepted);
+    CHECK_EQ(targets.State()->context,0u);
+    CHECK_EQ(targets.State()->pending,first);
+    CHECK(serial.Pause()); pump(); CHECK(serial.Paused());
+    CHECK_EQ(targets.State()->pending,first);
+    port->disposition="REJECTED";
+    CHECK(serial.PreparePatternTarget(activation(0),43,0,draft,now)); pump();
+    CHECK_EQ(targets.Request().phase,TargetPhase::Rejected);
+    CHECK_EQ(targets.State()->pending,first);
+    port->disposition="STALE";
+    CHECK(serial.PreparePatternTarget(activation(0),43,0,draft,now)); pump();
+    CHECK_EQ(targets.Request().phase,TargetPhase::Stale);
+    CHECK_EQ(targets.State()->pending,first);
+    port->disposition="ACCEPTED";
+    CHECK(serial.PreparePatternTarget(activation(0),42,32,draft,now)); pump();
+    CHECK(targets.State()->pending!=first);
+    const auto pending=targets.State()->pending;
+    CHECK(serial.QueryPatternTarget(first)); pump();
+    CHECK_EQ(targets.QueryResult().phase,TargetPhase::Replaced);
+    CHECK_EQ(targets.QueryResult().replacement,pending);
+    port->online=false; pump(1);
+    CHECK(!targets.State());
+    CHECK_EQ(targets.Request().phase,TargetPhase::Unknown);
+    const auto reconnect=port->output.size();
+    port->online=true; pump(250);
+    CHECK_EQ(targets.Request().phase,TargetPhase::Accepted);
+    CHECK_EQ(targets.State()->pending,pending);
+    CHECK(port->output.find("BTTARGET1 BEGIN",reconnect)==std::string::npos);
+    CHECK(port->output.find("BTTEST1 START",reconnect)==std::string::npos);
+    CHECK(port->output.find("BTTEST1 CONTINUE",reconnect)==std::string::npos);
+    CHECK(serial.Continue()); pump();
+    port->NotifyOutgoing(9); pump(1);
+    CHECK_EQ(targets.State()->context,0u);
+    CHECK_EQ(targets.Outgoing().request,9u);
+    CHECK_EQ(targets.Occurrence().target.request,0u);
+    port->Commit(9); pump();
+    CHECK_EQ(targets.Outgoing().request,9u);
+    CHECK_EQ(targets.Outgoing().context,0u);
+    CHECK_EQ(targets.Occurrence().outgoing_edit,9u);
+    CHECK_EQ(targets.Occurrence().entry,32u);
+    CHECK_EQ(targets.Occurrence().sample,4294967390ull);
+    CHECK_EQ(targets.Request().phase,TargetPhase::Committed);
+    CHECK(!serial.ReadPatternContext(activation(0)));
+    CHECK(serial.ReadPatternContext(activation(1)));
+    CHECK_EQ(targets.State()->pattern,42u);
+    CHECK(!serial.EditPatternContext(activation(0),draft,now));
+    CHECK(!serial.PreparePatternTarget(activation(0),42,0,draft,now));
+    CHECK(serial.QueryPatternTarget(999)); pump();
+    CHECK_EQ(targets.QueryResult().phase,TargetPhase::Done);
+    CHECK_EQ(targets.State()->context,1u);
+    CHECK(serial.QueryPatternTarget(777)); pump();
+    CHECK_EQ(targets.QueryResult().phase,TargetPhase::Unknown);
+    CHECK_EQ(targets.State()->context,1u);
+
+    // Start a working read on the outgoing context and delay its raw frames.
+    port->hold_snapshot=true;
+    const auto old_read_mark=port->output.size();
+    port->metadata.working_id=33;
+    pump(180);
+    CHECK(port->output.find("BTPREVIEW2 1 GET",old_read_mark)!=std::string::npos);
+    CHECK(!port->delayed_snapshot.empty());
+    // Repeated logical Pattern, same dimensions, different activation.
+    CHECK(serial.PreparePatternTarget(activation(1),42,0,draft,now)); pump();
+    port->online=false; pump(1);
+    port->lose_commit_reply=true;
+    port->Commit();
+    port->hold_snapshot=false;
+    port->outgoing_tail=port->delayed_snapshot;
+    port->online=true; pump(250);
+    CHECK_EQ(targets.State()->context,2u);
+    CHECK_EQ(targets.State()->pattern,42u);
+    CHECK_EQ(targets.Request().phase,TargetPhase::Committed);
+    CHECK(!serial.ReadPatternContext(activation(1)));
+    CHECK(serial.ReadPatternContext(activation(2)));
+    CHECK(port->outgoing_tail.empty());
+    auto another_boot=activation(2);
+    another_boot.boot[0]='f';
+    CHECK(!serial.ReadPatternContext(another_boot));
+    CHECK(!serial.EditPatternContext(another_boot,draft,now));
+    port->input+="BTPREVIEW2 1 APPLIED 1 1\nBTPREVIEW2 1 READ 1 1 0 0 0\n"+
+        port->delayed_snapshot;
+    pump();
+    CHECK(serial.ReadPatternContext(activation(2)));
+    CHECK(serial.PreparePatternTarget(activation(2),44,0,draft,now)); pump();
+    CHECK(serial.Stop()); pump();
+    CHECK(serial.Stopped());
+    CHECK_EQ(targets.Request().phase,TargetPhase::Canceled);
+    CHECK_EQ(targets.State()->pending,0u);
+    CHECK_EQ(targets.State()->context,2u);
+}
+
+TEST_CASE(ContextualFullAndDifferentialPreviewReadback) {
+    auto activation=[](unsigned context) {
+        PatternActivation key{};
+        std::memcpy(key.boot.data(),ContextPort::boot,sizeof(ContextPort::boot));
+        key.context=context;
+        return key;
+    };
+    auto* port=new ContextPort;
+    BringUpSerial serial(nullptr,std::unique_ptr<SerialTransport>(port));
+    LocalPatternEditor editor;
+    unsigned now=0;
+    auto pump=[&] {
+        for(unsigned i=0;i<140;++i) {
+            serial.Tick(now); serial.SyncEditor(editor,now); now+=10;
+        }
+    };
+    pump();
+    const auto* working=serial.ReadPatternContext(activation(0));
+    CHECK(working);
+    if(!working) return;
+    auto draft=*working;
+    draft.cells[1][0]={60,7};
+    CHECK(serial.EditPatternContext(activation(0),draft,now,true));
+    pump();
+    CHECK(port->output.find("BTPREVIEW2 0 BEGIN 1")!=std::string::npos);
+    CHECK(port->output.find("BTPREVIEW2 0 COMMIT 1")!=std::string::npos);
+    port->AdvanceContext(1);
+    pump();
+    working=serial.ReadPatternContext(activation(0));
+    CHECK(working && SamePattern(*working,draft));
+    const auto mark=port->output.size();
+    draft.cells[1][0]={NOTE_OFF,255};
+    CHECK(serial.EditPatternContext(activation(0),draft,now));
+    pump();
+    CHECK(port->output.find("BTPREVIEW2 0 DBEGIN 1",mark)!=std::string::npos);
+    CHECK(port->output.find("BTPREVIEW2 0 DCOMMIT 1",mark)!=std::string::npos);
+    port->AdvanceContext(1);
+    pump();
+    working=serial.ReadPatternContext(activation(0));
+    CHECK(working && SamePattern(*working,draft));
+}
+
+TEST_CASE(ContextualSinglePatternRetainedDraftRecoversOnlyOnVerifiedNewBoot) {
+    auto* port=new ContextPort;
+    BringUpSerial serial(nullptr,std::unique_ptr<SerialTransport>(port));
+    LocalPatternEditor editor;
+    unsigned now=0;
+    auto tick=[&] { serial.Tick(now); serial.SyncEditor(editor,now); now+=10; };
+    auto pump=[&] { for(unsigned i=0;i<500;++i) tick(); };
+    pump();
+    CHECK(editor.Ready());
+    if(!editor.Ready()) return;
+    CHECK(serial.Start()); pump();
+    // Keep an edit in BTX while the published baseline and device revisions stay at boot values.
+    port->limit=0;
+    CHECK(editor.Apply(EditorAction::Down));
+    CHECK(editor.Apply(EditorAction::SetValue,60)); tick();
+    const auto draft=*editor.Draft();
+    const auto baseline=*editor.Baseline();
+    const auto cursor=editor.Cursor();
+    CHECK(editor.Dirty());
+    port->online=false; tick();
+    CHECK_EQ(port->control.Submit(PatternRequest::Stop),PatternRequestStatus::Accepted);
+    port->Advance(0);
+    port->input.clear();
+    port->limit=512;
+    const auto mark=port->output.size();
+    port->online=true; pump();
+    CHECK(serial.ReconnectRecoveryPending());
+    CHECK(editor.Locked());
+    CHECK(port->output.find("BTPREVIEW2 0 BEGIN",mark)==std::string::npos);
+
+    port->online=false; tick();
+    port->~ContextPort();
+    new(port) ContextPort;
+    port->nonce[0]='f';
+    port->drop_preview_commit=true;
+    for(unsigned i=0;i<500 && port->output.find("BTPREVIEW2 0 COMMIT")==std::string::npos;++i)
+        tick();
+    CHECK(port->output.find("BTPREVIEW2 0 COMMIT")!=std::string::npos);
+    port->online=false; tick();
+    const auto uncertain=port->output.size();
+    port->drop_preview_commit=false;
+    port->online=true; pump();
+    CHECK(serial.ReconnectRecoveryPending());
+    CHECK(editor.Locked());
+    CHECK(port->output.find("BTPREVIEW2 0 BEGIN",uncertain)==std::string::npos);
+    CHECK(SamePattern(port->metadata.working,baseline.pattern));
+
+    port->online=false; tick();
+    port->~ContextPort();
+    new(port) ContextPort;
+    port->nonce[0]='e';
+    pump();
+    CHECK(!serial.ReconnectRecoveryPending());
+    CHECK(!editor.Locked());
+    CHECK(SamePattern(*editor.Draft(),draft));
+    CHECK(SamePattern(port->metadata.working,draft));
+    CHECK(SamePattern(port->baseline.pattern,baseline.pattern));
+    CHECK_EQ(editor.Cursor().row,cursor.row);
+    CHECK(editor.Dirty());
+    CHECK(port->output.find("BTPREVIEW2 0 BEGIN 1")!=std::string::npos);
+    CHECK(port->output.find("BTPUBLISH1 BEGIN")==std::string::npos);
+    CHECK(port->output.find("BTTEST1 START")==std::string::npos);
+    CHECK(port->output.find("BTTEST1 CONTINUE")==std::string::npos);
 }

@@ -150,6 +150,26 @@ TEST_CASE(PreparedSampleEditCommitsWithoutReplacingConcurrentPatternEdits) {
     CHECK_EQ(pattern.At(1).note,71);
     CHECK_EQ(pattern.At(1).instrument,7001u);
 }
+TEST_CASE(InstrumentVisitStagingIsInvisibleToSnapshotsUntilKeep) {
+    const auto sections=Sections();
+    BttWorkingTune model;
+    Adopt(model,f::Envelope(sections));
+    const auto revision=model.Revision();
+    BttWorkingTune::PreparedSampleEdit first, latest;
+    Require(model.PrepareSampleEdit(7001,"Samples/first.wav",first)==Result::Ok);
+    Require(model.PrepareSampleEdit(7001,"Samples/kept.wav",latest,&first)==Result::Ok);
+    BttWorkingSnapshot snapshot;
+    Require(model.Snapshot(snapshot)==Result::Ok);
+    CHECK_EQ(Section(snapshot.Document(),"INST",7001),sections[2].bytes);
+    CHECK_EQ(model.Revision(),revision);
+    first={}; // Losing an unconfirmed candidate cannot change the confirmed model.
+    Require(model.CommitSampleEdit(std::move(latest))==Result::Ok);
+    CHECK_EQ(model.Revision(),revision+1);
+    Require(model.Snapshot(snapshot)==Result::Ok);
+    const auto definition=Section(snapshot.Document(),"INST",7001);
+    const std::string path="Samples/kept.wav";
+    CHECK(std::search(definition.begin(),definition.end(),path.begin(),path.end())!=definition.end());
+}
 TEST_CASE(OwnerTuneSampleReplacementSurvivesSnapshotAndReload) {
     struct Replay {const char* variable;const char* original;};
     for(const auto& replay:{
@@ -275,6 +295,12 @@ TEST_CASE(invalid_adoption_edits_and_capacity_failure_preserve_model_and_output)
     auto bytes=f::Envelope(Sections());BttWorkingTune model;Adopt(model,bytes);
     Require(model.EditCell(17,0,1,72,88003,0)==Result::Ok);Require(model.Snapshot(output)==Result::Ok);
     const auto previous=All(output.Document().backing);const auto revision=model.Revision();const auto saved=model.SnapshotRevision();
+    auto candidate=std::make_shared<Bytes>(bytes);
+    btt::Document checked;
+    btt::Workspace scratch;
+    uint32_t raw_crc=0;
+    Require(btt::Validate(candidate,checked,scratch,{},&raw_crc)==Result::Ok);
+    CHECK_EQ(model.AdoptCandidate(candidate,raw_crc^1u),Result::Invalid);
     auto invalid=std::make_shared<Bytes>(bytes);invalid->bytes.back()^=1;
     CHECK_EQ(model.AdoptCandidate(invalid),Result::Invalid);
     invalid->bytes=bytes;invalid->fail=true;CHECK_EQ(model.AdoptCandidate(invalid),Result::Io);
@@ -299,7 +325,7 @@ TEST_CASE(invalid_adoption_edits_and_capacity_failure_preserve_model_and_output)
     Require(model.ReadPattern(17,pattern)==Result::Ok);CHECK_EQ(pattern.At(1).note,72);
     Require(model.Snapshot(output)==Result::Ok);CHECK_EQ(All(output.Document().backing),previous);
     // A second successful explicit adoption resets edits/snapshot revision only then.
-    Adopt(model,bytes);CHECK_EQ(model.Revision(),revision+1);CHECK_EQ(model.SnapshotRevision(),0u);CHECK_EQ(model.Memory().edit_count,0u);
+    CHECK_EQ(model.AdoptCandidate(candidate,raw_crc),Result::Ok);CHECK_EQ(model.Revision(),revision+1);CHECK_EQ(model.SnapshotRevision(),0u);CHECK_EQ(model.Memory().edit_count,0u);
     CHECK_EQ(All(output.Document().backing),previous);
 }
 

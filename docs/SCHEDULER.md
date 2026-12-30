@@ -215,3 +215,122 @@ Audible alignment at the combined hardware output is the primary objective and
 requires repeated simultaneous two-channel audio measurements. A successful
 transport test is insufficient. Compensation is a separately reviewed follow-up
 only after evidence for the chosen audio route and MIDI topology.
+
+## Prepared Pattern transitions
+
+The following describes the current mixed-length implementation. The approved
+fixed-32 path preserves absolute ticks, voice continuation, state-based handoff
+and D0054. At the end of the active Pattern, the latest successfully accepted
+compatible target takes precedence. If a newer selection is still being
+prepared, the prior accepted compatible target can commit. Otherwise the
+active Pattern loops. The realtime callback never waits for BTX or USB.
+[D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns)
+
+The existing musical tick cursor owns the global timeline, with four rows per
+quarter note and 96 ticks per row. The variable-rate player derives local row
+and loop from the absolute activation row and the selected entry row. Row
+interpretation uses the local position with the cursor's original tick and sample.
+Pause retains the mapping and target. Continue replays the reported row start.
+Replaying an already consumed wrap preserves the pending transition.
+
+Foreground requests validate metadata and project selections through the
+outgoing remainder using a temporary copy of the existing preparer. The
+incoming Pattern is checked over two full passes, preceded by the entry suffix
+for nonzero entry. The second full pass checks inherited selections
+established by rows skipped at entry. Preparation uses the request-time mute
+mask. Rendering uses actual inherited selections and the current mute mask.
+Unmuting can expose a previously suppressed invalid instrument reference,
+which follows the existing render error and rollback rules. Bound PCM and stream descriptors retain their existing lifetimes.
+Requests use single-owner access. Live binding changes are rejected while a
+prepared target is pending.
+
+The player owns three fixed DTCM Pattern slots in production, with separate
+roles for active playback, the working preview and the transition target.
+Production captures a compact validation snapshot under audio-owner exclusion.
+The foreground checks its Pattern and binding sources against the captured
+context and revisions, then validates with the audio owner free to run.
+The queue submits a frozen candidate and its prepared decision. The audio
+owner checks the version, and for projections of a target boundary also
+checks the relevant next and consumed rows. Stale work receives a rejection
+without changing transport or disturbing an already accepted candidate.
+A playing edit applies at the next unconsumed row start. A paused edit applies
+immediately and Continue replays the reported local row and loop under D0054.
+
+Foreground preparation projects the edited remainder and checks the incoming
+target against the resulting logical state. A valid edit keeps a compatible
+target and cancels an incompatible target. Rejection leaves earlier accepted
+candidates intact. Preparation also checks the alternative boundary if Pause
+and Continue could replay the outgoing row before the staged edit would
+otherwise apply. Replay can then cancel an incompatible target at successful
+edit application without running revalidation in the callback.
+A later mute change clears that cached replay decision and follows the existing
+render and rollback rules.
+
+Replacement validation starts with the captured outgoing logical channel state
+and checks the entry suffix (for row 32) and two full passes, with the existing
+unmasked edit validation. Reconstruction starts from the same inherited state
+and interprets only the portion of the edited Pattern already reached before
+the application or replay row. For row-32 entry it uses the reached entry suffix,
+then at most one complete pass and the current prefix as playback wraps. Existing
+mute-history preservation still applies. This bounded logical scan emits no
+audio commands. Due OFFs and sounding voices follow the existing preview rules.
+
+At the actual end, render flushes due OFFs, applies pending tempo under the
+existing rules and interprets the selected entry row. Render commits the
+tentative slot and position alongside its existing transactional state, then
+exposes the latest committed occurrence for internal consumption. A failed
+render retains both candidates and produces no occurrence or edit disposition.
+When a preview and a transition coincide, the preview is accepted for the
+outgoing Pattern and the target owns the boundary row. The edit emits no
+outgoing row commands or logical reconstruction, and the target starts with
+actual inherited selections. The internal disposition lets a submitter retain
+its accepted outgoing edit. Slot changes require no Pattern copy or validation
+scan at the transition boundary. STOP still adopts a staged edit and cancels
+the target. Sample streaming uses its existing service path.
+
+### Internal coordination notice consumption
+
+`TakePatternCoordination()` reads and clears two coalesced flags. An accepted
+foreground edit can report target cancellation immediately. A successful
+render can report cancellation when replay applies an edit, or report a
+coincident edit retained on the outgoing Pattern. The flags carry no Pattern
+identity or payload. STOP, START and subsequent candidate submissions leave
+unread flags latched. Successful Configure clears them. The transition
+occurrence is separate and STOP or START clears it.
+
+The single owner must consume notices at the end of each preparation call
+and each render before performing another operation or changing its Pattern
+context. After a successful render, take both the coordination flags and the
+transition occurrence in the same context. Resolve an outgoing edit against
+the outgoing Pattern and its accepted payload before adopting the target
+context. Keep each accepted payload associated with its originating Pattern
+until its disposition is handled. In particular, drain both results before
+STOP, START or Configure and before submitting a replacement. A late read
+can recover latched flags, but cannot date them or associate them with a
+new request, a reused slot or the currently active Pattern.
+
+The production controller drains those flags and the committed occurrence
+at the source after each request and successful render. It queues separate
+target acceptance, cancellation and transition notices. At a coincident boundary
+it emits the outgoing edit disposition and then the committed transition, tagged
+with their originating context and request IDs. The target submitter retains
+accepted target data through its disposition and supplies the current immutable
+Pattern sources for subsequent preparation. Render faults preserve the core
+rollback, then the production controller stops and reports the resulting target
+cancellation and pending working edit disposition.
+
+USB target delivery reuses the bounded Pattern publication assembler. The
+foreground leases the existing file scratch to the accepted target through
+consumption of its terminal notice. At commit it resolves the outgoing edit
+before adopting the target as working readback. The audio owner's transition
+occurrence supplies both absolute tick and sample time.
+
+BTX target delivery and navigation, Tune order execution, outgoing-edit
+persistence in a multi-Pattern Tune, and physical timing and resource
+qualification remain open.
+
+
+The [binary transport fixture](USB_APPLICATION_PROTOCOL.md#transport-and-telemetry-fixtures)
+uses the audio owner's consumed position and the existing Pattern lifecycle
+origin. Reliable transport and lifecycle records take precedence over periodic
+telemetry and startup diagnostics at each complete frame boundary.

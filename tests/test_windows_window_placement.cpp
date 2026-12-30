@@ -12,7 +12,7 @@ TEST_CASE(WindowPlacementRestoresIdentityAndRelativePositionIncludingNegativeDes
     displays={{"second",-1920,-1080,1920,1032},{"primary",0,0,1920,1032}};
     CHECK(ResolveWindowPlacement(r,displays,646,509,x,y));CHECK_EQ(x,-1640);CHECK_EQ(y,-930);
     WindowPlacementRecord captured;
-    CHECK(RememberWindowPlacement(captured,true,displays[0],x,y));
+    CHECK(RememberWindowPlacement(captured,true,displays[0],x,y,646,509));
     CHECK_EQ(captured.identity,r.identity);CHECK_EQ(captured.dx,r.dx);CHECK_EQ(captured.dy,r.dy);
 }
 TEST_CASE(WindowPlacementFallbackNeverChangesDefaultCoordinates) {
@@ -31,9 +31,20 @@ TEST_CASE(WindowPlacementFallbackNeverChangesDefaultCoordinates) {
 TEST_CASE(WindowPlacementIgnoresMinimizedMaximizedAndFullscreenGeometry) {
     WindowPlacementRecord r{"second",20,30};
     for(const auto point:{-32000,0,1920}) {
-        CHECK(!RememberWindowPlacement(r,false,{"primary",0,0,1920,1032},point,point));
+        CHECK(!RememberWindowPlacement(r,false,{"primary",0,0,1920,1032},point,point,646,509));
         CHECK_EQ(r.identity,"second");CHECK_EQ(r.dx,20);CHECK_EQ(r.dy,30);
     }
+}
+TEST_CASE(WindowPlacementKeepsLastRestorablePositionWhenWindowMovesPastWorkArea) {
+    const WindowWorkArea monitor{"second",1920,40,1920,992};
+    WindowPlacementRecord r;
+    CHECK(RememberWindowPlacement(r,true,monitor,2180,140,646,509));
+    CHECK(!RememberWindowPlacement(r,true,monitor,1919,140,646,509));
+    CHECK(!RememberWindowPlacement(r,true,monitor,3195,140,646,509));
+    CHECK(!RememberWindowPlacement(r,true,monitor,2180,524,646,509));
+    int x=0,y=0;
+    CHECK(ResolveWindowPlacement(r,{monitor},646,509,x,y));
+    CHECK_EQ(x,2180);CHECK_EQ(y,140);
 }
 TEST_CASE(WindowPlacementCodecAndPreferenceReplacement) {
     const WindowPlacementRecord r{"interface:\\?\\display#monitor",280,150};WindowPlacementRecord out;

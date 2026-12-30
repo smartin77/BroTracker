@@ -27,7 +27,7 @@ namespace BroTracker
         SampleRateMismatch, RangeOverflow, InvalidDestination, InvalidFrameCount,
         MissingInstrument, UnknownInstrument, UnsupportedPitch,
         ArithmeticExhausted, TickBudgetExceeded, CommandCapacityExceeded,
-        ComponentError, InvalidTransportState, InvalidNoteOffTiming, InvalidGain
+        ComponentError, InvalidTransportState, InvalidNoteOffTiming, InvalidGain, StalePreparation
     };
     enum class PatternTransportState { Stopped, Playing, Paused };
 

@@ -90,6 +90,17 @@ Potential BroTracker uses:
 
 The `DMAMEM` mechanism should be evaluated as part of the final platform implementation.
 
+Production `teensy41_dev` places the 10,509-byte `WorkingSessionStore`
+serialization scratch in RAM2 with `DMAMEM` and 32-byte alignment. The
+foreground owns the scratch across each synchronous session read or write.
+Startup does not clear this RAM2 section. Reads decode only the bytes returned
+by a successful bounded read, and saves fill the complete serialized record
+before passing it to the SD backend.
+
+The built-in SD path selects SdFat's FIFO SDIO mode. The CPU transfers file
+bytes through the controller FIFO, so this scratch requires no caller-side
+DMA cache maintenance. Physical storage and timing qualification remains open.
+
 ### Flash
 
 On-board Flash is intended for normal program code and persistent read-only data that does not require realtime execution from TCM.

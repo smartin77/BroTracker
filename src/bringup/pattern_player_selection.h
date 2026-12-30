@@ -8,7 +8,11 @@ namespace BroTracker {
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
 using SelectedPatternBindings = VariableRateSampleBindings;
 using SelectedPatternPlayer = VariableRateBringUpPlayer;
+#ifdef __IMXRT1062__
+using SelectedPatternBringUpControl = BasicPatternBringUpControl<SelectedPatternPlayer, SelectedPatternBindings, true>;
+#else
 using SelectedPatternBringUpControl = BasicPatternBringUpControl<SelectedPatternPlayer, SelectedPatternBindings>;
+#endif
 constexpr std::size_t kSelectedPatternFrameCapacity = kVariableRatePatternFrameCapacity;
 #else
 using SelectedPatternBindings = NativeRateSampleBindings;

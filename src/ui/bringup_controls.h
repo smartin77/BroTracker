@@ -4,7 +4,10 @@
 #include "text_entry.h"
 #include "wav_browser.h"
 #include "instrument_navigation.h"
+#include "pattern_navigation.h"
+#include "navigation_repeat.h"
 #include <array>
+struct HostPanelInformation;
 // Temporary host test controls; no engine or final-protocol responsibilities.
 enum class BringUpAction { None, Start, Stop, StopExit, Exit, PatternToggle, ResetStop, ScreenLeft, ScreenRight, ScreenUp, ScreenDown, BrowserUp, BrowserDown, BrowserAudition, BrowserConfirm, BrowserCancel, BrowserBack, BrowserFocus, InstrumentCancel, InstrumentSample, InstrumentMidi, InstrumentSynth, InstrumentTypeNext, InstrumentPreviousField, InstrumentNextField, InstrumentIncrease, InstrumentDecrease, InstrumentActivate };
 class BringUpControls {
@@ -14,7 +17,16 @@ public:
     bool FileListNavigationAvailable()const;
     void NavigateFileList(std::int64_t steps);
     void ClickFileList(int x,int y,bool confirm,std::uint32_t now);
-    void ObserveEditor(LocalPatternEditor& editor) { editor_=&editor; }
+    void ObserveEditor(LocalPatternEditor& editor);
+    bool NavigatePattern(PatternNavigation action,std::uint32_t now);
+    void BeginPatternNavigation(PatternNavigation action,std::uint32_t now);
+    void EndPatternNavigation() noexcept;
+    PatternPage DisplayedPatternPage() const;
+    void DescribePattern(HostPanelInformation& panel) const;
+    bool PatternCellsBlocked() const { return pattern_browse_.has_value(); }
+    const BroTracker::DevicePatternSnapshot* BrowsedPattern() const {
+        return pattern_browse_ ? &pattern_browse_->snapshot : nullptr;
+    }
     bool InstrumentCancellationAvailable()const{return (instrument_screen_ && !wav_picker_) || (ScreenPending() && instrument_destination_);}
     bool InstrumentScreen()const{return instrument_screen_;}
     bool InstrumentTransportAvailable()const {
@@ -132,13 +144,27 @@ private:
     void ConfigureBrowserFilter();
     void LoadSelected(std::uint32_t now);
     bool confirm_load_replace_=true,browser_confirm_=false,browser_loading_=false,browser_initialized_=false;
-    bool recovery_screen_=false,recovery_confirm_=false;
+    bool recovery_screen_=false,recovery_confirm_=false,saved_recovery_screen_=false;
     bool browser_saving_=false;
     unsigned browser_action_=4;
 
     enum class ScreenPhase { Idle, Stop, Save };
     ScreenPhase screen_phase_=ScreenPhase::Idle;
     LocalPatternEditor* editor_=nullptr;
+    struct PatternBrowse {
+        PatternPage page;
+        BroTracker::PatternActivation origin;
+        std::uint32_t request=0;
+        BroTracker::DevicePatternSnapshot snapshot;
+    };
+    std::optional<PatternBrowse> pattern_browse_;
+    PatternNavigation held_pattern_navigation_=PatternNavigation::None;
+    bool HoldingPatternBrowse() const noexcept {
+        return held_pattern_navigation_==PatternNavigation::PreviousPattern ||
+            held_pattern_navigation_==PatternNavigation::NextPattern;
+    }
+    bool temporary_playback_page_=false;
+    NavigationRepeatClock pattern_repeat_;
     InstrumentEntry instrument_entry_{};
     // Host-only entry copy. Editor history stays in LocalPatternEditor.
     std::optional<BroTracker::RealtimePattern> instrument_entry_pattern_;

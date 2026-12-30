@@ -2,8 +2,8 @@
 
 BroTracker is an open-source, hardware-oriented realtime music sequencer for
 live editing, jamming, sample playback and external MIDI instruments.
-Tracker-style Pattern editing is central to the instrument. The workflow is
-designed around playing and editing live on dedicated hardware.
+Tracker-style Pattern editing is central to the instrument. PAT and TUN both
+require realtime editing. LIVE arrangement is a separate future design.
 
 **Teensy-powered (HW). Human driven, AI-assisted (OpenAI).**
 
@@ -38,8 +38,10 @@ remain open. See [audio architecture](docs/TEENSY_AUDIO_ARCHITECTURE.md) and
 BroTracker is functional and in active development. Windows and ArkOS BTX
 support native Tune and Pattern file workflows, realtime Pattern editing, and
 fixed-page navigation for 32- and 64-row Patterns. Teensy provides sample
-playback, SD streaming and MIDI instrument foundations. Playback currently
-loops a selected Pattern. Complete Tune sequencing, seamless mode changes,
+playback, SD streaming and MIDI instrument foundations. Production playback
+loops a selected Pattern. The internal prepared Pattern transition foundation
+is implemented. Production multi-Pattern integration, complete Tune sequencing,
+seamless mode changes,
 sample slicing and additional instrument features remain future work.
 See [BTX controls](docs/BTX_CONTROLS.md), [native file formats](docs/FILE_FORMATS.md)
 and the [development checklist](docs/TODO_LIST.md).
@@ -67,6 +69,9 @@ matter. Missing config uses built-in defaults; `config.ini.example` is a templat
 only. Updates preserve existing user settings. Restart BTX to apply edits.
 See the [Windows](tools/windows/README.md#runtime-configuration) and
 [ArkOS](tools/arkos/README.md#installed-runtime-configuration-arkos-and-darkos) guides.
+The planned `keep_session_forever=false` directive is described in the
+[Session lifecycle decision](docs/ARCHITECTURE_DECISIONS.md#d0069---session-validity-and-lifecycle).
+It is unavailable in the current configuration schema.
 Standalone MIDI Connect on Windows and dArkOS reads `[midi_connect]` from the shared
 `config/config.ini`. It defaults to CME H4MIDI and can select M-VAVE FM-1,
 the current test device. See the [Windows](tools/windows/README.md#standalone-midi-connect) and

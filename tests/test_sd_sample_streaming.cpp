@@ -3,6 +3,7 @@
 #include "firmware/teensy/BroTracker/sd_wav_audition.h"
 #include "ui/wav_browser.h"
 #include "ui/sample_waveform.h"
+#include "ui/binary_waveform_client.h"
 #include "core/audio/variable_rate_sample_voice.h"
 #include "core/playback/variable_rate_pattern_player.h"
 #include "bringup/pattern_fixture.h"
@@ -10,6 +11,8 @@
 #include "bringup/instrument_commit.h"
 #include "bringup/working_session.h"
 #include "bringup/live_instrument_visit.h"
+#include "bringup/binary_storage.h"
+#include "bringup/binary_instrument.h"
 #include "firmware/teensy/BroTracker/sd_wav_browse_job.h"
 #include "firmware/teensy/BroTracker/sd_pattern_storage.h"
 #include <array>
@@ -340,7 +343,7 @@ std::vector<std::uint8_t> PickerWav(unsigned frames=10000,unsigned rate=44100,un
 }
 TEST_CASE(StreamingPreparationUsesPaddedChunkOffsetAndReadsOnlyWholeFrames) {
     Fixture f;
-    const char* path="BroTracker/Samples/padded.wav";
+    const char* path="Samples/padded.wav";
     auto bytes=PickerWav(257);
     bytes.insert(bytes.begin()+36,{'J','U','N','K',1,0,0,0,42,0}); // One data byte and its pad.
     PatternFilePut32(bytes.data()+4,static_cast<std::uint32_t>(bytes.size()-8));
@@ -361,7 +364,7 @@ TEST_CASE(StreamingPreparationUsesPaddedChunkOffsetAndReadsOnlyWholeFrames) {
     CHECK_EQ(FakePatternSd::reads.back().count,2u);
     for(unsigned i=0;i<257;++i) CHECK_EQ(view.data[i],Fixture::Pcm(0,i));
 
-    const char* malformed="BroTracker/Samples/incomplete-frame.wav";
+    const char* malformed="Samples/incomplete-frame.wav";
     PatternFilePut32(bytes.data()+50,513); // The final byte is now RIFF padding.
     FakePatternSd::files[malformed].bytes=bytes;
     Pcm16MonoView rejected;
@@ -376,7 +379,7 @@ TEST_CASE(StreamingPreparationUsesPaddedChunkOffsetAndReadsOnlyWholeFrames) {
 }
 TEST_CASE(SelectedNonDevelopmentWavUsesRealValidationAndStreamingRefills) {
     Fixture fixture;
-    const char* path="BroTracker/Samples/selected.wav";
+    const char* path="Samples/selected.wav";
     FakePatternSd::files[path].bytes=PickerWav();Pcm16MonoView view;
     CHECK_EQ(fixture.producer.PreparePath(path,view),InstrumentAvailability::Ready);
     CHECK_EQ(view.frame_count,10000u);CHECK_EQ(fixture.producer.SourceCount(),4u);
@@ -397,7 +400,7 @@ TEST_CASE(SelectedNonDevelopmentWavUsesRealValidationAndStreamingRefills) {
 }
 TEST_CASE(FailedWavPreparationAndBindingAppendDoNotDefineTheSlot) {
     Fixture fixture;InstrumentDefinitions definitions;auto bindings=SelectDevelopmentFixture({}).bindings;
-    const char* path="BroTracker/Samples/invalid.wav";FakePatternSd::files[path].bytes=PickerWav(4096,22050);
+    const char* path="Samples/invalid.wav";FakePatternSd::files[path].bytes=PickerWav(4096,22050);
     Pcm16MonoView view;
     CHECK_EQ(fixture.producer.PreparePath(path,view),InstrumentAvailability::PreparationFailed);
     CHECK_EQ(definitions.Count(),5u);CHECK_EQ(fixture.producer.SourceCount(),3u);CHECK(!view.data);
@@ -413,7 +416,7 @@ TEST_CASE(FailedWavPreparationAndBindingAppendDoNotDefineTheSlot) {
 TEST_CASE(RestoredMissingSelectedWavKeepsDefinitionSlotAndPatternReferences) {
     Fixture fixture;SdPatternFiles backend;backend.ready=true;WorkingSessionStore<SdPatternFiles> store;
     WorkingSession source;source.working=MakeDevelopmentPattern();source.working.cells[0][0]={64,5};source.working_tempo=13725;
-    const char* path="BroTracker/Samples/removed.wav";CHECK(source.definitions.Append(5,1,path));
+    const char* path="Samples/removed.wav";CHECK(source.definitions.Append(5,1,path));
     CHECK_EQ(store.Save(backend,source),PatternFileResult::Ok);
     WorkingSession restored;CHECK_EQ(store.Load(backend,restored),PatternFileResult::Ok);
     InstrumentAvailability availability=InstrumentAvailability::Undefined;
@@ -426,7 +429,7 @@ TEST_CASE(RestoredMissingSelectedWavKeepsDefinitionSlotAndPatternReferences) {
 }
 
 TEST_CASE(RestoredSelectedWavIsPreparedBySavedPathOutsideDevelopmentAssets) {
-    Fixture fixture;const char* path="BroTracker/Samples/restored.wav";FakePatternSd::files[path].bytes=PickerWav();
+    Fixture fixture;const char* path="Samples/restored.wav";FakePatternSd::files[path].bytes=PickerWav();
     SdPatternFiles backend;backend.ready=true;WorkingSessionStore<SdPatternFiles> store;
     WorkingSession source;source.working={};source.working.active_rows=16;source.working.active_channels=1;source.working.cells[0][0]={60,5};
     source.working_tempo=13725;CHECK(source.definitions.Append(5,1,path));CHECK_EQ(store.Save(backend,source),PatternFileResult::Ok);
@@ -533,7 +536,7 @@ TEST_CASE(RepeatedSampleReplacementReusesRetiredSlotsBeyondCacheCapacity) {
     for(unsigned attempt=0;attempt<3*SdSampleStreaming::kSourceCapacity;++attempt) {
         const auto old=CacheBinding(bindings,0)->sample;const auto old_path=std::string(definitions.At(0)->resource);
         const auto first=old.data[0];const auto last=old.data[kStreamStartFrames-1];
-        const auto path="BroTracker/Samples/replace_"+std::to_string(attempt)+".wav";
+        const auto path="Samples/replace_"+std::to_string(attempt)+".wav";
         FakePatternSd::files[path].bytes=PickerWav(10000,44100,attempt+10);Pcm16MonoView view;
         const auto result=fixture.producer.PreparePath(path.c_str(),view);CHECK_EQ(result,InstrumentAvailability::Ready);if(result!=InstrumentAvailability::Ready)break;
         // Candidate preparation must not evict or overwrite the current binding.
@@ -555,7 +558,7 @@ TEST_CASE(SharedDynamicSourceRemainsPlayableAndDoesNotMoveAcrossReclamation) {
     Fixture fixture;InstrumentDefinitions definitions;auto bindings=SelectDevelopmentFixture(fixture.producer.reports[1].view).bindings;
     RealtimePattern pattern;pattern.active_rows=16;pattern.active_channels=2;pattern.cells[0][0]={60,0};pattern.cells[0][1]={60,5};
     VariableRatePatternPlayer player;CHECK_EQ(player.Configure(13725,44100,pattern,bindings),VariableRatePatternPlayerStatus::Success);
-    const std::string shared="BroTracker/Samples/shared.wav",other="BroTracker/Samples/other.wav";
+    const std::string shared="Samples/shared.wav",other="Samples/other.wav";
     FakePatternSd::files[shared].bytes=PickerWav(10000,44100,8);FakePatternSd::files[other].bytes=PickerWav(10000,44100,9);
     Pcm16MonoView shared_view,other_view;CHECK_EQ(fixture.producer.PreparePath(shared.c_str(),shared_view),InstrumentAvailability::Ready);
     CHECK_EQ(RelinkSampleDefinition(definitions,bindings,CacheRequest(0,shared),CacheCandidate(shared_view),true,[&](const auto& b){return player.ReplaceSampleBinding(b);}),0u);
@@ -580,7 +583,7 @@ TEST_CASE(SharedDynamicSourceRemainsPlayableAndDoesNotMoveAcrossReclamation) {
     fixture.producer.Publish(player);fixture.producer.ReleaseUnused(bindings,true);
     CHECK_EQ(fixture.producer.SourceCount(),4u);CHECK_EQ(CacheBinding(bindings,0)->sample.streaming,other_view.streaming);CHECK_EQ(CacheBinding(bindings,5)->sample.streaming,other_view.streaming);
     const auto* address=other_view.streaming;const auto* prefix=other_view.data;
-    Pcm16MonoView reused;const char* third="BroTracker/Samples/third.wav";FakePatternSd::files[third].bytes=PickerWav(10000,44100,10);
+    Pcm16MonoView reused;const char* third="Samples/third.wav";FakePatternSd::files[third].bytes=PickerWav(10000,44100,10);
     CHECK_EQ(fixture.producer.PreparePath(third,reused),InstrumentAvailability::Ready);CHECK_EQ(reused.streaming,shared_view.streaming);
     CHECK_EQ(other_view.streaming,address);CHECK_EQ(other_view.data,prefix);fixture.producer.DiscardLast(third);
     CHECK_EQ(player.Start(),VariableRatePatternPlayerStatus::Success);CHECK_EQ(player.Render(pcm,128),VariableRatePatternPlayerStatus::Success);
@@ -591,7 +594,7 @@ TEST_CASE(FailedReplacementRetainsPathBindingAndReadableOldSource) {
     Fixture fixture;InstrumentDefinitions definitions;auto bindings=SelectDevelopmentFixture(fixture.producer.reports[1].view).bindings;
     RealtimePattern pattern;pattern.active_rows=16;pattern.active_channels=1;pattern.cells[0][0]={60,0};
     VariableRatePatternPlayer player;CHECK_EQ(player.Configure(13725,44100,pattern,bindings),VariableRatePatternPlayerStatus::Success);
-    const std::string old_path="BroTracker/Samples/retained.wav",bad_path="BroTracker/Samples/rejected.wav";
+    const std::string old_path="Samples/retained.wav",bad_path="Samples/rejected.wav";
     FakePatternSd::files[old_path].bytes=PickerWav(10000,44100,11);Pcm16MonoView retained;
     CHECK_EQ(fixture.producer.PreparePath(old_path.c_str(),retained),InstrumentAvailability::Ready);
     CHECK_EQ(RelinkSampleDefinition(definitions,bindings,CacheRequest(0,old_path),CacheCandidate(retained),true,[&](const auto& b){return player.ReplaceSampleBinding(b);}),0u);
@@ -612,7 +615,7 @@ TEST_CASE(FailedReplacementRetainsPathBindingAndReadableOldSource) {
     CHECK_EQ(FakePatternSd::reads.back().path,old_path);CHECK_EQ(definitions.Count(),5u);ReadReleased();
 }
 TEST_CASE(DynamicSourceReclamationIsStoppedOnlyAndPinsRetainedVoiceSnapshots) {
-    Fixture fixture;const char* path="BroTracker/Samples/pinned.wav";FakePatternSd::files[path].bytes=PickerWav();Pcm16MonoView view;
+    Fixture fixture;const char* path="Samples/pinned.wav";FakePatternSd::files[path].bytes=PickerWav();Pcm16MonoView view;
     CHECK_EQ(fixture.producer.PreparePath(path,view),InstrumentAvailability::Ready);
     VariableRateSampleBindings no_bindings;
     fixture.producer.ReleaseUnused(no_bindings,false);CHECK_EQ(fixture.producer.SourceCount(),4u);
@@ -627,13 +630,13 @@ TEST_CASE(DynamicSourceReclamationIsStoppedOnlyAndPinsRetainedVoiceSnapshots) {
 TEST_CASE(FullyRetainedCacheRejectsCandidateWithoutEvictingTheCurrentSource) {
     Fixture fixture;InstrumentDefinitions definitions(false);VariableRateSampleBindings bindings;
     for(unsigned i=0;i<SdSampleStreaming::kSourceCapacity-3;++i) {
-        const auto path="BroTracker/Samples/live_"+std::to_string(i)+".wav";FakePatternSd::files[path].bytes=PickerWav(10000,44100,i);
+        const auto path="Samples/live_"+std::to_string(i)+".wav";FakePatternSd::files[path].bytes=PickerWav(10000,44100,i);
         Pcm16MonoView view;CHECK_EQ(fixture.producer.PreparePath(path.c_str(),view),InstrumentAvailability::Ready);
         CHECK(definitions.Append(i,1,path.c_str()));auto binding=CacheCandidate(view);binding.instrument=i;bindings.bindings[bindings.count++]=binding;
     }
     fixture.producer.ReleaseUnused(bindings,true);CHECK_EQ(fixture.producer.SourceCount(),SdSampleStreaming::kSourceCapacity);
     const auto retained=bindings.bindings[0];const auto path=std::string(definitions.At(0)->resource);
-    const char* candidate_path="BroTracker/Samples/no_spare.wav";FakePatternSd::files[candidate_path].bytes=PickerWav();
+    const char* candidate_path="Samples/no_spare.wav";FakePatternSd::files[candidate_path].bytes=PickerWav();
     auto candidate=retained.sample;
     CHECK_EQ(fixture.producer.PreparePath(candidate_path,candidate),InstrumentAvailability::PreparationFailed);
     CHECK_EQ(candidate.streaming,retained.sample.streaming);CHECK_EQ(candidate.data,retained.sample.data);
@@ -643,7 +646,7 @@ TEST_CASE(FullyRetainedCacheRejectsCandidateWithoutEvictingTheCurrentSource) {
 }
 
 TEST_CASE(CooperativePreparationYieldsBetweenReadsAndKeepsRollbackAndVoiceSourcesPinned) {
-    Fixture f;const char* old_path="BroTracker/Samples/original.wav";const char* path="BroTracker/Samples/cooperative.wav";
+    Fixture f;const char* old_path="Samples/original.wav";const char* path="Samples/cooperative.wav";
     FakePatternSd::files[old_path].bytes=PickerWav(10000,44100,7);FakePatternSd::files[path].bytes=PickerWav(10000,44100,8);
     Pcm16MonoView original;CHECK_EQ(f.producer.PreparePath(old_path,original),InstrumentAvailability::Ready);
     VariableRateSampleBindings originals;originals.count=1;originals.bindings[0]=CacheCandidate(original);f.producer.PinRollback(originals);
@@ -670,7 +673,7 @@ TEST_CASE(CooperativePreparationYieldsBetweenReadsAndKeepsRollbackAndVoiceSource
 }
 
 TEST_CASE(CooperativePreparationCancellationFailureAndFullPinnedCacheNeverEvictTheCurrentBinding) {
-    Fixture f;const char* path="BroTracker/Samples/cancel.wav";FakePatternSd::files[path].bytes=PickerWav();
+    Fixture f;const char* path="Samples/cancel.wav";FakePatternSd::files[path].bytes=PickerWav();
     const auto original=f.producer.reports[0].view.Mono();
     CHECK(f.producer.BeginPrepareAsync(path));
     for(unsigned i=0;i<5;++i)f.producer.PreparationStep();
@@ -680,7 +683,7 @@ TEST_CASE(CooperativePreparationCancellationFailureAndFullPinnedCacheNeverEvictT
     CHECK(f.producer.PreparationDone());CHECK_EQ(f.producer.PreparationResult(),InstrumentAvailability::PreparationFailed);CHECK_EQ(f.producer.SourceCount(),3u);
     VariableRateSampleBindings pins;
     for(unsigned i=3;i<SdSampleStreaming::kSourceCapacity;++i) {
-        const auto p="BroTracker/Samples/pin_"+std::to_string(i)+".wav";FakePatternSd::files[p].bytes=PickerWav();Pcm16MonoView v;
+        const auto p="Samples/pin_"+std::to_string(i)+".wav";FakePatternSd::files[p].bytes=PickerWav();Pcm16MonoView v;
         CHECK_EQ(f.producer.PreparePath(p.c_str(),v),InstrumentAvailability::Ready);auto b=CacheCandidate(v);b.instrument=i;pins.bindings[pins.count++]=b;
     }
     f.producer.PinRollback(pins);VariableRateSampleBindings none;CHECK(!f.producer.ReclaimOne(none));
@@ -689,9 +692,9 @@ TEST_CASE(CooperativePreparationCancellationFailureAndFullPinnedCacheNeverEvictT
 }
 
 TEST_CASE(CooperativeBrowserInspectsChunksOneReadPerTurnAndRetainsCompletePageSemantics) {
-    Fixture f;FakePatternSd::files["/BroTracker/Samples"].directory=true;
-    FakePatternSd::files["/BroTracker/Samples/tone.wav"].bytes=PickerWav();
-    SdWavBrowseJob job;WavOpenRequest request;request.version=3;request.request=1;std::strcpy(request.directory,"/BroTracker/Samples");
+    Fixture f;FakePatternSd::files["/Samples"].directory=true;
+    FakePatternSd::files["/Samples/tone.wav"].bytes=PickerWav();
+    SdWavBrowseJob job;WavOpenRequest request;request.version=3;request.request=1;std::strcpy(request.directory,"/Samples");
     CHECK(job.Begin(request));CHECK(!job.Begin(request));unsigned steps=0;
     while(!job.Done() && steps++<100) {
         const auto reads=FakePatternSd::reads.size();job.Step();CHECK(FakePatternSd::reads.size()-reads<=1u);
@@ -704,13 +707,20 @@ TEST_CASE(CooperativeBrowserInspectsChunksOneReadPerTurnAndRetainsCompletePageSe
 
 TEST_CASE(ManualAuditionStreamsLongWavToEofAndRetriggersFromZeroWithoutPatternBindings) {
     Fixture f;SdWavAudition audition(f.producer);VariableRateSampleBindings bindings;
-    constexpr unsigned frames=100000;const char* path="BroTracker/Samples/long.wav";
+    constexpr unsigned frames=100000;const char* path="Samples/long.wav";
     FakePatternSd::files[path].bytes=PickerWav(frames,44100,4);
+    BinaryInstrument::AuditionScope scope;
     const auto prepare=[&](unsigned id) {
-        CHECK(audition.Request(id,path));
+        CHECK_EQ(scope.Start(audition, 1, id,
+            {BinaryInstrument::Operation::AuditionStart, 0, 0, 0, 0, path}, 0), BinaryInstrument::Status::Ok);
         for(unsigned i=0;i<200 && audition.Busy();++i)audition.Service(bindings);
         CHECK(!audition.Busy());CHECK(audition.Snapshot().sample);CHECK_EQ(audition.Snapshot().position,0u);
         CHECK_EQ(audition.Snapshot().step,kSourceFrameStepUnity);
+        BinaryInstrument::AuditionResult result;
+        CHECK(!scope.TakeResult(audition, 2, result));
+        CHECK(scope.TakeResult(audition, 1, result));
+        CHECK_EQ(result.target, id);
+        CHECK_EQ(result.status, BinaryInstrument::Status::Ok);
     };
     const auto consume=[&](unsigned at,unsigned count) {
         f.producer.Service();std::int16_t pcm[128]{};
@@ -727,7 +737,7 @@ TEST_CASE(ManualAuditionStreamsLongWavToEofAndRetriggersFromZeroWithoutPatternBi
 }
 TEST_CASE(ManualAuditionCancellationAndNewerRequestsFenceLatePreparation) {
     Fixture f;SdWavAudition audition(f.producer);VariableRateSampleBindings bindings;
-    const char* old="BroTracker/Samples/old.wav";const char* fresh="BroTracker/Samples/new.wav";
+    const char* old="Samples/old.wav";const char* fresh="Samples/new.wav";
     FakePatternSd::files[old].bytes=PickerWav(10000,44100,5);
     FakePatternSd::files[fresh].bytes=PickerWav(10000,44100,6);
     CHECK(audition.Request(1,old));
@@ -758,7 +768,7 @@ TEST_CASE(ManualAuditionCancellationAndNewerRequestsFenceLatePreparation) {
 
 TEST_CASE(AuditionRefillYieldsToPatternAndWaitsForItsReserve) {
     Fixture f;SdWavAudition audition(f.producer);VariableRateSampleBindings bindings;
-    const char* path="BroTracker/Samples/preview.wav";
+    const char* path="Samples/preview.wav";
     FakePatternSd::files[path].bytes=PickerWav();
     CHECK(audition.Request(1,path));
     for(unsigned i=0;i<200 && audition.Busy();++i)audition.Service(bindings);
@@ -895,7 +905,7 @@ namespace {
 std::vector<std::uint8_t> StereoPickerWav(unsigned frames,unsigned rate=44100);
 TEST_CASE(AuditionAddsOnceToEachPatternChannelWithSaturationAndStopsAtEof) {
     Fixture f;SdWavAudition audition(f.producer);VariableRateSampleBindings bindings;
-    const char* path="BroTracker/Samples/stereo-preview.wav";
+    const char* path="Samples/stereo-preview.wav";
     FakePatternSd::files[path].bytes=StereoPickerWav(2);
     CHECK(audition.Request(1,path));
     for(unsigned i=0;i<200 && audition.Busy();++i)audition.Service(bindings);
@@ -931,7 +941,7 @@ std::vector<std::uint8_t> StereoPickerWav(unsigned frames,unsigned rate) {
 }
 TEST_CASE(ProductionStreamingPreparesStereoAndRestoresMonoBindingAfterLiveVisit) {
     Fixture f;
-    const char* path="BroTracker/Samples/stereo.wav";
+    const char* path="Samples/stereo.wav";
     FakePatternSd::files[path].bytes=StereoPickerWav(7000,22050);
     Pcm16MixedSampleView stereo;
     CHECK_EQ(f.producer.PreparePath(path,stereo),InstrumentAvailability::Ready);
@@ -940,7 +950,7 @@ TEST_CASE(ProductionStreamingPreparesStereoAndRestoresMonoBindingAfterLiveVisit)
     CHECK_EQ(stereo.streaming->PrefixFrames(),1024u);
     CHECK(f.producer.BeginPrepareAsync(path));
     CHECK_EQ(f.producer.PreparedMixedView().streaming,stereo.streaming);
-    const char* incremental="BroTracker/Samples/incremental-stereo.wav";
+    const char* incremental="Samples/incremental-stereo.wav";
     FakePatternSd::files[incremental].bytes=StereoPickerWav(7000,22050);
     CHECK(f.producer.BeginPrepareAsync(incremental));
     for(unsigned i=0;i<32 && !f.producer.PreparationDone();++i) f.producer.PreparationStep();
@@ -957,9 +967,17 @@ TEST_CASE(ProductionStreamingPreparesStereoAndRestoresMonoBindingAfterLiveVisit)
     VariableRatePatternPlayer player;
     CHECK_EQ(player.Configure(10000,44100,pattern,bindings),VariableRatePatternPlayerStatus::Success);
     CHECK_EQ(player.Start(),VariableRatePatternPlayerStatus::Success);
+    const std::string original=definitions.At(0)->resource;
+    LiveInstrumentVisit visit;
+    CHECK(visit.Begin(1,definitions,bindings));
     f.producer.PinRollback(bindings);
     auto candidate=mono;candidate.sample=stereo;
-    CHECK(player.ReplaceLiveInstrumentBinding(candidate));
+    InstrumentDefineRequest replacement;
+    replacement.type=1;
+    std::strcpy(replacement.resource,path);
+    CHECK_EQ(ReplaceInstrumentDefinition(definitions,bindings,replacement,candidate,true,
+        [&](const auto& binding){return player.ReplaceLiveInstrumentBinding(binding);}),0u);
+    visit.MarkEdited(0);
     std::int16_t left[128],right[128];
     left[0]=77;right[0]=88;
     CHECK_EQ(player.RenderStereo(left,nullptr,128),VariableRatePatternPlayerStatus::InvalidDestination);
@@ -972,14 +990,24 @@ TEST_CASE(ProductionStreamingPreparesStereoAndRestoresMonoBindingAfterLiveVisit)
     CHECK_EQ(FakePatternSd::reads.back().path,std::string(path));
     CHECK_EQ(FakePatternSd::reads.back().offset,4140u);
     CHECK_EQ(FakePatternSd::reads.back().count,4096u);
-    const char* malformed="BroTracker/Samples/stereo-malformed.wav";
+    const char* malformed="Samples/stereo-malformed.wav";
     FakePatternSd::files[malformed].bytes=StereoPickerWav(4000);
     FakePatternSd::files[malformed].bytes[32]=2;
     auto rejected=stereo;
     CHECK_EQ(f.producer.PreparePath(malformed,rejected),InstrumentAvailability::PreparationFailed);
     CHECK_EQ(rejected.streaming,stereo.streaming);
     CHECK_EQ(player.SampleVoice(0)->StreamSnapshot().sample,stereo.streaming);
-    CHECK(player.ReplaceLiveInstrumentBinding(mono));
+    const auto restore=[&](unsigned slot) {
+        return visit.Restore(slot,definitions,bindings,[&](unsigned id,const auto* binding) {
+            return binding?player.ReplaceLiveInstrumentBinding(*binding):player.RemoveLiveInstrumentBinding(id);
+        });
+    };
+    CHECK(!visit.RollbackNext(restore));
+    CHECK_EQ(std::string(definitions.At(0)->resource),original);
+    CHECK_EQ(CacheBinding(bindings,0)->sample.streaming,mono.sample.streaming);
+    CHECK(player.TakeMidiCancelMask() & 1);
+    f.producer.Publish(player);
+    CHECK(visit.RollbackNext(restore));
     f.producer.UnpinRollback();
     CHECK_EQ(player.Start(),VariableRatePatternPlayerStatus::Success);
     CHECK_EQ(player.RenderStereo(left,right,128),VariableRatePatternPlayerStatus::Success);
@@ -1027,7 +1055,7 @@ TEST_CASE(NativePcmRatesMatchIndependentReferenceAcrossRefillsAndRetrigger) {
     constexpr unsigned frames=14501;
     for(unsigned bits:{8u,16u})for(unsigned rate:kTestNativeRates)for(unsigned channels:{1u,2u}) {
         Fixture f;
-        const char* path="BroTracker/Samples/rates.wav";
+        const char* path="Samples/rates.wav";
         FakePatternSd::files[path].bytes=RateFixtureWav(frames,rate,channels,bits);
         Pcm16MixedSampleView view;
         CHECK_EQ(f.producer.PreparePath(path,view),InstrumentAvailability::Ready);
@@ -1085,6 +1113,49 @@ TEST_CASE(WaveformReadsPreparedSdBytesAndMatchesIndependentExtrema) {
     constexpr unsigned frames=1103;
     Fixture fixture;
     const char* path="Samples/waveform.wav";
+    namespace Instrument = BinaryInstrument;
+    using Instrument::Operation;
+    BinaryUsb::Host host;
+    BinaryUsb::BootId boot{};
+    boot.back() = 1;
+    BinaryUsb::Device device(boot);
+    BinaryUsb::Control hello, response, probe, confirmed, unused;
+    device.Connect();
+    if (!host.Start(1, hello) || !device.Receive(hello.View(), response) ||
+        !host.Receive(response.View(), probe) || !device.Receive(probe.View(), confirmed) ||
+        !host.Receive(confirmed.View(), unused)) {
+        CHECK(false);
+        return;
+    }
+    const auto epoch = host.ReadyEpoch();
+    std::array<uint8_t, Bulk::kPayload> scratch{};
+    Instrument::Packet packet{scratch.data()};
+    std::array<uint8_t, BinaryUsb::kWire> wire{};
+    std::array<uint8_t, BinaryUsb::kDecoded> raw{};
+    BinaryUsb::Decoder decoder;
+    BinaryUsb::Frame decoded;
+    auto transmit = [&] {
+        const auto size = BinaryUsb::Encode(packet.frame, wire.data(), wire.size());
+        auto result = BinaryUsb::Decoder::Event::More;
+        for (unsigned i = 0; i < size; ++i) result = decoder.Feed(wire[i], raw.data(), decoded);
+        return result == BinaryUsb::Decoder::Event::Frame;
+    };
+    Instrument::Command admitted;
+    Instrument::AuditionClient audition_client;
+    auto begin = [&](const Instrument::Command& command) {
+        const auto id = host.IssueInstrument();
+        const bool encoded = command.operation == Operation::AuditionStart
+            ? audition_client.Start(host, packet, id, command)
+            : Instrument::WriteCommand(host, packet, id, command);
+        if (encoded && transmit() &&
+            Instrument::Admit(device, decoded, admitted) == BinaryUsb::Result::Accepted) return id;
+        CHECK(false);
+        return BinaryUsb::RequestId{};
+    };
+    auto finish = [&](BinaryUsb::RequestId id) {
+        CHECK(device.FinishInstrument(epoch, id));
+        CHECK(host.FinishInstrument(id));
+    };
     for(unsigned bits:{8u,16u})for(unsigned channels:{1u,2u}) {
         const unsigned rate=bits==8?8363:32000;
         const auto wav=RateFixtureWav(frames,rate,channels,bits);
@@ -1098,20 +1169,102 @@ TEST_CASE(WaveformReadsPreparedSdBytesAndMatchesIndependentExtrema) {
         CHECK_EQ(source.channels,channels);
         CHECK_EQ(source.bits,bits);
         SampleWaveformCache cache;
-        CHECK(cache.Begin(source));
-        for(std::uint32_t offset=0;offset<source.Bytes();) {
-            const auto budget=(offset%512)?kWaveformPlayingBytes:kWaveformIdleBytes;
-            const auto bytes=WaveformReadBytes(source,offset,budget);
-            if(!bytes){CHECK(false);break;}
-            const auto previous=FakePatternSd::reads.size();
-            std::uint8_t pcm[kWaveformIdleBytes];
-            if(!fixture.producer.ReadWaveform(source.token,offset,pcm,bytes)){CHECK(false);break;}
-            CHECK_EQ(FakePatternSd::reads.size(),previous+1);
-            CHECK_EQ(FakePatternSd::reads.back().offset,DataOffset+offset);
-            CHECK_EQ(FakePatternSd::reads.back().count,bytes);
-            CHECK(std::equal(pcm,pcm+bytes,wav.data()+DataOffset+offset));
-            CHECK(cache.Append(offset,pcm,bytes));
-            offset+=bytes;
+        Instrument::WaveTransfer transfer;
+        const auto open = begin({Operation::WaveOpen, 0, 0, 0, 0, path});
+        if (!open) return;
+        transfer.Open(epoch, open, 0, source);
+        const Instrument::WaveReply metadata{Instrument::Status::Ok, open, source,
+            fixture.producer.DescribeWaveformFingerprint(source.token)};
+        Instrument::WaveReply reply;
+        if (!Instrument::WriteWave(device, packet, open, epoch, Operation::WaveOpen, metadata) ||
+            !transmit() || !Instrument::ReadWave(host, decoded, open, Operation::WaveOpen,
+                                                 open, {}, 0, 0, reply) || !cache.Begin(reply.source)) {
+            CHECK(false);
+            return;
+        }
+        finish(open);
+        transfer.Sent();
+        for (uint32_t offset = 0; offset < source.Bytes();) {
+            const Instrument::Command next{Operation::WaveNext, 0, open, offset};
+            const auto id = begin(next);
+            if (!id || !transfer.Credit(epoch, next, source)) { CHECK(false); return; }
+            if (bits == 8 && channels == 1 && !offset) {
+                SdWavAudition audition(fixture.producer);
+                Instrument::AuditionScope scope;
+                const auto audition_id = begin({Operation::AuditionStart, 0, 0, 0, 0, path});
+                CHECK_EQ(scope.Start(device, audition, epoch, audition_id, admitted, 0), Instrument::Status::Ok);
+                CHECK(audition.Busy());
+
+                const auto bindings = SelectDevelopmentFixture(fixture.producer.reports[1].view).bindings;
+                VariableRatePatternPlayer player;
+                RealtimePattern pattern;
+                pattern.active_rows = 16;
+                pattern.active_channels = 1;
+                pattern.cells[0][0] = {60, 0};
+                CHECK_EQ(player.Configure(13725, 44100, pattern, bindings), VariableRatePatternPlayerStatus::Success);
+                CHECK_EQ(player.Start(), VariableRatePatternPlayerStatus::Success);
+                std::int16_t samples[32];
+                CHECK_EQ(player.Render(samples, 32), VariableRatePatternPlayerStatus::Success);
+                CHECK(player.IsRunning());
+                CHECK_EQ(transfer.ReadSize(epoch, source, true, 24), 0u);
+
+                BinaryUsb::Control stop, completed;
+                if (!host.Stop(stop) || device.AdmitStop(stop.View()) != BinaryUsb::Result::Accepted) {
+                    CHECK(false);
+                    return;
+                }
+                player.Stop();
+                fixture.producer.Publish(player);
+                CHECK(!player.IsRunning());
+                CHECK(device.StopResult(epoch, stop.request, BinaryUsb::Result::Completed, completed));
+                CHECK(device.ObserveStop(epoch, stop.request, BinaryUsb::Result::Completed));
+                CHECK(host.Receive(completed.View(), unused));
+                CHECK(audition.Busy());
+
+                const auto cancel = begin({Operation::AuditionCancel, 0, audition_id});
+                CHECK_EQ(scope.Cancel(device, audition, epoch + 1, admitted.transfer), Instrument::Status::Stale);
+                const auto cancelled = scope.Cancel(device, audition, epoch, admitted.transfer);
+                CHECK_EQ(cancelled, Instrument::Status::Ok);
+                CHECK(!audition.Busy());
+                Instrument::AuditionResult result;
+                CHECK(Instrument::WriteAuditionResult(device, packet, cancel, epoch,
+                    Operation::AuditionCancel, {cancelled, audition_id}));
+                CHECK(transmit());
+                CHECK(audition_client.Receive(host, decoded, cancel, Operation::AuditionCancel,
+                                              audition_id, result));
+                CHECK_EQ(result.status, Instrument::Status::Ok);
+                CHECK(device.FinishInstrument(epoch, cancel));
+                CHECK(!host.FinishInstrument(cancel));
+                CHECK(!host.FinishInstrument(audition_id));
+                CHECK(!device.FinishInstrument(epoch, audition_id));
+            }
+            const auto previous = FakePatternSd::reads.size();
+            unsigned bytes = 0;
+            const auto result = Instrument::StageWaveBlock(device, packet, id, epoch, next.operation,
+                transfer, source, false, 0, [&](auto token, auto at, auto* pcm, auto size) {
+                    return fixture.producer.ReadWaveform(token, at, pcm, size);
+                }, bytes);
+            if (result != Instrument::WaveStep::ReplyReady || !bytes || !transmit() ||
+                !Instrument::ReadWave(host, decoded, id, next.operation, open, cache.Metadata(),
+                                      offset, Instrument::kBlockBytes, reply)) {
+                CHECK(false);
+                return;
+            }
+            CHECK_EQ(bytes, WaveformReadBytes(source, offset, Instrument::kBlockBytes));
+            CHECK_EQ(reply.pcm.size, bytes);
+            CHECK_EQ(FakePatternSd::reads.size(), previous + 1);
+            CHECK_EQ(FakePatternSd::reads.back().offset, DataOffset + offset);
+            CHECK_EQ(FakePatternSd::reads.back().count, bytes);
+            CHECK(std::equal(reply.pcm.data, reply.pcm.data + bytes, wav.data() + DataOffset + offset));
+            auto rebound = source;
+            ++rebound.token;
+            Instrument::WaveReply ignored;
+            CHECK(!Instrument::ReadWave(host, decoded, id, next.operation, open, rebound,
+                                        offset, Instrument::kBlockBytes, ignored));
+            CHECK(cache.Append(offset, reply.pcm.data, bytes));
+            transfer.Sent(bytes);
+            finish(id);
+            offset += bytes;
         }
         CHECK_EQ(cache.Status(),SampleWaveformCache::State::Ready);
         for(unsigned bucket=0;bucket<cache.Columns();++bucket) {
@@ -1127,9 +1280,38 @@ TEST_CASE(WaveformReadsPreparedSdBytesAndMatchesIndependentExtrema) {
             CHECK_EQ(cache.Column(bucket).maximum,max);
         }
         ReadReleased();
+        const Instrument::Command range{Operation::WaveRange, 0, open, 0, 64};
+        auto id = begin(range);
+        if (!id || !transfer.Credit(epoch, range, source)) { CHECK(false); return; }
+        auto rebound = source;
+        ++rebound.token;
+        unsigned staged = 0;
+        auto read = [&](auto token, auto at, auto* pcm, auto size) {
+            return fixture.producer.ReadWaveform(token, at, pcm, size);
+        };
+        const auto read_count = FakePatternSd::reads.size();
+        CHECK_EQ(Instrument::StageWaveBlock(device, packet, id, epoch, range.operation,
+            transfer, rebound, false, 0, read, staged), Instrument::WaveStep::ReplyReady);
+        CHECK_EQ(staged, 0u);
+        CHECK_EQ(FakePatternSd::reads.size(), read_count);
+        CHECK(transmit());
+        CHECK(Instrument::ReadWave(host, decoded, id, range.operation, open, rebound, 0, 64, reply));
+        CHECK_EQ(reply.status, Instrument::Status::Stale);
+        finish(id);
+        transfer.Sent();
+
+        id = begin(range);
+        if (!id || !transfer.Credit(epoch, range, source)) { CHECK(false); return; }
         FakePatternSd::short_read_path=path;
+        CHECK_EQ(Instrument::StageWaveBlock(device, packet, id, epoch, range.operation,
+            transfer, source, false, 0, read, staged), Instrument::WaveStep::ReplyReady);
+        CHECK_EQ(staged, 0u);
+        CHECK(transmit());
+        CHECK(Instrument::ReadWave(host, decoded, id, range.operation, open, source, 0, 64, reply));
+        CHECK_EQ(reply.status, Instrument::Status::Failed);
+        finish(id);
+        transfer.Reset();
         std::uint8_t pcm[kWaveformIdleBytes];
-        CHECK(!fixture.producer.ReadWaveform(source.token,0,pcm,kWaveformPlayingBytes));
         FakePatternSd::short_read_path.clear();
         CHECK(!fixture.producer.ReadWaveform(source.token,0,pcm,kWaveformIdleBytes+1));
         CHECK(fixture.producer.ReclaimOne(VariableRateSampleBindings{}));
@@ -1180,7 +1362,7 @@ TEST_CASE(LowerRateAuditionEndsAtNativeDurationAndInvalidGeometryPreservesBindin
     auto bindings=SelectDevelopmentFixture(f.producer.reports[1].view).bindings;
     unsigned id=0;
     for(unsigned bits:{8u,16u})for(unsigned rate:kTestNativeRates) {
-        const std::string path="BroTracker/Samples/root"+std::to_string(rate)+"-"+std::to_string(bits)+".wav";
+        const std::string path="Samples/root"+std::to_string(rate)+"-"+std::to_string(bits)+".wav";
         FakePatternSd::files[path].bytes=RateFixtureWav(3,rate,2,bits);
         CHECK(audition.Request(++id,path.c_str()));
         for(unsigned i=0;i<32 && audition.Busy();++i)audition.Service(bindings);
@@ -1212,10 +1394,10 @@ TEST_CASE(LowerRateAuditionEndsAtNativeDurationAndInvalidGeometryPreservesBindin
 }
 TEST_CASE(WavBrowserV6AdmitsLowerRatesWithV5EligibilityIntact) {
     Fixture f;
-    FakePatternSd::files["/BroTracker/Samples"].directory=true;
-    FakePatternSd::files["/BroTracker/Samples/tone.wav"].bytes=RateFixtureWav(32,11025,2);
+    FakePatternSd::files["/Samples"].directory=true;
+    FakePatternSd::files["/Samples/tone.wav"].bytes=RateFixtureWav(32,11025,2);
     for(unsigned version:{5u,6u}) {
-        const auto command="BTSTORE1 WAVOPEN "+std::to_string(version)+" 1 0 0 @2f42726f547261636b65722f53616d706c6573";
+        const auto command="BTSTORE1 WAVOPEN "+std::to_string(version)+" 1 0 0 @2f53616d706c6573";
         WavOpenRequest request;
         CHECK(ParseWavOpen(command.c_str(),command.size(),request));
         SdWavBrowseJob job;
@@ -1231,7 +1413,7 @@ TEST_CASE(WavBrowserV6AdmitsLowerRatesWithV5EligibilityIntact) {
 TEST_CASE(LowerRateStereoGapAdvancesPhaseAndRefillsAtTheNewSourcePosition) {
     Fixture f;
     constexpr unsigned rate=8000,frames=4000;
-    const char* path="BroTracker/Samples/rate-gap.wav";
+    const char* path="Samples/rate-gap.wav";
     FakePatternSd::files[path].bytes=RateFixtureWav(frames,rate,2);
     Pcm16MixedSampleView view;
     CHECK_EQ(f.producer.PreparePath(path,view),InstrumentAvailability::Ready);
@@ -1263,11 +1445,11 @@ TEST_CASE(LowerRateStereoGapAdvancesPhaseAndRefillsAtTheNewSourcePosition) {
 TEST_CASE(BrowserV8AddsLibraryRatesWithoutChangingOldEligibility) {
     for(unsigned bits:{8u,16u})for(unsigned rate:kTestNativeRates) {
         Fixture f;
-        FakePatternSd::files["/BroTracker/Samples"].directory=true;
-        FakePatternSd::files["/BroTracker/Samples/tone.wav"].bytes=RateFixtureWav(33,rate,2,bits);
+        FakePatternSd::files["/Samples"].directory=true;
+        FakePatternSd::files["/Samples/tone.wav"].bytes=RateFixtureWav(33,rate,2,bits);
         for(unsigned version:{5u,6u,7u,8u}) {
             SdWavBrowseJob job;WavOpenRequest request;
-            const auto message="BTSTORE1 WAVOPEN "+std::to_string(version)+" 1 0 0 @2f42726f547261636b65722f53616d706c6573";
+            const auto message="BTSTORE1 WAVOPEN "+std::to_string(version)+" 1 0 0 @2f53616d706c6573";
             CHECK(ParseWavOpen(message.c_str(),message.size(),request));
             CHECK(job.Begin(request));
             for(unsigned i=0;i<32 && !job.Done();++i)job.Step();
@@ -1297,13 +1479,13 @@ TEST_CASE(LiveInstrumentVisitProcessIdentityProtectsReusedVisitId) {
     CHECK(visit.OwnedBy(owner));
     CHECK(visit.Edited(0));
     auto active=bindings;
-    CHECK_EQ(visit.RecoverAbandoned(1,owner,definitions,active,
-                                   [](unsigned,const VariableRateSampleBinding*){return true;}),2u);
-    CHECK_EQ(visit.RecoverAbandoned(1,other,definitions,active,
-                                   [](unsigned,const VariableRateSampleBinding*){return false;}),5u);
+    CHECK(!visit.RollbackNext([](unsigned) { return 5; }));
     CHECK(visit.OwnedBy(owner));CHECK(visit.Edited(0));
-    CHECK_EQ(visit.RecoverAbandoned(1,other,definitions,active,
-                                   [](unsigned,const VariableRateSampleBinding*){return true;}),0u);
+    const auto restore=[&](unsigned slot) {
+        return visit.Restore(slot,definitions,active,[](unsigned,const auto*) { return true; });
+    };
+    CHECK(!visit.RollbackNext(restore));
+    CHECK(visit.RollbackNext(restore));
     CHECK(!visit.Active());
     CHECK(visit.Begin(1,definitions,bindings,other));
 }
@@ -1526,4 +1708,221 @@ TEST_CASE(DisconnectedVisitRetiresOnlyUntouchedOrSuccessfullyRestoredRollback) {
     CHECK(!visit.RetireUnedited());
     CHECK_EQ(visit.Restore(0,definitions,bindings,[](unsigned,const auto*){return true;}),0u);
     CHECK(visit.RetireUnedited());CHECK(!visit.Active());
+}
+
+TEST_CASE(BinaryCooperativeBrowserRetainsPageAcrossTxBackpressure) {
+    namespace Storage = BinaryStorage;
+    using BinaryUsb::Control;
+    Fixture fixture;
+    const auto directory = "/" + std::string(240, 'd');
+    FakePatternSd::files[directory].directory = true;
+    const auto entry = std::string(255, 'e');
+    FakePatternSd::files[directory + "/" + entry].directory = true;
+    FakePatternSd::files[directory + "/tone.wav"].bytes = PickerWav(16);
+
+    BinaryUsb::Host host;
+    BinaryUsb::BootId boot{};
+    boot.back() = 1;
+    BinaryUsb::Device device(boot);
+    Control hello, response, probe, confirmed, unused;
+    device.Connect();
+    CHECK(host.Start(1, hello));
+    CHECK(device.Receive(hello.View(), response));
+    CHECK(host.Receive(response.View(), probe));
+    CHECK(device.Receive(probe.View(), confirmed));
+    CHECK(host.Receive(confirmed.View(), unused));
+
+    SdWavBrowseJob job;
+    Storage::CooperativeBrowse<SdWavBrowseJob> browser(job);
+    Storage::BrowseReceiver reader;
+    std::array<uint8_t, Bulk::kPayload> scratch{};
+    Storage::Packet packet{scratch.data()};
+    const auto id = host.IssueStorage();
+    reader.Begin(host, id);
+    Storage::Query request{Storage::Operation::SampleBrowse, 0, false, false, directory};
+    CHECK(Storage::WriteQuery(host, packet, id, request));
+    Storage::Query decoded;
+    CHECK(Storage::Admit(device, packet.frame, decoded) == BinaryUsb::Result::Accepted);
+    CHECK(browser.Begin(decoded, id, device.ReadyEpoch(), true));
+
+    struct Client {
+        BinaryUsb::Host& host;
+        Storage::BrowseReceiver& reader;
+        WavBrowsePage staging{};
+        Storage::Status status = Storage::Status::Io;
+        unsigned sent = 0;
+        bool blocked = true;
+    } client{host, reader};
+    const auto send = [](void* context, const BinaryUsb::Frame& frame) {
+        auto& client = *static_cast<Client*>(context);
+        if (client.blocked) return false;
+        client.blocked = true;
+        const auto result = client.reader.Receive(client.host, frame, client.staging, client.status);
+        CHECK(result == (client.sent++ ? Storage::ReceiveResult::Complete : Storage::ReceiveResult::Pending));
+        return true;
+    };
+    for (unsigned i = 0; i < 100 && !job.Done(); ++i)
+        CHECK(browser.Step(device, packet, send, &client) == Storage::SendResult::Pending);
+    CHECK(job.Done());
+    const auto cursor = job.Page().next;
+    CHECK(browser.Step(device, packet, send, &client) == Storage::SendResult::Pending);
+    client.blocked = false;
+    CHECK(browser.Step(device, packet, send, &client) == Storage::SendResult::Pending);
+    CHECK(browser.Step(device, packet, send, &client) == Storage::SendResult::Pending);
+    CHECK(job.Done());
+    CHECK_EQ(job.Page().next, cursor);
+    CHECK_EQ(client.sent, 1u);
+    client.blocked = false;
+    CHECK(browser.Step(device, packet, send, &client) == Storage::SendResult::Complete);
+    CHECK(!job.Done());
+    CHECK_EQ(client.sent, 2u);
+    CHECK(client.status == Storage::Status::Ok);
+    CHECK_EQ(std::string(client.staging.directory), directory);
+    CHECK_EQ(client.staging.count, 2u);
+    CHECK_EQ(std::string(client.staging.entries[0].name), entry);
+    CHECK_EQ(std::string(client.staging.entries[1].name), std::string("tone.wav"));
+    ReadReleased();
+}
+
+TEST_CASE(BinaryStoppedInstrumentMutationAndScheduledWaveformUseExistingOwners) {
+    namespace Instrument = BinaryInstrument;
+    using Instrument::Operation;
+    Fixture fixture;
+    const char* original = "Samples/first.wav";
+    const char* replacement = "Samples/second.wav";
+    FakePatternSd::files[original].bytes = RateFixtureWav(1037, 32000, 1, 16);
+    FakePatternSd::files[replacement].bytes = RateFixtureWav(19487, 32000, 1, 16);
+    InstrumentDefinitions definitions(false);
+    VariableRateSampleBindings bindings;
+    VariableRatePatternPlayer player;
+    RealtimePattern pattern;
+    pattern.active_rows = 16;
+    pattern.active_channels = 1;
+    CHECK_EQ(player.Configure(13725, 44100, pattern, bindings), VariableRatePatternPlayerStatus::Success);
+
+    BinaryUsb::Host host;
+    BinaryUsb::BootId boot{};
+    boot.back() = 2;
+    BinaryUsb::Device device(boot);
+    BinaryUsb::Control hello, response, probe, confirmed, unused;
+    device.Connect();
+    if (!host.Start(2, hello) || !device.Receive(hello.View(), response) ||
+        !host.Receive(response.View(), probe) || !device.Receive(probe.View(), confirmed) ||
+        !host.Receive(confirmed.View(), unused)) { CHECK(false); return; }
+    const auto epoch = host.ReadyEpoch();
+    std::array<uint8_t, Bulk::kPayload> scratch{};
+    Instrument::Packet packet{scratch.data()};
+    auto mutate = [&](Operation op, unsigned type, const char* path, bool ready) {
+        const auto id = host.IssueInstrument();
+        Instrument::VisitRequest command{op};
+        command.type = uint8_t(type);
+        command.path = path ? path : "";
+        Instrument::VisitRequest admitted;
+        if (!Instrument::WriteVisit(host, packet, id, command) ||
+            Instrument::AdmitVisit(device, packet.frame, admitted) != BinaryUsb::Result::Accepted) {
+            CHECK(false); return 255u;
+        }
+        const auto status = op == Operation::Collection ? definitions.Count() :
+            Instrument::ApplyStopped(admitted, id, ready, definitions, bindings, fixture.producer, player);
+        fixture.producer.Publish(player);
+        unsigned returned = 255, count = 255;
+        CHECK(Instrument::WriteVisitResult(device, packet, id, epoch, admitted, status, definitions.Count()));
+        CHECK(Instrument::ReadVisitResult(host, packet.frame, id, command, 0, 0, returned, &count));
+        if (op != Operation::Collection) CHECK_EQ(count, definitions.Count());
+        CHECK(device.FinishInstrument(epoch, id));
+        CHECK(host.FinishInstrument(id));
+        return returned;
+    };
+    CHECK_EQ(mutate(Operation::Collection, 0, nullptr, true), 0u);
+    CHECK_EQ(mutate(Operation::Define, 1, original, false), 3u);
+    CHECK_EQ(mutate(Operation::Define, 1, original, true), 0u);
+    CHECK_EQ(mutate(Operation::Relink, 1, "Samples/missing.wav", true), 4u);
+    CHECK_EQ(std::string_view(definitions.At(0)->resource), original);
+    CHECK_EQ(mutate(Operation::Relink, 1, replacement, true), 0u);
+    CHECK_EQ(mutate(Operation::Replace, 3, nullptr, true), 0u);
+    CHECK_EQ(mutate(Operation::Replace, 1, replacement, true), 0u);
+    CHECK_EQ(mutate(Operation::Collection, 0, nullptr, true), 1u);
+    CHECK_EQ(std::string_view(definitions.At(0)->resource), replacement);
+    const auto source = fixture.producer.DescribeWaveform(bindings.bindings[0].sample);
+
+    SampleWaveformTransfer host_transfer;
+    BinaryWaveformClient scheduler(host_transfer);
+    Instrument::WaveForeground foreground;
+    auto& transfer = foreground.Transfer();
+    host_transfer.Select(1, replacement, true);
+    bool saw_range = false;
+    unsigned now = 0;
+    for (; now < 300 && host_transfer.View().Status() != SampleWaveformCache::State::Ready; ++now) {
+        host_transfer.Tick(now, false);
+        if (!scheduler.Next(host, packet, now)) continue;
+        const auto id = packet.frame.request;
+        Instrument::Command cmd;
+        if (Instrument::Admit(device, packet.frame, cmd) != BinaryUsb::Result::Accepted) {
+            CHECK(false); return;
+        }
+        if (cmd.operation == Operation::WaveOpen) {
+            transfer.Open(epoch, id, cmd.slot, source);
+            const Instrument::WaveReply meta{Instrument::Status::Ok, id, source,
+                fixture.producer.DescribeWaveformFingerprint(source.token)};
+            CHECK(Instrument::WriteWave(device, packet, id, epoch, cmd.operation, meta));
+            CHECK(scheduler.Receive(host, packet.frame, source.token));
+            CHECK(device.FinishInstrument(epoch, id));
+            transfer.Sent();
+        } else {
+            CHECK(foreground.Submit(epoch, id, cmd, source));
+            saw_range |= cmd.operation == Operation::WaveRange;
+            auto read = [&](auto token, auto offset, auto* pcm, auto size) {
+                return fixture.producer.ReadWaveform(token, offset, pcm, size);
+            };
+            auto send = [&](const BinaryUsb::Frame& frame) {
+                return scheduler.Receive(host, frame, source.token);
+            };
+            const auto prior = FakePatternSd::reads.size();
+            CHECK_EQ(foreground.Service(device, packet, source, false, false, now, read, send),
+                     Instrument::WaveStep::Pending);
+            CHECK_EQ(FakePatternSd::reads.size(), prior);
+            if (fixture.producer.RefillNeeded()) fixture.producer.Service();
+            CHECK_EQ(foreground.Service(device, packet, source, true, false, now, read, send),
+                     Instrument::WaveStep::ReplyReady);
+        }
+    }
+    CHECK(saw_range);
+    CHECK_EQ(host_transfer.View().Status(), SampleWaveformCache::State::Ready);
+    host_transfer.Select(2, original, true);
+    CHECK(scheduler.Next(host, packet, ++now));
+    auto id = packet.frame.request;
+    Instrument::Command cmd;
+    CHECK(Instrument::Admit(device, packet.frame, cmd) == BinaryUsb::Result::Accepted);
+    CHECK_EQ(cmd.operation, Operation::WaveCancel);
+    CHECK(foreground.Cancel(device, epoch, cmd.transfer));
+    const Instrument::WaveReply cancelled{Instrument::Status::Ok, cmd.transfer};
+    CHECK(Instrument::WriteWave(device, packet, id, epoch, cmd.operation, cancelled));
+    const auto cancel_id = id;
+    const auto saved_cancel = scratch;
+    auto delayed_cancel = packet.frame;
+    delayed_cancel.body.data = saved_cancel.data();
+    CHECK(device.FinishInstrument(epoch, cancel_id));
+
+    // The device queued its acknowledgement, but the reply was lost.
+    // The new selection waits only through the normal response deadline.
+    CHECK(!scheduler.Next(host, packet, now + kWaveformResponseTimeoutMs - 1));
+    now += kWaveformResponseTimeoutMs;
+    CHECK(scheduler.Next(host, packet, now));
+    CHECK(!host.FinishInstrument(cancel_id));
+    id = packet.frame.request;
+    CHECK(id != cancel_id);
+    CHECK_EQ(packet.frame.epoch, epoch);
+    CHECK(!scheduler.Receive(host, delayed_cancel, 0));
+    CHECK(Instrument::Admit(device, packet.frame, cmd) == BinaryUsb::Result::Accepted);
+    CHECK_EQ(cmd.operation, Operation::WaveOpen);
+    CHECK_EQ(cmd.path, std::string_view(original));
+    Instrument::WaveReply obsolete{Instrument::Status::Ok, id, source,
+        fixture.producer.DescribeWaveformFingerprint(source.token)};
+    CHECK(Instrument::WriteWave(device, packet, id, epoch, cmd.operation, obsolete));
+    host_transfer.Select(1, replacement, true);
+    CHECK(!scheduler.Receive(host, packet.frame, source.token));
+    CHECK(device.FinishInstrument(epoch, id));
+    CHECK(!host.FinishInstrument(id));
+    CHECK_EQ(host_transfer.View().Status(), SampleWaveformCache::State::Loading);
+
 }

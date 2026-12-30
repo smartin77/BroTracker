@@ -298,11 +298,7 @@ TEST_CASE(BttSerial_retained_sample_scope_requires_an_owned_visit) {
     CHECK_EQ(owned("BTINS1 EDIT 1 7 0 2 -"),D::Reject);
     CHECK_EQ(owned("BTINS1 RESTORE 1 7 0"),D::Dispatch);
     CHECK_EQ(owned("BTINS1 VISIT BEGIN 2 7 1 2 3 4"),D::Dispatch);
-    CHECK_EQ(owned("BTINS1 VISIT RECOVER 2 19 1 2 3 4"),D::Dispatch);
-    CHECK_EQ(owned("BTINS1 VISIT RECOVER 2 19 0 0 0 0"),D::Reject);
-    char reply[96];
-    FormatBttSerialRejection("BTINS1 VISIT RECOVER 2 19 1 2 3 4",reply,sizeof(reply));
-    CHECK_EQ(std::string(reply),"BTINS1 VISIT ABANDONED 1 19\n");
+
 }
 
 TEST_CASE(MuteRejectedRequestIsVisibleButSettlesForCheckpointOnlyAfterState) {

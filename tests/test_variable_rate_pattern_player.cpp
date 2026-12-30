@@ -1231,3 +1231,780 @@ TEST_CASE(TrailingUndefinedSlotMatchesNoteOffWithoutFallbackOrMutingOtherChannel
     }
     CHECK(other_channel_audible);
 }
+
+namespace
+{
+    constexpr auto kPlayerSuccess = VariableRatePatternPlayerStatus::Success;
+    std::uint64_t TransitionSample(std::uint64_t row, unsigned rate=100)
+    {
+        std::uint64_t sample=0;
+        CHECK_EQ(TickToSamplePosition(row*kTicksPerRow,12000,rate,sample),TickToSampleStatus::Success);
+        return sample;
+    }
+    void RenderTransitionUntil(VariableRatePatternPlayer& player,std::uint64_t end,unsigned block=48)
+    {
+        std::int16_t out[128]{};
+        while(player.GetNextSamplePosition()<end) {
+            const auto result=player.Render(out,std::min<std::uint64_t>(block,end-player.GetNextSamplePosition()));
+            CHECK_EQ(result,kPlayerSuccess);
+            if(result!=kPlayerSuccess) return;
+        }
+    }
+    void CheckTransitionPosition(const VariableRatePatternPlayer& player,
+        std::uint64_t absolute_row,unsigned row,unsigned loop)
+    {
+        const auto position=player.GetPlaybackPosition();
+        CHECK(position.valid);
+        CHECK_EQ(position.absolute_tick/kTicksPerRow,absolute_row);
+        CHECK_EQ(position.pattern_row,row);
+        CHECK_EQ(position.loop_index,loop);
+    }
+}
+
+TEST_CASE(VariableRate_TransitionGeometryAndConsecutiveTargets)
+{
+    for (unsigned source_rows : {16u,32u,64u})
+        for (unsigned target_rows : {16u,32u,64u})
+            for (unsigned entry : {0u,32u}) {
+                if (entry && target_rows!=64) continue;
+                RealtimePattern source, target;
+                source.active_rows=source_rows;
+                target.active_rows=target_rows;
+                target.cells[entry][0]={60,7};
+                VariableRatePatternPlayer player;
+                CHECK_EQ(player.Configure(12000,100,source,Bindings(100)),kPlayerSuccess);
+                CHECK_EQ(player.Start(),kPlayerSuccess);
+                CHECK_EQ(player.RequestPatternTransition(target,entry),kPlayerSuccess);
+                VariableRatePatternTransition occurrence;
+                RenderTransitionUntil(player,TransitionSample(source_rows));
+                CHECK_EQ(player.GetActiveRows(),source_rows);
+                CHECK(player.HasPendingPatternTransition());
+                CHECK(!player.TakePatternTransition(occurrence));
+                CheckTransitionPosition(player,source_rows-1,source_rows-1,0);
+                RenderTransitionUntil(player,TransitionSample(source_rows)+1);
+                CHECK(player.TakePatternTransition(occurrence));
+                CHECK_EQ(occurrence.absolute_tick,source_rows*kTicksPerRow);
+                CHECK_EQ(occurrence.sample_position,TransitionSample(source_rows));
+                CHECK_EQ(occurrence.entry_row,entry);
+                CHECK(!player.TakePatternTransition(occurrence));
+                CHECK(!player.HasPendingPatternTransition());
+                CHECK_EQ(player.GetActiveRows(),target_rows);
+                CheckTransitionPosition(player,source_rows,entry,0);
+                const auto wrap=source_rows+target_rows-entry;
+                RenderTransitionUntil(player,TransitionSample(wrap)+1,37);
+                CheckTransitionPosition(player,wrap,0,1);
+                CHECK(!player.TakePatternTransition(occurrence));
+
+                CHECK_EQ(player.RequestPatternTransition(source,0),kPlayerSuccess);
+                CHECK_EQ(player.Pause(),kPlayerSuccess);
+                CHECK_EQ(player.Continue(),kPlayerSuccess);
+                RenderTransitionUntil(player,TransitionSample(wrap)+1);
+                CHECK(player.HasPendingPatternTransition()); // Replay of an already consumed wrap.
+                CHECK(!player.TakePatternTransition(occurrence));
+                RenderTransitionUntil(player,TransitionSample(wrap+target_rows)+1);
+                CHECK(player.TakePatternTransition(occurrence));
+                CheckTransitionPosition(player,wrap+target_rows,0,0);
+                CHECK_EQ(player.RequestPatternTransition(target,entry),kPlayerSuccess);
+                RenderTransitionUntil(player,TransitionSample(wrap+target_rows+source_rows)+1);
+                CHECK(player.TakePatternTransition(occurrence));
+                CheckTransitionPosition(player,wrap+target_rows+source_rows,entry,0);
+            }
+}
+
+TEST_CASE(VariableRate_TransitionAcceptancePreviewOverlapStopAndPausedReplay)
+{
+    auto source=Pattern();
+    source.active_rows=32;
+    source.cells[31][0]={60,255};
+    RealtimePattern target;
+    target.active_rows=64;
+    target.cells[0][0]={60,8}; // Skipped note and selection must both stay unapplied.
+    target.cells[32][0]={60,255};
+    VariableRatePatternPlayer player;
+    CHECK_EQ(player.Configure(12000,100,source,Bindings(100)),kPlayerSuccess);
+    CHECK_EQ(player.Start(),kPlayerSuccess);
+    CHECK_EQ(player.ReplaceWorkingPattern(source),kPlayerSuccess);
+    CHECK_EQ(player.RequestPatternTransition(target,32),kPlayerSuccess);
+    CHECK(player.HasPendingWorkingPattern());
+    RenderTransitionUntil(player,1);
+    CHECK_EQ(player.RequestPatternTransition(target,0),kPlayerSuccess);
+    CHECK_EQ(player.RequestPatternTransition(target,32),kPlayerSuccess);
+    CHECK_EQ(player.RequestPatternTransition(target,16),VariableRatePatternPlayerStatus::InvalidDimensions);
+    auto invalid=target;
+    invalid.cells[32][0]={60,200};
+    CHECK_EQ(player.RequestPatternTransition(invalid,32),VariableRatePatternPlayerStatus::UnknownInstrument);
+    CHECK_EQ(player.ReplaceWorkingPattern(source),VariableRatePatternPlayerStatus::InvalidTransportState); // Audio-queue API.
+    RenderTransitionUntil(player,TransitionSample(31)+2);
+    CHECK_EQ(player.Pause(),kPlayerSuccess);
+    CHECK(player.HasPendingPatternTransition());
+    CHECK_EQ(player.ReplacePausedPattern(source),VariableRatePatternPlayerStatus::InvalidTransportState);
+    std::int16_t out[8]{};
+    CHECK_EQ(player.Render(out,2),kPlayerSuccess);
+    CHECK_EQ(out[0],0);
+    CHECK_EQ(player.Continue(),kPlayerSuccess);
+    CHECK_EQ(player.GetNextSamplePosition(),TransitionSample(31));
+    CHECK_EQ(player.Render(out,1),kPlayerSuccess);
+    CHECK_EQ(out[0],pcm[0]);
+    CHECK_EQ(player.TakeMidiCommands().count,1);
+    CHECK_EQ(player.Render(out,1),kPlayerSuccess);
+    CHECK_EQ(player.TakeMidiCommands().count,0);
+    RenderTransitionUntil(player,TransitionSample(32));
+    CHECK_EQ(player.Render(out,1),kPlayerSuccess);
+    CHECK_EQ(out[0],pcm[0]);
+    VariableRatePatternTransition occurrence;
+    CHECK(player.TakePatternTransition(occurrence));
+    CHECK_EQ(occurrence.entry_row,32);
+    CHECK_EQ(player.Pause(),kPlayerSuccess);
+    CHECK_EQ(player.Continue(),kPlayerSuccess);
+    CHECK_EQ(player.GetNextSamplePosition(),TransitionSample(32));
+    CHECK_EQ(player.Render(out,1),kPlayerSuccess);
+    CHECK_EQ(out[0],pcm[0]);
+    CheckTransitionPosition(player,32,32,0);
+    CHECK_EQ(player.TakeMidiCommands().count,1);
+    CHECK_EQ(player.Render(out,1),kPlayerSuccess);
+    CHECK_EQ(out[0],pcm[1]);
+    CHECK_EQ(player.TakeMidiCommands().count,0);
+    CHECK(!player.TakePatternTransition(occurrence));
+
+    CHECK_EQ(player.RequestPatternTransition(source,0),kPlayerSuccess);
+    player.Stop();
+    CHECK(!player.HasPendingPatternTransition());
+    CHECK_EQ(player.GetActiveRows(),64);
+    CHECK_EQ(player.ReplaceWorkingPattern(target),kPlayerSuccess);
+    CHECK_EQ(player.Start(),kPlayerSuccess);
+    RenderTransitionUntil(player,1);
+    CheckTransitionPosition(player,0,0,0);
+}
+
+TEST_CASE(VariableRate_TransitionFailedRenderPreservesStateAndDeferredOffForRetry)
+{
+    constexpr unsigned rate=44100;
+    const std::int16_t stereo[]={11,-12,13,-14};
+    auto bindings=Bindings(rate);
+    bindings.count=2;
+    bindings.bindings[1]={8,60,Pcm16MixedSampleView{Pcm16StereoView{stereo,2,rate}}};
+    auto source=Pattern();
+    source.active_rows=32;
+    source.cells[31][0]={NOTE_OFF,255};
+    source.note_off_timing[31][0]=NoteOffTiming::EndOfPosition;
+    RealtimePattern target;
+    target.active_rows=64;
+    target.cells[32][0]={60,8};
+    VariableRatePatternPlayer player;
+    CHECK_EQ(player.Configure(12000,rate,source,bindings),kPlayerSuccess);
+    CHECK_EQ(player.Start(),kPlayerSuccess);
+    CHECK_EQ(player.RequestPatternTransition(target,32),kPlayerSuccess);
+    const auto boundary=TransitionSample(32,rate);
+    VariableRatePatternPlayerTestAccess::SeedTick(player,31*kTicksPerRow);
+    RenderTransitionUntil(player,boundary);
+    CHECK(VariableRatePatternPlayerTestAccess::Pending(player,0));
+    CHECK_EQ(player.RequestTempo(15000),kPlayerSuccess);
+    const auto before=player;
+    std::int16_t left[2]={-90,-91},right[2]={};
+    CHECK_EQ(player.Render(left,2),VariableRatePatternPlayerStatus::InvalidSample);
+    CHECK_EQ(left[0],-90); CHECK_EQ(left[1],-91);
+    CheckPlayback(player,before);
+    CHECK_EQ(player.GetActiveRows(),32);
+    CHECK(player.HasPendingPatternTransition());
+    CHECK(player.HasPendingTempo());
+    CHECK_EQ(player.GetTempo(),12000);
+    VariableRatePatternTransition occurrence;
+    CHECK(!player.TakePatternTransition(occurrence));
+    CHECK_EQ(player.RenderStereo(left,right,2),kPlayerSuccess);
+    CHECK_EQ(left[0],11); CHECK_EQ(right[0],-12);
+    CHECK_EQ(player.GetActiveRows(),64);
+    CHECK_EQ(player.GetTempo(),15000);
+    CHECK(!player.HasPendingTempo());
+    CHECK(player.TakePatternTransition(occurrence));
+    CHECK_EQ(occurrence.sample_position,boundary);
+    const auto commands=player.TakeMidiCommands();
+    CHECK_EQ(commands.count,2);
+    CHECK_EQ(commands.commands[0].action,VariableRateVoiceAction::Stop);
+    CHECK_EQ(commands.commands[1].action,VariableRateVoiceAction::Trigger);
+    CHECK_EQ(commands.commands[0].sample_offset,0);
+    CHECK_EQ(commands.commands[1].sample_offset,0);
+    RenderTransitionUntil(player,boundary+4410);
+    CheckTransitionPosition(player,32,32,0);
+    RenderTransitionUntil(player,boundary+4411);
+    CheckTransitionPosition(player,33,33,0);
+}
+
+TEST_CASE(VariableRate_TransitionSampleSynthMidiAndPartitionContinuity)
+{
+    constexpr unsigned rate=32000;
+    std::array<std::int16_t,8192> sustained;
+    sustained.fill(2000);
+    auto bindings=Bindings(rate);
+    bindings.count=3;
+    bindings.bindings[0].sample=Pcm16MonoView{sustained.data(),sustained.size(),rate};
+    bindings.bindings[1].instrument=8;
+    bindings.bindings[1].type=InstrumentType::Synth;
+    bindings.bindings[2].instrument=9;
+    bindings.bindings[2].type=InstrumentType::MIDI;
+    bindings.bindings[2].midi_channel=3;
+    RealtimePattern source,target;
+    source.active_rows=32;
+    source.cells[31][0]={60,7};
+    source.cells[31][1]={69,8};
+    source.cells[31][2]={60,9};
+    source.cells[30][3]={60,9};
+    source.cells[31][3]={NOTE_OFF,255};
+    source.note_off_timing[31][3]=NoteOffTiming::EndOfPosition;
+    target.active_rows=64;
+    target.cells[32][3]={64,255};
+    target.cells[32][4]={60,9}; // Muted across the transition.
+    auto uninterrupted=source;
+    uninterrupted.active_rows=64;
+    uninterrupted.cells[32][3]=target.cells[32][3];
+    uninterrupted.cells[32][4]=target.cells[32][4];
+
+    const auto boundary=TransitionSample(32,rate);
+    const auto end=boundary+192;
+    const auto run=[&](unsigned block,bool transition,bool concurrent_edit=false) {
+        VariableRatePatternPlayer player;
+        CHECK_EQ(player.Configure(12000,rate,transition?source:uninterrupted,bindings),kPlayerSuccess);
+        CHECK_EQ(player.Start(),kPlayerSuccess);
+        CHECK_EQ(player.SetMuteMask(1u<<4),kPlayerSuccess);
+        Pcm16ChannelGains gains;
+        gains.channels[0]=kPcm16UnityGain/2;
+        gains.channels[1]=kPcm16UnityGain/2;
+        CHECK_EQ(player.SetChannelGains(gains),kPlayerSuccess);
+        if(transition) CHECK_EQ(player.RequestPatternTransition(target,32),kPlayerSuccess);
+        std::vector<std::int16_t> audio(end);
+        unsigned boundary_commands=0;
+        for(std::uint64_t start=0;start<end;) {
+            if (concurrent_edit && start==boundary-1) {
+                auto edit=source;
+                edit.cells[31][0]={NOTE_EMPTY,255}; // Coincident deletion cannot alter sounding voices.
+                CHECK_EQ(player.PrepareWorkingPattern(edit),kPlayerSuccess);
+            }
+            const auto limit=concurrent_edit && start<boundary-1 ? boundary-1 : end;
+            const auto count=std::min<std::uint64_t>(block,limit-start);
+            CHECK_EQ(player.Render(audio.data()+start,count),kPlayerSuccess);
+            const auto commands=player.TakeMidiCommands();
+            for(unsigned i=0;i<commands.count;++i) {
+                const auto& command=commands.commands[i];
+                if(start+command.sample_offset<boundary) continue;
+                CHECK_EQ(start+command.sample_offset,boundary);
+                CHECK_EQ(command.channel,3);
+                CHECK_EQ(command.action,boundary_commands==0?VariableRateVoiceAction::Stop:
+                    VariableRateVoiceAction::TriggerMidi);
+                if(boundary_commands==1) {
+                    CHECK_EQ(command.synth_note,64);
+                    CHECK_EQ(command.midi_channel,3);
+                }
+                ++boundary_commands;
+            }
+            start+=count;
+        }
+        CHECK_EQ(boundary_commands,2);
+        CHECK_EQ(player.MuteMask(),1u<<4);
+        CHECK_EQ(player.GetChannelGains().channels[0],kPcm16UnityGain/2);
+        CHECK(player.SampleVoice(0)->IsActive());
+        CHECK_EQ(player.SampleVoice(0)->GetFramePosition(),4192);
+        VariableRatePatternTransition occurrence;
+        CHECK_EQ(player.TakePatternTransition(occurrence),transition);
+        if(transition) CHECK_EQ(occurrence.sample_position,boundary);
+        CHECK_EQ(player.TakePatternCoordination().edit_retained_on_outgoing,concurrent_edit);
+        CheckTransitionPosition(player,32,32,0);
+        return audio;
+    };
+    const auto uninterrupted_audio=run(128,false);
+    CHECK(uninterrupted_audio==run(128,true)); // Boundary is the next block start.
+    CHECK(uninterrupted_audio==run(113,true)); // Boundary lies inside a block.
+    CHECK(uninterrupted_audio==run(113,true,true));
+    CHECK(std::any_of(uninterrupted_audio.begin()+boundary,uninterrupted_audio.end(),
+        [](std::int16_t sample) { return sample!=1000; })); // Synth contributes above Sample-only output.
+}
+
+TEST_CASE(VariableRate_TransitionPageTwoValidatesSteadyStateLoopContinuation)
+{
+    RealtimePattern source, accepted, invalid;
+    source.active_rows=32;
+    source.cells[0][0]={NOTE_EMPTY,7};
+    accepted.active_rows=32;
+    accepted.cells[0][0]={60,kNoInstrumentUpdate};
+    invalid.active_rows=64;
+    invalid.cells[0][0]={60,kNoInstrumentUpdate};
+    invalid.cells[1][0]={NOTE_EMPTY,200}; // Selected in the first full loop, resolved in the second.
+    VariableRatePatternPlayer player;
+    CHECK_EQ(player.Configure(12000,100,source,Bindings(100)),kPlayerSuccess);
+    CHECK_EQ(player.Start(),kPlayerSuccess);
+    CHECK_EQ(player.RequestPatternTransition(accepted,0),kPlayerSuccess);
+    CHECK_EQ(player.RequestPatternTransition(invalid,32),VariableRatePatternPlayerStatus::UnknownInstrument);
+    CHECK(player.HasPendingPatternTransition());
+    RenderTransitionUntil(player,TransitionSample(32));
+    std::int16_t out{};
+    CHECK_EQ(player.Render(&out,1),kPlayerSuccess);
+    CHECK_EQ(out,pcm[0]);
+    CHECK_EQ(player.GetActiveRows(),32);
+    VariableRatePatternTransition occurrence;
+    CHECK(player.TakePatternTransition(occurrence));
+    CHECK_EQ(occurrence.entry_row,0);
+}
+
+TEST_CASE(VariableRate_TransitionUsesCurrentMuteAndActualInheritedSelection)
+{
+    const std::int16_t alternate[]={100,200,300,400,500,600,700,800};
+    auto bindings=Bindings(100);
+    bindings.count=2;
+    bindings.bindings[1]={8,60,{alternate,8,100}};
+    RealtimePattern source,target;
+    source.active_rows=32;
+    source.cells[0][0]={NOTE_EMPTY,7};
+    source.cells[0][1]={NOTE_EMPTY,7};
+    source.cells[31][0]={NOTE_EMPTY,8};
+    target.active_rows=64;
+    target.cells[32][0]={60,kNoInstrumentUpdate};
+    target.cells[32][1]={60,8};
+    target.cells[33][1]={60,kNoInstrumentUpdate};
+    VariableRatePatternPlayer player;
+    CHECK_EQ(player.Configure(12000,100,source,bindings),kPlayerSuccess);
+    CHECK_EQ(player.Start(),kPlayerSuccess);
+    RenderTransitionUntil(player,1);
+    CHECK_EQ(player.SetMuteMask(1u<<0),kPlayerSuccess);
+    CHECK_EQ(player.RequestPatternTransition(target,32),kPlayerSuccess);
+    CHECK_EQ(player.SetMuteMask(1u<<1),kPlayerSuccess);
+    RenderTransitionUntil(player,TransitionSample(32));
+    std::int16_t out{};
+    CHECK_EQ(player.Render(&out,1),kPlayerSuccess);
+    CHECK_EQ(out,alternate[0]); // Unmuted ch0 inherits the actual outgoing selection (8).
+    CheckTransitionPosition(player,32,32,0);
+    CHECK_EQ(player.MuteMask(),1u<<1);
+    CHECK_EQ(player.SetMuteMask(0),kPlayerSuccess);
+    RenderTransitionUntil(player,TransitionSample(33));
+    CHECK_EQ(player.Render(&out,1),kPlayerSuccess);
+    CHECK_EQ(out,pcm[0]); // Muted entry never replaced ch1's earlier selection (7).
+}
+
+TEST_CASE(VariableRate_WorkingEditsUseTransitionLocalHistory)
+{
+    const std::int16_t alternate[]={100,200,300,400,500,600,700,800};
+    auto bindings=Bindings(100);
+    bindings.count=2;
+    bindings.bindings[1]={8,60,{alternate,8,100}};
+    for (unsigned source_rows : {32u,64u})
+        for (unsigned target_rows : {32u,64u})
+            for (unsigned entry : {0u,32u}) {
+                if (entry && target_rows!=64) continue;
+                RealtimePattern source, target;
+                source.active_rows=source_rows;
+                source.cells[source_rows-1][0]={NOTE_EMPTY,7};
+                target.active_rows=target_rows;
+                if (entry) target.cells[0][0]={NOTE_EMPTY,8};
+                VariableRatePatternPlayer player;
+                CHECK_EQ(player.Configure(12000,100,source,bindings),kPlayerSuccess);
+                CHECK_EQ(player.Start(),kPlayerSuccess);
+                CHECK_EQ(player.RequestPatternTransition(target,entry),kPlayerSuccess);
+                RenderTransitionUntil(player,TransitionSample(source_rows)+1);
+
+                auto edit=target;
+                edit.cells[entry+1][0]={60,kNoInstrumentUpdate};
+                CHECK_EQ(player.ReplaceWorkingPattern(edit),kPlayerSuccess);
+                const auto before=player;
+                auto invalid=edit;
+                invalid.cells[entry+1][0].instrument=200;
+                CHECK_EQ(player.ReplaceWorkingPattern(invalid),VariableRatePatternPlayerStatus::UnknownInstrument);
+                CheckPlayback(player,before);
+                CHECK(player.HasPendingWorkingPattern());
+                const auto next=source_rows+1;
+                RenderTransitionUntil(player,TransitionSample(next));
+                CHECK(player.HasPendingWorkingPattern());
+                std::int16_t out{};
+                CHECK_EQ(player.Render(&out,1),kPlayerSuccess);
+                CHECK_EQ(out,pcm[0]);
+                CheckTransitionPosition(player,next,entry+1,0);
+
+                // Replay the edited row using its local position and inherited selection.
+                CHECK_EQ(player.Pause(),kPlayerSuccess);
+                const auto paused=player;
+                CHECK_EQ(player.ReplacePausedPattern(invalid),VariableRatePatternPlayerStatus::UnknownInstrument);
+                CheckPlayback(player,paused);
+                edit.cells[entry+1][0]={61,kNoInstrumentUpdate};
+                CHECK_EQ(player.ReplacePausedPattern(edit),kPlayerSuccess);
+                CHECK_EQ(player.Continue(),kPlayerSuccess);
+                CHECK_EQ(player.GetNextSamplePosition(),TransitionSample(next));
+                CHECK_EQ(player.Render(&out,1),kPlayerSuccess);
+                CHECK_EQ(out,pcm[0]);
+                CHECK_EQ(player.TakeMidiCommands().count,1);
+                CHECK_EQ(player.Render(&out,1),kPlayerSuccess);
+                CHECK_EQ(player.TakeMidiCommands().count,0);
+                CheckTransitionPosition(player,next,entry+1,0);
+
+                const auto wrap=source_rows+target_rows-entry;
+                RenderTransitionUntil(player,TransitionSample(wrap)+1);
+                edit.cells[1][0]={60,kNoInstrumentUpdate};
+                CHECK_EQ(player.ReplaceWorkingPattern(edit),kPlayerSuccess);
+                RenderTransitionUntil(player,TransitionSample(wrap+1));
+                CHECK_EQ(player.Render(&out,1),kPlayerSuccess);
+                CHECK_EQ(out,entry ? alternate[0] : pcm[0]);
+                CheckTransitionPosition(player,wrap+1,1,1);
+
+                const auto full_wrap=wrap+target_rows;
+                RenderTransitionUntil(player,TransitionSample(full_wrap)+1);
+                edit.cells[1][0]={61,kNoInstrumentUpdate};
+                CHECK_EQ(player.ReplaceWorkingPattern(edit),kPlayerSuccess);
+                RenderTransitionUntil(player,TransitionSample(full_wrap+1));
+                CHECK_EQ(player.Render(&out,1),kPlayerSuccess);
+                CHECK_EQ(out,entry ? alternate[0] : pcm[0]);
+                CheckTransitionPosition(player,full_wrap+1,1,2);
+
+                CHECK_EQ(player.RequestPatternTransition(target,entry),kPlayerSuccess);
+                CHECK_EQ(player.ReplaceWorkingPattern(edit),VariableRatePatternPlayerStatus::InvalidTransportState);
+                CHECK_EQ(player.Pause(),kPlayerSuccess);
+                CHECK_EQ(player.ReplacePausedPattern(edit),VariableRatePatternPlayerStatus::InvalidTransportState);
+                CHECK_EQ(player.Continue(),kPlayerSuccess);
+                const auto second=full_wrap+target_rows;
+                RenderTransitionUntil(player,TransitionSample(second)+1);
+                // On page-two entry this now inherits instrument 8 from the
+                // previous activation instead of the original source's 7.
+                edit=target;
+                if (entry) edit.cells[0][0]={NOTE_EMPTY,7};
+                edit.cells[entry+1][0]={60,kNoInstrumentUpdate};
+                CHECK_EQ(player.ReplaceWorkingPattern(edit),kPlayerSuccess);
+                RenderTransitionUntil(player,TransitionSample(second+1));
+                CHECK_EQ(player.Render(&out,1),kPlayerSuccess);
+                CHECK_EQ(out,entry ? alternate[0] : pcm[0]);
+                CheckTransitionPosition(player,second+1,entry+1,0);
+            }
+}
+
+TEST_CASE(VariableRate_TransitionWorkingEditKeepsSoundingVoicesAndTiming)
+{
+    constexpr unsigned rate=32000;
+    std::array<std::int16_t,12288> sustained;
+    sustained.fill(2000);
+    auto bindings=Bindings(rate);
+    bindings.count=3;
+    bindings.bindings[0].sample=Pcm16MonoView{sustained.data(),sustained.size(),rate};
+    bindings.bindings[1].instrument=8;
+    bindings.bindings[1].type=InstrumentType::Synth;
+    bindings.bindings[2].instrument=9;
+    bindings.bindings[2].type=InstrumentType::MIDI;
+    bindings.bindings[2].midi_channel=3;
+    RealtimePattern source,target;
+    source.active_rows=32;
+    source.cells[31][0]={60,7};
+    source.cells[31][1]={69,8};
+    source.cells[31][2]={60,9};
+    target.active_rows=64;
+    auto edit=target;
+    edit.cells[33][2]={64,kNoInstrumentUpdate};
+    auto uninterrupted=source;
+    uninterrupted.active_rows=64;
+    uninterrupted.cells[33][2]=edit.cells[33][2];
+    const auto activation=TransitionSample(32,rate);
+    const auto apply=TransitionSample(33,rate);
+    const auto run=[&](bool transition) {
+        VariableRatePatternPlayer player;
+        CHECK_EQ(player.Configure(12000,rate,transition?source:uninterrupted,bindings),kPlayerSuccess);
+        CHECK_EQ(player.Start(),kPlayerSuccess);
+        if (transition) CHECK_EQ(player.RequestPatternTransition(target,32),kPlayerSuccess);
+        RenderTransitionUntil(player,activation+1);
+        (void)player.TakeMidiCommands();
+        (void)player.TakeMidiReset();
+        if (transition) CHECK_EQ(player.ReplaceWorkingPattern(edit),kPlayerSuccess);
+        std::vector<std::int16_t> audio(apply+17-(activation+1));
+        unsigned midi_count=0;
+        for (auto start=activation+1; start<apply+17;) {
+            const auto count=std::min<std::uint64_t>(113,apply+17-start);
+            CHECK_EQ(player.Render(audio.data()+start-activation-1,count),kPlayerSuccess);
+            const auto commands=player.TakeMidiCommands();
+            for (unsigned i=0;i<commands.count;++i) {
+                const auto& command=commands.commands[i];
+                CHECK_EQ(start+command.sample_offset,apply);
+                CHECK_EQ(command.action,VariableRateVoiceAction::TriggerMidi);
+                CHECK_EQ(command.channel,2);
+                CHECK_EQ(command.midi_channel,3);
+                CHECK_EQ(command.synth_note,64);
+                ++midi_count;
+            }
+            start+=count;
+        }
+        CHECK_EQ(midi_count,1);
+        CHECK(!player.TakeMidiReset());
+        CHECK(player.SampleVoice(0)->IsActive());
+        CHECK_EQ(player.SampleVoice(0)->GetFramePosition(),8017);
+        CHECK_EQ(player.GetNextSamplePosition(),apply+17);
+        return audio;
+    };
+    CHECK(run(true)==run(false));
+}
+
+TEST_CASE(VariableRate_ConcurrentEditAndTargetAdmissionIsTransactional)
+{
+    RealtimePattern source,target;
+    source.active_rows=32;
+    source.cells[0][0]={NOTE_EMPTY,7};
+    source.cells[0][1]={NOTE_EMPTY,200};
+    target.active_rows=64;
+    target.cells[32][0]={60,kNoInstrumentUpdate};
+    target.cells[32][1]={60,kNoInstrumentUpdate};
+    auto edit=source;
+    edit.cells[4][1]={60,7};
+    VariableRatePatternPlayer player;
+    CHECK_EQ(player.Configure(12000,100,source,Bindings(100)),kPlayerSuccess);
+    CHECK_EQ(player.Start(),kPlayerSuccess);
+    CHECK_EQ(player.RequestPatternTransition(target,32),VariableRatePatternPlayerStatus::UnknownInstrument);
+    CHECK_EQ(player.ReplaceWorkingPattern(edit),kPlayerSuccess);
+    CHECK_EQ(player.RequestPatternTransition(target,32),kPlayerSuccess);
+    auto replacement=target;
+    replacement.cells[0][0]={60,kNoInstrumentUpdate};
+    CHECK_EQ(player.RequestPatternTransition(replacement,0),kPlayerSuccess);
+    CHECK_EQ(player.RequestPatternTransition(target,32),kPlayerSuccess);
+    auto invalid=target;
+    invalid.cells[32][0]={60,200};
+    CHECK_EQ(player.RequestPatternTransition(invalid,32),VariableRatePatternPlayerStatus::UnknownInstrument);
+    edit.cells[4][1]={72,7};
+    CHECK_EQ(player.PrepareWorkingPattern(edit),kPlayerSuccess);
+    CHECK(player.HasPendingWorkingPattern());
+    CHECK(player.HasPendingPatternTransition());
+    auto rejected=edit;
+    rejected.cells[4][1]={60,200};
+    CHECK_EQ(player.PrepareWorkingPattern(rejected),VariableRatePatternPlayerStatus::UnknownInstrument);
+    CHECK(player.HasPendingWorkingPattern());
+    CHECK(player.HasPendingPatternTransition());
+    RenderTransitionUntil(player,TransitionSample(4));
+    std::int16_t out{};
+    CHECK_EQ(player.Render(&out,1),kPlayerSuccess);
+    const auto commands=player.TakeMidiCommands();
+    CHECK_EQ(commands.count,1);
+    CHECK_EQ(commands.commands[0].channel,1);
+    CHECK_EQ(commands.commands[0].step_q32_32,UINT64_C(2)<<32);
+    RenderTransitionUntil(player,TransitionSample(32));
+    CHECK_EQ(player.Render(&out,1),kPlayerSuccess);
+    CHECK_EQ(out,2*pcm[0]);
+    CheckTransitionPosition(player,32,32,0);
+    CHECK(!player.TakePatternCoordination().target_canceled_by_edit);
+
+    CHECK_EQ(player.RequestPatternTransition(source,0),kPlayerSuccess);
+    auto outgoing_edit=target;
+    outgoing_edit.cells[33][1]={NOTE_EMPTY,7};
+    CHECK_EQ(player.PrepareWorkingPattern(outgoing_edit),kPlayerSuccess);
+    RenderTransitionUntil(player,TransitionSample(64)+1);
+    CheckTransitionPosition(player,64,0,0);
+    CHECK_EQ(player.PrepareWorkingPattern(edit),kPlayerSuccess);
+    CHECK_EQ(player.RequestPatternTransition(target,32),kPlayerSuccess);
+    player.Stop();
+    CHECK(!player.HasPendingPatternTransition());
+    CHECK(!player.HasPendingWorkingPattern());
+    CHECK_EQ(player.Start(),kPlayerSuccess);
+    RenderTransitionUntil(player,TransitionSample(4));
+    CHECK_EQ(player.Render(&out,1),kPlayerSuccess);
+    CHECK_EQ(player.TakeMidiCommands().count,1); // Stop adopted the edited outgoing Pattern.
+}
+
+TEST_CASE(VariableRate_ConcurrentEditCancelsOnlyAnIncompatibleTarget)
+{
+    for (bool paused : {false,true}) {
+        RealtimePattern source,target;
+        source.active_rows=32;
+        source.cells[0][0]={NOTE_EMPTY,7};
+        source.cells[3][1]={60,7};
+        target.active_rows=32;
+        target.cells[0][0]={60,kNoInstrumentUpdate};
+        VariableRatePatternPlayer player;
+        CHECK_EQ(player.Configure(12000,100,source,Bindings(100)),kPlayerSuccess);
+        CHECK_EQ(player.Start(),kPlayerSuccess);
+        RenderTransitionUntil(player,TransitionSample(3)+2);
+        CHECK_EQ(player.RequestPatternTransition(target,0),kPlayerSuccess);
+        if (paused) CHECK_EQ(player.Pause(),kPlayerSuccess);
+        auto edit=source;
+        edit.cells[paused ? 3 : 4][0]={NOTE_EMPTY,200};
+        CHECK_EQ(player.PrepareWorkingPattern(edit),kPlayerSuccess);
+        CHECK(!player.HasPendingPatternTransition());
+        CHECK(player.TakePatternCoordination().target_canceled_by_edit);
+        CHECK(!player.TakePatternCoordination().target_canceled_by_edit);
+        if (paused) {
+            CHECK_EQ(player.Continue(),kPlayerSuccess);
+            CHECK_EQ(player.GetNextSamplePosition(),TransitionSample(3));
+            std::int16_t out{};
+            CHECK_EQ(player.Render(&out,1),kPlayerSuccess);
+            CHECK_EQ(out,pcm[0]);
+            CHECK_EQ(player.TakeMidiCommands().count,1);
+            CHECK_EQ(player.Render(&out,1),kPlayerSuccess);
+            CHECK_EQ(player.TakeMidiCommands().count,0);
+        }
+        RenderTransitionUntil(player,TransitionSample(32)+1);
+        CheckTransitionPosition(player,32,0,1);
+        VariableRatePatternTransition occurrence;
+        CHECK(!player.TakePatternTransition(occurrence));
+    }
+}
+
+TEST_CASE(VariableRate_CoincidentEditUsesActualOutgoingSelectionAndRollsBackOnRenderFailure)
+{
+    constexpr unsigned rate=44100;
+    const std::int16_t stereo[]={11,-12,13,-14};
+    auto bindings=Bindings(rate);
+    bindings.count=2;
+    bindings.bindings[1]={8,60,Pcm16MixedSampleView{Pcm16StereoView{stereo,2,rate}}};
+    for (std::uint8_t entry : {0,32}) {
+        RealtimePattern source,target;
+        source.active_rows=32;
+        source.cells[0][0]={NOTE_EMPTY,8};
+        source.cells[31][0]={NOTE_OFF,kNoInstrumentUpdate};
+        source.note_off_timing[31][0]=NoteOffTiming::EndOfPosition;
+        target.active_rows=64;
+        target.cells[entry][0]={60,kNoInstrumentUpdate};
+        VariableRatePatternPlayer player;
+        CHECK_EQ(player.Configure(12000,rate,source,bindings),kPlayerSuccess);
+        CHECK_EQ(player.Start(),kPlayerSuccess);
+        const auto boundary=TransitionSample(32,rate);
+        RenderTransitionUntil(player,boundary);
+        auto edit=source;
+        edit.cells[0][0]={60,7};
+        CHECK_EQ(player.RequestPatternTransition(target,entry),kPlayerSuccess);
+        CHECK_EQ(player.PrepareWorkingPattern(edit),kPlayerSuccess);
+        const auto before=player;
+        std::int16_t left=-90,right=0;
+        CHECK_EQ(player.Render(&left,1),VariableRatePatternPlayerStatus::InvalidSample);
+        CHECK_EQ(left,-90);
+        CheckPlayback(player,before);
+        CHECK(player.HasPendingPatternTransition());
+        CHECK(player.HasPendingWorkingPattern());
+        CHECK(!player.TakePatternCoordination().edit_retained_on_outgoing);
+        VariableRatePatternTransition occurrence;
+        CHECK(!player.TakePatternTransition(occurrence));
+
+        CHECK_EQ(player.RenderStereo(&left,&right,1),kPlayerSuccess);
+        CHECK_EQ(left,11);
+        CHECK_EQ(right,-12);
+        CHECK(player.TakePatternCoordination().edit_retained_on_outgoing);
+        CHECK(!player.HasPendingWorkingPattern());
+        CHECK(!player.HasPendingPatternTransition());
+        CHECK(player.TakePatternTransition(occurrence));
+        CHECK_EQ(occurrence.sample_position,boundary);
+        CheckTransitionPosition(player,32,entry,0);
+        const auto commands=player.TakeMidiCommands();
+        CHECK_EQ(commands.count,2);
+        CHECK_EQ(commands.commands[0].action,VariableRateVoiceAction::Stop);
+        CHECK_EQ(commands.commands[1].action,VariableRateVoiceAction::Trigger);
+        CHECK_EQ(commands.commands[0].sample_offset,0);
+        CHECK_EQ(commands.commands[1].sample_offset,0);
+    }
+}
+
+TEST_CASE(VariableRate_PreviewReplayCanCancelPreviouslyCompatibleCoincidentTarget)
+{
+    for (bool mute_before_replay : {false,true}) {
+        RealtimePattern source,target;
+        source.active_rows=32;
+        source.cells[0][0]={NOTE_EMPTY,7};
+        target.active_rows=32;
+        target.cells[0][0]={60,kNoInstrumentUpdate};
+        VariableRatePatternPlayer player;
+        CHECK_EQ(player.Configure(12000,100,source,Bindings(100)),kPlayerSuccess);
+        CHECK_EQ(player.Start(),kPlayerSuccess);
+        RenderTransitionUntil(player,TransitionSample(32));
+        CHECK_EQ(player.RequestPatternTransition(target,0),kPlayerSuccess);
+        auto edit=source;
+        edit.cells[31][0]={NOTE_EMPTY,200};
+        CHECK_EQ(player.PrepareWorkingPattern(edit),kPlayerSuccess);
+        CHECK(player.HasPendingPatternTransition());
+        CHECK(!player.TakePatternCoordination().target_canceled_by_edit);
+        if (mute_before_replay) CHECK_EQ(player.SetMuteMask(1),kPlayerSuccess);
+        CHECK_EQ(player.Pause(),kPlayerSuccess);
+        CHECK_EQ(player.Continue(),kPlayerSuccess);
+        CHECK_EQ(player.GetNextSamplePosition(),TransitionSample(31));
+        RenderTransitionUntil(player,TransitionSample(31)+1);
+        CHECK_EQ(player.HasPendingPatternTransition(),mute_before_replay);
+        CHECK_EQ(player.TakePatternCoordination().target_canceled_by_edit,!mute_before_replay);
+        RenderTransitionUntil(player,TransitionSample(32)+1);
+        CheckTransitionPosition(player,32,0,mute_before_replay ? 0 : 1);
+    }
+}
+
+TEST_CASE(VariableRate_ConcurrentPausedEditRetainsCompatibleTarget)
+{
+    RealtimePattern source,target;
+    source.active_rows=32;
+    source.cells[0][0]={NOTE_EMPTY,7};
+    target.active_rows=64;
+    target.cells[32][0]={60,kNoInstrumentUpdate};
+    VariableRatePatternPlayer player;
+    CHECK_EQ(player.Configure(12000,100,source,Bindings(100)),kPlayerSuccess);
+    CHECK_EQ(player.Start(),kPlayerSuccess);
+    RenderTransitionUntil(player,TransitionSample(31)+2);
+    CHECK_EQ(player.RequestPatternTransition(target,32),kPlayerSuccess);
+    CHECK_EQ(player.Pause(),kPlayerSuccess);
+    auto edit=source;
+    edit.cells[31][1]={60,7};
+    CHECK_EQ(player.PrepareWorkingPattern(edit),kPlayerSuccess);
+    CHECK(player.HasPendingPatternTransition());
+    CHECK_EQ(player.Continue(),kPlayerSuccess);
+    std::int16_t out{};
+    CHECK_EQ(player.Render(&out,1),kPlayerSuccess);
+    CHECK_EQ(out,pcm[0]);
+    CHECK_EQ(player.TakeMidiCommands().count,1);
+    RenderTransitionUntil(player,TransitionSample(32));
+    CHECK_EQ(player.Render(&out,1),kPlayerSuccess);
+    CHECK_EQ(out,pcm[0]);
+    CheckTransitionPosition(player,32,32,0);
+}
+
+TEST_CASE(VariableRate_ConcurrentEditDoesNotCancelUnrelatedMuteInvalidation)
+{
+    RealtimePattern source,target;
+    source.active_rows=32;
+    target.active_rows=32;
+    target.cells[0][0]={60,200};
+    VariableRatePatternPlayer player;
+    CHECK_EQ(player.Configure(12000,100,source,Bindings(100)),kPlayerSuccess);
+    CHECK_EQ(player.Start(),kPlayerSuccess);
+    CHECK_EQ(player.SetMuteMask(1),kPlayerSuccess);
+    CHECK_EQ(player.RequestPatternTransition(target,0),kPlayerSuccess);
+    CHECK_EQ(player.SetMuteMask(0),kPlayerSuccess);
+    auto edit=source;
+    edit.cells[1][1]={60,7};
+    CHECK_EQ(player.PrepareWorkingPattern(edit),kPlayerSuccess);
+    CHECK(player.HasPendingPatternTransition());
+    CHECK(!player.TakePatternCoordination().target_canceled_by_edit);
+    RenderTransitionUntil(player,TransitionSample(32));
+    std::int16_t out{};
+    CHECK_EQ(player.Render(&out,1),VariableRatePatternPlayerStatus::UnknownInstrument);
+    CHECK(player.HasPendingPatternTransition());
+    CHECK_EQ(player.SetMuteMask(1),kPlayerSuccess);
+    CHECK_EQ(player.Render(&out,1),kPlayerSuccess);
+    CHECK(!player.HasPendingPatternTransition());
+}
+
+TEST_CASE(VariableRate_CoordinationNoticesStayLatchedUntilConsumed)
+{
+    for (bool coincident : {false,true}) {
+        RealtimePattern source,target;
+        source.active_rows=32;
+        source.cells[0][0]={NOTE_EMPTY,7};
+        target.active_rows=64;
+        target.cells[0][0]={NOTE_EMPTY,7};
+        target.cells[32][0]={60,kNoInstrumentUpdate};
+        VariableRatePatternPlayer player;
+        CHECK_EQ(player.Configure(12000,100,source,Bindings(100)),kPlayerSuccess);
+        CHECK_EQ(player.Start(),kPlayerSuccess);
+        CHECK_EQ(player.RequestPatternTransition(target,32),kPlayerSuccess);
+        if (coincident) RenderTransitionUntil(player,TransitionSample(32));
+        auto edit=source;
+        edit.cells[0][0]={NOTE_EMPTY,200};
+        CHECK_EQ(player.PrepareWorkingPattern(edit),kPlayerSuccess);
+        if (coincident) RenderTransitionUntil(player,TransitionSample(32)+1);
+
+        // Deliberately defer consumption to verify the latch lifetime. The
+        // caller must still attribute the flags to the original operation.
+        player.Stop();
+        CHECK_EQ(player.Start(),kPlayerSuccess);
+        VariableRatePatternTransition occurrence;
+        CHECK(!player.TakePatternTransition(occurrence));
+        CHECK_EQ(player.RequestPatternTransition(source,0),kPlayerSuccess);
+        auto next_edit=coincident ? target : edit;
+        next_edit.cells[1][1]={NOTE_EMPTY,7};
+        CHECK_EQ(player.PrepareWorkingPattern(next_edit),kPlayerSuccess);
+        CHECK(player.HasPendingPatternTransition());
+        CHECK(player.HasPendingWorkingPattern());
+        const auto old_notice=player.TakePatternCoordination();
+        CHECK_EQ(old_notice.target_canceled_by_edit,!coincident);
+        CHECK_EQ(old_notice.edit_retained_on_outgoing,coincident);
+        const auto cleared=player.TakePatternCoordination();
+        CHECK(!cleared.target_canceled_by_edit);
+        CHECK(!cleared.edit_retained_on_outgoing);
+    }
+}

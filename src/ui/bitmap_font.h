@@ -94,6 +94,10 @@ inline Face ReadBdf(std::istream& in) {
 inline Face Bdf(const fs::path& path) {
     std::ifstream input(path); Require(bool(input),"Cannot open "+path.string()); return ReadBdf(input);
 }
+inline const Face& SmallTerminus() {
+    static const auto face=Bdf("assets/fonts/terminus/ter-u12n.bdf");
+    return face;
+}
 struct Bounds {int width=0,top=0,bottom=0,missing=0;};
 inline Bounds Measure(const Face& face,const std::string& text) {
     Bounds b;
@@ -113,8 +117,11 @@ inline Bounds Measure(const Face& face,const std::string& text) {
 }
 // Pixel clipping is provided by the production framebuffer. A visible box is
 // used if a face has neither the requested character nor U+FFFD.
-inline void Text(Framebuffer& fb,const Face& face,int x,int baseline,const std::string& text,Color color=Color{225,225,225}) {
+inline void Text(Framebuffer& fb,const Face& face,int x,int baseline,const std::string& text,
+                 Color color=Color{225,225,225},int max_width=INT32_MAX) {
     for(auto cp:Decode(text)) {
+        if(max_width<face.cell)break;
+        max_width-=face.cell;
         const auto* glyph=face.Find(cp); if(!glyph) glyph=face.Find(0xfffd);
         if(!glyph) {fb.Rectangle(x,baseline-face.ascent,face.cell-1,face.line-1,color); x+=face.cell; continue;}
         for(int row=0; row<glyph->height; ++row) for(int col=0; col<glyph->width; ++col)
@@ -122,6 +129,27 @@ inline void Text(Framebuffer& fb,const Face& face,int x,int baseline,const std::
                 fb.SetPixel(x+glyph->left+col,baseline+glyph->top+row,color);
             }
         x+=glyph->advance;
+    }
+}
+inline void WrappedText(Framebuffer& fb,const Face& face,int x,int y,int width,int height,
+                        const std::string& text,Color color) {
+    const int columns=width/face.cell;
+    if(columns<=0)return;
+    for(std::size_t start=0;start<text.size() && height>=face.line;) {
+        std::size_t end=start;
+        for(int count=0;count<columns && end<text.size() && text[end]!='\n';++count) {
+            ++end;
+            while(end<text.size() && (static_cast<unsigned char>(text[end])&0xc0)==0x80)++end;
+        }
+        if(end<text.size() && text[end]!='\n' && text[end]!=' ') {
+            const auto space=text.rfind(' ',end);
+            if(space!=text.npos && space>start)end=space;
+        }
+        Text(fb,face,x,y+face.ascent,text.substr(start,end-start),color);
+        start=end;
+        while(start<text.size() && text[start]==' ')++start;
+        if(start<text.size() && text[start]=='\n')++start;
+        y+=face.line;height-=face.line;
     }
 }
 }

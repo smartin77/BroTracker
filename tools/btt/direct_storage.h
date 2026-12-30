@@ -36,7 +36,7 @@ public:
         if(!backend_.Close(file_)){uncertain_=true;return false;}return true;
     }
     BroTracker::PatternFileResult Open(const char* path,bool session,Document& doc,Workspace& work,
-                                      BroTracker::CompleteSessionInfo* info=nullptr) {
+                                      BroTracker::CompleteSessionInfo* info=nullptr,uint32_t* stamp=nullptr) {
         using R=BroTracker::PatternFileResult;
         if(!Close())return R::RecoveryRequired;
         bool present=false;const auto code=backend_.Probe(path,present);
@@ -53,6 +53,7 @@ public:
             if(bytes_<320)return R::Invalid;
             if(!backend_.Read(file_,0,work.block.data(),320))return R::Io;
             if(!BroTracker::DecodeCompleteSession(work.block.data(),decoded) || bytes_!=320+decoded.bytes)return R::Invalid;
+            if(stamp)*stamp=BroTracker::Bulk::Crc(0xffffffffu,work.block.data(),320)^0xffffffffu;
             base_=320;bytes_=decoded.bytes;
         }
         const auto result=Validate(ReaderOwner::Pin(*this),doc,work);
@@ -103,7 +104,8 @@ public:
 };
 
 // One direct transfer owns all complete-session/Tune writes. The old session
-// remains at previous after rotation. Failure never removes a partial target.
+// remains at previous after rotation. Named Tune overwrite keeps one .previous
+// sibling. Failure never removes a partial target.
 class DirectStorage {
     prototype::FsBackend backend_{true};
     DirectFile file_;
@@ -112,8 +114,40 @@ class DirectStorage {
     uint32_t length_=0,crc_=0,raw_=0;
     uint8_t pattern_bytes_[BroTracker::kPatternFileCapacity]{};
     bool pattern_=false,rotated_=false;
-    bool session_=false,owned_=false,sealed_=false,verified_=false,failed_=false;
+    bool contextual_=false,session_=false,owned_=false,sealed_=false,verified_=false,failed_=false;
+    BTT_FLASHMEM("direct_named_baseline") bool PrepareNamed(const BroTracker::Bulk::Descriptor& d,
+                                                          Document& scratch,Workspace& work,
+                                                          const char* retained) {
+        using R=BroTracker::PatternFileResult;
+        auto result=file_.Open(target_,false,scratch,work);uint32_t raw=0;
+        if(result==R::Ok && Validate(scratch.backing,scratch,work,{},&raw)!=Result::Ok)result=R::Io;
+        const bool match=d.base_present?result==R::Ok && scratch.saved_bytes==d.base_length && raw==d.base_crc:
+            result==R::Missing;
+        scratch.backing.reset();scratch.accepted=false;
+        if(!file_.Close() || !match)return false;
+        if(!d.base_present)return true;
+
+        char backup[256];
+        if(!NamedBackupPath(target_,backup) || (retained && BroTracker::BttPathEqual(retained,backup)))
+            return false;
+        result=file_.Open(backup,false,scratch,work);
+        scratch.backing.reset();scratch.accepted=false;
+        if(!file_.Close())return false;
+        if(result==R::Ok) {
+            if(!backend_.Remove(backup))return false;
+        }else if(result!=R::Missing)return false;
+        rotated_=backend_.RenameNew(target_,backup);
+        return rotated_;
+    }
 public:
+    static bool NamedBackupPath(const char* path,char (&backup)[256]) noexcept {
+        const auto length=std::strlen(path);
+        constexpr char suffix[]=".previous";
+        if(length+sizeof(suffix)>sizeof(backup))return false;
+        std::memmove(backup,path,length);
+        std::memcpy(backup+length,suffix,sizeof(suffix));
+        return true;
+    }
     DirectFile& File(){return file_;}
     bool Rotated()const{return rotated_;}
     bool Owned()const{return owned_;}
@@ -123,14 +157,15 @@ public:
     const char* Target()const{return target_;}
     // d.path: 'S', context u32, existing BTSC header; or 'T', context u32,
     // NUL-terminated named path. No new on-disk format or pathname authority.
-    bool Begin(const BroTracker::Bulk::Descriptor& d,Document& scratch,Workspace& work) {
+    bool Begin(const BroTracker::Bulk::Descriptor& d,Document& scratch,Workspace& work,
+               const char* retained=nullptr) {
         using namespace BroTracker;
         if(owned_ || Failed() || !d.path.data || d.path.size<6 || !d.revision || d.total<24 || d.total>1048576)return false;
-        rotated_=false;session_=d.path.data[0]=='S';pattern_=d.path.data[0]=='P';
+        rotated_=false;contextual_=d.path.data[0]=='C';session_=contextual_ || d.path.data[0]=='S';pattern_=d.path.data[0]=='P';
         if((!pattern_ && d.total<32) || (pattern_ && d.total>sizeof(pattern_bytes_)))return false;
         if(session_) {
             CompleteSessionInfo info;
-            if(d.path.size!=325 || !DecodeCompleteSession(d.path.data+5,info) || info.bytes!=d.total || info.crc!=d.btt_crc ||
+            if(d.path.size!=(contextual_?329u:325u) || !DecodeCompleteSession(d.path.data+5,info) || info.bytes!=d.total || info.crc!=d.btt_crc ||
                d.base_present || d.base_length || d.base_crc)return false;
             std::memcpy(header_,d.path.data+5,320);std::strcpy(target_,kSessionPath);
             // Validate current before retiring anything; never rotate an invalid
@@ -165,14 +200,7 @@ public:
                 if(d.base_present || d.base_length || d.base_crc)return false;
                 const auto result=file_.CheckTarget(target_);
                 if(result!=PatternFileResult::Ok && result!=PatternFileResult::Missing)return false;
-            }else {
-            auto result=file_.Open(target_,false,scratch,work);uint32_t raw=0;
-            if(result==PatternFileResult::Ok && Validate(scratch.backing,scratch,work,{},&raw)!=Result::Ok)result=PatternFileResult::Io;
-            const bool match=d.base_present?result==PatternFileResult::Ok && scratch.saved_bytes==d.base_length && raw==d.base_crc:
-                result==PatternFileResult::Missing;
-            scratch.backing.reset();scratch.accepted=false;
-            if(!file_.Close() || !match)return false;
-            }
+            }else if(!PrepareNamed(d,scratch,work,retained))return false;
         }
         length_=d.total;crc_=d.btt_crc;raw_=d.raw_crc;sealed_=verified_=false;owned_=true;
         if(!file_.Create(target_,session_,header_)){failed_=true;return false;}
@@ -208,6 +236,10 @@ public:
             if(!BroTracker::DecodeCompleteSession(header_,info) || !Find(doc,"PATT",info.pattern)){failed_=true;return false;}
         }
         doc.backing.reset();doc.accepted=false;
+        if(contextual_)return file_.Close() && (verified_=true);
+        return Finalize(doc,work);
+    }
+    bool Finalize(Document& doc,Workspace& work) {
         // Finalize session only after both transport CRC and native validation.
         if(session_ && !file_.Header(header_)){failed_=true;return false;}
         const auto result=file_.Open(target_,session_,doc,work);

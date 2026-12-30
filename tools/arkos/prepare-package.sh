@@ -28,6 +28,7 @@ for file in "${files[@]}"; do
 done
 cmp "$built/BroTrackerTerminal" "$package/BroTrackerTerminal"
 cmp "$built/BroTrackerAlsaBridge" "$package/BroTrackerAlsaBridge"
+bash tools/arkos/check-terminal-protocol.sh "$package/BroTrackerTerminal"
 for file in "${files[@]}"; do
     case "$file" in BroTrackerTerminal|BroTrackerAlsaBridge|launch.sh) mode=0755;; *) mode=0644;; esac
     install -D -m "$mode" -- "$package/$file" "$repo/deploy/arkos/$file"

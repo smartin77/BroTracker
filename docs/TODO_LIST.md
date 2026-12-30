@@ -1,34 +1,34 @@
 # TODO List
 
-Working checklist. Checked items record their stated outcome, not blanket physical
-acceptance. Keep open bugs and deferred work visible; local evidence links do not
-replace tracked design documentation.
+Working checklist. Checked items record the stated scope. Native tests, deployed Windows/Teensy checks and physical handheld qualification are tracked separately.
 
 ## Recent completed work
 
-* [x] Tune Save/Save As and selected Pattern export from the complete BTX RAM
-  model; named files and session checkpoints are independent. Scoped Windows
-  save/reload/reconnect/restart checks passed; listening and fault acceptance remain open.
-  [Current workflow](FILE_FORMATS.md#approved-two-sessiondirect-save-implementation-2026-12-21)
-  [Physical scope](../_backyard/session-storage-simplification/ACCEPTANCE_BLOCKERS_REPORT.md)
+* [ ] Qualify the single named BTT backup on physical SD, including rename
+  and write interruption. Pattern export and canonical session storage keep
+  their existing policies.
+  [D0066](ARCHITECTURE_DECISIONS.md#d0066---direct-named-tune-save-with-one-backup)
+
+* [x] Deliver complete BTX Tune Save/Save As, selected Pattern export and shared
+  Load/Save controls. Scoped Windows save/reload/reconnect/restart checks passed.
+  Broader navigation, listening and fault acceptance remain open.
+  [File workflow](FILE_FORMATS.md#approved-two-sessiondirect-save-implementation-2026-12-21)
+  [Controls](BTX_CONTROLS.md#load--save)
+* [x] Implement contextual checkpointing, same-boot RELEASE/CLAIM, and explicit
+  saved-checkpoint recovery. Native tests and physical Windows/Teensy runs
+  covered canceled targets, priority STOP, retry after a dropped CLAIM reply,
+  and unchanged close/reopen without a second upload.
+  [D0064](ARCHITECTURE_DECISIONS.md#d0064---session-persistence-and-explicit-recovery)
+  [Continuity](RECONNECT_CONTINUITY.md)
+
 * [x] Import `.btp`/legacy `.btdev` into the selected retained-Tune Pattern with
   checked slot/channel mapping and preservation of surrounding music/BPM (BTX-008).
   [Evidence](../_backyard/pattern-load-completion/REPORT.md)
 * [x] Restore reliable post-STOP restart; owner accepted the production transport
   correction. [Evidence](../_backyard/post-stop-restart-fix/REPORT.md)
-* [x] Shared Load/Save browser, filters and independent General/Sample locations.
-  Bounded physical browsing passed; broader navigation remains to qualify.
-  [Controls](BTX_CONTROLS.md#load--save)
-* [x] Shared Name draft editor and QWERTY/ABCD keyboard with explicit OK/Cancel
-  and modal release barriers; owner accepted its visuals.
-  [Text entry](UI_SCREEN_MAP.md#shared-text-entry-implemented-for-loadsave-name)
 * [x] Standalone named-save record codec and checked record-slot adapter.
   Not wired into production COMMIT/startup/recovery; no reset-safe receipt claim.
   [Evidence](../_backyard/named-save-record-storage/REPORT.md)
-* [x] Double Select+Start Exit: two activations within 400 ms, both buttons
-  released between them; consumed button state/release barriers are tracked.
-  Automated coverage passed; handheld physical acceptance remains open.
-  [Controls](BTX_CONTROLS.md#handheld-exit-implemented)
 
 ## Current known bugs
 
@@ -81,7 +81,110 @@ failure and preservation of prior work remain required.
 Resolved IDs **BTX-006, BTX-007, BTX-008 and BTX-009** remain reserved; do not
 renumber them. Remaining Undo/Redo, Sample mutation and arrangement gaps are below.
 
-## Next development steps
+## Approved implementation roadmap
+
+The production replacement will use one-byte message identifiers and a compact
+binary envelope over the existing CDC, COBS and CRC32 mechanisms. Deliver it
+through coordinated Teensy, Windows BTX and dArkOS BTX updates, with one final
+production protocol and no legacy text compatibility. Keep version, capability
+and validation fields needed for safe operation and future extension. Minimize
+parsing, buffering and traffic while preserving realtime isolation, ownership
+and recovery consistency. Detailed wire layouts remain design candidates until
+the corresponding implementation task is approved.
+[D0054, D0063 and D0064](ARCHITECTURE_DECISIONS.md)
+
+The current PAT cell blocks provide a verified baseline. At 140 BPM, deployed
+Windows BTX and Teensy accepted 256-cell targets in 101–157 ms. Existing native
+tests and dArkOS build/package checks do not replace physical dArkOS qualification.
+
+1. **Complete.** Windows BTX observes asynchronous CDC opening on the existing
+   service tick and retains bounded rediscovery after failure. Native regressions
+   passed. In three matched debug runs per build on Windows/Teensy, median
+   configured-port recognition fell from 969 ms to 42 ms, and median editor
+   readiness from 3,394 ms to 2,755 ms. Normal logging also passed same-boot
+   adoption on monitor 2. [Measurements](../_backyard/windows-btx-startup-optimization/REPORT.md)
+2. **Foundation complete in native fixtures.** The binary envelope, handshake,
+   message IDs, request lifecycle and priority STOP admission are implemented.
+   Production message migration and cutover follow in the steps below.
+   [Binary USB wire contract](USB_APPLICATION_PROTOCOL.md)
+3. Implement binary Pattern publication, preview, sparse edits, prepared
+   targets, block readback, and state and receipt reconciliation in fixtures.
+   Production CDC integration and timing qualification remain for cutover.
+   [Binary USB wire contract](USB_APPLICATION_PROTOCOL.md#pattern-messages)
+4. Migrate the remaining communication families while preserving SD and
+   ownership gates.
+   - **4A. Binary BTT transfer.** Shared pump and binary endpoints implemented
+     in fixtures. Production cutover and hardware qualification remain.
+   - **4B. Session and ownership.** Typed session, checkpoint, restart and
+     recovery exchanges implemented for native fixtures. Coordinated CDC
+     integration and physical verification remain.
+   - **4C. Storage operations.** Binary storage exchanges and BTX
+     reconciliation implemented in native fixtures, including named
+     direct-write completion, failure and cancellation, and checked
+     standalone Pattern import. D0066 named backups remain recovery files.
+     Reset-safe receipts, production cutover and hardware qualification
+     remain deferred.
+   - **4D. Instrument communication.** Complete at the native fixture boundary.
+     Covers collection and parameter readback, stopped mutations, retained-Tune
+     visit ownership and rollback, Sample Browser audition, and cooperative
+     waveform scheduling into the BTX cache. Production cutover, hardware
+     qualification and deferred Instrument features remain open.
+   - **4E. Transport and telemetry.** Complete at the native fixture boundary.
+     Includes transport commands and confirmed controls, priority STOP,
+     position, meters, performance, device and resource diagnostics, and
+     startup SD/WAV preparation and inspection. The shared-link regression
+     covers partial TX, congestion, lifecycle and operation-result delivery.
+     Production dispatcher integration remains part of the coordinated cutover.
+5. **Complete at the native fixture boundary.** Optimize the binary protocol and session recovery.
+   - The native fixture uses the version 2.0 envelope with a 16-byte header
+     and a 64-bit Connection Session ID. Ordinary frames save 12 bytes for
+     equivalent application data. The handshake keeps the full Boot ID.
+   - The 576-byte buffers fit 552 payload bytes in the worst case. The four
+     512-byte BTT slots and 512-byte storage scratch cap BTT blocks at 512
+     bytes each and grant at 2,048 bytes. The 512-byte packet scratch fits
+     496 aligned PCM bytes after the 14-byte prefix. Playback permits up to
+     64 PCM bytes per 25 ms.
+   - RESTART supplies the released proof and persisted lineage together.
+     Production BTX reuses the validated download document during recovery.
+     It reuses verified Pattern and instrument state after CLAIM and checks
+     the raw CRC of the copied Tune.
+     Keep verified CLAIM, unchanged checkpoint reuse, and explicit
+     confirmation for recovery that replaces a live context.
+   - Retained the device-side Boot ID seeded sequence. Direct nonce reuse
+     would allow a replayed same-boot HELLO and STATE_PROBE to reestablish
+     an old connection ID. The replay regression covers the host and device
+     confirmation checks.
+   - Native fixtures measured changed-checkpoint activation and the
+     follow-on CDC editor-readiness path for both an updated checkpoint
+     and a reboot. Physical binary USB timing, realtime qualification
+     and the linked footprint of the binary dispatcher belong to cutover.
+     Persistent BTX caching remains deferred.
+6. Coordinated binary-only USB cutover completed for Teensy and Windows.
+   Physical tests verified live PAT handoffs and realtime edits, audio-confirmed
+   STOP, fresh and unchanged checkpoints, ordinary and contextual same-boot
+   reopening, D0068 rollback, audition, and named storage write/readback.
+   Initial JOES04b is checkpointed and playback is stopped.
+   Manual cleanup: /BroTracker/BTX-T6-TEMP-2601.btt and
+   /BroTracker/BTX-T6-TEMP-PAT.btp.
+   Deferred: physical dArkOS on a reachable handheld, physical MIDI note
+   capture with a usable receiver, and physical CDC TX blockage and on-device
+   frame retention when reproducible. See the consolidated cutover report for
+   close durations, linked memory footprint, and deployment hashes.
+
+7. Measure and optimize production Teensy resources. Compare ELF/map Flash, ITCM
+   banks, DTCM and RAM2, plus stack, heap, queue peaks, foreground processing,
+   USB throughput, audio/MIDI timing and sample-refill deadlines. Preserve the
+   eight-bank ITCM budget and eight channels without PSRAM. Verify the RAM1
+   initializer candidate in a linked build before claiming savings.
+8. Simplify the playback engine and BTX navigation for fixed 32-row Patterns
+   under D0063. Remove paging and page suffixes in stages, preserve four rows
+   per quarter note and 384 PPQ, and retain mixed-length behavior until migration.
+   LPB remains deferred. Remeasure linked memory and callback costs. Qualify
+   wider channels and optional PSRAM separately.
+9. Implement direct BTX MOD import into native BTT v2. Preserve source files,
+   report unsupported or lossy conversions and validate converted output in
+   native playback. Follow D0031, D0056 and D0063.
+## Other development work
 
 ### MIDI Connect
 
@@ -98,36 +201,59 @@ implemented with automated coverage and owner-confirmed physical acceptance
 of single-Pattern paging and editing.
 See the [implementation report](../_backyard/pattern-paging/REPORT.md).
 
-* [x] Add one fixed page for 32-row Patterns and two for existing 64-row Patterns,
-  without row scrolling; playback-driven changes preserve cursor channel/field/screen row.
-* [x] Stopped/Paused arrows reveal adjacent pages; Windows PgUp/PgDn selects pages
-  explicitly within the current Pattern, preserving relative cursor coordinates.
-* [x] Remove Stopped/Paused ribbon; follow fresh, validated same-Pattern playback
-  page boundaries and loop wrap. Capture musical edits at absolute coordinates.
-* [x] Cancel held value repetition on page changes until physical release/fresh press.
-* [x] Preserve D0054 and independent playback continuation; Continue returns to
-  the reported playback page after same-Pattern paused browsing/editing.
-* [x] Wrap Playing Up/Down within the displayed 32-row page. Previous Beat
-  enters its header from the first visible row; Down or Next Beat returns to
-  the current page. Beat steps remain page-local.
-* [ ] Add cross-screen/Pattern Continue display return under the approved contract;
-  agree additional cursor-restoration/pending-target interactions before implementation.
-* [x] Record owner-confirmed physical acceptance of single-Pattern paging and editing.
+* [ ] In the fixed-32 architecture, make PgUp/PgDn navigate between Patterns
+  during STOP as well as playback. Preserve D0054 Pause/Continue behavior.
 * [ ] Qualify platform-specific held-edit release barriers and JOES04 listening
   separately. Multi-Pattern and Tune playback acceptance remain open.
-* [ ] Pattern playback: PgUp/PgDn immediately displays previous/next Pattern,
-  replacing the one pending target. Finish the previous Pattern, switch seamlessly
-  to the selected page's beginning, and lock display for one beat/four rows from
-  actual transition. Retain normal automatic page following without a replacement.
+* [ ] Investigate the owner's report that some expected JOES04 Samples are
+  inaudible. Check MOD conversion, Sample bindings, SD loading and playback.
+  The root cause is unconfirmed.
 * [ ] Tune playback: PgUp/PgDn browses distinct POS entries, including duplicate
   Pattern references, changing display only. Keep the browsing view after release
   and internal page boundaries; restore now-playing POS/page at actual next-POS
   transition. Further browsing updates view without changing playback.
-* [ ] Obtain owner decisions on 64-row page/Pattern browsing order, additional
-  lock/input and Pause cursor/pending-target interactions. Verify proposed
-  handheld R2 mapping before relying on it.
+* [ ] Qualify physical R2 and both approved handheld direction mappings.
+* [ ] Physically qualify legacy target entry pages during accelerated browsing.
+* [ ] Qualify displayed POS separate from authoritative TUN playback context
+  when TUN playback is implemented.
+
+### Pattern workspace and screen map
+
+* [ ] Add independent section focus and restore the grid cursor. Qualify
+  navigation shortcuts, focus appearance and scrollbar geometry.
+* [ ] Display the actual BTX working Tune order, including repeated POS entries,
+  playback context and independent edit focus. Add secondary mouse viewport controls.
+* [ ] Design detailed POS/PAT editor operations, validation and interactive
+  mutation for Stopped only. Keep Repeat Start and configurable repeats deferred.
+* [ ] Add Effect Event visualization and qualify final FX colors on hardware.
+  Implement the selected-cell section and FX editing and execution in separate work.
+* [ ] Implement the approved Info, Mixer, Export, Project Settings and System
+  Settings routes and screens. Keep actionable errors in the main workflow.
+* [ ] Design and implement validated BTX-local runtime overrides, including
+  persistence, startup/restart rules and safe-config recovery.
 
 ### Playback modes and seamless transitions
+
+* [x] Integrate prepared PAT targets, foreground edits, contextual readback
+  and activation-bound editor ownership. Native regressions covered concurrent
+  edits, stale targets, Pause/Continue and rollback. Deployed Windows/Teensy
+  checks covered accelerated browsing, ribbon following and handoff.
+  [Scheduler](SCHEDULER.md#prepared-pattern-transitions)
+  [Navigation](ARCHITECTURE_DECISIONS.md#approved-navigation-and-playback-intent)
+* [ ] Connect the displayed POS to Tune playback when TUN is implemented.
+* [ ] Extend the Windows/Teensy PAT handoff qualification to sustained streaming,
+  wider timing stress and physical dArkOS playback.
+* [x] Reuse preview staging for frozen snapshot readback. Verify the shared
+  lifetime in native tests and measure the linked RAM saving in `teensy41_dev`.
+* [ ] Evaluate further production Pattern buffer reuse before increasing channel
+  capacity, including the independent submitted and accepted-pending payloads.
+* [x] Move the 10,509-byte working-session serialization scratch from DTCM to
+  RAM2. Verify production ELF placement and run native storage regressions.
+* [ ] Qualify the relocated scratch on physical Teensy hardware for SD
+  storage behavior and timing.
+* [ ] Measure edit reconstruction on physical Teensy hardware.
+* [ ] Consider 9–16 channels on PSRAM-equipped hardware after resource and timing
+  qualification. Preserve eight-channel operation without PSRAM.
 
 * [ ] Implement approved Home/End and standalone Select release mode cycling,
   preserving Select chords, double Select+Start Exit and current transport bindings.
@@ -136,11 +262,8 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
 * [ ] Implement selected-POS Tune start, default continuous looping and POS 01
   wrap, and seamless PAT/TUN transitions at actual Pattern end using authoritative
   playback context. Preserve POS on PAT changes.
-* [x] Display the rightmost PAT indicator in TUNE/BPM/PAT/POS order, with a
-  directly drawn triangle and Playing inversion from device state.
-* [x] Record owner visual confirmation of Playing inversion and Stopped/Paused
-  presentation before label capitalization.
-* [ ] Physically verify the uppercase PAT header on Windows and handheld.
+* [ ] Physically verify the uppercase PAT header on dArkOS. Windows live captures
+  cover Playing, Browsing, Pause and STOP. [Header contract](BTX_CONTROLS.md#pattern)
 * [ ] Obtain owner decisions on pending requests, Pause and overlapping transitions,
   and pending-mode indication. Keep configurable Stop At End and Live deferred.
   [D0056](ARCHITECTURE_DECISIONS.md#approved-playback-modes-and-transitions)
@@ -161,7 +284,7 @@ MOD playback. [Tool and limits](../tools/mod_import/README.md)
 [Output evidence](../_backyard/mod-import/NAME_RESULTS.md)
 
 * [ ] Verify converted Tune/sample output in actual BroTracker playback, including
-  access to rows 33-64 through the upcoming Pattern pages.
+  the order and playback flow of converted 32-row Patterns.
 * [ ] Assess and agree native order-list sequencing and pattern transitions using
   the [sequencing work below](#sequencing-and-pattern-lengths); preserved orders
   and repetitions do not establish runtime song sequencing.
@@ -186,9 +309,45 @@ Project/Module packaging and XM remain deferred. Reuse existing
   ordering, sounding audio/MIDI and deferred OFF handling, optional Stop At End behavior and
   temporary playback ranges. Resolve FX conflict/invalid-target and undo rules.
   [D0056](ARCHITECTURE_DECISIONS.md) [Scheduler](SCHEDULER.md)
-* [ ] Specify Pattern creation/resize/data retention and apply the configured
-  default only to new Patterns. Keep four rows per quarter note and existing
-  384 PPQ; LPB remains a deferred design discussion.
+* [x] Complete the authorized physical SD cleanup and migrate the retained named
+  Tunes and both canonical session payloads to BTT v2. Verify originals and the
+  synchronized backup, and exercise current and rollback selection offline
+  against the installed session bytes. [Migration guide](BTT_MIGRATION.md)
+* [ ] Remove temporary v1 writing after the migration phase and retire legacy
+  runtime decoding once the retained-session and project transition is complete.
+* [x] Verify BTT v2 boot recovery and named Tune validation on the replacement
+  FAT32 card. Exercise JOES04 looping, contextual edits, prepared target
+  replacement and late-target handling through the production serial path.
+* [x] Verify Windows BTX startup from the saved v2 session, Load/Save
+  navigation, theme checkpoint and BTX reopen, and JOES04 transport,
+  Pattern handoff and reversible edits in the deployed UI.
+* [ ] Review Flash placement of other foreground-only protocol literals
+  if a production link crosses another RAM1 vector-table alignment boundary.
+* [ ] Reclaim the RAM1 vector alignment step introduced by explicit checkpoint
+  recovery. The production link adds 244 bytes net read-only data and 780
+  bytes net padding. Disassembly shows a 308-byte RAM1 initializer for the
+  foreground recovery offer's local `CompleteSessionInfo`. Evaluate explicit
+  zeroing or fieldwise initialization and verify the emitted code and map.
+  Saving at least 47 net bytes before the vector table is estimated to
+  restore 1,024 linked RAM1 bytes. The two recovery status literals account
+  for 39 bytes of raw string payload and are secondary Flash candidates.
+* [ ] Evaluate compact storage for the staged recovery lineage only if RAM2
+  pressure warrants it. A binary 16-byte lineage in place of its 33-byte
+  text representation could save 17 payload bytes before alignment. Keep
+  validation and round-trip behavior and check linked savings. The offer
+  and loader already reside in RAM2 and share the existing loader buffers.
+* [ ] Review secondary automatic checkpoint triggers and storage frequency
+  after STOP and normal-close qualification.
+* [ ] Defer 16-row migration until suitable playback-flow FX exist.
+* [x] Guard the interactive Windows BTX instance and preserve the last
+  restorable monitor coordinates on close.
+* [ ] Review dArkOS interactive instance handling if direct and Ports
+  launches need a common host-wide guard.
+* [ ] Design BTX whole-Pattern and single-channel Copy/Paste using the Tune's
+  common length and checked Pattern edit ownership. Preserve instrument
+  identities, realtime playback and user data. Resolve shortcuts, clipboard
+  scope, cross-Tune compatibility, overwrite and undo before implementation.
+  [Copy/Paste](UI_SCREEN_MAP.md#future-pattern-and-channel-copypaste)
 
 ### Controls and UI
 
@@ -212,6 +371,11 @@ Project/Module packaging and XM remain deferred. Reuse existing
 
 ## BTX ownership, storage and recovery
 
+* [ ] Implement [D0069 Session validity and lifecycle](ARCHITECTURE_DECISIONS.md#d0069---session-validity-and-lifecycle).
+  Cover Project and Tune activation, cursor eligibility, both configuration
+  values, startup and recovery after invalidation, and unchanged STOP/close
+  checkpoint reuse. Close Project and Close Tune remain deferred.
+
 * [ ] Extend editing/arrangement and portable UI composition in BTX, with checked
   complete BTT/session snapshots on Teensy SD; broader UI and legacy conversion
   remain open. Finish protected replacement and actionable close-failure UX.
@@ -226,7 +390,7 @@ Project/Module packaging and XM remain deferred. Reuse existing
   and bounded seekable current/next buffering. Validate admission, dirty ownership,
   source-change enforcement, jump invalidation and separate FX runtime state.
   [Format proposal](FILE_FORMATS.md#btt-v1-proposal--awaiting-review)
-  [Buffering](FILE_FORMATS.md#proposed-currentnext-pattern-buffering-and-deferred-validation)
+  [Buffering](FILE_FORMATS.md#current-working-and-next-pattern-buffering)
 * [ ] Resolve prefetch depth/deadlines, prepared-data exhaustion/disconnect safety
   and bounded instrument preparation. Transfer complete Patterns with all three FX
   lanes; preserve refill/audio/MIDI priority and avoid host-timed note delivery.
@@ -278,6 +442,10 @@ Project/Module packaging and XM remain deferred. Reuse existing
 * [ ] Define Sample start/end and transpose independently of Root Note/Fine Tune;
   decide loop handling, loop-tempo matching and optional original-tempo/musical-length
   metadata. [Sample format](SAMPLE_FORMAT.md)
+* [ ] Evaluate complete PCM acquisition for eligible short Sample waveforms and
+  verify the JOES04 observation. Measure prepared PCM and transfer costs on Windows
+  and dArkOS before setting thresholds. Retain progressive refinement for longer
+  sources. [Waveform fidelity](INSTRUMENT_FOUNDATION.md#deferred-short-sample-waveform-fidelity)
 * [ ] Add waveform zoom and precise visible source-frame editing; design persistent
   nondestructive slicing, Pattern slice selection and both playback modes. FIT and
   its display cache already work. [Waveform](INSTRUMENT_FOUNDATION.md#sample-waveform)
@@ -293,6 +461,7 @@ Project/Module packaging and XM remain deferred. Reuse existing
 
 ## Hardware and physical validation
 
+* [ ] Qualify physical dArkOS controls and audible playback.
 * [ ] Investigate original-card BTT validation/I/O corruption under interleaved
   named reads/private writes; source-only bytes passed, the recovery candidate did
   not repair it. New storage paths do not establish a filesystem/hardware diagnosis.
@@ -333,3 +502,8 @@ Project/Module packaging and XM remain deferred. Reuse existing
   mechanical compatibility before choosing parts. [Front panel](AUDIO_SHIELD_AMPLIFIER.md#future-front-panel-sourcing-and-wiring-investigation)
 * [ ] Move legacy AudioTestSource out of the production firmware tree while
   retaining its diagnostic build. [Testing](TESTING.md)
+* [ ] Review documentation hierarchy. Keep ordinary user-facing documentation
+  concise and accessible. Move detailed engineering, diagnostic and development
+  material to lower-level documents or appropriate subdirectories. Preserve
+  architecture decisions, references and technical evidence while removing
+  duplication between documentation levels.

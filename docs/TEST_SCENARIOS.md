@@ -91,13 +91,66 @@ scenarios; physical or desktop runs require their own evidence.
 | INS-09 Save As, reload and session restoration | Simulated SD and Windows/ArkOS UI with Teensy, kept J64/T32 replacement | Save As to fresh test names in root and nested destinations. Reload each and compare stable IDs and unaffected content plus replacement identity/waveform. Checkpoint the working Tune, close and reopen BTX; verify the checkpoint restores the replacement and recorded context. Compare original Tune bytes before and after. | Save/verify and checkpoint receipts, named/session bytes, restore identity and context. RAM session and working Tune checks exist; named fixture and desktop variants qualify separately. |
 | INS-10 Normal shutdown | Simulated and Windows/ArkOS UI with Teensy, J64/T32 after an unchanged, rejected, restored or kept visit | Close from the settled states and an open untouched visit. Observe STOP when required, visit completion before checkpoint readiness, confirmed checkpoint and process exit within the documented 5-second overall limit. Inject uncertainty separately; close reports the unresolved outcome without labelling it saved. | Monotonic input/STOP/readiness/ACK/exit timestamps, session readback and released CDC handle. Startup storage and RAM session checks exist. [Close contract](RECONNECT_CONTINUITY.md#current-two-sessiondirect-save-review-corrections-2026-12-21) |
 | INS-11 Same-boot reconnect | Simulated or physical device, surviving BTX and J64/T32 with active edited visit | Interrupt CDC and reconnect the same BTX process to the original board/boot. Resume the same visit identity; explicitly restore and end it. Reconnect alone leaves transport and edits intact. | Process/board/boot/visit identity, command trace and restoration acknowledgement. Production RAM session reconnect regression exists. |
-| INS-12 Reject takeover and recover abandoned visit | Simulated or physical device with two BTX processes, J64/T32 and an abandoned edited visit | Reconnect a new process with a reused numeric visit ID; the original process identity still owns the unresolved visit. Verify no automatic rollback. Explicitly confirm abandoned-visit rollback through Pattern recovery; restore touched bindings while preserving unrelated Tune work. Inject a restore failure and verify ownership remains for retry. | Both process identities, visit/ticket, rejection and recovery receipt, before/after binding and unrelated data. Live visit recovery tests exist; cross-process hardware qualification remains separate. |
+| INS-12 Roll back on Instrument connection loss | Simulated or physical device with two BTX processes and a live WAV replacement | Disconnect before Keep, including during preparation. Verify original binding, source ownership, and affected voices settle before a new visit is admitted. Disconnect after Teensy handles Keep and suppress its reply. Verify the surviving host checks the same-boot Tune before saving. | Before and after bindings, stable Instrument IDs, active voices, and unchanged persisted artifacts for discarded edits. |
 | INS-13 Verified reboot in a surviving BTX | Simulated or physical device, J64/T32 with acknowledged unsaved work and an unresolved visit | Reboot the same board while BTX stays alive. Wait for valid facts with a new boot ID. Retire the obsolete visit, return to Pattern, retain host work and report rollback unconfirmed. Guard saves for explicit reconciliation and verify zero automatic edit replay, STOP, restart or Tune Load. | Same board and different boot IDs, retained revision/data, status, command trace and absence of checkpoint. Production RAM session reboot regression exists; physical repetition requires coordination. |
 | INS-14 Unknown device identity | Simulated device, J64/T32 with unresolved visit and surviving BTX | Reconnect with unavailable or invalid boot facts, or a different board. Inject stale READY/ENDED replies. The visit remains unresolved; stale acknowledgements cannot establish readiness or release ownership. Supply valid facts and exercise INS-11 or INS-13 as applicable. | Facts, command/reply IDs, active/ready flags and retained work. Production RAM session regression covers unavailable boot and stale replies; extend variants as needed. |
 
+## Prepared Pattern transition regression
+
+The native `BroTrackerTests` suite covers 16-, 32- and 64-row lengths, both
+64-row entries, consecutive transitions and local looping. It checks pending
+replacement and rejection, preview overlap, STOP, Pause and exactly-once
+replay, and stereo retry after a failed boundary render. Audio is compared with
+equivalent uninterrupted Sample/Synth playback using aligned and unaligned
+render blocks. Exported MIDI commands check continuation, inherited
+selections and OFF-before-trigger ordering. Tests also cover gain, pending
+tempo, changes to mute while a target is pending, and rejection of an invalid
+inherited note that first becomes reachable in the second full loop after
+page-two entry.
+
+Working-edit cases cover 32-to-32, 32-to-64, 64-to-32 and 64-to-64 activation,
+including row-32 entry, edits on both sides of the first local wrap and after
+consecutive activations. They check inherited instrument selections, rejected
+edits, pending-target exclusion, and paused replay at the same local row and
+loop. An uninterrupted reference checks Sample/Synth audio across an edit.
+Exported commands check MIDI continuation and the exact sample of the edited
+row's trigger.
+
+Concurrent preparation cases cover keeping or canceling a target after a valid
+edit, replacing either candidate, transactional rejection, paused editing and
+replay, STOP adoption, and consecutive slot reuse. The coincident case checks
+both target entries, stereo render rollback and retry, inherited selections,
+due OFF ordering and the outgoing edit disposition. An uninterrupted audio
+reference also covers a coincident edit with sounding Sample, Synth and MIDI
+voices.
+
+The production controller suite captures and prepares plans without USB. It
+checks stale rejection after transport, row and binding changes, with a new
+preparation after Pause. It exercises rapid preview and target supersession,
+rejected target retention and incompatible-target cancellation. At entry rows
+0 and 32 it checks the accepted preview, outgoing edit and committed transition
+as distinct events in order. A failed boundary render must emit no transition,
+stop playback and report the remaining edit and target dispositions.
+
+The final handoff regressions seed a full ACK FIFO at the boundary to verify
+that older ACKs precede deferred edit and transition events. They cover a
+failed boundary render and a render fault with notices already deferred,
+including cancellation queued behind an earlier edit application. Host
+serial tests cover `handoff-error` recovery for full and sparse previews.
+Readback retains the draft and keeps playback running without issuing a
+transport command or replaying the rejected attempt.
+
 ## Future playback scope
 
-Multi-Pattern playback, Tune sequencing/POS selection, mode selection and
-transitions, Play Page and Live mode remain separate from this implemented
-same-Pattern baseline. Nominating tests for those features requires their
-approved implementation contract. See [D0056](ARCHITECTURE_DECISIONS.md#d0056--pattern-length-and-playback-flow).
+Prepared USB targets have native coverage for fragmented transfer, timeout,
+duplicate and stale context rejection, replacement, disconnect and delayed
+STOP disposition. Tests pair the wire parser and publication assembler with
+the production controller and shared mirror. A 64-row source stays active
+at its internal page boundary. Entry 0 and entry 32, repeated activation,
+legacy preview gating and a coincident edit with a full ACK FIFO verify that
+the foreground sees the original context and releases scratch in order.
+
+BTX multi-Pattern delivery, Tune sequencing/POS selection, mode
+transitions, Play Page and LIVE remain integration work. Physical audio/MIDI
+timing, callback headroom and streaming during concurrent preparation require
+hardware qualification. See [D0056](ARCHITECTURE_DECISIONS.md#d0056--pattern-length-and-playback-flow).

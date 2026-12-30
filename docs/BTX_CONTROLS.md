@@ -25,6 +25,9 @@ acceptance remains separate from automated input tests.
 
 ## Windows window placement
 
+Only one interactive Windows BTX instance can run on a host. A second launch
+exits before opening a window, log, audio stream or serial connection.
+
 Windows remembers the last normal window position on normal close. The next
 startup restores it on the same monitor before showing the window, retaining the
 existing window mode and 640×480 client size. Placement uses monitor interface
@@ -33,8 +36,8 @@ coordinates. Missing/ambiguous monitor identity, invalid preferences, or a windo
 that no longer fits wholly in that monitor's usable area use the existing centered
 default. Display rearrangement preserves the offsets where they still fit.
 
-Minimized, maximized and fullscreen geometry never replaces the remembered normal
-position. Movement updates memory only; one checked preference replacement happens
+Minimized, maximized, fullscreen and partially off-screen geometry never
+replaces the last restorable normal position. Movement updates memory only; one checked preference replacement happens
 on normal close. State is Windows-local `windows-window.state` under the same SDL
 per-user preference directory as the log, normally
 `%APPDATA%/BroTracker/BroTracker Terminal/`. It does not rewrite `config/config.ini`
@@ -48,7 +51,9 @@ size against the current usable bounds.
 | Visible action | Windows | Handheld |
 |---|---|---|
 | Move between rows (Stopped/Paused crosses pages; Playing wraps on the displayed page for 32/64 rows) | Up / Down | D-pad Up / Down |
-| Previous / next page within this Pattern (Stopped/Paused only) | PgUp / PgDn | No binding in this slice |
+| Previous / next page within this Pattern while Stopped/Paused | PgUp / PgDn | R2+D-pad Up / Down |
+| Previous / next PAT page while Playing a contextual Tune | PgUp / PgDn | R2+D-pad Up / Down |
+| Change the pending PAT target's entry page while Playing | Shift+PgUp / Shift+PgDn | R2+D-pad Left / Right |
 | Move between Note and Instrument fields | Left / Right | D-pad Left / Right |
 | Previous / next channel | Shift+Tab / Tab | L1+D-pad Left / Right |
 | Previous / next beat | Shift+Up / Down | R1+D-pad Up / Down |
@@ -71,10 +76,14 @@ size against the current usable bounds.
 Up/Down and field/channel/beat navigation repeat when held. Note, Instrument and
 BPM value controls also repeat. The Pattern value-direction preference affects
 Alt+Up/Down and L1+Up/Down, not Instrument editor Left/Right, OFF timing or BPM.
-Unmodified PgUp/PgDn selects fixed pages only while Stopped/Paused, bounded
-within the current Pattern, preserving channel, field and relative screen row.
-It has no Pattern value, OFF timing or mute action and no Playing target-selection
-action. Beat steps stay within the current page. Outside Playing 32/64 rows,
+While Stopped or Paused, page navigation is bounded within the current Pattern
+and preserves the relative cursor row, field and channel. While Playing a
+contextual Tune, each fresh Pattern navigation press steps through the working
+Tune's fixed pages. Moving forward across a Pattern boundary selects its first
+page; moving backward selects its last page. A boundary selection prepares a
+target and leaves playback on Teensy. Cell input follows the verified editor
+owner. A browsing view of a different target is read-only. Beat steps stay
+within the current page. Outside Playing 32/64 rows,
 Up or Previous Beat from absolute row 1 enters the header, and Down or Next Beat
 returns to absolute row 1. Alt+arrows do not fall through to ordinary arrow navigation.
 No Undo/Redo or direct typed note/slot shortcut is currently mapped.
@@ -105,21 +114,38 @@ end. The full rules and pending decisions are in
 
 ### Approved navigation contract and implemented foundation
 
-The [mode table and navigation/playback contract](UI_SCREEN_MAP.md#mode-table)
-define the intended controls. Stopped/Paused arrows cross between fixed pages and
-PgUp/PgDn explicitly selects pages. While Playing, ordinary row arrows wrap within
-the displayed page; PgUp/PgDn selects a pending Pattern target in Pattern playback,
-or browses distinct Tune POS entries without changing playback in Tune playback.
-Pattern switching enters the selected page after the previous Pattern finishes;
-the four-row display lock begins at actual transition. Tune browsing persists
-through key release/internal page boundaries until actual next-POS transition.
+The [Pattern navigation/playback contract](UI_SCREEN_MAP.md#mode-table) is
+canonical for the currently implemented Playing PgUp/PgDn, independent
+target-entry page selection, and state-based protection during unresolved
+Pattern handover. Held navigation uses
+the existing repeat timing. Ordinary PAT browsing and a pending target's
+entry-page selection survive release. With no pending target, the entry-page
+chords temporarily browse the active Pattern's pages. Release restores
+automatic following of the current playback page and preserves the editing
+cursor's page-relative row, channel and field. SDL's mapped R2 routes the handheld
+chords. Physical mapping and listening qualification remain open. Further
+Pattern-change requests during handover are ignored. Browsing can resume
+after verified context synchronization if the same direction is still held.
+Release or a direction change during handover cancels that hold. The
+[screen map](UI_SCREEN_MAP.md#shared-interaction-and-navigation) distinguishes
+implemented routes from future directions and
+[Pattern section focus shortcuts](UI_SCREEN_MAP.md#1-pat--pattern).
 
 Stopped/Paused has no ribbon. Continue retains D0054's reported paused-row
 beginning and loop index; intended UI return is to the original paused playback
 Pattern/page, independently of editor browsing. See the contract for deferred
-Play Page/Live mode and unresolved policies. Handheld R2+D-pad Up/Down is only a
-proposal pending physical R36H mapping verification. The controls table above
-describes implemented behavior.
+Play Page/LIVE and unresolved policies. The approved future handheld R2
+direction mappings require physical availability and mapping verification.
+The controls table above describes implemented behavior.
+
+The PAT header inverts its label and value while Teensy confirms playback of
+the displayed Pattern. Browsed targets, paused and stopped Patterns, and
+unverified playback use normal colors. Both highlights are 20 logical pixels
+high and preserve the original glyph positions. The PAT field reserves its
+legacy page-suffix column at either Pattern length.
+The fixed-32 simplification will
+remove page selection and page suffixes.
+[D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns)
 The [same-Pattern foundation notes](UI_SCREEN_MAP.md#current-implementation-differences)
 identify completed paging/following, paused ribbon removal, same-Pattern Continue
 page return, held-value cancellation and Playing page-local arrows and headers.
@@ -400,7 +426,7 @@ input consumes navigation and Save bindings; held controls must be released afte
 closing. B cancels even with other buttons held. Ctrl+X, Select+Start twice within 400 ms and window close
 discard the draft and preserve normal exit/session saving.
 
-The overlay uses Terminus 8x14 Bold and rounded turquoise key outlines, with a
+The overlay uses small Terminus 6x12 and rounded turquoise key outlines, with a
 square-cornered orange selected frame separated by one empty pixel. OK/Cancel
 use rectangular muted teal action buttons with white labels: default RGB
 (0,40,40), focused (0,106,106). Their fill distinguishes focus; neither receives
@@ -535,7 +561,9 @@ continues to save that SD session before activation: confirmed IDLE needs no new
 STOP; otherwise require acknowledged STOP, followed by settled edits/readiness and
 successful SAVE. Failure/uncertainty retains the caller and prior recoverable work.
 Explicit BTT Save is independent, music-only on Teensy SD, without UI or undo.
-New Project means New Tune and replaces the one session; persistent undo is deferred.
+New Project is inactive. Future project creation, saving and session activation
+details remain deferred. The implemented New Tune action uses the current-session
+replacement workflow described above. Persistent undo is deferred.
 Failed-exit keep-open/retry versus explicit unsaved-exit UX remains proposed.
 See [ownership and transaction contract](FILE_FORMATS.md#teensy-sd-current-session-ownership-contract-2026-11-28).
 

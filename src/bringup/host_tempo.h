@@ -25,6 +25,20 @@ public:
     }
     void Refresh() noexcept { read_=true; read_sent_=false; }
     bool Sending() const noexcept { return phase_==HostTempoPhase::Sending; }
+    uint32_t BinaryValue() const noexcept { return frozen_; }
+    void BinaryState(uint32_t tempo,uint32_t published,bool settled) noexcept {
+        if(!ValidInteractiveTempo(tempo) || !ValidInteractiveTempo(published))return;
+        if(settled && current_) {
+            if(desired_==frozen_ || phase_==HostTempoPhase::Uncertain)dirty_=false;
+            state_.settled=current_;
+            if(tempo==frozen_)state_.applied_id=current_;
+            state_.next_id=current_==UINT32_MAX?0:current_+1;
+            current_=0;
+        }
+        state_.tempo=tempo;state_.published=published;
+        supported_=verified_=true;
+        if(!current_) {phase_=HostTempoPhase::Ready;read_=false;}
+    }
     bool NeedsRead(std::uint32_t now) const noexcept { return supported_ && read_ && (!read_sent_ || now-read_at_>=1000); }
     void ReadSent(std::uint32_t now) noexcept { read_sent_=true; read_at_=now; }
     void BeforeWrite(std::uint32_t now) noexcept { if(!attempted_) {attempted_=true; started_=now;} }

@@ -64,19 +64,17 @@ public:
         (void)definitions.Replace(slot,InstrumentTypeCode(d->type),d->resource,d->midi_channel,d->tuning);
         edited_[slot]=binding_replaced_[slot]=false;return 0;
     }
-    // The dispatcher must authenticate the requesting connection and settle
-    // any asynchronous preparation before entering explicit recovery.
-    template<class Install>
-    unsigned RecoverAbandoned(std::uint32_t id,const ProcessIdentity& requester,
-                              InstrumentDefinitions& definitions,VariableRateSampleBindings& bindings,Install install) {
-        if(!Active() || id!=id_ || requester==ProcessIdentity{} || process_==ProcessIdentity{} ||
-           OwnedBy(requester))return 2;
+    // The local owner calls this after connection loss and preparation close.
+    // Restore one binding per foreground turn, retaining all original pins.
+    template<class RestoreSlot>
+    bool RollbackNext(RestoreSlot restore) {
+        if(!Active())return true;
         for(unsigned slot=0;slot<edited_.size();++slot) {
             if(!edited_[slot])continue;
-            const auto result=Restore(slot,definitions,bindings,install);
-            if(result)return result;
+            restore(slot);
+            return false;
         }
-        return End(id,process_)?0:2;
+        return End(id_,process_);
     }
 private:
     InstrumentDefinitions original_definitions_{false};VariableRateSampleBindings original_bindings_{};

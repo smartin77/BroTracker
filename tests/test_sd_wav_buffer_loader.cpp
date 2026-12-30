@@ -1,3 +1,6 @@
+#include "bringup/binary_transport.h"
+#include "bringup/variable_rate_player_adapter.h"
+#include "ui/binary_transport_host.h"
 #include "bringup/pattern_fixture.h"
 #include "bringup/instrument_identity.h"
 #include "core/playback/variable_rate_sample_commands.h"
@@ -296,4 +299,293 @@ TEST_CASE(InstrumentDefinitionsSurviveActualPreparationFailuresWithoutFallback) 
     InstrumentFacts parsed;CHECK(ParseInstrumentFacts(reply,std::strlen(reply)-1,parsed));CHECK(parsed.availability==InstrumentAvailability::NoResource);
     const auto* definition=DevelopmentInstrumentDefinition(4);CHECK_EQ(std::string(definition->resource),std::string("Samples/test.wav"));
     CHECK(SamplePreparationAvailability(*definition,preparation,inspection)==InstrumentAvailability::NotPrepared);
+}
+TEST_CASE(BinaryForegroundSharesCongestedWireWithStartupDiagnosticsAndPriorityStop) {
+    namespace Usb = BinaryUsb;
+    namespace Transport = BinaryTransport;
+    Fixture();
+    SdWavPreparation prepared[2];
+    int16_t pcm[2][2]{};
+    PrepareDevelopmentWavs(true, prepared[0], pcm[0], 2, prepared[1], pcm[1], 2);
+    DevelopmentWavInspection inspection;
+    inspection.InspectOnce(true);
+    static_assert(unsigned(SdWavBufferStatus::LoadFailed) == 4);
+    const Transport::Preparation reports[]{
+        Transport::StartupPreparation(prepared[0], kDevelopmentWavPaths[1]),
+        Transport::StartupPreparation(prepared[1], kDevelopmentWavPaths[2])
+    };
+
+    Usb::BootId boot{1};
+    Usb::Device device(boot);
+    Usb::Host host;
+    device.Connect();
+    Usb::Control control_frame, response;
+    CHECK(host.Start(1, control_frame));
+    CHECK(device.Receive(control_frame.View(), response));
+    CHECK(host.Receive(response.View(), control_frame));
+    CHECK(device.Receive(control_frame.View(), response));
+    CHECK(host.Receive(response.View(), control_frame));
+
+    Bulk::Buffers buffers;
+    Transport::Packet packet{buffers.slots[0].data()};
+    Usb::Decoder decoder;
+    Usb::Frame received;
+    unsigned offset = 0, pending = 0, wire_bytes = 0;
+    const auto enqueue = [&](const Usb::Frame& frame) {
+        if (pending) return false;
+        offset = 0;
+        pending = Usb::Encode(frame, buffers.tx.data(), buffers.tx.size());
+        wire_bytes += pending;
+        return pending != 0;
+    };
+    const auto drain = [&](unsigned credit) {
+        if (!pending) return false;
+        const auto limit = std::min(pending, offset + credit);
+        while (offset < limit) {
+            const auto next = decoder.Feed(buffers.tx[offset++], buffers.rx.data(), received);
+            CHECK_EQ(next, offset == pending ? Usb::Decoder::Event::Frame : Usb::Decoder::Event::More);
+        }
+        if (offset != pending) return false;
+        pending = 0;
+        return true;
+    };
+    const auto drain_record = [&] {
+        for (unsigned attempt = 0; attempt < Bulk::Buffers{}.tx.size(); ++attempt)
+            if (drain(7)) return true;
+        return false;
+    };
+
+    BasicPatternBringUpControl<VariableRateBringUpPlayer, VariableRateSampleBindings, true> player;
+    RealtimePattern pattern;
+    VariableRateSampleBindings bindings;
+    CHECK_EQ(player.InitializeAudio(12500, 44100, pattern, bindings), PatternPlayerStatus::Success);
+    CHECK_EQ(player.Submit(PatternRequest::Start), PatternRequestStatus::Accepted);
+    int16_t audio[16]{};
+    player.AudioBlock(audio, 16, true);
+    PatternAppliedRequest applied;
+    CHECK(player.TakeApplied(applied));
+    CHECK(player.Snapshot().running);
+    const auto source = player.CapturePreparation();
+    auto target = pattern;
+    const auto plan = VariableRatePatternPlayer::Prepare(source.playback,
+        VariableRatePatternPlayer::PreparationKind::Target, target, bindings, &pattern, nullptr, nullptr, 0);
+    CHECK_EQ(player.SubmitPrepared(plan, 1), PatternRequestStatus::Accepted);
+    player.AudioBlock(audio, 16, true);
+    CHECK(player.TakeApplied(applied));
+    CHECK_EQ(applied.request, PatternRequest::Target);
+
+    Transport::StartupReports startup;
+    CHECK(startup.Begin(host.ReadyEpoch()));
+    const auto offer_startup = [&] {
+        return startup.Step(device, packet, reports, 2, inspection, kDevelopmentWavPaths, 3, enqueue);
+    };
+    CHECK(offer_startup()); // The first startup record owns TX.
+    CHECK(!drain(7));        // A partial frame must finish intact.
+
+    Transport::HostTransport host_transport;
+    Transport::Completion completion;
+    CHECK(host_transport.Begin(host, packet, {Transport::Operation::Pause}));
+    Transport::Command command;
+    CHECK_EQ(Transport::Admit(device, packet.frame, command), Usb::Result::Accepted);
+    CHECK(completion.Begin(player, packet.frame.epoch, packet.frame.request, command, true));
+    const auto diagnostics_id = host.IssuePattern();
+    CHECK(Transport::WriteCommand(host, packet, diagnostics_id, {Transport::Operation::Diagnostics}));
+    CHECK_EQ(Transport::Admit(device, packet.frame, command), Usb::Result::Accepted);
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto id = host.IssuePattern();
+        CHECK(Transport::WriteCommand(host, packet, id, {Transport::Operation::Device}));
+        CHECK_EQ(Transport::Admit(device, packet.frame, command), Usb::Result::Accepted);
+    }
+    CHECK_EQ(host.IssuePattern(), 0u);
+
+    Transport::StopCompletion stop;
+    CHECK(host_transport.Stop(host, control_frame));
+    CHECK_EQ(stop.Admit(device, control_frame.View()), Usb::Result::Accepted);
+    stop.Submit(device, player);
+    player.AudioBlock(audio, 16, true);
+    CHECK(player.TakeApplied(applied));
+    CHECK_EQ(applied.request, PatternRequest::Pause);
+    completion.Applied(applied);
+    CHECK(player.TakeApplied(applied));
+    CHECK(stop.Applied(applied));
+    CHECK_EQ(player.Snapshot().transport, PatternTransportState::Stopped);
+    CHECK(player.TakeApplied(applied));
+    CHECK_EQ(applied.request, PatternRequest::TargetCanceled);
+    const BinaryPattern::Notice canceled{applied.request, applied.result, applied.publication_id,
+        2, player.Snapshot().pattern_context};
+    const auto offer_lifecycle = [&] {
+        BinaryPattern::WriteNotice(packet, canceled);
+        return device.StampPattern(packet.frame) && enqueue(packet.frame);
+    };
+    const auto offer_completion = [&] {
+        return completion.SendResult(device, packet, player.Snapshot(), enqueue);
+    };
+    MidiOutput midi;
+    midi.counters.busy = UINT32_MAX;
+    Transport::Diagnostics diagnostics;
+    diagnostics.midi_busy = midi.counters.busy;
+    diagnostics.allocation_failures = player.Snapshot().allocation_failures;
+    diagnostics.path_bytes = ResourcePaths().UsedBytes();
+    diagnostics.paths = ResourcePaths().UniqueCount();
+    diagnostics.path_capacity = kResourcePathBytes;
+    diagnostics.path_limit = kResourcePathEntries;
+    diagnostics.tx_available = true;
+    diagnostics.tx.rejected = UINT32_MAX;
+    const auto offer_diagnostics = [&] {
+        return Transport::WriteDiagnostics(device, packet, diagnostics_id, diagnostics) && enqueue(packet.frame);
+    };
+    const auto offer_event = [&] {
+        const auto state = player.Snapshot();
+        return Transport::WriteEvent(device, packet, {state.failures, state.allocation_failures,
+            state.fault, state.last_fault, state.player_error, 1}) && enqueue(packet.frame);
+    };
+    Transport::Cadence cadence;
+    bool lifecycle_pending = true, event_pending = true, diagnostics_pending = true;
+    const auto service_reliable = [&] {
+        if (stop.SendResult(device, enqueue)) return true;
+        if (lifecycle_pending && offer_lifecycle()) {
+            lifecycle_pending = false;
+            return true;
+        }
+        if (offer_completion()) return true;
+        if (event_pending && offer_event()) {
+            event_pending = false;
+            return true;
+        }
+        if (diagnostics_pending && offer_diagnostics()) {
+            diagnostics_pending = false;
+            return true;
+        }
+        return false;
+    };
+    CHECK(!service_reliable());
+    CHECK(lifecycle_pending && event_pending && diagnostics_pending && completion.Pending());
+    CHECK(!offer_startup());
+    CHECK(!cadence.PositionDue(50, false));
+    CHECK(!cadence.MeterDue(50, false));
+    CHECK(!cadence.PerformanceDue(1000, false));
+    CHECK(!drain(0));
+
+    CHECK(drain_record());
+    Transport::Preparation preparation;
+    CHECK(Transport::ReadPreparation(host, received, preparation));
+    CHECK_EQ(preparation.path, reports[0].path);
+    CHECK_EQ(preparation.checksum, reports[0].checksum);
+    unsigned startup_binary_bytes = wire_bytes;
+
+    CHECK(service_reliable());
+    CHECK(drain_record());
+    CHECK(host_transport.Receive(host, received));
+    CHECK_EQ(host_transport.State().position.transport, PatternTransportState::Stopped);
+    CHECK(service_reliable());
+    CHECK(drain_record());
+    BinaryPattern::Notice notice;
+    CHECK(BinaryPattern::ReadNotice(host, received, notice));
+    CHECK_EQ(notice.phase, PatternRequest::TargetCanceled);
+    CHECK_EQ(notice.identity, 1u);
+    CHECK(service_reliable());
+    CHECK(drain_record());
+    CHECK(host_transport.Receive(host, received));
+    CHECK_EQ(host_transport.State().position.transport, PatternTransportState::Stopped);
+    CHECK(service_reliable());
+    CHECK(drain_record());
+    Transport::Event event;
+    CHECK(Transport::ReadEvent(host, received, event));
+    CHECK_EQ(event.midi_output, 1u);
+    CHECK(service_reliable());
+    CHECK(drain_record());
+    Transport::Diagnostics confirmed;
+    CHECK(Transport::ReadDiagnostics(host, received, diagnostics_id, confirmed));
+    CHECK(device.FinishPattern(device.ReadyEpoch(), diagnostics_id));
+    CHECK_EQ(confirmed.midi_busy, UINT32_MAX);
+    CHECK_EQ(confirmed.path_bytes, diagnostics.path_bytes);
+    CHECK_EQ(confirmed.path_capacity, kResourcePathBytes);
+    CHECK_EQ(confirmed.path_limit, kResourcePathEntries);
+    CHECK(confirmed.tx_available);
+    CHECK_EQ(confirmed.tx.rejected, UINT32_MAX);
+    CHECK(!service_reliable());
+
+    const unsigned before_remaining = wire_bytes;
+    CHECK(offer_startup());
+    CHECK(drain_record());
+    CHECK(Transport::ReadPreparation(host, received, preparation));
+    CHECK_EQ(preparation.path, reports[1].path);
+    CHECK_EQ(preparation.frames, 2u);
+    CHECK_EQ(preparation.capacity, 2u);
+    CHECK_EQ(preparation.address, uint64_t(reinterpret_cast<uintptr_t>(pcm[1])));
+    for (unsigned i = 0; i < 3; ++i) {
+        CHECK(offer_startup());
+        CHECK(drain_record());
+        Transport::Inspection observed;
+        CHECK(Transport::ReadInspection(host, received, observed));
+        CHECK_EQ(observed.path, std::string_view(kDevelopmentWavPaths[i]));
+        CHECK_EQ(observed.metadata.duration_us, inspection.files[i].metadata.duration_us);
+        CHECK_EQ(observed.metadata.required_pcm_bytes, 4u);
+    }
+    CHECK(offer_startup());
+    CHECK(drain_record());
+    Transport::InspectionTotal total;
+    CHECK(Transport::ReadInspectionTotal(host, received, total));
+    CHECK(total.valid);
+    CHECK_EQ(total.bytes, 12u);
+    CHECK(!offer_startup());
+    startup_binary_bytes += wire_bytes - before_remaining;
+
+    const auto framed_text = [&](auto& report) {
+        Bulk::Header header;
+        header.kind = Bulk::Kind::Text;
+        header.link = boot;
+        unsigned bytes = 0;
+        while (report.HasData()) {
+            size_t remaining = 0;
+            const auto* line = report.Data(remaining);
+            const auto count = uint16_t(std::min<size_t>(64, remaining));
+            if (!count) { CHECK(false); break; }
+            bytes += Bulk::Encode(header, Bulk::Payload::Span({reinterpret_cast<const uint8_t*>(line), count}),
+                buffers.tx.data(), buffers.tx.size());
+            report.Consume(count);
+        }
+        return bytes;
+    };
+    SdPreparationReport text_prep;
+    WavInspectionReport text_inspection;
+    unsigned startup_text_bytes = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        CHECK(text_prep.Offer(prepared[i], kDevelopmentWavPaths[i + 1]));
+        startup_text_bytes += framed_text(text_prep);
+    }
+    text_inspection.Offer(inspection);
+    startup_text_bytes += framed_text(text_inspection);
+    std::printf("Startup WAV reports: %u binary, %u production framed text wire bytes\n",
+        startup_binary_bytes, startup_text_bytes);
+
+    CHECK(cadence.PositionDue(1001, true));
+    CHECK(Transport::WritePosition(device, packet, Transport::FromSnapshot(player.Snapshot())));
+    CHECK(enqueue(packet.frame));
+    CHECK(drain_record());
+    CHECK(host_transport.PositionFrame(host, received, player.Snapshot().pattern_context, 0, 0));
+    CHECK(!host_transport.State().position.consumed.valid);
+
+    // A readable mono 32-bit float RIFF file with unsupported encoding.
+    FakeSd::bytes[20] = 3;
+    FakeSd::bytes[32] = 4;
+    FakeSd::bytes[34] = 32;
+    constexpr unsigned byte_rate = 44100 * 4;
+    for (unsigned i = 0; i < 4; ++i) FakeSd::bytes[28 + i] = uint8_t(byte_rate >> (8 * i));
+    DevelopmentWavInspection failed;
+    failed.InspectOnce(true);
+    const auto& file = failed.files[0];
+    CHECK_EQ(file.validation, WavBufferStatus::UnsupportedFormat);
+    CHECK(Transport::WriteInspection(device, packet, {kDevelopmentWavPaths[0], file.metadata,
+        uint8_t(file.open_status), file.validation, failed.sd_ready}));
+    CHECK(enqueue(packet.frame));
+    CHECK(drain_record());
+    Transport::Inspection observed;
+    CHECK(Transport::ReadInspection(host, received, observed));
+    CHECK(observed.metadata.file_known);
+    CHECK(observed.metadata.format_known);
+    CHECK_EQ(observed.validation, WavBufferStatus::UnsupportedFormat);
+    auto stale = received;
+    ++stale.epoch;
+    CHECK(!Transport::ReadInspection(host, stale, observed));
 }
