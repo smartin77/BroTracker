@@ -9,7 +9,11 @@ MIDI/audio endpoints; CDC continuity is not a guarantee of external delivery.
 The approved future [Session lifecycle policy](ARCHITECTURE_DECISIONS.md#d0069---session-validity-and-lifecycle)
 governs activation, validity across explicit saves, and startup fallback.
 USB continuity and ownership verification remain separate from Session validity.
-The behavior below describes the current implementation.
+Production uses the [binary USB 2.1 contract](USB_APPLICATION_PROTOCOL.md)
+for contextual checkpoints and same-boot RELEASE/CLAIM. A fresh BTX process
+verifies the checkpoint and runtime context before claiming ownership. Normal
+close settles the Instrument visit under [D0068](ARCHITECTURE_DECISIONS.md#d0068---confirmed-consistency-takes-precedence-over-transient-recovery)
+before checkpointing. Dated CDC text exchanges below describe earlier stages.
 
 ## Current two-session/direct-Save review corrections (2026-12-21)
 

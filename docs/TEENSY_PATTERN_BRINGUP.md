@@ -1,5 +1,11 @@
 # Opt-in native-rate pattern bring-up
 
+Production PAT supports multi-Pattern playback, prepared boundary transitions,
+accelerated browsing, and contextual realtime editing. For current controls
+and protocol see [BTX controls](BTX_CONTROLS.md) and the
+[binary USB 2.1 contract](USB_APPLICATION_PROTOCOL.md). The opt-in firmware and
+text protocol below document bring-up history.
+
 Current desktop/handheld bindings and their recorded validation limits are maintained
 only in [BTX controls](BTX_CONTROLS.md). Dated control descriptions and checklists
 below are implementation history; reconnect-hold exceptions use the current manual.

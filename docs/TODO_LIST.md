@@ -104,7 +104,7 @@ and ownership workflows. Deploy matching artifacts.
    Persistent BTX caching remains deferred.
    [Binary USB wire contract](USB_APPLICATION_PROTOCOL.md)
 
-6. Coordinated binary-only USB cutover completed for Teensy, Windows and dArkOS.
+6. **Complete.** Coordinated binary-only USB cutover completed for Teensy, Windows and dArkOS.
    Physical tests verified live PAT handoffs and realtime edits, audio-confirmed
    STOP, fresh and unchanged checkpoints, ordinary and contextual same-boot
    reopening, D0068 rollback, audition, and named storage write/readback.
@@ -121,7 +121,8 @@ and ownership workflows. Deploy matching artifacts.
    collection, and terminal delivery after TX recovers. Physical CDC
    blockage and proof of on-device frame retention remain open.
 
-7. Measure and optimize production Teensy resources. Compare ELF/map Flash, ITCM
+7. Measure and optimize production Teensy resources. Step 7A establishes the
+   [linked production baseline](../_backyard/teensy-production-resource-baseline/REPORT.md). Compare ELF/map Flash, ITCM
    banks, DTCM and RAM2, plus stack, heap, queue peaks, foreground processing,
    USB throughput, audio/MIDI timing and sample-refill deadlines. Preserve the
    eight-bank ITCM budget and eight channels without PSRAM. Verify the RAM1
@@ -277,13 +278,17 @@ Project/Module packaging and XM remain deferred. Reuse existing
 * [ ] Review Flash placement of other foreground-only protocol literals
   if a production link crosses another RAM1 vector-table alignment boundary.
 * [ ] Reclaim the RAM1 vector alignment step introduced by explicit checkpoint
-  recovery. The production link adds 244 bytes net read-only data and 780
-  bytes net padding. Disassembly shows a 308-byte RAM1 initializer for the
-  foreground recovery offer's local `CompleteSessionInfo`. Evaluate explicit
-  zeroing or fieldwise initialization and verify the emitted code and map.
-  Saving at least 47 net bytes before the vector table is estimated to
-  restore 1,024 linked RAM1 bytes. The two recovery status literals account
-  for 39 bytes of raw string payload and are secondary Flash candidates.
+  recovery. The earlier production link added 244 bytes net read-only data
+  and 780 bytes net padding. Its estimated threshold was 47 net bytes before
+  the vector table. The Step 7A production map ends pre-vector data at
+  `0x2000b107` and places the table at `0x2000b400`. A net reduction of
+  263 bytes before the table would reach the preceding boundary at
+  `0x2000b000`. The potential 1,024-byte linked RAM1 saving remains unverified.
+  Disassembly shows a 308-byte RAM1 initializer for the foreground recovery
+  offer's local `CompleteSessionInfo`. Evaluate explicit zeroing or fieldwise
+  initialization and verify the emitted code and map. The two recovery status
+  literals account for 39 bytes of raw string payload and are secondary Flash
+  candidates.
 * [ ] Evaluate compact storage for the staged recovery lineage only if RAM2
   pressure warrants it. A binary 16-byte lineage in place of its 33-byte
   text representation could save 17 payload bytes before alignment. Keep

@@ -36,13 +36,18 @@ remain open. See [audio architecture](docs/TEENSY_AUDIO_ARCHITECTURE.md) and
 ## Current status
 
 BroTracker is functional and in active development. Windows and ArkOS BTX
-support native Tune and Pattern file workflows, realtime Pattern editing, and
-fixed-page navigation for 32- and 64-row Patterns. Teensy provides sample
-playback, SD streaming and MIDI instrument foundations. Production playback
-loops the selected Pattern in PAT mode and supports prepared, seamless handoff
-to another Pattern while playing. Teensy and both BTX clients use the binary-only
-USB application protocol. Complete Tune sequencing, seamless mode changes,
-sample slicing and additional instrument features remain future work.
+support native Tune and Pattern file workflows and realtime Pattern editing.
+Production PAT playback loops the active Pattern and can hand off at a Pattern
+boundary to a prepared target while playback continues. BTX supports accelerated
+PAT browsing and keeps edits scoped to their Pattern context. Teensy provides
+Sample playback, SD streaming and MIDI instrument foundations.
+
+Production Teensy and BTX use binary-only USB application protocol 2.1 over CDC.
+It includes priority STOP handling under device TX backpressure. BTX supports
+contextual checkpoints and checked same-boot session recovery. New native BTT v2
+Tunes store fixed 32-row Patterns. Runtime mixed-length support and paging remain
+during migration, with simplification scheduled for step 8. Complete Tune
+sequencing, seamless mode changes and Sample slicing remain future work.
 See [BTX controls](docs/BTX_CONTROLS.md), [native file formats](docs/FILE_FORMATS.md)
 and the [development checklist](docs/TODO_LIST.md).
 

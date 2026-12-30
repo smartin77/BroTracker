@@ -1,6 +1,11 @@
 # Documentation
 
-Project documentation is located in the `docs` directory.
+For current production behavior, start with [BTX controls](BTX_CONTROLS.md),
+the [binary USB 2.1 contract](USB_APPLICATION_PROTOCOL.md),
+[native BTT v2](FILE_FORMATS.md#native-btt-v2), and
+[session continuity](RECONNECT_CONTINUITY.md). The
+[implementation checklist](TODO_LIST.md#approved-implementation-roadmap)
+tracks completed steps and remaining hardware qualification.
 
 - [Vision](./VISION.md)
 - [Project Goals](./PROJECT_GOALS.md)

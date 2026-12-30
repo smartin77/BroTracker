@@ -1,8 +1,9 @@
 # BroTracker File Formats
 
 The [binary USB application wire contract](USB_APPLICATION_PROTOCOL.md) describes
-the transport foundation for the coordinated cutover. Native file encodings and
-the currently deployed USB transfer protocol are described here.
+the deployed binary-only CDC protocol, including BTT transfers. This document
+describes native file encodings and storage ownership. Legacy CDC exchanges
+below record earlier implementation stages.
 
 The [native instrument-file foundation](INSTRUMENT_FILE_FOUNDATION.md) is a focused
 draft for standalone presets and shared BTT definitions with engine-scoped
@@ -45,7 +46,9 @@ their v1 layout. A v2 `PATT` requires TLVs 2 (cells) and 3 (codec) and reserves
 the former row-count tag 1. Dense payloads contain exactly 32 ? Tune channels
 cells. Sparse indices address that same range.
 
-New native Tunes use v2. During migration, existing v1 Tunes remain loadable,
+New native Tunes use v2. Runtime structures and BTX navigation still support
+mixed-length Patterns during migration. Their simplification is roadmap step 8.
+Existing v1 Tunes remain loadable,
 editable and explicitly saveable in v1 with their stored geometry. Checkpoint
 and recovery continue to carry the accepted BTT version through the existing
 BTSC envelope. Boot and reconnect never convert a BTT. The legacy MOD importer

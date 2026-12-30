@@ -2,7 +2,12 @@
 
 See the [native instrument-file foundation draft](INSTRUMENT_FILE_FOUNDATION.md)
 for saved presets, engine-scoped parameters and the approved BTX/runtime ownership
-boundary. The live behavior below remains the current implementation record.
+boundary. Production Instrument visits use binary USB and follow
+[D0068](ARCHITECTURE_DECISIONS.md#d0068---confirmed-consistency-takes-precedence-over-transient-recovery).
+Keep confirms staged changes, Escape and connection loss restore the last
+confirmed state, and an uncertain Keep reply requires read-only Tune
+verification. Normal close settles the visit before checkpointing. The text
+exchanges below describe earlier firmware.
 
 Agreed Instrument behavior on feature/instrument-screen. Changes to these rules
 require explicit agreement with the project owner and a corresponding documentation

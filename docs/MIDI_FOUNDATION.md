@@ -77,7 +77,7 @@ Submission uses short PRIMASK/BASEPRI protection because the underlying PJRC
 routine re-enables PRIMASK. Higher priority IRQ execution can defer service;
 100 us is the configured cadence, not a certified maximum jitter.
 
-The handoff holds **1024 tracker commands**, retaining absolute sample targets,
+The production handoff holds **128 tracker commands**, retaining absolute sample targets,
 release deadlines and input order. Each timer invocation handles at most eight
 commands and initiates at most one transfer. Equal-target commands preserve
 tracker order; replacements release before ON. More than eight coincident tracker
@@ -183,29 +183,28 @@ transport/host delivery can still add latency and spread; this is not a promise
 of physical MIDI timing, compensation for all paths, or isolated MIDI latency.
 Clock, transport messages and live input are outside this sequenced-note adapter.
 
-Capacity is deliberately conservative: production exports at most 16 commands
-per 128-frame block. At 44100 Hz, 120 ms spans `ceil(120*44100/128000)=42`
-blocks: `(42+2)*16 = 704` entries with the existing two-block service/burst margin.
-That does not cover the supported maximum. At 160 ms the bound is 56 blocks:
-`(56+2)*16 = 928` entries. Allocate **1024** (next power of two) to cover that bound
-and preserve cheap power-of-two ring indexing; the assertion uses wide integer
-arithmetic and the actual supported maximum. The extra 96 entries are rounding
-headroom, not a replacement for the service margin.
-The unchanged 100 us timer and eight-command budget can service a full 16-command
-burst in two successful invocations. CPU preemption/USB backpressure are not
-assumed unbounded: the existing deadline/overflow faults cancel backlog and
-request immediate cleanup rather than clamp/drop individual notes silently.
-Tests sustain the conservative burst rate at maximum delay, but do not establish
-physical CPU headroom. The 1024 fixed 16-byte event slots cost **16384 bytes**,
-12288 more than the 0–40 ms foundation's queue (15360 more than the original
-64-entry queue), plus unchanged delay/cancel fields and a four-byte player
-cancel-mask export (object padding is compiler-dependent). No second queue, heap
-allocation, event-generation timer or host sleep is introduced.
+The production ring has **128 fixed 16-byte slots** (2,048 bytes) and
+supports up to 160 ms of added delay. At 300 BPM rows are at least 50 ms
+apart. Each of eight channels contributes at most one timed command per
+row, either immediate or deferred to the next boundary. Over the delay
+plus two 128-frame blocks, four boundaries and one predecessor can
+contribute up to **40 entries** under timely service. At zero delay the
+generic two-block budget covers **32 entries**, including control-generated
+releases. The 100 us timer, eight-command budget and overflow, lateness,
+and cleanup behavior continue to apply under backpressure.
+
+The original 1,024-slot reservation modeled 16 commands in every block
+and allowed 928 entries at 160 ms. This remains a synthetic native adapter
+stress case. Step 7C production-path profiling observed dense PAT peaks
+of 16, 16, 24 and 40 at 0, 25, 82 and 160 ms. The 128-entry approval
+applies to the current PAT event model. Future microtiming, denser
+retriggers, expression, or additional tracker channels require a fresh
+capacity review.
 
 STOP, PAUSE, restart and existing lifecycle/fault reset clear all pending events
 and use the original undelayed uncertain-note cleanup. A nonzero-delay mute
 exports a channel-cancellation mask only on successful render commit; the shared
-handoff removes that channel's queued events in one bounded 1024-entry compaction
+handoff removes that channel's queued events in one bounded 128-entry compaction
 and filters its synthetic mute Release out of the delayed queue. At the next
 service, at most eight targeted OFFs release submitted ownership while preserving
 other channels/shared pitches. Busy submission retains the cancellation for retry;
@@ -224,17 +223,15 @@ existing START recovery. STOP does not clear the configured delay; fresh startup
 defaults it to zero. Unmute cannot resurrect cancelled notes; normal sequenced
 retrigger rules still apply.
 
-Worst-case cancellation now visits/copies at most 1024 entries (16 KiB), four
-times the old 256-entry scan; normal timer service remains capped at eight
-commands and one transfer. Compaction runs once per committed cancellation mask
-in the audio-owner handoff. Audio and MIDI timer IRQs both use priority 208, so
-the timer cannot preempt that work; it may postpone MIDI service, audio completion
-and lower-priority work. Main-context access still requires interrupt exclusion.
-The scan is fixed and bounded, but its elapsed time, effect on the 100 us service
-cadence and CPU/deadline headroom are **not hardware-validated**. Tests exercise
-896 queued events and exact survivor order; they establish functional behavior,
-not a timing guarantee. The unchanged lateness/overflow cleanup policy remains
-the explicit failure path if realtime service cannot keep up.
+Cancellation visits at most 128 entries (2 KiB of queue payload) in
+the current production configuration. Compaction runs once per committed
+cancellation mask. Audio and MIDI timer IRQs both use priority 208, so
+the timer cannot preempt that work. Foreground mutation still requires
+interrupt exclusion. Step 7C measured specific cancellation workloads
+and did not establish the full-capacity elapsed cost. The native adapter
+stress fixture with a 1,024-slot ring retains its 896-entry survivor-order
+check. Production also exercises cancellation across the ring wrap at
+full capacity.
 
 The owner-selected values for the later configuration-integration test are
 Windows `midi_delay_ms=82` and handheld `midi_delay_ms=25`. Shared host configuration
@@ -300,7 +297,7 @@ remain intact. USB configuration/attachment, transfer acceptance, USB completion
 application consumption, routing and external synth presence/delivery are separate
 facts. Teensy USB MIDI cannot detect an external synth behind its host.
 
-A fault cancels all 1024-slot software work, rejects further musical batches for
+A fault cancels all queued software work, rejects further musical batches for
 that session, and requests asynchronous **MIDI TX endpoint only** DMA cancellation.
 The timer writes ENDPTFLUSH and checks once per service for flush/prime/status
 completion, reissuing the flush if the endpoint is still active. Only then does it

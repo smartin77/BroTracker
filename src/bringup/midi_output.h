@@ -1,19 +1,17 @@
 #pragma once
 #include "core/audio/variable_rate_voice_block_renderer.h"
 #include "device_facts.h"
+#include "core/tempo.h"
 #include <cstdint>
 
 namespace BroTracker {
 // One owner at a time. Teensy audio and timer IRQs must have equal priority;
 // main-context access requires interrupt exclusion. No allocation or I/O here.
-class MidiOutput {
+template<unsigned QueueCapacity>
+class BasicMidiOutput {
 public:
-    static constexpr unsigned Capacity=1024, ServiceBudget=8;
+    static constexpr unsigned Capacity=QueueCapacity, ServiceBudget=8;
     static constexpr std::uint32_t MaximumNoteDelayMs=160;
-    // 120ms: (42+2)*16=704; 160ms: (56+2)*16=928. Round up to
-    // a power of two to retain cheap ring indexing; service margin is unchanged.
-    static_assert(Capacity>=((std::uint64_t(MaximumNoteDelayMs)*44100u+127999u)/128000u+2u)*kVariableRateVoiceCommandCapacity,
-                  "Delay horizon must fit the fixed queue");
     static_assert((Capacity&(Capacity-1u))==0,"Keep ring indexing power-of-two bounded");
     enum class DelaySetting { Applied, Invalid, NotStopped, Pending, Cleanup, AudioNotReady };
     DelaySetting NoteDelayReadiness(bool stopped) const noexcept {
@@ -254,6 +252,24 @@ private:
     std::uint32_t delay_us_=0;
     unsigned cancel_mask_=0;
 };
+
+using MidiOutput = BasicMidiOutput<128>;
+
+// Current PAT model: one immediate or one next-boundary command per channel
+// per row. Include the predecessor row's deferred OFFs and two audio blocks
+// for render phase and service margin. Renegotiate this bound for denser
+// microtiming, retriggers, expression events or additional tracker channels.
+constexpr unsigned kMidiFastestRowUs = 6000000000ull / (4u * kMaximumTempo);
+constexpr unsigned kMidiHorizonUs = MidiOutput::MaximumNoteDelayMs * 1000u
+    + 2u * MidiOutput::DeadlineUs;
+constexpr unsigned kMidiDelayEntries = kRealtimePatternChannelCapacity
+    * (kMidiHorizonUs / kMidiFastestRowUs + 2u);
+// At zero delay, synthetic control releases can fill the generic export batch.
+constexpr unsigned kMidiImmediateEntries = 2u * kVariableRateVoiceCommandCapacity;
+static_assert(MidiOutput::Capacity >= kMidiDelayEntries
+              && MidiOutput::Capacity >= kMidiImmediateEntries,
+              "Current PAT delay and immediate control bursts must fit the fixed queue");
+
 // Shared platform handoff policy: always drain the engine export, even while a
 // sink is quarantined. MIDI admission failure never mutates core/audio control.
 template<class Control>
