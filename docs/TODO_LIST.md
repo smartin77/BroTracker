@@ -74,7 +74,12 @@ failure and preservation of prior work remain required.
   stall/cleanup (`fault 8`, `midi-transfer`) can block checkpoint admission. Capture a trigger,
   add its regression and qualify repeated playback/edit/STOP/checkpoint completion
   without reconnect; retain explicit safe failure under injection. Cause unconfirmed.
-  [Evidence](../_backyard/save-owner-qualification/REPORT.md)
+  Step 7E reproduced completion stall and transient storage Busy on current
+  firmware. In the tested cases bounded storage readiness and the actual BTX
+  checkpoint and Load/Save entry succeeded. The original blocking trigger
+  and its root cause remain open.
+  [Original evidence](../_backyard/save-owner-qualification/REPORT.md)
+  [Step 7E reproduction](../_backyard/midi-completion-stall-issue-50/REPORT.md)
 
 ## Resolved incidents and feature gaps
 
