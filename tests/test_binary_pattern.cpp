@@ -131,7 +131,8 @@ struct Fixture {
         auto& self = *static_cast<Fixture*>(context);
         using Prep = Player::PreparationKind;
         const auto source = self.control.CapturePreparation();
-        const auto kind = begin.kind == Kind::Publication ? Prep::Publication :
+        const auto kind = begin.ActivatesStopped() ? Prep::StoppedTarget :
+            begin.kind == Kind::Publication ? Prep::Publication :
             begin.kind == Kind::Target ? Prep::Target : Prep::Working;
         self.plan = Player::Prepare(source.playback, kind, *store.Frozen(), self.bindings, &self.working.working,
             source.pending ? &self.working.pending : nullptr,
@@ -375,6 +376,73 @@ TEST_CASE(BinaryPatternRejectsLegacyDimensionsAndNonzeroTargetEntry) {
     Require(f.reader.VerifiedFor(f.Stamp()) != nullptr);
     Same(f.reader.VerifiedFor(f.Stamp())->pattern, f.baseline);
     CHECK_EQ(f.Stamp().pattern, 0u);
+}
+
+TEST_CASE(BinaryPatternStoppedActivationConfirmsContentAndStartsAtZero) {
+    Fixture f;
+    f.targets.active_pattern = 51;
+    auto next = Pattern(32);
+    next.cells[31][7].note = NOTE_OFF;
+    auto target = f.Full(Kind::Target, 12, next, 52);
+    f.Open(target, PublicationStatus::Busy); // Legacy intent cannot switch while Stopped.
+    target.tempo = kActivateStopped;
+    const auto old = f.Stamp();
+    f.Transfer(target, next);
+    CHECK(f.Stamp() == old);
+    Same(f.working.working, f.baseline);
+    (void)f.control.OutputPlayer().MidiPlayer().TakeMidiReset();
+    f.Audio();
+    CHECK(!f.control.OutputPlayer().MidiPlayer().TakeMidiReset());
+    CHECK_EQ(f.control.Snapshot().transport, PatternTransportState::Stopped);
+    CHECK_EQ(f.Event(PatternRequest::Target).result, PatternPlayerStatus::Success);
+    CHECK_EQ(f.targets.active_pattern, 51u);
+    const auto confirmed = f.Event(PatternRequest::TransitionCommitted);
+    CHECK_EQ(confirmed.pattern, 52u);
+    CHECK_EQ(confirmed.activation, old.activation + 1);
+    CHECK_EQ(confirmed.occurrence.absolute_tick, 0u);
+    CHECK_EQ(confirmed.occurrence.entry_row, 0u);
+    f.BeginRead();
+    f.Read();
+    Require(f.reader.VerifiedFor(f.Stamp()) != nullptr);
+    Same(f.reader.VerifiedFor(f.Stamp())->pattern, next);
+    f.Transport(PatternRequest::Start);
+    f.Audio(1);
+    const auto started = f.control.Snapshot();
+    CHECK_EQ(started.transport, PatternTransportState::Playing);
+    CHECK_EQ(started.position.pattern_row, 0u);
+    CHECK_EQ(f.Stamp().pattern, 52u);
+}
+
+TEST_CASE(BinaryPatternStoppedActivationRejectsIncompleteStaleAndWrongMode) {
+    Fixture f;
+    auto target = f.Full(Kind::Target, 20, f.baseline, 91);
+    target.tempo = kActivateStopped;
+    target.rows = 64;
+    f.Open(target, PublicationStatus::Dimensions);
+    target.rows = 32;
+    target.entry = 1;
+    f.Open(target, PublicationStatus::Dimensions);
+    target.entry = 0;
+    ++target.base.revision;
+    f.Open(target, PublicationStatus::StaleBase);
+    --target.base.revision;
+    auto id = f.Open(target);
+    CHECK_EQ(f.Commit(id, target.identity, BeginHash(target)), PublicationStatus::Completion);
+    ++target.identity;
+    id = f.Open(target);
+    f.receiver.Cancel();
+    f.Finish(id, f.link.host.ReadyEpoch());
+    ++target.identity;
+    id = f.Open(target);
+    f.Transport(PatternRequest::Start);
+    CHECK_EQ(f.Commit(id, target.identity, BeginHash(target)), PublicationStatus::Busy);
+    ++target.identity;
+    f.Open(target, PublicationStatus::Busy);
+    f.Transport(PatternRequest::Pause);
+    ++target.identity;
+    f.Open(target, PublicationStatus::Busy);
+    CHECK_EQ(f.targets.active_pattern, 0u);
+    Same(f.working.working, f.baseline);
 }
 
 TEST_CASE(BinaryPatternSparseAndFailedTransfersLeaveVerifiedBaseline) {
@@ -1124,6 +1192,46 @@ struct BtxBusyRegression {
         void Abandoned() override {}
     };
 
+    static void StoppedTargetAgainstLegacyDevice() {
+        BringUpSerial serial(nullptr, MakeSerialTransport(), {}, true);
+        auto& host = serial.bulk_->BinaryHost();
+        Usb::Device device({1});
+        device.Connect();
+        Usb::Control hello, reply, probe, confirmed, unused;
+        Require(host.Start(1, hello));
+        Require(device.Receive(hello.View(), reply));
+        Require(host.Receive(reply.View(), probe));
+        Require(device.Receive(probe.View(), confirmed));
+        Require(host.Receive(confirmed.View(), unused));
+        Require(serial.bulk_->BinaryLink().Attach());
+
+        auto& target = serial.pattern_target_;
+        Require(target.BindBinary("01000000000000000000000000000000"));
+        TargetContext context;
+        context.context = context.pattern = context.next = 1;
+        Require(target.AcceptState(context));
+        serial.binary_pattern_context_ = {1, 1, 0};
+        const auto active = target.Activation();
+        Require(bool(active));
+        Require(serial.StartPatternTarget(*active, 2, 0, Pattern(32), 1, true));
+        CHECK(serial.ContextEditorHeld());
+        Require(serial.ServiceBinaryPublication(1));
+        const auto frame = serial.bulk_->BinaryPacket().frame;
+        Begin begin;
+        Require(ReadBegin(frame, begin));
+        CHECK(begin.ActivatesStopped());
+        CHECK_EQ(begin.target_pattern, 2u);
+        CHECK_EQ(begin.entry, 0u);
+        Require(device.AdmitPattern(frame) == Usb::Result::Accepted);
+        auto& packet = serial.bulk_->BinaryPacket();
+        WriteStatus(packet, frame.request, begin.identity, Usb::Result::Stale, PublicationStatus::Dimensions);
+        Require(device.StampPattern(packet.frame));
+        serial.OnBinaryFrame(packet.frame);
+        CHECK_EQ(target.Request().phase, TargetPhase::Rejected);
+        CHECK(target.Matches(*active));
+        CHECK(!serial.ContextEditorHeld());
+    }
+
     static void Run() {
         BringUpSerial serial(nullptr, MakeSerialTransport(), {}, true);
         auto& host = serial.bulk_->BinaryHost();
@@ -1234,5 +1342,8 @@ struct BtxBusyRegression {
 
 TEST_CASE(SessionRam_binary_busy_settles_multipart_requests_across_the_refusal_range) {
     BtxBusyRegression::Run();
+}
+TEST_CASE(SessionRam_binary_host_stopped_target_refusal_preserves_active_context) {
+    BtxBusyRegression::StoppedTargetAgainstLegacyDevice();
 }
 #endif

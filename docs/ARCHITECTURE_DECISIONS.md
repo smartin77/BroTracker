@@ -2240,6 +2240,15 @@ for BTX or USB. Preserve state-based handoff protection, realtime editing,
 voice continuation, authoritative Teensy timing and the paused-row replay
 contract in D0054. A fixed four-row lock remains outside this contract.
 
+Step 8E.1 adds confirmed activation while Stopped to the existing PAT
+Target transaction. An explicit stopped-mode request validates a complete
+32-row draft for an existing stable Pattern ID in the working Tune. It
+activates at row zero without advancing playback and uses the existing
+commit notice and contextual readback to establish editor ownership.
+Transport stays Stopped. The active Tune, unsaved working drafts, saved
+checkpoint and POS remain distinct. Step 8E.2 owns navigation controls.
+
+
 PAT identifies the displayed Pattern. Invert its label and value using the
 existing playback-mode colors only while the displayed Pattern is actually
 playing. An uncommitted browsed or accepted target has no playing inversion.

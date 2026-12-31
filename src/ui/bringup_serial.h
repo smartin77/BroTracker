@@ -1030,8 +1030,9 @@ private:
     enum class TuneBootProof { None, Checking, Verified, Failed };
     TuneBootProof tune_boot_proof_=TuneBootProof::None;
     bool tune_reconnect_=false;
+    bool binary_stopped_target_=false;
     bool StartPatternTarget(const BroTracker::PatternActivation&,std::uint32_t,unsigned,
-                            const BroTracker::RealtimePattern&,std::uint32_t);
+                            const BroTracker::RealtimePattern&,std::uint32_t,bool stopped=false);
     bool SyncTuneActivation(LocalPatternEditor&,std::uint32_t now);
     bool VerifyTuneReboot(const BroTracker::PatternActivation&,std::uint32_t now);
     void RetainTuneOutgoing(std::uint32_t edit);
@@ -1042,6 +1043,8 @@ private:
     bool ContextEditorHeld() const {
         const auto* state=pattern_target_.State();
         return pattern_target_.supported && (!state || explicit_context_edit_ ||
+            (binary_stopped_target_ && (pattern_target_.Busy() ||
+                pattern_target_.Request().phase==BroTracker::TargetPhase::Accepted)) ||
             (state->protected_preview && (!tune_activation_.pattern ||
                 !pattern_target_.Matches(tune_activation_.activation))));
     }

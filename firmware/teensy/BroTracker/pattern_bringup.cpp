@@ -902,7 +902,7 @@ namespace
         (void)QueueLine(error);
     }
     FLASHMEM PatternRequestStatus SubmitPatternTransfer(const PatternPublication& transfer, bool preview,
-        bool target=false)
+        bool target=false, bool stopped_target=false)
     {
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
 #ifdef BTT_RAM_SESSION
@@ -941,14 +941,15 @@ namespace
 #else
         (void)target;
 #endif
-        const auto kind = target ? Player::PreparationKind::Target :
+        const auto kind = stopped_target ? Player::PreparationKind::StoppedTarget :
+            target ? Player::PreparationKind::Target :
             preview ? Player::PreparationKind::Working : Player::PreparationKind::Publication;
         g_pattern_plan = Player::Prepare(source.playback, kind, *transfer.Frozen(),
             g_selected_bindings, active, pending, accepted_target,entry);
         InterruptGuard guard;
         return g_control.SubmitPrepared(g_pattern_plan,transfer.Identity(),preview ? 0 : transfer.Tempo());
 #else
-        (void)target;
+        (void)target; (void)stopped_target;
         InterruptGuard guard;
         return preview ? g_control.SubmitPreview(*transfer.Frozen(),transfer.Identity())
             : g_control.SubmitPattern(*transfer.Frozen(),transfer.Identity(),transfer.Tempo());
@@ -2932,7 +2933,7 @@ namespace
             g_preview_origin = begin.base.activation;
             g_preview_contextual = true;
         } else g_publication_origin = begin.base.activation;
-        const auto result = SubmitPatternTransfer(publication, preview, target);
+        const auto result = SubmitPatternTransfer(publication, preview, target, begin.ActivatesStopped());
         if (target && result != PatternRequestStatus::Accepted)
             g_usb_targets.DiscardIncoming(result == PatternRequestStatus::StalePreparation ?
                 PatternPlayerStatus::StalePreparation : PatternPlayerStatus::InvalidTransportState);
@@ -2962,9 +2963,13 @@ namespace
 
         const auto kind = opening ? begin.kind : pattern.kind();
         const auto state = Snapshot();
+        const bool stopped_target = opening ? begin.ActivatesStopped() : pattern.ActivatesStopped();
         const bool exclusive = kind == Kind::Publication || kind == Kind::Target;
         const bool blocked = readback.Active() || g_storage_restore_id || g_btt_load.Busy() ||
             g_btt_load.HandoffActive() || g_btt_load.UploadOwned() || g_btt_load.PlaybackBlocked() ||
+            (stopped_target && (!g_btt_load.RetainsTune() || !g_audio_ready || state.pending_preview_id ||
+                g_working.pending_id || g_preview.Busy() || g_usb_targets.accepted.request ||
+                transport.Pending())) ||
             (kind == Kind::Publication && ContextProtected()) ||
             (kind == Kind::Target && g_binary_link->PendingStop().request) ||
             (opening && (exclusive ? g_publication.Busy() : g_preview.Busy()));

@@ -172,7 +172,7 @@ high-water marks.
 
 | ID | Name | Sender | Additional payload |
 | --- | --- | --- | --- |
-| 11 | PATTERN_BEGIN | Host | kind u8, rows u8, channels u8, entry u8, application ID u32, context stamp, tempo or sparse count u32, target stable ID u32 |
+| 11 | PATTERN_BEGIN | Host | kind u8, rows u8, channels u8, entry u8, application ID u32, context stamp, tempo, sparse count or target mode u32, target stable ID u32 |
 | 12 | PATTERN_COMMIT | Host | complete-object hash u32 |
 | 13 | PATTERN_READ | Host | expected context stamp, view u8 |
 | 14 | PATTERN_QUERY | Host | application target ID u32, zero for coherent current state |
@@ -199,8 +199,28 @@ returns Busy during unsettled reconciliation.
 Kind values are 0 publication, 1 full preview, 2 sparse preview and 3 prepared
 target. Publication, full preview, prepared target and full readback use
 exactly 32 rows, 1–8 channels and implicit count rows × channels. Only
-publication may carry a nonzero tempo. A target carries a nonzero target
-stable ID and entry zero.
+publication may carry a tempo. Target uses the same word for activation
+intent. Zero selects the existing Playing/Paused workflow. One explicitly
+requests activation while Stopped. All other Target values are rejected.
+Targets carry a nonzero stable ID from the retained working Tune and entry
+zero. BTX validates the ID against its Tune and projects the complete draft
+with the current instrument map. Both Target modes use the dimension and
+cell hash without a tempo field.
+
+Stopped activation requires a retained Tune, settled editor data, an idle
+handoff and the exact activation, Pattern and edit base at BEGIN and
+COMMIT. The receiver rejects a transport-mode mismatch. A late zero-mode
+request cannot activate after STOP. COMMIT readiness means queued work.
+Phase 7 confirms activation with tick, sample and entry all zero because
+there is no playback occurrence. The next explicit START uses row zero.
+The existing occurrence, state query and contextual readback reconcile
+editor ownership. Activation leaves POS and the saved checkpoint intact.
+
+This is an opt-in extension of the existing USB 2.1 Target layout. Existing
+hosts send zero and retain their existing behavior. Earlier firmware
+rejects mode one at BEGIN with Dimensions. The updated host retains the
+old active editor context on that rejection. No negotiation or retry using
+a different mode is required.
 Other kinds set target stable ID and entry to zero. Sparse preview uses zero
 rows/channels, a u16 count in the low half of the tempo field and zero upper
 half. The sparse base revision must still match at COMMIT. A prepared target

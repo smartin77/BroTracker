@@ -15,6 +15,8 @@ constexpr unsigned kBlockStorage = 18 + 5 * kCellsPerBlock;
 static_assert(kBlockStorage <= Bulk::kPayload);
 
 enum class Kind : uint8_t { Publication, Preview, Sparse, Target };
+// Explicit opt-in in the Target variant's otherwise zero mode word.
+constexpr uint32_t kActivateStopped = 1;
 
 struct Context {
     uint32_t activation = 0, pattern = 0, revision = 0;
@@ -30,6 +32,7 @@ struct Begin {
     Kind kind = Kind::Publication;
     uint16_t count = 0; // Sparse count. Full transfers derive count from geometry.
     uint8_t rows = 0, channels = 0, entry = 0;
+    bool ActivatesStopped() const noexcept { return kind == Kind::Target && tempo == kActivateStopped; }
 };
 
 // Payload scratch is borrowed from an existing transfer slot. The frame view
@@ -118,6 +121,7 @@ public:
     RequestId request() const noexcept { return request_; }
     uint32_t identity() const noexcept { return begin_.identity; }
     Kind kind() const noexcept { return begin_.kind; }
+    bool ActivatesStopped() const noexcept { return begin_.ActivatesStopped(); }
     bool Owns(const Frame& frame) const noexcept {
         return request_ && frame.request == request_ && frame.epoch == epoch_;
     }

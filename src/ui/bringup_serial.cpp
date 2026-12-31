@@ -3303,6 +3303,7 @@ bool BringUpSerial::ServiceBinaryPublication(uint32_t now) {
             begin.kind = Kind::Target;
             begin.target_pattern = pattern_target_.Request().pattern;
             begin.entry = uint8_t(pattern_target_.Entry());
+            if (binary_stopped_target_) begin.tempo = kActivateStopped;
         } else if (preview) {
             begin.kind = sparse ? Kind::Sparse : Kind::Preview;
             if (sparse) {
@@ -3984,14 +3985,15 @@ bool BringUpSerial::PreparePatternTarget(const BroTracker::PatternActivation& ac
 }
 
 bool BringUpSerial::StartPatternTarget(const BroTracker::PatternActivation& activation,std::uint32_t pattern,unsigned entry,
-                                      const BroTracker::RealtimePattern& draft,std::uint32_t now) {
+                                      const BroTracker::RealtimePattern& draft,std::uint32_t now,bool stopped) {
     if(bulk_->UsesBinaryUsb() && (draft.active_rows!=32 || entry)) return false;
     const auto* state=pattern_target_.State();
-    if(!pattern_target_.Matches(activation) || (!Playing() && !Paused()) || TransportPending() ||
+    if(!pattern_target_.Matches(activation) || (!stopped && !Playing() && !Paused()) || TransportPending() ||
        PublicationBusy() || FilePending() || BttLoading() || BttSaveInProgress() || exit_requested_) return false;
     const auto used=std::max(publication_.LastIdentity(),pattern_target_.HighWater());
     if(used==UINT32_MAX || !state->next) return false;
     if(!pattern_target_.Begin(std::max(state->next,used+1),pattern,entry,draft,now)) return false;
+    binary_stopped_target_=stopped;
     next_fresh_=false; next_refresh_=true;
     return true;
 }
@@ -4210,9 +4212,13 @@ bool BringUpSerial::PrepareTunePatternTarget(std::uint32_t pattern,const LocalPa
     if(tune_target_.request && (prior.phase==Phase::Sending || prior.phase==Phase::Receiving ||
        prior.phase==Phase::Submitted || prior.phase==Phase::Unknown ||
        (prior.phase==Phase::Accepted && state->pending!=tune_target_.request))) return false;
+    const bool stopped=Stopped();
+    if(stopped && (!bulk_->UsesBinaryUsb() || pattern==tune_activation_.pattern ||
+       state->pending || state->pending_edit || !preview_.VerifiedWorking() ||
+       !BroTracker::SamePattern(*preview_.VerifiedWorking(),*editor.Draft()))) return false;
     BroTracker::RealtimePattern draft;
     if(!ReadTuneTarget(pattern,draft) ||
-       !StartPatternTarget(tune_activation_.activation,pattern,0,draft,now)) return false;
+       !StartPatternTarget(tune_activation_.activation,pattern,0,draft,now,stopped)) return false;
     if(state->pending && state->pending==tune_target_.request) tune_pending_=tune_target_;
     tune_target_={pattern_target_.Request().request,pattern,btt_working_.PatternRevision(pattern)};
     if(selected) *selected=draft;

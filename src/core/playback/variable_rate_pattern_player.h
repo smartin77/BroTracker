@@ -277,7 +277,7 @@ namespace BroTracker
         }
         bool HasPendingWorkingPattern() const noexcept { return preview_slot_ != kNoSlot; }
 
-        enum class PreparationKind { Working, Target, Publication };
+        enum class PreparationKind { Working, Target, Publication, StoppedTarget };
         struct ValidationSnapshot {
             const VariableRatePatternPlayer* owner;
             std::uint64_t revision, first_row, origin;
@@ -333,7 +333,12 @@ namespace BroTracker
                 return VariableRatePatternPlayerStatus::StalePreparation;
             if (prepared.result != VariableRatePatternPlayerStatus::Success) return prepared.result;
             const auto& pattern = *prepared.pattern;
-            if (prepared.kind == PreparationKind::Target) {
+            if (prepared.kind == PreparationKind::StoppedTarget) {
+                if (transport_ != VariableRatePatternTransportState::Stopped)
+                    return VariableRatePatternPlayerStatus::StalePreparation;
+                ActivePattern() = pattern;
+                ++validation_revision_;
+            } else if (prepared.kind == PreparationKind::Target) {
                 ++validation_revision_;
                 if (!HasPendingPatternTransition()) target_slot_ = FreePatternSlot();
                 patterns_[target_slot_] = pattern;
@@ -832,11 +837,14 @@ namespace BroTracker
             result.entry = entry;
             if (!s.configured) return result;
             result.result = Status::InvalidTransportState;
-            if ((kind == PreparationKind::Target && s.transport == Transport::Stopped) ||
+            if ((kind == PreparationKind::StoppedTarget && (s.transport != Transport::Stopped || s.preview || s.target)) ||
+                (kind == PreparationKind::Target && s.transport == Transport::Stopped) ||
                 (kind == PreparationKind::Publication && (s.transport == Transport::Playing || s.target)))
                 return result;
 
             result.result = Status::InvalidDimensions;
+            if (kind == PreparationKind::StoppedTarget &&
+                (entry != 0 || candidate.active_rows != kFixedPatternRows)) return result;
             if (kind == PreparationKind::Target) {
 #ifdef BROTRACKER_FIXED_PATTERN_PLAYBACK
                 if (entry != 0) return result;
