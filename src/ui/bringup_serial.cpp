@@ -4177,13 +4177,11 @@ bool BringUpSerial::SyncTuneActivation(LocalPatternEditor& editor,std::uint32_t 
         view.telemetry_available=true;
         view.position.rows=working->active_rows;
         view.position.channels=working->active_channels;
-        const auto display=ResolvePatternDisplay(view);
-        const auto page=display.playback_highlight?display.first_row:occurrence.entry;
         const auto cursor=editor.Cursor();
         editor.ResetContext(true);
         editor.Sync(view);
         if(!editor.Ready()) return false;
-        editor.RestorePageCursor(cursor,page);
+        editor.RestoreCursor(cursor);
         observed_editor_=*editor.Draft(); editor_seen_=true;
         if(tune_target_.request==occurrence.target.request) tune_target_={};
         if(tune_pending_.request==occurrence.target.request) tune_pending_={};
@@ -4200,7 +4198,7 @@ bool BringUpSerial::SyncTuneActivation(LocalPatternEditor& editor,std::uint32_t 
     return true;
 }
 
-bool BringUpSerial::PrepareTunePatternTarget(std::uint32_t pattern,unsigned entry,const LocalPatternEditor& editor,
+bool BringUpSerial::PrepareTunePatternTarget(std::uint32_t pattern,const LocalPatternEditor& editor,
                                              std::uint32_t now,BroTracker::RealtimePattern* selected) {
     if(!TuneEditorOwnsActivation() || UserActionsBlocked() || editor.Locked() || !editor.Ready() ||
        !BroTracker::SamePattern(observed_editor_,*editor.Draft())) return false;
@@ -4214,7 +4212,7 @@ bool BringUpSerial::PrepareTunePatternTarget(std::uint32_t pattern,unsigned entr
        (prior.phase==Phase::Accepted && state->pending!=tune_target_.request))) return false;
     BroTracker::RealtimePattern draft;
     if(!ReadTuneTarget(pattern,draft) ||
-       !StartPatternTarget(tune_activation_.activation,pattern,entry,draft,now)) return false;
+       !StartPatternTarget(tune_activation_.activation,pattern,0,draft,now)) return false;
     if(state->pending && state->pending==tune_target_.request) tune_pending_=tune_target_;
     tune_target_={pattern_target_.Request().request,pattern,btt_working_.PatternRevision(pattern)};
     if(selected) *selected=draft;

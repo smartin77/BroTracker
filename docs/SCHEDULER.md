@@ -226,11 +226,14 @@ and D0054. At the end of the active Pattern, the latest successfully accepted
 compatible target takes precedence. If a newer selection is still being
 prepared, the prior accepted compatible target can commit. Otherwise the
 active Pattern loops. The realtime callback never waits for BTX or USB.
+Step 8D.0 removes host Pattern pages and page-relative entry selection.
+The compatible target entry field still carries zero for native BTX.
 [D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns)
 
 The existing musical tick cursor owns the global timeline, with four rows per
-quarter note and 96 ticks per row. The variable-rate player derives local row
-and loop from the absolute activation row and the selected entry row. Row
+quarter note and 96 ticks per row. The variable-length diagnostic player
+derives local row and loop from the absolute activation row and the selected
+entry row. Row
 interpretation uses the local position with the cursor's original tick and sample.
 Pause retains the mapping and target. Continue replays the reported row start.
 Replaying an already consumed wrap preserves the pending transition.

@@ -10,12 +10,10 @@
 enum class EditField { Note, Instrument };
 using LocalNoteOffTiming = BroTracker::NoteOffTiming; // Compatibility name, core metadata only.
 enum class EditorAction { None, Up, Down, Left, Right, NextChannel, PreviousChannel, Increment,
-    Decrement, NoteOff, Clear, Restore, SetValue, Undo, Redo, PreviousBeat, NextBeat, AssignInstrument, CancelInstrumentSelection, PreviousPage, NextPage };
+    Decrement, NoteOff, Clear, Restore, SetValue, Undo, Redo, PreviousBeat, NextBeat, AssignInstrument, CancelInstrumentSelection };
 
 inline const char* TraceEditorActionName(EditorAction action) {
     switch(action){
-    case EditorAction::PreviousPage:return "PreviousPage";
-    case EditorAction::NextPage:return "NextPage";
     case EditorAction::None:return "None";
     case EditorAction::Up:return "Up";
     case EditorAction::Down:return "Down";
@@ -50,7 +48,7 @@ class LocalPatternEditor
 public:
     void Sync(const std::optional<LivePlaybackView>& live) noexcept
     {
-        if (!live) { ClearCaptured(); FollowPlaybackPage(); instrument_cycle_empty_=false; ready_=false; locked_=false; playing_=false; ChangePage(0); baseline_={}; draft_={}; return; }
+        if (!live) { ClearCaptured(); ++context_revision_; instrument_cycle_empty_=false; ready_=false; locked_=false; playing_=false; baseline_={}; draft_={}; return; }
         if (ready_) { ObservePlayback(live); return; }
         const auto display = ResolvePatternDisplay(live);
         if (!display.device_pattern) return;
@@ -89,20 +87,8 @@ public:
     bool Ready() const noexcept { return ready_; }
     bool SelectHeader(unsigned channel) noexcept {if(!ready_ || channel>=draft_.active_channels) return false;cursor_.channel=channel;cursor_.header=true;cursor_.row=0;return true;}
     const EditCursor& Cursor() const noexcept { return cursor_; }
-    unsigned PageStart() const noexcept { return first_row_; }
-    std::uint32_t PageRevision() const noexcept { return page_revision_; }
+    std::uint32_t ContextRevision() const noexcept { return context_revision_; }
     bool Playing() const noexcept { return playing_; }
-    // Presentation only; never edits music, saved playback continuation or transport.
-    bool SelectPage(bool forward) noexcept {
-        if(!ready_ || playing_) return false;
-        const auto next = forward ? first_row_ + PatternGrid::visible_rows :
-            (first_row_ >= PatternGrid::visible_rows ? first_row_ - PatternGrid::visible_rows : first_row_);
-        if(next >= draft_.active_rows || next == first_row_) return false;
-        const auto screen_row = cursor_.row % PatternGrid::visible_rows;
-        ChangePage(next);
-        if(!cursor_.header) cursor_.row = std::min(next + screen_row,unsigned(draft_.active_rows)-1);
-        return true;
-    }
     void RestoreCursor(EditCursor cursor) noexcept {
         if(!ready_)return;
         const auto rows=draft_.active_rows; // Validate stored context against data, independently of viewport.
@@ -110,32 +96,7 @@ public:
         cursor.channel=cursor.channel<draft_.active_channels?cursor.channel:draft_.active_channels-1;
         if(cursor.field!=EditField::Note && cursor.field!=EditField::Instrument)cursor.field=EditField::Note;
         if(cursor.header)cursor.row=0;
-        if (UsesPlayingPage()) {
-            if (!cursor.header) cursor.row = first_row_ + cursor.row % PatternGrid::visible_rows;
-            cursor_ = cursor;
-            return;
-        }
         cursor_=cursor;
-        ChangePage((cursor.row / PatternGrid::visible_rows) * PatternGrid::visible_rows);
-    }
-    bool BrowsePlayingPage(unsigned first_row) noexcept {
-        if(!ready_ || !UsesPlayingPage() || first_row>=draft_.active_rows ||
-           first_row%PatternGrid::visible_rows || first_row==first_row_) return false;
-        browse_playing_page_=true;
-        RestorePageCursor(cursor_,first_row);
-        return true;
-    }
-    void FollowPlaybackPage() noexcept { browse_playing_page_=false; }
-    // A verified activation supplies the destination page independently of
-    // the source cursor's absolute row and of playback highlighting.
-    void RestorePageCursor(EditCursor cursor,unsigned first_row) noexcept {
-        if(!ready_ || first_row>=draft_.active_rows || first_row%PatternGrid::visible_rows) return;
-        const auto relative=cursor.row%PatternGrid::visible_rows;
-        cursor.row=cursor.header?0:std::min(first_row+relative,unsigned(draft_.active_rows)-1);
-        cursor.channel=std::min(cursor.channel,unsigned(draft_.active_channels)-1);
-        if(cursor.field!=EditField::Note && cursor.field!=EditField::Instrument) cursor.field=EditField::Note;
-        cursor_=cursor;
-        ChangePage(first_row);
     }
     const BroTracker::RealtimePattern* Draft() const noexcept { return ready_ ? &draft_ : nullptr; }
     std::optional<LocalNoteOffTiming> OffTiming(unsigned row, unsigned channel) const noexcept
@@ -156,8 +117,8 @@ public:
     // Clear edit/history context; file Load can retain the current cursor for Sync to clamp.
     void ResetContext(bool retain_cursor=false) noexcept {
         ClearCaptured();
-        FollowPlaybackPage();
-        instrument_cycle_empty_=false; ready_=locked_=playing_=false; ChangePage(0); baseline_={}; draft_={}; if(!retain_cursor)cursor_={}; history_.Clear();
+        ++context_revision_;
+        instrument_cycle_empty_=false; ready_=locked_=playing_=false; baseline_={}; draft_={}; if(!retain_cursor)cursor_={}; history_.Clear();
     }
     bool CanUndo() const noexcept { return ready_ && !locked_ && history_.CanUndo(); }
     bool CanRedo() const noexcept { return ready_ && !locked_ && history_.CanRedo(); }
@@ -173,11 +134,7 @@ public:
             target.channel>=draft_.active_channels || instrument>kEditableInstrumentMaximum ||
             (target.field==EditField::Instrument && draft_.cells[target.row][target.channel].note==NOTE_OFF))return false;
         const auto previous=cursor_;cursor_=target;
-        if (Apply(EditorAction::AssignInstrument, instrument)) {
-            // The assignment targets the captured cell even if playback moved pages.
-            if (UsesPlayingPage()) RestoreCursor(target);
-            return true;
-        }
+        if (Apply(EditorAction::AssignInstrument, instrument)) return true;
         cursor_=previous;return false;
     }
     // Visit rollback restores the raw reference, including 0xff (inherit).
@@ -234,19 +191,17 @@ private:
     bool ApplyImpl(EditorAction action, unsigned value) noexcept
     {
         if (!ready_) return false;
-        if (locked_ && action != EditorAction::PreviousPage && action != EditorAction::NextPage && action != EditorAction::Up && action != EditorAction::Down &&
+        if (locked_ && action != EditorAction::Up && action != EditorAction::Down &&
             action != EditorAction::PreviousBeat && action != EditorAction::NextBeat &&
             action != EditorAction::Left && action != EditorAction::Right &&
             action != EditorAction::NextChannel && action != EditorAction::PreviousChannel) return false;
         auto next = cursor_;
         switch (action)
         {
-        case EditorAction::PreviousPage: return SelectPage(false);
-        case EditorAction::NextPage: return SelectPage(true);
         case EditorAction::Up:
             if (next.header) return false;
-            if (UsesPlayingPage()) {
-                next.row = next.row == first_row_ ? first_row_ + PatternGrid::visible_rows - 1 : next.row - 1;
+            if (WrapPlayingRows()) {
+                next.row = next.row == 0 ? draft_.active_rows - 1 : next.row - 1;
             } else if (!next.row) {
                 next.header = true;
             } else {
@@ -256,23 +211,22 @@ private:
         case EditorAction::Down:
             if (next.header) {
                 next.header = false;
-                next.row = UsesPlayingPage() ? first_row_ : 0;
-            } else if (UsesPlayingPage()) {
-                next.row = next.row + 1 == first_row_ + PatternGrid::visible_rows ? first_row_ : next.row + 1;
+                next.row = 0;
+            } else if (WrapPlayingRows()) {
+                next.row = next.row + 1 == draft_.active_rows ? 0 : next.row + 1;
             } else {
                 if (next.row + 1 >= draft_.active_rows) return false;
                 ++next.row;
             }
             break;
         case EditorAction::PreviousBeat: case EditorAction::NextBeat: {
-            const unsigned first = UsesPlayingPage() ? first_row_ : 0;
             if (next.header) {
                 if (action == EditorAction::PreviousBeat) return false;
                 next.header = false;
-                next.row = first;
+                next.row = 0;
                 break;
             }
-            if (next.row == first && action == EditorAction::PreviousBeat) {
+            if (next.row == 0 && action == EditorAction::PreviousBeat) {
                 next.header = true;
                 next.row = 0;
                 break;
@@ -390,35 +344,18 @@ private:
         default: return false;
         }
         cursor_ = next;
-        if(!playing_ && !cursor_.header) ChangePage((cursor_.row / PatternGrid::visible_rows) * PatternGrid::visible_rows);
         return true;
     }
 private:
-    bool UsesPlayingPage() const noexcept {
-        return playing_ && (draft_.active_rows == 32 || draft_.active_rows == 64);
-    }
-    void ChangePage(unsigned first_row) noexcept {
-        if(first_row_ == first_row) return;
-        first_row_ = first_row; ++page_revision_; instrument_cycle_empty_=false;
+    bool WrapPlayingRows() const noexcept {
+        return playing_ && (draft_.active_rows == PatternGrid::visible_rows);
     }
     void ObservePlayback(const std::optional<LivePlaybackView>& live) noexcept {
         playing_ = live && (live->device_playing ||
             (live->telemetry_available && live->position.running && !live->position.paused));
-        if(!playing_) { FollowPlaybackPage(); return; }
-        if(browse_playing_page_) return;
-        const auto display=ResolvePatternDisplay(live);
-        // Follow only validated, fresh telemetry for this same selected Pattern.
-        if(!display.playback_highlight || !display.device_pattern ||
-            display.rows!=draft_.active_rows || display.channels!=draft_.active_channels) return;
-        const auto page=(display.row / PatternGrid::visible_rows)*PatternGrid::visible_rows;
-        if(page==first_row_) return;
-        const auto screen_row=cursor_.row % PatternGrid::visible_rows;
-        ChangePage(page);
-        if(!cursor_.header) cursor_.row=std::min(page+screen_row,unsigned(draft_.active_rows)-1);
     }
-    unsigned first_row_=0;
-    std::uint32_t page_revision_=0;
-    bool playing_=false,browse_playing_page_=false;
+    std::uint32_t context_revision_=0;
+    bool playing_=false;
     // Input interaction only: an empty reached by cycling is not fresh field entry.
     bool collection_supported_=false,collection_known_=false;unsigned collection_count_=0;
     bool instrument_cycle_empty_ = false;

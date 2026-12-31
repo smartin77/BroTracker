@@ -46,8 +46,9 @@ Production Teensy and BTX use binary-only USB application protocol 2.1 over CDC.
 It includes priority STOP handling under device TX backpressure. BTX supports
 contextual checkpoints and checked same-boot session recovery. Production accepts exactly 32 rows per
 Pattern and requires BTT v2 for Tune playback and authoring. Offline tools can
-validate and migrate BTT v1 files. Paging removal is deferred to later Step 8 work. Complete Tune
-sequencing, seamless mode changes and Sample slicing remain future work.
+validate and migrate BTT v1 files. Native BTX shows one 32-row view per Pattern
+and numeric PAT labels. Complete Tune sequencing, seamless mode changes and
+Sample slicing remain future work.
 See [BTX controls](docs/BTX_CONTROLS.md), [native file formats](docs/FILE_FORMATS.md)
 and the [development checklist](docs/TODO_LIST.md). The [Teensy resource report](docs/TEENSY_RESOURCE_OPTIMIZATION_REPORT.md) records the completed eight-channel, PSRAM-free Step 7 baseline and qualification.
 

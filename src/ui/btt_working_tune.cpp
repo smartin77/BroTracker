@@ -8,7 +8,7 @@ namespace BroTracker {
 bool BttWorkingTune::TransitionPattern(uint32_t id,const uint32_t* slots,unsigned count,RealtimePattern& out) const {
     btt::Pattern pattern;
     if(ReadPattern(id,pattern)!=btt::Result::Ok ||
-       (pattern.rows!=32 && pattern.rows!=64) || !pattern.channels ||
+       pattern.rows!=btt::kNativeRows || !pattern.channels ||
        pattern.channels>kRealtimePatternChannelCapacity) return false;
     out={};
     out.active_rows=pattern.rows;

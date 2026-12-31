@@ -1869,6 +1869,9 @@ decision does not adopt an external format's FX encoding or combination rules.
 
 ### Approved navigation and playback intent
 
+Historical mixed-length design. For the native 32-row implementation and
+removed page selection, see [D0063](#d0063---fixed-32-row-native-patterns).
+
 The owner-approved [Pattern navigation/playback contract](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented)
 is the canonical UI specification: fixed 32-row pages, independent edit/playback
 positions, state-specific arrows and PgUp/PgDn, one pending Pattern target with
@@ -2205,16 +2208,16 @@ scheduling and navigation paging remain as implemented.
 
 ## D0063 - Fixed 32-row native Patterns
 
-All native Patterns will contain exactly 32 stored rows. Project and Tune
-share this fixed geometry. Future implementation stages remove variable
-stored length and Pattern paging from native authoring and playback.
+All native Patterns contain exactly 32 stored rows. Project and Tune
+share this fixed geometry.
 Future playback-flow FX such as Pattern Break provide shorter effective
 playback. Native BTT v2 storage and production runtime admission use exactly
 32 rows. Production loading requires BTT v2. Complete Pattern transfers use
 entry row zero. Step 8B uses a fixed playback cycle and removes stored
 production entry offsets. Step 8C reserves 32 rows per production
 Pattern buffer and retains all three playback slots. Legacy codec limits
-and recovery reads remain available. BTX paging remains later Step 8 work.
+and recovery reads remain available. Step 8D.0 removes BTX Pattern paging
+and a/b suffixes. Step 8E owns final navigation and shortcut reassignment.
 
 At four rows per quarter note, a Pattern spans two bars in 4/4. The geometry
 supports sequencer-oriented composition and realtime editing, with reusable
@@ -2242,7 +2245,9 @@ existing playback-mode colors only while the displayed Pattern is actually
 playing. An uncommitted browsed or accepted target has no playing inversion.
 Both highlights are 20 logical pixels high and vertically centered, with two
 logical pixels of the original header background at the top and bottom.
-Remove page suffixes when fixed-32 navigation is implemented.
+The native header displays a one-based Pattern-list index such as `PAT:01`.
+Each native Pattern corresponds to one 32-row editor view. Stable Pattern
+IDs and Tune order positions retain their existing meanings.
 
 ### BTT and migration
 

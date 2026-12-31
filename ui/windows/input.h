@@ -45,9 +45,9 @@ inline BringUpAction MapWindowsInstrumentAction(const SDL_Event& event,BroTracke
 inline bool MapWindowsPublish(const SDL_Event&) {return false;}
 inline BringUpSerial::FileAction MapWindowsFile(const SDL_Event&) {return BringUpSerial::FileAction::None;}
 inline PatternNavigation MapWindowsPatternNavigation(SDL_Keycode key,SDL_Keymod modifiers) noexcept {
-    if((modifiers&(KMOD_CTRL|KMOD_ALT|KMOD_GUI)) || (key!=SDLK_PAGEUP && key!=SDLK_PAGEDOWN))
+    if((modifiers&(KMOD_CTRL|KMOD_ALT|KMOD_GUI|KMOD_SHIFT)) || (key!=SDLK_PAGEUP && key!=SDLK_PAGEDOWN))
         return PatternNavigation::None;
-    return PatternNavigationDirection(key==SDLK_PAGEDOWN,(modifiers&KMOD_SHIFT)!=0);
+    return PatternNavigationDirection(key==SDLK_PAGEDOWN);
 }
 constexpr unsigned kWindowsPatternModifiers=KMOD_SHIFT|KMOD_ALT|KMOD_CTRL|KMOD_GUI;
 inline bool EndsWindowsPatternNavigation(const SDL_Event& event,SDL_Keycode key,unsigned modifiers) noexcept {
@@ -81,8 +81,6 @@ inline EditorAction MapWindowsEditorAction(const SDL_Event& event) {
     case SDLK_DOWN: return EditorAction::Down;
     case SDLK_LEFT: return EditorAction::Left;
     case SDLK_RIGHT: return EditorAction::Right;
-    case SDLK_PAGEUP: return EditorAction::PreviousPage;
-    case SDLK_PAGEDOWN: return EditorAction::NextPage;
     case SDLK_o: return EditorAction::NoteOff;
     case SDLK_DELETE: return EditorAction::Clear;
     default: return EditorAction::None;
@@ -96,7 +94,7 @@ public:
         for(unsigned i=0;i<5;++i) if(pressed_[i]) blocked_[i]=true;
     }
     bool Handle(const SDL_Event& event, std::uint32_t now, LocalPatternEditor& editor) noexcept {
-        ObservePage(editor);
+        ObserveEditorContext(editor);
         if(!editor.Ready() || (editor.Locked() && !navigation_.Active()) || MapWindowsPublish(event)) Cancel();
         if(event.type==SDL_QUIT) { Cancel(); return false; }
         if(event.type==SDL_WINDOWEVENT) {
@@ -131,7 +129,7 @@ public:
         return true;
     }
     void Tick(std::uint32_t now, SDL_Keymod modifiers, LocalPatternEditor& editor) noexcept {
-        ObservePage(editor);
+        ObserveEditorContext(editor);
         const auto mods=std::uint16_t(modifiers & (KMOD_CTRL|KMOD_ALT|KMOD_GUI|KMOD_SHIFT));
         if(mods!=modifiers_) { Cancel(); modifiers_=mods; }
         if(!focused_ || !editor.Ready()) { Cancel(); return; }
@@ -140,13 +138,13 @@ public:
         else repeat_.Tick(now,true,editor);
     }
 private:
-    void ObservePage(const LocalPatternEditor& editor) noexcept {
-        if(page_revision_!=editor.PageRevision()) {
+    void ObserveEditorContext(const LocalPatternEditor& editor) noexcept {
+        if(context_revision_!=editor.ContextRevision()) {
             if(value_active_) Cancel();
-            page_revision_=editor.PageRevision();
+            context_revision_=editor.ContextRevision();
         }
     }
-    std::uint32_t page_revision_=0;
+    std::uint32_t context_revision_=0;
     bool value_active_=false;
     static int Index(SDL_Keycode key) noexcept {
         switch(key) {

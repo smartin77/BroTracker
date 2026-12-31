@@ -1212,7 +1212,6 @@ void BringUpControls::ObserveEditor(LocalPatternEditor& editor) {
     if(!serial_.Playing()) {
         EndPatternNavigation();
         pattern_browse_.reset();
-        editor_->FollowPlaybackPage();
         return;
     }
     if(!serial_.TuneEditorOwnsActivation() || serial_.UserActionsBlocked()) {
@@ -1241,7 +1240,7 @@ void BringUpControls::ObserveEditor(LocalPatternEditor& editor) {
     if(state->pending && current) {
         PatternBrowse accepted;
         if(serial_.ReadTuneTarget(state->pending_pattern,accepted.snapshot.pattern)) {
-            accepted.page={state->pending_pattern,state->entry};
+            accepted.pattern=state->pending_pattern;
             accepted.origin=*current;
             accepted.request=state->pending;
             accepted.snapshot.version=2;
@@ -1250,52 +1249,33 @@ void BringUpControls::ObserveEditor(LocalPatternEditor& editor) {
             pattern_browse_=std::move(accepted);
         }
     }
-    if(!pattern_browse_) editor_->FollowPlaybackPage();
 }
 
-PatternPage BringUpControls::DisplayedPatternPage() const {
-    if(pattern_browse_) return pattern_browse_->page;
+std::uint32_t BringUpControls::DisplayedPattern() const {
+    if(pattern_browse_) return pattern_browse_->pattern;
     const auto owned=serial_.OwnedTunePattern();
-    return {owned?owned:serial_.BttPatternId(),editor_?editor_->PageStart():0};
+    return owned ? owned : serial_.BttPatternId();
 }
 
 bool BringUpControls::NavigatePattern(PatternNavigation action,std::uint32_t now) {
     if(action==PatternNavigation::None || !editor_ || !editor_->Ready() || PatternInputBlocked() ||
-       serial_.UserActionsBlocked()) return false;
-    const bool page=action==PatternNavigation::PreviousPage || action==PatternNavigation::NextPage;
-    const bool forward=action==PatternNavigation::NextPage || action==PatternNavigation::NextPattern;
-    if(!serial_.Playing()) return !pattern_browse_ && !page && editor_->SelectPage(forward);
-    if(!serial_.TuneEditorOwnsActivation() || !serial_.WorkingTune().Ready()) return false;
-
-    auto displayed=DisplayedPatternPage();
-    const auto* state=serial_.PatternTarget().State();
-    const bool page_of_pending=page && state && state->pending;
-    if(page_of_pending && !pattern_browse_) displayed={state->pending_pattern,state->entry};
+       serial_.UserActionsBlocked() || !serial_.Playing() ||
+       !serial_.TuneEditorOwnsActivation() || !serial_.WorkingTune().Ready()) return false;
     const auto& tune=serial_.WorkingTune();
-    const auto rows=[&](std::uint32_t id) {
-        btt::Pattern p;
-        return tune.ReadPattern(id,p)==btt::Result::Ok?unsigned(p.rows):0;
-    };
-    std::optional<PatternPage> next;
-    if(!page) {
-        next=AdjacentPatternPage(tune.PatternList(),displayed,forward,rows);
-    } else if(rows(displayed.pattern)==64 && displayed.first_row==(forward?0u:32u)) {
-        next=PatternPage{displayed.pattern,forward?32u:0u};
-    }
-    if(!next) return false;
-    if(!pattern_browse_ && !page_of_pending && next->pattern==serial_.OwnedTunePattern()) {
-        if(!editor_->BrowsePlayingPage(next->first_row)) return false;
-        temporary_playback_page_=page;
-        return true;
-    }
+    const auto& patterns=tune.PatternList();
+    const auto current=std::find(patterns.begin(),patterns.end(),DisplayedPattern());
+    if(current==patterns.end()) return false;
+    const bool forward=action==PatternNavigation::NextPattern;
+    if((forward && current+1==patterns.end()) || (!forward && current==patterns.begin())) return false;
+    const auto next=*(forward ? current+1 : current-1);
 
     serial_.SyncEditor(*editor_,now);
     const auto origin=serial_.PatternTarget().Activation();
     if(!origin) return false;
     PatternBrowse browse;
-    if(!serial_.PrepareTunePatternTarget(next->pattern,next->first_row,*editor_,now,&browse.snapshot.pattern))
+    if(!serial_.PrepareTunePatternTarget(next,*editor_,now,&browse.snapshot.pattern))
         return false;
-    browse.page=*next;
+    browse.pattern=next;
     browse.origin=*origin;
     browse.request=serial_.PatternTarget().Request().request;
     browse.snapshot.version=2;
@@ -1315,8 +1295,6 @@ void BringUpControls::BeginPatternNavigation(PatternNavigation action,std::uint3
 
 void BringUpControls::EndPatternNavigation() noexcept {
     held_pattern_navigation_=PatternNavigation::None;
-    if(temporary_playback_page_ && editor_) editor_->FollowPlaybackPage();
-    temporary_playback_page_=false;
 }
 
 void BringUpControls::DescribePattern(HostPanelInformation& panel) const {
@@ -1324,7 +1302,7 @@ void BringUpControls::DescribePattern(HostPanelInformation& panel) const {
     const auto& tune=serial_.WorkingTune();
     if(!tune.Ready()) return;
     const auto& patterns=tune.PatternList();
-    const auto displayed=std::find(patterns.begin(),patterns.end(),DisplayedPatternPage().pattern);
+    const auto displayed=std::find(patterns.begin(),patterns.end(),DisplayedPattern());
     if(displayed!=patterns.end()) {
         panel.btt_pattern_id=static_cast<unsigned>(displayed-patterns.begin()+1);
         panel.btt_displayed_pattern=*displayed;
@@ -1334,5 +1312,4 @@ void BringUpControls::DescribePattern(HostPanelInformation& panel) const {
     for(auto count=patterns.size();count>=10;count/=10) ++digits;
     panel.btt_pattern_digits=std::max(2u,digits);
     panel.browsed_pattern=BrowsedPattern();
-    if(pattern_browse_) panel.browsed_page=pattern_browse_->page.first_row;
 }

@@ -138,8 +138,9 @@ and ownership workflows. Deploy matching artifacts.
 8. Step 8A enforces fixed-32 production admission under D0063. Step 8B
    simplifies cycle mapping and entry handling in the production player.
    Step 8C reduces production Pattern buffers to 32 rows while retaining
-   three playback slots. Later Step 8 work removes BTX paging and page
-   suffixes. Preserve four rows per quarter note and 384 PPQ. Remeasure
+   three playback slots. Step 8D.0 removes BTX Pattern paging and a/b
+   suffixes. Step 8E owns final navigation and shortcut reassignment.
+   Preserve four rows per quarter note and 384 PPQ. Remeasure
    linked memory and callback costs for final Step 8 qualification. LPB,
    wider channels and optional PSRAM remain separate.
 9. Implement MOD parsing and conversion exclusively in BTX. Convert each
@@ -167,11 +168,10 @@ and ownership workflows. Deploy matching artifacts.
 
 ### Pattern paging: next implementation
 
-Follow the [approved navigation/playback contract and mode table](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented).
-The full contract remains intended behavior. The same-Pattern foundation below is
-implemented with automated coverage and owner-confirmed physical acceptance
-of single-Pattern paging and editing.
-See the [implementation report](../_backyard/pattern-paging/REPORT.md).
+Step 8D.0 removed native BTX Pattern paging and page suffixes. Follow the
+[current mode table](UI_SCREEN_MAP.md#mode-table) for PAT behavior. The
+[historical report](../_backyard/pattern-paging/REPORT.md) records the
+previous paging implementation. Step 8E owns final navigation.
 
 * [ ] In the fixed-32 architecture, make PgUp/PgDn navigate between Patterns
   during STOP as well as playback. Preserve D0054 Pause/Continue behavior.
@@ -182,10 +182,9 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
   The root cause is unconfirmed.
 * [ ] Tune playback: PgUp/PgDn browses distinct POS entries, including duplicate
   Pattern references, changing display only. Keep the browsing view after release
-  and internal page boundaries; restore now-playing POS/page at actual next-POS
+  and restore now-playing POS at the actual next-POS
   transition. Further browsing updates view without changing playback.
 * [ ] Qualify physical R2 and both approved handheld direction mappings.
-* [ ] Physically qualify legacy target entry pages during accelerated browsing.
 * [ ] Qualify displayed POS separate from authoritative TUN playback context
   when TUN playback is implemented.
 
@@ -243,7 +242,7 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
 ### Later Pattern proposals
 
 * [ ] Assess a separate explicit Play Page action; do not conflate it with entry
-  at the selected page during Pattern switching.
+  at row zero during native Pattern switching.
 * [ ] Design/qualify deferred Live mode for seamless realtime Pattern selection/
   reordering in live arrangement. Ordinary Tune POS browsing is display-only.
 * [ ] Preserve 16-row legacy files for offline recovery. Defer conversion until

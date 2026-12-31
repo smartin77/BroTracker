@@ -51,9 +51,7 @@ size against the current usable bounds.
 | Visible action | Windows | Handheld |
 |---|---|---|
 | Move between rows (Playing wraps within the displayed Pattern) | Up / Down | D-pad Up / Down |
-| Legacy page shortcut while Stopped/Paused (one page in production) | PgUp / PgDn | R2+D-pad Up / Down |
-| Previous / next PAT page while Playing a contextual Tune | PgUp / PgDn | R2+D-pad Up / Down |
-| Legacy target-entry shortcut (production entry is row zero) | Shift+PgUp / Shift+PgDn | R2+D-pad Left / Right |
+| Previous / next PAT while Playing a contextual Tune | PgUp / PgDn | R2+D-pad Up / Down |
 | Move between Note and Instrument fields | Left / Right | D-pad Left / Right |
 | Previous / next channel | Shift+Tab / Tab | L1+D-pad Left / Right |
 | Previous / next beat | Shift+Up / Down | R1+D-pad Up / Down |
@@ -63,7 +61,7 @@ size against the current usable bounds.
 | Clear the selected cell or Instrument field | Delete | Y |
 | Reset OFF timing to Arrival | Delete on OFF timing | Y on OFF timing |
 | Enter header from first visible row while Playing | Shift+Up | R1+D-pad Up |
-| Return from header to the first row of the displayed page | Down or Shift+Down | D-pad Down or R1+D-pad Down |
+| Return from header to the first row of the Pattern | Down or Shift+Down | D-pad Down or R1+D-pad Down |
 | Select a header and mute/unmute its channel | Click channel-number header | Move to header; A |
 | Toggle selected header mute once per press | Alt+Up or Alt+Down on channel-number header | A on header |
 | Start / pause / continue | Space | Start |
@@ -76,14 +74,11 @@ size against the current usable bounds.
 Up/Down and field/channel/beat navigation repeat when held. Note, Instrument and
 BPM value controls also repeat. The Pattern value-direction preference affects
 Alt+Up/Down and L1+Up/Down, not Instrument editor Left/Right, OFF timing or BPM.
-While Stopped or Paused, page navigation is bounded within the current Pattern
-and preserves the relative cursor row, field and channel. While Playing a
-contextual Tune, each fresh Pattern navigation press steps through the working
-Tune's fixed pages. Holding the navigation control repeats with acceleration. Moving forward across a Pattern boundary selects its first
-page; moving backward selects its last page. A boundary selection prepares a
-target and leaves playback on Teensy. Cell input follows the verified editor
-owner. A browsing view of a different target is read-only. Beat steps stay
-within the current page. While Stopped or Paused,
+While Playing a contextual Tune, PgUp/PgDn and mapped R2+D-pad Up/Down
+step through the working Tune Pattern list. Holding the control repeats with
+acceleration. Selection prepares a target for entry at row zero. The active
+Pattern keeps playing until its boundary. The browsed target is read-only
+until confirmed and synchronized. While Stopped or Paused,
 Up or Previous Beat from absolute row 1 enters the header, and Down or Next Beat
 returns to absolute row 1. Alt+arrows do not fall through to ordinary arrow navigation.
 No Undo/Redo or direct typed note/slot shortcut is currently mapped.
@@ -116,38 +111,21 @@ end. The full rules and pending decisions are in
 
 The [Pattern navigation/playback contract](UI_SCREEN_MAP.md#mode-table) is
 canonical for Playing PgUp/PgDn and state-based protection during unresolved
-Pattern handover. Held navigation uses the existing repeat timing. Earlier
-mixed-length navigation allowed entry-page selection and temporary active
-Pattern page browsing. Production has a single page and prepares targets at
-row zero. The internal page code and its shortcuts remain pending later Step 8
-cleanup. SDL's mapped R2 routes the handheld chords. Physical mapping and listening qualification remain open. Further
-Pattern-change requests during handover are ignored. Browsing can resume
-after verified context synchronization if the same direction is still held.
-Release or a direction change during handover cancels that hold. The
-[screen map](UI_SCREEN_MAP.md#shared-interaction-and-navigation) distinguishes
-implemented routes from future directions and
-[Pattern section focus shortcuts](UI_SCREEN_MAP.md#1-pat--pattern).
+Pattern handover. Held navigation uses the existing repeat timing. The
+former page-only Shift+PgUp/PgDn and R2+D-pad Left/Right chords have no
+Pattern action. PgUp/PgDn and R2+D-pad Up/Down have no Pattern action while
+Stopped or Paused. Physical handheld R2 qualification remains open.
+Further Pattern-change requests during handover are ignored. Browsing can
+resume after verified context synchronization if the same direction is still
+held. Release or a direction change during handover cancels that hold.
 
 Stopped/Paused has no ribbon. Continue retains D0054's reported paused-row
-beginning and loop index; intended UI return is to the original paused playback
-Pattern/page, independently of editor browsing. See the contract for deferred
-Play Page/LIVE and unresolved policies. The approved future handheld R2
-direction mappings require physical availability and mapping verification.
-The controls table above describes implemented behavior.
-
-The PAT header inverts its label and value while Teensy confirms playback of
-the displayed Pattern. Browsed targets, paused and stopped Patterns, and
-unverified playback use normal colors. Both highlights are 20 logical pixels
-high and preserve the original glyph positions. The PAT field reserves its
-legacy page-suffix column. Production admits one 32-row page per Pattern.
-The fixed-32 simplification will
-remove page selection and page suffixes.
-[D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns)
-The [same-Pattern foundation notes](UI_SCREEN_MAP.md#current-implementation-differences)
-identify completed paging/following, paused ribbon removal, same-Pattern Continue
-page return, held-value cancellation and Playing page-local arrows and headers.
-Pattern selection, Tune POS browsing and cross-screen Continue return remain
-deferred; the full navigation contract is not implemented.
+beginning and loop index. The editor cursor stays independent of playback.
+The PAT header uses a numeric Pattern-list index, such as `PAT:01`, and
+inverts only when Teensy confirms playback of that displayed Pattern.
+See [D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns).
+Step 8E owns final navigation and shortcut reassignment. Tune POS browsing,
+mode cycling and cross-screen Continue return remain future work.
 
 Instrument entry preserves Pattern playback with current live-edit firmware and
 captures the visit baseline in RAM. It opens the cell's explicit slot, otherwise

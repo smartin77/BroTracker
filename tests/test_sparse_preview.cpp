@@ -281,17 +281,17 @@ TEST_CASE(SparseReviewMetadataBoundsAndExhaustionNeverTruncateOrConsumeAnotherId
     f.host.Observe(f.metadata.working,277);CHECK(!f.host.TryBegin(f.baseline,352));
     CHECK_EQ(f.host.Phase(),HostPreviewPhase::Synchronized); // no ID needed to restore an already applied revision
 }
-TEST_CASE(SparseReviewUpperRowCaptureAndRestoreStayInTheirOriginalCoordinates) {
-    SparseFixture f(64);std::optional<LivePlaybackView> live=LivePlaybackView{};
-    live->telemetry_available=true;live->position.rows=64;live->position.channels=8;live->device_pattern=f.baseline;
+TEST_CASE(SparseReviewLastNativeRowCaptureAndRestoreStayInTheirOriginalCoordinates) {
+    SparseFixture f(32);std::optional<LivePlaybackView> live=LivePlaybackView{};
+    live->telemetry_available=true;live->position.rows=32;live->position.channels=8;live->device_pattern=f.baseline;
     LocalPatternEditor editor;editor.Sync(live);
-    for(unsigned row=0;row<63;++row)CHECK(editor.Apply(EditorAction::Down));
+    for(unsigned row=0;row<31;++row)CHECK(editor.Apply(EditorAction::Down));
     for(unsigned channel=0;channel<7;++channel)CHECK(editor.Apply(EditorAction::NextChannel));
     CHECK(editor.Apply(EditorAction::SetValue,60));CHECK(editor.Apply(EditorAction::Right));
     CHECK(editor.Apply(EditorAction::SetValue,8));CHECK(editor.Apply(EditorAction::Up));
-    SparsePreviewCell cell;CHECK(editor.TakeCapturedCell(511,cell));CHECK_EQ(cell.row,63);CHECK_EQ(cell.channel,7);
+    SparsePreviewCell cell;CHECK(editor.TakeCapturedCell(255,cell));CHECK_EQ(cell.row,31);CHECK_EQ(cell.channel,7);
     CHECK_EQ(cell.note,60);CHECK_EQ(cell.instrument,8);CHECK(editor.Apply(EditorAction::Restore));
-    CHECK(editor.TakeCapturedCell(511,cell));CHECK_EQ(cell.note,NOTE_EMPTY);CHECK_EQ(cell.instrument,255);
+    CHECK(editor.TakeCapturedCell(255,cell));CHECK_EQ(cell.note,NOTE_EMPTY);CHECK_EQ(cell.instrument,255);
     CHECK_EQ(cell.timing,NoteOffTiming::Arrival);CHECK(!editor.Dirty());
 }
 

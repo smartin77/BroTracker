@@ -157,14 +157,12 @@ namespace
             const std::string position_text = FormatHeaderNumber(position);
             std::string pattern_text = FormatHeaderNumber(pattern_id);
             const auto digits=std::max<std::size_t>(host.btt_pattern_digits,pattern_text.size());
-            const bool page_suffix=display.rows==64;
-            if(page_suffix) pattern_text+=display.first_row==0?'a':'b';
             const std::string pat_label = "PAT:";
             const std::string pos_label = "POS:";
             const int mode_x = width - 1 - mode_width;
             const int pos_x = mode_x - field_gap - text_width(pos_label) - text_width(position_text);
             const int pat_width = highlight_left + text_width(pat_label) +
-                static_cast<int>(digits + 1)*cell_width + highlight_right;
+                static_cast<int>(digits)*cell_width + highlight_right;
             const int pat_x = pos_x - field_gap - pat_width;
             const int tempo_value_width = std::max(6 * cell_width, text_width(tempo));
             const int tempo_x = pat_x - field_gap - text_width(tempo_label) - tempo_value_width;
@@ -341,7 +339,7 @@ namespace
     }
 
     void DrawRowNumbers(
-        Framebuffer& framebuffer, BroTracker::RowNumbering numbering, int rows = layout.visible_rows, unsigned first_row = 0)
+        Framebuffer& framebuffer, BroTracker::RowNumbering numbering, int rows = layout.visible_rows)
     {
         for (int row = 0;
             row < rows;
@@ -352,10 +350,10 @@ namespace
                 row * layout.row_height +
                 2;
 
-            const auto row_text=BroTracker::FormatRowNumber(first_row + row,numbering);
+            const auto row_text=BroTracker::FormatRowNumber(row,numbering);
 
             const bool is_highlighted_position =
-                PatternGrid::IsBeatRow(first_row + static_cast<unsigned>(row));
+                PatternGrid::IsBeatRow(static_cast<unsigned>(row));
 
             const Color row_number_color =
                 is_highlighted_position
@@ -401,18 +399,18 @@ namespace
                     row * layout.row_height +
                     2;
 
-                const unsigned absolute_row = display.first_row + row;
+                const unsigned pattern_row = row;
                 std::uint8_t note_value = NOTE_EMPTY;
                 std::uint8_t instrument_value = 0xFF;
 
                 if (display.device_mode)
                 {
                     // One pass: unavailable/out-of-active cells keep empty defaults.
-                    if (display.device_pattern && absolute_row < display.rows &&
+                    if (display.device_pattern && pattern_row < display.rows &&
                         channel < static_cast<int>(display.channels))
                     {
                         const auto* draft = editor && editor->Ready() ? editor->Draft() : nullptr;
-                        const auto& cell = (draft ? *draft : display.device_pattern->pattern).cells[absolute_row][channel];
+                        const auto& cell = (draft ? *draft : display.device_pattern->pattern).cells[pattern_row][channel];
                         note_value = cell.note;
                         instrument_value = cell.instrument;
                     }
@@ -441,7 +439,7 @@ namespace
                     !display.device_mode && channel == current_pattern_channel &&
                     row == current_pattern_row - 1;
 
-                const bool beat = PatternGrid::IsBeatRow(absolute_row);
+                const bool beat = PatternGrid::IsBeatRow(pattern_row);
                 // Base rhythm colors are per field; a populated neighbor must
                 // not promote an empty placeholder. Inverse selection wins.
                 const Color note_color = is_current_position ? current_position_note
@@ -463,13 +461,13 @@ namespace
                 if (note_value == NOTE_OFF && editor && editor->Ready())
                 {
                     DrawFixedText(framebuffer, field_x + 4 * 6, y,
-                        editor->OffTiming(absolute_row, channel) == LocalNoteOffTiming::EndOfPosition ? "_" : "¯",
+                        editor->OffTiming(pattern_row, channel) == LocalNoteOffTiming::EndOfPosition ? "_" : "¯",
                         instrument_color);
                 }
                 else if (note_value == NOTE_OFF && display.device_pattern)
                 {
                     DrawFixedText(framebuffer, field_x + 4 * 6, y,
-                        display.device_pattern->pattern.note_off_timing[absolute_row][channel] == BroTracker::NoteOffTiming::EndOfPosition ? "_" : "\xC2\xAF",
+                        display.device_pattern->pattern.note_off_timing[pattern_row][channel] == BroTracker::NoteOffTiming::EndOfPosition ? "_" : "\xC2\xAF",
                         instrument_color);
                 }
                 else if (note_value == NOTE_OFF && (!display.device_mode || instrument_value == 0xFF))
@@ -615,17 +613,17 @@ namespace
         else if (display.playback_highlight)
         {
             framebuffer.FilledRectangle(layout.pattern_x + 2,
-                layout.first_row_y + static_cast<int>(display.row - display.first_row) * layout.row_height,
+                layout.first_row_y + static_cast<int>(display.row) * layout.row_height,
                 layout.row_number_width + static_cast<int>(display.channels) * layout.channel_width - 2,
                 layout.row_height, current_row_background);
             // U+00A6 is the font's custom arrow (BFM entry 166), not a bar.
             DrawFixedText(framebuffer, layout.row_number_width - 6,
-                layout.first_row_y + static_cast<int>(display.row - display.first_row) * layout.row_height + 2,
+                layout.first_row_y + static_cast<int>(display.row) * layout.row_height + 2,
                 "\xC2\xA6", row_marker);
         }
 
         DrawRowHeader(framebuffer,numbering);
-        DrawRowNumbers(framebuffer,numbering,layout.visible_rows,display.first_row);
+        DrawRowNumbers(framebuffer,numbering,layout.visible_rows);
         DrawPatternChannels(
             framebuffer,
             pattern, display, editor);
@@ -643,10 +641,10 @@ namespace
                     layout.channel_width-4,22,editing_frame);
                 return;
             }
-            if(cursor.row < display.first_row || cursor.row >= display.first_row + layout.visible_rows) return;
+            if(cursor.row >= unsigned(layout.visible_rows)) return;
             const int x = layout.channel_start_x + static_cast<int>(cursor.channel) * layout.channel_width +
                 (layout.channel_width - 36) / 2 + (cursor.field == EditField::Instrument ? 24 : 0);
-            framebuffer.Rectangle(x - 2, layout.first_row_y + static_cast<int>(cursor.row - display.first_row) * layout.row_height,
+            framebuffer.Rectangle(x - 2, layout.first_row_y + static_cast<int>(cursor.row) * layout.row_height,
                 cursor.field == EditField::Note ? 22 : 16, layout.row_height, editing_frame);
         }
     }
@@ -1003,11 +1001,9 @@ static void RenderPatternScreen(
     if (editor && (!display.device_pattern || !editor->Ready() ||
         editor->Draft()->active_rows != display.rows ||
         editor->Draft()->active_channels != display.channels)) editor = nullptr;
-    if(editor) display = ResolvePatternDisplay(live, !live, editor->PageStart());
     if(const auto* browsed=host.browsed_pattern) {
         const auto rows=browsed->pattern.active_rows;
-        const auto page=rows==64 && host.browsed_page==32 ? 32u : 0u;
-        display={true,false,0,rows,browsed->pattern.active_channels,browsed,page};
+        display={true,false,0,rows,browsed->pattern.active_channels,browsed};
         editor=nullptr;
     }
 

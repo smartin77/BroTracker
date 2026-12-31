@@ -128,8 +128,8 @@ TEST_CASE(BpmPendingIndicationChangesOnlyNumberColorAndClearsWithExistingState) 
     RenderMainScreen(fb, tune, preview, live);
     const Framebuffer white = fb;
     Framebuffer expected = white;
-    // The reserved six-cell BPM value starts at 461.
-    DrawFixedText(expected, 461, 9, "125.05", Color{255, 160, 64});
+    // The reserved six-cell BPM value starts at 467.
+    DrawFixedText(expected, 467, 9, "125.05", Color{255, 160, 64});
     CHECK(std::memcmp(white.PixelData(), expected.PixelData(), 640 * 26 * sizeof(Color)) != 0);
 
     for (int indication = 0; indication < 2; ++indication) {
@@ -881,7 +881,7 @@ TEST_CASE(InstrumentCycleMatchingReadbackPreservesInteractionButReplacementReset
 TEST_CASE(BeatNavigationUsesHighlightedRowsVisibleBoundsAndPreservesEditorData) {
     CHECK(PatternGrid::IsBeatRow(0)); CHECK(PatternGrid::IsBeatRow(4));
     CHECK(!PatternGrid::IsBeatRow(3));
-    for (unsigned length : {1u, 2u, 4u, 5u, 6u, 8u, 9u, 16u, 31u, 32u, 33u, 64u}) {
+    for (unsigned length : {1u, 2u, 4u, 5u, 6u, 8u, 9u, 16u, 31u, 32u}) {
         auto live = ConnectedDraft();
         live->position.rows = length; live->device_pattern->pattern.active_rows = length;
         for (unsigned origin = 0; origin < length; ++origin) {
@@ -893,10 +893,10 @@ TEST_CASE(BeatNavigationUsesHighlightedRowsVisibleBoundsAndPreservesEditorData) 
                 // Independent row-by-row oracle, using the renderer's highlight predicate.
                 auto expected = origin;
                 if (forward) {
-                    for (unsigned r = origin + 1; r < length && r < ((origin/32)+1)*32; ++r)
+                    for (unsigned r = origin + 1; r < length; ++r)
                         if (PatternGrid::IsBeatRow(r)) { expected = r; break; }
                 } else {
-                    for (unsigned r = origin; r > (origin/32)*32; --r)
+                    for (unsigned r = origin; r > 0; --r)
                         if (PatternGrid::IsBeatRow(r-1)) { expected = r-1; break; }
                 }
                 editor.SetLocked(true); // Publication locks data, not navigation.
@@ -976,16 +976,16 @@ TEST_CASE(InstrumentIdentityUsesActualBindingTypesAndStrictBoundedWireFacts) {
     const char* line="BTINS1 STATE 1 98 0";CHECK(BroTracker::ParseInstrumentIdentity(line,std::strlen(line),id,type));CHECK_EQ(id,98u);CHECK_EQ(type,0u);
 }
 
-TEST_CASE(InstrumentAndSessionContextRetainValidRowsBeyondViewportWithoutResize) {
-    auto view=ConnectedDraft();view->device_pattern->pattern.active_rows=64;view->position.rows=64;
-    LocalPatternEditor editor;editor.Sync(view);editor.RestoreCursor({55,1,EditField::Instrument,false});
-    CHECK_EQ(editor.Cursor().row,55u);CHECK_EQ(editor.Draft()->active_rows,64u);
-    const auto source=CaptureInstrumentEntry(editor);CHECK(source);CHECK_EQ(source.source.row,55u);
+TEST_CASE(InstrumentAndSessionContextRetainTheLastNativeRowWithoutResize) {
+    auto view=ConnectedDraft();view->device_pattern->pattern.active_rows=32;view->position.rows=32;
+    LocalPatternEditor editor;editor.Sync(view);editor.RestoreCursor({31,1,EditField::Instrument,false});
+    CHECK_EQ(editor.Cursor().row,31u);CHECK_EQ(editor.Draft()->active_rows,32u);
+    const auto source=CaptureInstrumentEntry(editor);CHECK(source);CHECK_EQ(source.source.row,31u);
     editor.RestoreCursor({0,0,EditField::Note,false});editor.RestoreCursor(source.source);
-    CHECK_EQ(editor.Cursor().row,55u);CHECK_EQ(editor.Cursor().channel,1u);
+    CHECK_EQ(editor.Cursor().row,31u);CHECK_EQ(editor.Cursor().channel,1u);
     editor.RestoreCursor({255,255,static_cast<EditField>(99),false});
-    CHECK_EQ(editor.Cursor().row,63u);CHECK_EQ(editor.Cursor().channel,1u);CHECK(editor.Cursor().field==EditField::Note);
-    CHECK_EQ(editor.Draft()->active_rows,64u);
+    CHECK_EQ(editor.Cursor().row,31u);CHECK_EQ(editor.Cursor().channel,1u);CHECK(editor.Cursor().field==EditField::Note);
+    CHECK_EQ(editor.Draft()->active_rows,32u);
 }
 
 TEST_CASE(InstrumentSelectorInheritanceIsNearestSameChannelAndDoesNotInventOriginal) {

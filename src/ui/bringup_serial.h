@@ -279,7 +279,7 @@ public:
     BroTracker::SampleTuning InstrumentCommitTuning() const {return define_success_ && define_edit_?define_applied_tuning_:BroTracker::SampleTuning{};}
     const std::string& InstrumentCommitError() const {return define_error_;}
     const BroTracker::HostPatternTarget& PatternTarget() const { return pattern_target_; }
-    bool PrepareTunePatternTarget(std::uint32_t pattern,unsigned entry,const LocalPatternEditor& editor,
+    bool PrepareTunePatternTarget(std::uint32_t pattern,const LocalPatternEditor& editor,
                                   std::uint32_t now,BroTracker::RealtimePattern* selected=nullptr);
     bool ReadTuneTarget(std::uint32_t pattern,BroTracker::RealtimePattern& snapshot) const {
         return btt_working_.TransitionPattern(pattern,btt_map_.data(),unsigned(btt_map_.size()),snapshot);
