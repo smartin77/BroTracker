@@ -137,10 +137,11 @@ and ownership workflows. Deploy matching artifacts.
    records the authoritative linked baseline, physical qualification and limits.
 8. Step 8A enforces fixed-32 production admission under D0063. Step 8B
    simplifies cycle mapping and entry handling in the production player.
-   Subsequent stages remove BTX paging and page suffixes and reduce runtime Pattern buffer
-   reservations. Preserve four rows per quarter note and 384 PPQ. Remeasure
-   linked memory and callback costs after those changes. LPB, wider channels
-   and optional PSRAM remain separate.
+   Step 8C reduces production Pattern buffers to 32 rows while retaining
+   three playback slots. Later Step 8 work removes BTX paging and page
+   suffixes. Preserve four rows per quarter note and 384 PPQ. Remeasure
+   linked memory and callback costs for final Step 8 qualification. LPB,
+   wider channels and optional PSRAM remain separate.
 9. Implement MOD parsing and conversion exclusively in BTX. Convert each
    64-row MOD Pattern to two independent 32-row Patterns in native BTT v2.
    Preserve sources and report unsupported or lossy conversions explicitly.

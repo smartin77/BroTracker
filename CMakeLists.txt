@@ -201,11 +201,21 @@ if(TARGET BroTrackerTerminal)
         target_link_options(BroTrackerTerminal PRIVATE -Wl,--gc-sections)
     endif()
 endif()
+get_target_property(BROTRACKER_BINARY_PATTERN_SOURCES BroTrackerBinaryPattern SOURCES)
 add_executable(BroTrackerBinaryPatternTests tests/test_main.cpp tests/test_binary_pattern.cpp
+    tests/test_fixed_pattern_storage.cpp
+    ${BROTRACKER_BINARY_PATTERN_SOURCES} tools/btt/foundation.cpp
+    tools/btt/stopped_load.cpp tools/btt/sd_session.cpp tools/btt/export.cpp
+    tools/btt/fs_save.cpp tools/btt/resource_admission.cpp tools/btt/sd_source_service.cpp
+    libraries/sd_access/src/sd_access.cpp
     libraries/scheduler/src/musical_timing.cpp
     libraries/scheduler/src/musical_tick_cursor.cpp
     libraries/scheduler/src/pattern_position.cpp)
-target_link_libraries(BroTrackerBinaryPatternTests PRIVATE BroTrackerBinaryPattern)
+target_include_directories(BroTrackerBinaryPatternTests PRIVATE . tests/stubs/btt_device tests/stubs/sd
+    tools/btt libraries/sd_access/src libraries/scheduler/src)
+target_compile_definitions(BroTrackerBinaryPatternTests PRIVATE BROTRACKER_FIXED_PATTERN_PLAYBACK
+    BROTRACKER_PATTERN_VARIABLE_RATE BTT_RAM_SESSION BTT_BACKING_DIRECTORY="/BroTracker")
+target_link_libraries(BroTrackerBinaryPatternTests PRIVATE BroTrackerBulk BroTrackerCore)
 add_test(NAME BroTrackerBinaryPatternTests COMMAND BroTrackerBinaryPatternTests)
 add_executable(BroTrackerFixedPatternPlaybackTests
     tests/test_main.cpp tests/test_fixed_pattern_playback.cpp

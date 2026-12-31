@@ -6,6 +6,10 @@
 #include "../../../tools/btt/stopped_load.h"
 #include "bringup/btt_serial_policy.h"
 #include "bringup/binary_session.h"
+#ifdef BROTRACKER_FIXED_PATTERN_PLAYBACK
+static_assert(BroTracker::kRealtimePatternRowCapacity == BroTracker::kFixedPatternRows);
+static_assert(btt::Pattern::kCellCapacity == BroTracker::kFixedPatternRows * BroTracker::kRealtimePatternChannelCapacity);
+#endif
 #endif
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
 #include "bringup/midi_generation_gate.h"

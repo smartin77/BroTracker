@@ -2212,8 +2212,9 @@ Future playback-flow FX such as Pattern Break provide shorter effective
 playback. Native BTT v2 storage and production runtime admission use exactly
 32 rows. Production loading requires BTT v2. Complete Pattern transfers use
 entry row zero. Step 8B uses a fixed playback cycle and removes stored
-production entry offsets. BTX paging code and runtime buffer capacities
-remain for later Step 8 work.
+production entry offsets. Step 8C reserves 32 rows per production
+Pattern buffer and retains all three playback slots. Legacy codec limits
+and recovery reads remain available. BTX paging remains later Step 8 work.
 
 At four rows per quarter note, a Pattern spans two bars in 4/4. The geometry
 supports sequencer-oriented composition and realtime editing, with reusable

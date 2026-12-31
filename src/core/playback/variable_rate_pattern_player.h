@@ -723,7 +723,7 @@ namespace BroTracker
 
         static VariableRatePatternPlayerStatus ValidatePattern(const RealtimePattern& pattern) noexcept
         {
-            if (!ValidPlaybackRows(pattern.active_rows) ||
+            if (!SupportedRuntimePatternRows(pattern.active_rows) ||
                 pattern.active_channels == 0 || pattern.active_channels > kRealtimePatternChannelCapacity)
                 return VariableRatePatternPlayerStatus::InvalidDimensions;
             for (std::size_t row = 0; row < pattern.active_rows; ++row)
@@ -764,14 +764,6 @@ namespace BroTracker
         unsigned mute_mask_=0,mute_releases_=0,mute_history_=0;
         Pcm16ChannelGains gains_;
         static constexpr std::uint8_t kNoSlot = UINT8_MAX;
-        static constexpr bool ValidPlaybackRows(unsigned rows) noexcept {
-#ifdef BROTRACKER_FIXED_PATTERN_PLAYBACK
-            return rows == kFixedPatternRows;
-#else
-            return rows && rows <= kRealtimePatternRowCapacity;
-#endif
-        }
-
         static constexpr std::uint8_t PlaybackRows(const RealtimePattern& pattern) noexcept {
 #ifdef BROTRACKER_FIXED_PATTERN_PLAYBACK
             (void)pattern;
