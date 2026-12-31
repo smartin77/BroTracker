@@ -270,8 +270,8 @@ verified PAT handoff. Held edits are fenced at the editor context change.
 
 | State / mode | Ribbon and row arrows | Pattern / POS selection |
 |---|---|---|
-| Stopped | No playback ribbon. Up at row zero reaches the channel header. | Pattern-list navigation while stopped belongs to Step 8E. |
-| Paused | Same edit navigation as Stopped. The saved continuation is independent. | Pause clears temporary host browsing and retains the accepted target. |
+| Stopped | No playback ribbon. Up at row zero reaches the channel header. | PgUp/PgDn or mapped R2+D-pad Up/Down selects the adjacent Pattern. The editor changes only after confirmation and verified readback. |
+| Paused | Same edit navigation as Stopped. The saved continuation is independent. | PAT navigation is inactive. Pause clears temporary host browsing and retains the accepted target. |
 | Playing - Pattern | The ribbon follows the actual playing row. Up/Down wraps between rows 0 and 31. | PgUp/PgDn or mapped R2+D-pad Up/Down browses the Pattern list and prepares one replaceable target at entry row zero. |
 | Playing - Tune (planned) | Independent ribbon and editing follow the authoritative playing context. | Display-only POS browsing preserves repeated order positions and restores playback following at the actual next-POS transition. |
 
@@ -289,7 +289,10 @@ remains future work.
 #### Pattern playback browsing and switching
 
 PAT traverses the existing working Tune Pattern list, bounded at both ends.
-It leaves POS unchanged. The browsed target is read-only while the active
+It leaves POS unchanged. While Stopped, a fresh press requests one
+activation and the displayed PAT stays on the confirmed editor until
+readback verifies the target. Stopped activation does not start playback
+or save the Tune. While Playing, the browsed target is read-only while the active
 Pattern continues playing. Release retains the selection. Rejection returns
 to the still-accepted target if present, or the playing Pattern. STOP and
 Pause/Continue show the active Pattern. Fresh target preparation uses row
@@ -368,7 +371,7 @@ wire entry fields for compatibility and uses zero for native targets.
 Previous Beat from row zero enters the header. Down or Next Beat returns
 to row zero. Stopped and Paused keep their bounded row movement.
 
-Step 8E owns final Pattern navigation and shortcut reassignment. Tune POS
+Step 8E.2 integrates native PAT controls. Physical qualification belongs to Step 8E.3. Tune POS
 browsing, sequencing, playback-mode cycling, LIVE and Play Page remain
 future work. See the [remaining TODO](TODO_LIST.md#pattern-paging-next-implementation).
 

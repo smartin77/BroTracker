@@ -2246,7 +2246,9 @@ Target transaction. An explicit stopped-mode request validates a complete
 activates at row zero without advancing playback and uses the existing
 commit notice and contextual readback to establish editor ownership.
 Transport stays Stopped. The active Tune, unsaved working drafts, saved
-checkpoint and POS remain distinct. Step 8E.2 owns navigation controls.
+checkpoint and POS remain distinct. Step 8E.2 connects the existing PAT
+controls to stopped activation and preserves Playing and Paused behavior.
+Physical qualification remains for Step 8E.3.
 
 
 PAT identifies the displayed Pattern. Invert its label and value using the

@@ -51,7 +51,7 @@ size against the current usable bounds.
 | Visible action | Windows | Handheld |
 |---|---|---|
 | Move between rows (Playing wraps within the displayed Pattern) | Up / Down | D-pad Up / Down |
-| Previous / next PAT while Playing a contextual Tune | PgUp / PgDn | R2+D-pad Up / Down |
+| Previous / next PAT while Stopped or Playing a contextual Tune | PgUp / PgDn | R2+D-pad Up / Down |
 | Move between Note and Instrument fields | Left / Right | D-pad Left / Right |
 | Previous / next channel | Shift+Tab / Tab | L1+D-pad Left / Right |
 | Previous / next beat | Shift+Up / Down | R1+D-pad Up / Down |
@@ -74,6 +74,14 @@ size against the current usable bounds.
 Up/Down and field/channel/beat navigation repeat when held. Note, Instrument and
 BPM value controls also repeat. The Pattern value-direction preference affects
 Alt+Up/Down and L1+Up/Down, not Instrument editor Left/Right, OFF timing or BPM.
+While Stopped, PgUp/PgDn and mapped R2+D-pad Up/Down select the adjacent
+Pattern in the working Tune list, within its bounds. A fresh press starts
+one activation. BTX keeps the old PAT and locks cell editing until Teensy
+confirms the new stable Pattern and BTX verifies readback. The editor keeps
+its cursor and resets Pattern-specific history. The transport stays Stopped.
+The next explicit Start begins the selected Pattern at row zero. PAT changes
+leave POS, Tune identity, unsaved edits and the saved checkpoint intact.
+
 While Playing a contextual Tune, PgUp/PgDn and mapped R2+D-pad Up/Down
 step through the working Tune Pattern list. Holding the control repeats with
 acceleration. Selection prepares a target for entry at row zero. The active
@@ -114,7 +122,7 @@ canonical for Playing PgUp/PgDn and state-based protection during unresolved
 Pattern handover. Held navigation uses the existing repeat timing. The
 former page-only Shift+PgUp/PgDn and R2+D-pad Left/Right chords have no
 Pattern action. PgUp/PgDn and R2+D-pad Up/Down have no Pattern action while
-Stopped or Paused. Physical handheld R2 qualification remains open.
+Paused. Physical qualification remains open.
 Further Pattern-change requests during handover are ignored. Browsing can
 resume after verified context synchronization if the same direction is still
 held. Release or a direction change during handover cancels that hold.
@@ -124,7 +132,7 @@ beginning and loop index. The editor cursor stays independent of playback.
 The PAT header uses a numeric Pattern-list index, such as `PAT:01`, and
 inverts only when Teensy confirms playback of that displayed Pattern.
 See [D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns).
-Step 8E owns final navigation and shortcut reassignment. Tune POS browsing,
+Step 8E.3 owns physical PAT qualification. Tune POS browsing,
 mode cycling and cross-screen Continue return remain future work.
 
 Instrument entry preserves Pattern playback with current live-edit firmware and

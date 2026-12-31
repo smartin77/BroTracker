@@ -139,7 +139,8 @@ and ownership workflows. Deploy matching artifacts.
    simplifies cycle mapping and entry handling in the production player.
    Step 8C reduces production Pattern buffers to 32 rows while retaining
    three playback slots. Step 8D.0 removes BTX Pattern paging and a/b
-   suffixes. Step 8E owns final navigation and shortcut reassignment.
+   suffixes. Step 8E.1 adds confirmed stopped activation and Step 8E.2 wires
+   BTX PAT controls. Step 8E.3 covers physical qualification.
    Preserve four rows per quarter note and 384 PPQ. Remeasure
    linked memory and callback costs for final Step 8 qualification. LPB,
    wider channels and optional PSRAM remain separate.
@@ -171,10 +172,11 @@ and ownership workflows. Deploy matching artifacts.
 Step 8D.0 removed native BTX Pattern paging and page suffixes. Follow the
 [current mode table](UI_SCREEN_MAP.md#mode-table) for PAT behavior. The
 [historical report](../_backyard/pattern-paging/REPORT.md) records the
-previous paging implementation. Step 8E owns final navigation.
+previous paging implementation. Native PAT navigation is implemented for
+Stopped and Playing.
 
-* [ ] In the fixed-32 architecture, make PgUp/PgDn navigate between Patterns
-  during STOP as well as playback. Preserve D0054 Pause/Continue behavior.
+* [ ] Physically qualify Step 8E PAT navigation, including stopped handoff,
+  explicit START, Playing transitions and D0054 Pause/Continue.
 * [ ] Qualify platform-specific held-edit release barriers and JOES04 listening
   separately. Multi-Pattern and Tune playback acceptance remain open.
 * [ ] Investigate the owner's report that some expected JOES04 Samples are

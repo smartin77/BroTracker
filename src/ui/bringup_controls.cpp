@@ -1258,18 +1258,26 @@ std::uint32_t BringUpControls::DisplayedPattern() const {
 }
 
 bool BringUpControls::NavigatePattern(PatternNavigation action,std::uint32_t now) {
+    const bool playing=serial_.Playing();
+    const bool stopped=serial_.Stopped() && !serial_.Paused();
     if(action==PatternNavigation::None || !editor_ || !editor_->Ready() || PatternInputBlocked() ||
-       serial_.UserActionsBlocked() || !serial_.Playing() ||
+       serial_.UserActionsBlocked() || (!playing && !stopped) ||
        !serial_.TuneEditorOwnsActivation() || !serial_.WorkingTune().Ready()) return false;
     const auto& tune=serial_.WorkingTune();
     const auto& patterns=tune.PatternList();
-    const auto current=std::find(patterns.begin(),patterns.end(),DisplayedPattern());
+    const auto displayed=playing ? DisplayedPattern() : serial_.OwnedTunePattern();
+    const auto current=std::find(patterns.begin(),patterns.end(),displayed);
     if(current==patterns.end()) return false;
     const bool forward=action==PatternNavigation::NextPattern;
     if((forward && current+1==patterns.end()) || (!forward && current==patterns.begin())) return false;
     const auto next=*(forward ? current+1 : current-1);
 
     serial_.SyncEditor(*editor_,now);
+    if(!playing) {
+        if(!serial_.PrepareTunePatternTarget(next,*editor_,now)) return false;
+        editor_->SetLocked(true);
+        return true;
+    }
     const auto origin=serial_.PatternTarget().Activation();
     if(!origin) return false;
     PatternBrowse browse;
