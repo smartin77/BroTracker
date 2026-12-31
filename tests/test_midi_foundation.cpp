@@ -28,7 +28,7 @@ struct MidiHarness {
 };
 }
 TEST_CASE(ObsoleteMidiConfigChannelDoesNotPreventStartup) {
-    const std::string header="[btx]\nschema_version=1\nnew_pattern_length=32\n[midi]\noutput_channel=";
+    const std::string header="[btx]\nschema_version=1\n[midi]\noutput_channel=";
     for(const auto value:{"","1","12","16","0","17","abc"}) {
         HostConfig config;CHECK_EQ(ParseHostConfig(header+value,config),HostConfigStatus::Loaded);
     }

@@ -197,10 +197,10 @@ delivery preserves outgoing edit before transition commitment. A state query
 returns Busy during unsettled reconciliation.
 
 Kind values are 0 publication, 1 full preview, 2 sparse preview and 3 prepared
-target. Full previews and targets use 16, 32 or 64 rows. Stopped publication
-and readback accept the native file range of 1–64 rows. All use 1–8 channels
-and implicit count rows × channels. Only publication may carry a nonzero tempo. A target carries
-a nonzero target stable ID and entry zero or 32 (entry 32 requires 64 rows).
+target. Publication, full preview, prepared target and full readback use
+exactly 32 rows, 1–8 channels and implicit count rows × channels. Only
+publication may carry a nonzero tempo. A target carries a nonzero target
+stable ID and entry zero.
 Other kinds set target stable ID and entry to zero. Sparse preview uses zero
 rows/channels, a u16 count in the low half of the tempo field and zero upper
 half. The sparse base revision must still match at COMMIT. A prepared target
@@ -506,7 +506,7 @@ confirm that cleanup has finished.
 
 Operations 18 through 21 apply the existing runtime Pattern operations.
 Operation 18 takes a validated development Pattern selector. Operation
-19 takes 16, 32 or 64 rows in the cursor, or zero for the default blank
+19 takes 32 rows in the cursor, or zero for the default 32-row blank
 development Pattern. Operation 20 takes a relative standalone Pattern
 path. Operation 21 restores the existing runtime Pattern session file.
 Flags are zero for all four. Operation 19 and 21 have no path, and only

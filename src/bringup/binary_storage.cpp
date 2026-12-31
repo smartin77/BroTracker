@@ -20,7 +20,7 @@ bool ValidQuery(const Query& q) noexcept {
             q.directory != "none" && ValidDevelopmentSelection(q.directory);
     if (q.operation == Operation::BlankRuntimePattern)
         return !q.fallback && !q.sample_metadata && q.directory.empty() &&
-            (!q.offset || q.offset == 16 || q.offset == 32 || q.offset == 64);
+            (!q.offset || q.offset == 32);
     if (q.operation == Operation::ApplyPatternFile)
         return !q.offset && !q.fallback && !q.sample_metadata && ValidPatternTarget(q.directory);
     if (q.operation == Operation::TuneContext || q.operation == Operation::CleanupState ||

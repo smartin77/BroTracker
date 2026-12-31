@@ -103,7 +103,7 @@ struct Fixture {
     using Player = VariableRatePatternPlayer;
     using Control = BasicPatternBringUpControl<VariableRateBringUpPlayer, VariableRateSampleBindings, true>;
     Link link;
-    RealtimePattern baseline = Pattern(16), target_storage;
+    RealtimePattern baseline = Pattern(32), target_storage;
     PatternPreviewReadback working;
     PatternPublication publication, preview;
     UsbPatternTargetState targets;
@@ -311,10 +311,10 @@ struct Fixture {
 };
 }
 
-TEST_CASE(BinaryPatternPublishesAndReadsEveryGeometry) {
-    for (const unsigned rows : {16u, 32u, 64u}) {
+TEST_CASE(BinaryPatternPublishesAndReadsFixedGeometry) {
+    {
         Fixture f;
-        const auto pattern = Pattern(rows);
+        const auto pattern = Pattern(32);
         auto begin = f.Full(Kind::Publication, 10, pattern);
         begin.tempo = 12000;
         HostPatternPublication host_publication;
@@ -352,6 +352,29 @@ TEST_CASE(BinaryPatternPublishesAndReadsEveryGeometry) {
         CHECK(!f.reader.VerifiedFor(f.Stamp()));
         Same(f.snapshots.Snapshot()->pattern, pattern);
     }
+}
+
+TEST_CASE(BinaryPatternRejectsLegacyDimensionsAndNonzeroTargetEntry) {
+    Fixture f;
+    for (unsigned rows : {16u, 64u}) {
+        auto legacy = f.Full(Kind::Publication, 10, f.baseline);
+        legacy.rows = rows;
+        f.Open(legacy, PublicationStatus::Dimensions);
+        legacy.kind = Kind::Preview;
+        f.Open(legacy, PublicationStatus::Dimensions);
+    }
+    f.Transport(PatternRequest::Start);
+    auto target = f.Full(Kind::Target, 11, f.baseline, 51);
+    target.entry = 1;
+    f.Open(target, PublicationStatus::Dimensions);
+    target.rows = 64;
+    target.entry = 32;
+    f.Open(target, PublicationStatus::Dimensions);
+    f.BeginRead();
+    f.Read();
+    Require(f.reader.VerifiedFor(f.Stamp()) != nullptr);
+    Same(f.reader.VerifiedFor(f.Stamp())->pattern, f.baseline);
+    CHECK_EQ(f.Stamp().pattern, 0u);
 }
 
 TEST_CASE(BinaryPatternSparseAndFailedTransfersLeaveVerifiedBaseline) {
@@ -438,7 +461,7 @@ TEST_CASE(BinaryPatternNoticeQueueCapacityOrderingAndReuse) {
 TEST_CASE(BinaryPatternTargetReplacementStopAndConnectionGates) {
     Fixture f;
     f.Transport(PatternRequest::Start);
-    auto pattern = Pattern(16);
+    auto pattern = Pattern(32);
     f.Transfer(f.Full(Kind::Target, 10, pattern, 51), pattern);
     f.Audio();
     CHECK_EQ(f.Event(PatternRequest::Target).pattern, 51u);
@@ -567,9 +590,9 @@ TEST_CASE(BinaryPatternPendingTargetOrdersOutgoingEditBeforeCommit) {
     Require(ReconcileState(host_target, initial));
     f.Finish(state_id, query_state.epoch);
     f.Transport(PatternRequest::Start);
-    const auto boundary = f.Boundary(16);
+    const auto boundary = f.Boundary(32);
     f.RenderTo(boundary);
-    auto next = Pattern(16);
+    auto next = Pattern(32);
     next.cells[2][1].note = NOTE_OFF;
     f.Transfer(f.Full(Kind::Target, 10, next, 55), next);
     f.Audio();
@@ -635,12 +658,12 @@ TEST_CASE(BinaryPatternPendingTargetOrdersOutgoingEditBeforeCommit) {
 TEST_CASE(BinaryPatternLateTargetWaitsForFollowingBoundary) {
     Fixture f;
     f.Transport(PatternRequest::Start);
-    f.RenderTo(f.Boundary(16) + 1);
-    const auto pattern = Pattern(16);
+    f.RenderTo(f.Boundary(32) + 1);
+    const auto pattern = Pattern(32);
     f.Transfer(f.Full(Kind::Target, 10, pattern, 51), pattern);
     f.Audio();
     CHECK_EQ(f.Event(PatternRequest::Target).result, PatternPlayerStatus::Success);
-    f.RenderTo(f.Boundary(32));
+    f.RenderTo(f.Boundary(64));
     CHECK_EQ(f.Stamp().pattern, 0u);
     f.Audio(1);
     CHECK_EQ(f.Event(PatternRequest::TransitionCommitted).pattern, 51u);
@@ -651,12 +674,12 @@ TEST_CASE(BinaryPatternHistoricalDoneCannotReconcileAsACommit) {
     HostPatternTarget host_target;
     f.QueryState(host_target);
     f.Transport(PatternRequest::Start);
-    const auto pattern = Pattern(16);
+    const auto pattern = Pattern(32);
     for (unsigned index = 0; index < 2; ++index) {
         f.Transfer(f.Full(Kind::Target, 10 + index, pattern, 51 + index), pattern);
         f.Audio();
         f.Event(PatternRequest::Target);
-        f.RenderTo(f.Boundary((index + 1) * 16));
+        f.RenderTo(f.Boundary((index + 1) * 32));
         f.Audio(1);
         f.Event(PatternRequest::TransitionCommitted);
     }
@@ -686,7 +709,7 @@ TEST_CASE(BinaryPatternHistoricalDoneCannotReconcileAsACommit) {
     CHECK_EQ(reply.body.size, 39u);
     CHECK(!receipt.historical_done);
     CHECK_EQ(receipt.activation, 2u);
-    CHECK_EQ(receipt.occurrence.sample_position, f.Boundary(32));
+    CHECK_EQ(receipt.occurrence.sample_position, f.Boundary(64));
     Require(ReconcileTarget(host_target, receipt));
     CHECK_EQ(host_target.Latest().phase, TargetPhase::Committed);
     CHECK_EQ(host_target.Occurrence().target.request, 11u);
@@ -706,7 +729,7 @@ TEST_CASE(BinaryPatternQueriesAcceptedTargetAfterHistoryEviction) {
     Fixture f;
     HostPatternTarget host_target;
     f.Transport(PatternRequest::Start);
-    const auto pattern = Pattern(16);
+    const auto pattern = Pattern(32);
     f.Transfer(f.Full(Kind::Target, 10, pattern, 51), pattern);
     f.Audio();
     f.Event(PatternRequest::Target);

@@ -50,10 +50,10 @@ size against the current usable bounds.
 
 | Visible action | Windows | Handheld |
 |---|---|---|
-| Move between rows (Stopped/Paused crosses pages; Playing wraps on the displayed page for 32/64 rows) | Up / Down | D-pad Up / Down |
-| Previous / next page within this Pattern while Stopped/Paused | PgUp / PgDn | R2+D-pad Up / Down |
+| Move between rows (Playing wraps within the displayed Pattern) | Up / Down | D-pad Up / Down |
+| Legacy page shortcut while Stopped/Paused (one page in production) | PgUp / PgDn | R2+D-pad Up / Down |
 | Previous / next PAT page while Playing a contextual Tune | PgUp / PgDn | R2+D-pad Up / Down |
-| Change the pending PAT target's entry page while Playing | Shift+PgUp / Shift+PgDn | R2+D-pad Left / Right |
+| Legacy target-entry shortcut (production entry is row zero) | Shift+PgUp / Shift+PgDn | R2+D-pad Left / Right |
 | Move between Note and Instrument fields | Left / Right | D-pad Left / Right |
 | Previous / next channel | Shift+Tab / Tab | L1+D-pad Left / Right |
 | Previous / next beat | Shift+Up / Down | R1+D-pad Up / Down |
@@ -62,7 +62,7 @@ size against the current usable bounds.
 | Toggle OFF timing | Alt+Up or Alt+Down on OFF timing | L1+D-pad Up or Down on OFF timing |
 | Clear the selected cell or Instrument field | Delete | Y |
 | Reset OFF timing to Arrival | Delete on OFF timing | Y on OFF timing |
-| Enter header from first visible row while Playing 32/64 rows | Shift+Up | R1+D-pad Up |
+| Enter header from first visible row while Playing | Shift+Up | R1+D-pad Up |
 | Return from header to the first row of the displayed page | Down or Shift+Down | D-pad Down or R1+D-pad Down |
 | Select a header and mute/unmute its channel | Click channel-number header | Move to header; A |
 | Toggle selected header mute once per press | Alt+Up or Alt+Down on channel-number header | A on header |
@@ -83,7 +83,7 @@ Tune's fixed pages. Holding the navigation control repeats with acceleration. Mo
 page; moving backward selects its last page. A boundary selection prepares a
 target and leaves playback on Teensy. Cell input follows the verified editor
 owner. A browsing view of a different target is read-only. Beat steps stay
-within the current page. Outside Playing 32/64 rows,
+within the current page. While Stopped or Paused,
 Up or Previous Beat from absolute row 1 enters the header, and Down or Next Beat
 returns to absolute row 1. Alt+arrows do not fall through to ordinary arrow navigation.
 No Undo/Redo or direct typed note/slot shortcut is currently mapped.
@@ -115,15 +115,12 @@ end. The full rules and pending decisions are in
 ### Approved navigation contract and implemented foundation
 
 The [Pattern navigation/playback contract](UI_SCREEN_MAP.md#mode-table) is
-canonical for the currently implemented Playing PgUp/PgDn, independent
-target-entry page selection, and state-based protection during unresolved
-Pattern handover. Held navigation uses
-the existing repeat timing. Ordinary PAT browsing and a pending target's
-entry-page selection survive release. With no pending target, the entry-page
-chords temporarily browse the active Pattern's pages. Release restores
-automatic following of the current playback page and preserves the editing
-cursor's page-relative row, channel and field. SDL's mapped R2 routes the handheld
-chords. Physical mapping and listening qualification remain open. Further
+canonical for Playing PgUp/PgDn and state-based protection during unresolved
+Pattern handover. Held navigation uses the existing repeat timing. Earlier
+mixed-length navigation allowed entry-page selection and temporary active
+Pattern page browsing. Production has a single page and prepares targets at
+row zero. The internal page code and its shortcuts remain pending later Step 8
+cleanup. SDL's mapped R2 routes the handheld chords. Physical mapping and listening qualification remain open. Further
 Pattern-change requests during handover are ignored. Browsing can resume
 after verified context synchronization if the same direction is still held.
 Release or a direction change during handover cancels that hold. The
@@ -142,7 +139,7 @@ The PAT header inverts its label and value while Teensy confirms playback of
 the displayed Pattern. Browsed targets, paused and stopped Patterns, and
 unverified playback use normal colors. Both highlights are 20 logical pixels
 high and preserve the original glyph positions. The PAT field reserves its
-legacy page-suffix column at either Pattern length.
+legacy page-suffix column. Production admits one 32-row page per Pattern.
 The fixed-32 simplification will
 remove page selection and page suffixes.
 [D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns)
@@ -494,7 +491,7 @@ silently stripped or remapped. Other Tune patterns and opaque Tune data are not
 part of standalone Pattern export.
 
 New Tune creates a complete unnamed empty BTT tune (one empty pattern/order entry,
-no instruments, default tempo and configured new-pattern length). It checkpoints
+no instruments, default tempo and exactly 32 rows). It checkpoints
 the previous work, stages and validates the whole replacement, waits for audio
 application, then persists the new current session before reporting success. It
 clears the committed destination; the separate accepted Save draft and existing saved BTT file are retained.
@@ -542,9 +539,9 @@ synchronizes the latest edits, and closes only after session SAVE acknowledgemen
 If STOP or session SAVE fails, BTX logs the specific failure and closes automatically.
 Pattern Save remains a manual action.
 
-The preceding exit behavior uses device session SAVE. Retained accepted BTT now
-checkpoints through BTSC v1 on Teensy SD; ordinary pattern editing uses legacy BTM.
-Both retain the current four-byte view; broader UI remains incomplete. Retained
+Earlier standalone editing used the device session SAVE path and legacy BTM.
+Production BTT v2 sessions checkpoint through the BTSC v1 envelope on Teensy SD
+and retain the current four-byte view. Retained
 BTTs now support the existing selected-pattern note, instrument-assignment, NOTE
 OFF timing and BPM controls within existing geometry. Preview acceptance, playback
 application/publication and SD durability remain separate: edits while Playing

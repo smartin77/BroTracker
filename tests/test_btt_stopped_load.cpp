@@ -66,6 +66,12 @@ std::vector<uint8_t> Wav(){
     std::memcpy(b.data()+36,"data",4);Put(b,40,14000,4);return b;
 }
 std::vector<uint8_t> Tune(bool fx=false,bool missing=false,uint32_t bpm=14500,bool pattern_opaque=true,unsigned rows_a=0,unsigned rows_b=0,bool v2=false) {
+#ifdef BTT_RAM_SESSION
+    const bool native_default=!rows_a && !rows_b;
+    if(native_default){rows_a=rows_b=32;v2=true;}
+#else
+    const bool native_default=false;
+#endif
     std::vector<uint8_t> tune,order,p1,p2;
     f::Tlv(tune,1,4,std::vector<uint8_t>(16,1));f::Tlv(tune,2,5,{'T','u','n','e'});
     f::Scalar(tune,3,4,bpm);f::Scalar(tune,4,1,8);f::Scalar(tune,5,4,100);f::Scalar(tune,6,4,1000);
@@ -82,7 +88,7 @@ std::vector<uint8_t> Tune(bool fx=false,bool missing=false,uint32_t bpm=14500,bo
     }
     f::Pattern pattern;pattern.Clear(rows_a?rows_a:2);f::Cell cell;cell.note=48;cell.instrument=22;pattern.Put(0,cell);
     // All three FX are retained on an unselected pattern, even a zero value.
-    if(!rows_a){cell.fx={601,602,603};cell.values={0,42,255};pattern.Put(8,cell);}CHECK(f::Encode(pattern,3,p1));
+    if(!rows_a || native_default){cell.fx={601,602,603};cell.values={0,42,255};pattern.Put(8,cell);}CHECK(f::Encode(pattern,3,p1));
     pattern.Clear(rows_b?rows_b:3);cell={};cell.note=60;cell.instrument=11;
     if(fx){cell.fx={601,602,603};cell.values={0,42,255};}pattern.Put(0,cell);
     cell={};cell.note=72;cell.instrument=22;pattern.Put(1,cell);CHECK(f::Encode(pattern,3,p2));
@@ -1177,7 +1183,15 @@ std::vector<uint8_t> SessionTune() {
     }
     std::vector<uint8_t> unknown;f::Scalar(unknown,1,2,999);f::Tlv(unknown,888,99,{0,255,42},false);sections.push_back({"INST",77,unknown});
     std::vector<uint8_t> unused;f::Scalar(unused,1,2,1);std::vector<uint8_t> path{0};const char* name="Samples/missing-unused.wav";while(*name)path.push_back(*name++);
-    f::Tlv(unused,2,6,path,false);sections.push_back({"INST",88,unused});return f::Envelope(sections);
+    f::Tlv(unused,2,6,path,false);sections.push_back({"INST",88,unused});
+    auto bytes=f::Envelope(sections);
+#ifdef BTT_RAM_SESSION
+    f::Patch(bytes,4,2,2);
+    auto crc=f::CrcStep(0xffffffffu,bytes.data(),20);
+    crc=f::CrcStep(crc,bytes.data()+24,unsigned(bytes.size())-24);
+    f::Patch(bytes,20,crc^0xffffffffu,4);
+#endif
+    return bytes;
 }
 WorkingSession SessionMetadata() {
     WorkingSession s;s.view={2,7,1,0};s.mute_mask=165;s.EstablishLineage(export_boot);return s;
@@ -3490,7 +3504,7 @@ TEST_CASE(BtxBtt_exit_during_admitted_transfer_is_bounded_without_claiming_relea
 
 TEST_CASE(BtxBtt_configured_startup_does_not_seed_fixture_before_current_context) {
     Fixture f;CHECK(f.Begin());f.Ready();f.Commit();DrainPrivate(f);FreshContext host(f);
-    host.serial->SetStartupPattern("patern4");host.serial->ConfigureStartupFallback(32);host.peer->late_state=true;
+    host.serial->SetStartupPattern("patern4");host.serial->ConfigureStartupFallback();host.peer->late_state=true;
     host.Pump(5000);CHECK(host.serial->WorkingTune().Ready());CHECK(host.editor.Ready());
     CHECK_EQ(host.peer->rejected_reads,1u);CHECK_EQ(host.peer->private_queries,1u);
     for(const auto& command:host.peer->ascii.commands){CHECK(command.rfind("BTSTORE1 LOAD ",0)!=0);CHECK(command.rfind("BTSTORE1 NEW ",0)!=0);CHECK(command!="BTTEST1 STOP");}
@@ -5373,6 +5387,50 @@ TEST_CASE(SessionRam_contextual_close_checkpoints_both_stable_patterns) {
     CHECK_EQ(app.device.load->pattern_id(),101u);
     CHECK_EQ(app.device.load->projection().cells[0][0].note,65u);
 }
+TEST_CASE(SessionRam_BinaryRejectsLegacyTuneAndPreservesLegacySession) {
+    Fixture fixture;
+    CHECK(fixture.Begin());
+    fixture.Ready();
+    fixture.Commit();
+    const auto generation=fixture.load->MusicalGeneration();
+    const auto accepted=fixture.control.Snapshot();
+    const auto legacy=Tune(false,false,14500,true,32,32,false);
+    DeviceSd::files["/Tunes/legacy.btt"].bytes=legacy;
+    CHECK(fixture.load->Begin("Tunes/legacy.btt",303,true));
+    for(unsigned i=0;i<400 && fixture.load->Busy();++i)fixture.Turn();
+    CHECK_EQ(fixture.load->phase(),LoadPhase::Failed);
+    CHECK_EQ(fixture.load->MusicalGeneration(),generation);
+    CHECK_EQ(fixture.control.Snapshot().active_rows,accepted.active_rows);
+    CHECK_EQ(DeviceSd::files["/Tunes/legacy.btt"].bytes,legacy);
+}
+
+TEST_CASE(SessionRam_BinaryLegacySessionRemainsAvailableForRecovery) {
+    Fixture fixture;
+    const auto legacy=Tune(false,false,14500,true,64,64,false);
+    CompleteSessionInfo info;
+    info.bytes=unsigned(legacy.size());
+    info.crc=f::Get(legacy.data()+20,4);
+    info.pattern=303;
+    std::strcpy(info.lineage,"0123456789abcdef0123456789abcdef");
+    std::vector<uint8_t> saved(320);
+    CHECK(EncodeCompleteSession(info,saved.data()));
+    saved.insert(saved.end(),legacy.begin(),legacy.end());
+    DeviceSd::files[kSessionPath].bytes=saved;
+    WorkingSession metadata;
+    CHECK_EQ(fixture.load->RestoreSession(kSessionPath,metadata),PatternFileResult::Ok);
+    CHECK(fixture.load->RetainsTune());
+    CHECK(fixture.load->PlaybackBlocked());
+    const auto replacement=EditedSnapshot();
+    const auto path=SessionDescriptor(replacement);
+    auto descriptor=DirectDescriptor(replacement,path);
+    btt::Document scratch;
+    btt::Workspace work;
+    DirectStorage checkpoint;
+    CHECK(!checkpoint.Begin(descriptor,scratch,work));
+    CHECK_EQ(DeviceSd::files[kSessionPath].bytes,saved);
+    CHECK(DeviceSd::writes.empty());
+}
+
 TEST_CASE(SessionRam_context_identity_rejects_stale_or_unsettled_checkpoint) {
     UsbPatternTargetState targets;
     targets.Baseline(42);targets.active_pattern=101;
@@ -7004,7 +7062,7 @@ TEST_CASE(SessionRam_reader_pins_and_active_transfer_prevent_replacement) {
 }
 TEST_CASE(SessionRam_actual_BTX_RAM_only_Pattern_import_retains_Tune_and_mute) {
     BtxApplication app(true,true);app.Pump(100);
-    RealtimePattern pattern{};pattern.active_rows=16;pattern.active_channels=8;
+    RealtimePattern pattern{};pattern.active_rows=32;pattern.active_channels=8;
     pattern.cells[0][0]={81,0};
     std::vector<uint8_t> bytes(kPatternFileCapacity);size_t size=0;
     CHECK_EQ(EncodePatternFile(PatternFileKind::Development,pattern,22222,bytes.data(),bytes.size(),size),PatternFileResult::Ok);
@@ -7015,8 +7073,8 @@ TEST_CASE(SessionRam_actual_BTX_RAM_only_Pattern_import_retains_Tune_and_mute) {
     for(unsigned n=0;n<20000 && app.serial->BttLoadInProgress();++n)app.Pump(1);
     std::cout<<"RAM Pattern import: "<<app.serial->PatternLoadStatus()<<'\n';
     CHECK_EQ(app.serial->PatternLoadResult(),BringUpSerial::PatternLoadState::Succeeded);
-    btt::Pattern p;CHECK_EQ(app.serial->WorkingTune().ReadPattern(303,p),btt::Result::Ok);CHECK_EQ(p.rows,16u);CHECK_EQ(p.At(0).note,81u);
-    CHECK_EQ(app.device.control.Snapshot().active_rows,16u);CHECK_EQ(app.device.control.Snapshot().mute_mask,16u);
+    btt::Pattern p;CHECK_EQ(app.serial->WorkingTune().ReadPattern(303,p),btt::Result::Ok);CHECK_EQ(p.rows,32u);CHECK_EQ(p.At(0).note,81u);
+    CHECK_EQ(app.device.control.Snapshot().active_rows,32u);CHECK_EQ(app.device.control.Snapshot().mute_mask,16u);
     CHECK_EQ(app.device.control.OutputPlayer().MidiPlayer().MuteMask(),16u);NoWorkingFiles();
 }
 
@@ -7035,7 +7093,7 @@ TEST_CASE(SessionRam_actual_BTX_Pattern_export_only_BTDP_direct_target_and_no_ch
     CHECK(!app.serial->BttSaveResult().session_persisted);CHECK_EQ(DeviceSd::files[kSessionPath].bytes,session);
     const auto bytes=DeviceSd::files["/selected.btp"].bytes;
     CHECK_EQ(ValidatePatternFile(PatternFileKind::Development,bytes.data(),bytes.size()),PatternFileResult::Ok);
-    CHECK_EQ(bytes.size(),24+3*3*8);CHECK_EQ(app.serial->BttSaveResult().length,bytes.size());
+    CHECK_EQ(bytes.size(),24+3*32*8);CHECK_EQ(app.serial->BttSaveResult().length,bytes.size());
     RealtimePattern pattern;uint32_t bpm=0;CHECK_EQ(DecodePatternFile(PatternFileKind::Development,bytes.data(),bytes.size(),pattern,bpm),PatternFileResult::Ok);
     CHECK_EQ(pattern.cells[0][0].note,78u);NoWorkingFiles();
 }

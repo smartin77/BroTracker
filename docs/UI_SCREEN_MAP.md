@@ -314,11 +314,11 @@ browsing a pending PAT target. Cross-screen return remains future work.
 #### Pattern playback browsing and switching
 
 PgUp/PgDn traverses the working Tune Pattern list as a continuous page sequence.
-Each 32-row Pattern contributes one page, and each 64-row Pattern contributes two.
-The current navigation supports mixed lengths. In the approved fixed-32
-design, each Pattern occupies one screen. PAT navigation selects the next
-or previous Pattern in the existing list. The header drops page suffixes
-and inverts the displayed PAT value in the playback-mode style only when
+Every production Pattern contributes one 32-row page. Earlier navigation
+allowed a 64-row Pattern to contribute two pages. Page-selection code and
+the reserved suffix column remain pending later Step 8 cleanup. PAT navigation
+selects the next or previous Pattern in the existing list. The header inverts
+the displayed PAT value in the playback-mode style only when
 that Pattern is actually playing. Browsing and acceptance alone leave the
 target unhighlighted.
 [D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns)

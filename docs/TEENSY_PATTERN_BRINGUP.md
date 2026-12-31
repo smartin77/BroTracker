@@ -1858,8 +1858,9 @@ pending; linear interpolation aliasing and pitch/duration limitations still appl
 Windows and ArkOS load optional `config/config.ini` beside the installed executable,
 never from the launch working directory or the former per-user preference location. See [D0057](ARCHITECTURE_DECISIONS.md#d0057--host-configuration-and-safe-recovery)
 for exact paths and grammar. Copy `config/config.ini.example` manually if needed.
-Schema 1 exposes only `new_pattern_length` (16/32/64, default 32) for future
-creation; current device patterns/playback and input controls are unchanged.
+Blank native Patterns have 32 rows. Remove the retired
+`new_pattern_length` directive manually. If it remains, strict validation rejects
+the entire file and BTX uses built-in defaults.
 Missing config is normal. Invalid/unreadable/oversized config falls back to built-ins
 with a diagnostic in the startup log; user files are never rewritten/deleted.
 
@@ -2373,8 +2374,7 @@ Core storage is 64 rows by eight channels, independent of active length and the
 for API compatibility; firmware selects its length explicitly. Existing generic
 core validation still accepts positive lengths within capacity. D0056's named
 fixture choices are 16/32/64. No sequencing/flow FX, 64-row UI paging, new-pattern
-creation or persistence is implemented. Host config `new_pattern_length` does
-not resize the device. The standalone mockup is unchanged.
+creation or persistence was implemented in this bring-up milestone.
 
 Snapshot v1/v2, preview and publication keep their wire grammar/checksums; bounded
 staging now holds up to 512 ordered cells. Both players, editor and history use

@@ -27,8 +27,9 @@ update. Project actions remain unavailable.
 
 The BTT, `.btproj` and BTM sections are a **BTT Foundation documentation draft** refining
 [D0032](ARCHITECTURE_DECISIONS.md#d0032---brotracker-file-and-container-formats).
-The corrected Teensy SD session ownership contract below is authoritative product scope;
-the BTT v1 wire/layout proposal below still awaits review.
+The corrected Teensy SD session ownership contract below is authoritative product scope.
+Production uses BTT v2. The historical BTT v1 layout documents data that can
+be validated and migrated offline.
 The primary developer firmware has a narrow stopped-only load projection;
 see [the production transaction](#stopped-only-developer-btt-load-2026-11-27).
 Its layout and limits remain provisional; developer loading is experimental. The isolated
@@ -46,13 +47,12 @@ their v1 layout. A v2 `PATT` requires TLVs 2 (cells) and 3 (codec) and reserves
 the former row-count tag 1. Dense payloads contain exactly 32 × Tune channels
 cells. Sparse indices address that same range.
 
-New native Tunes use v2. Runtime structures and BTX navigation still support
-mixed-length Patterns during migration. Their simplification is roadmap step 8.
-Existing v1 Tunes remain loadable,
-editable and explicitly saveable in v1 with their stored geometry. Checkpoint
-and recovery continue to carry the accepted BTT version through the existing
-BTSC envelope. Boot and reconnect never convert a BTT. The legacy MOD importer
-continues to emit v1, which can be passed through the offline migrator.
+Production Tune playback, editing and authoring require BTT v2. All
+production runtime Patterns have 32 rows. Internal paging and buffer cleanup
+remain later Step 8 work. The existing BTSC envelope is retained. A saved
+BTT v1 payload stays recoverable as data with playback blocked. Boot and
+reconnect never convert a BTT. The offline MOD converter still emits v1,
+which the offline BTT migrator can convert.
 
 See [offline BTT migration](BTT_MIGRATION.md) for conversion limits, backup
 handling and usage. The v1 layout and earlier implementation notes follow.
@@ -1820,7 +1820,12 @@ values. They must not silently clear, normalize or substitute saved intent.
 The user must be able to relink an unavailable reference explicitly; runtime
 resolution alone does not rewrite the stored reference.
 
-### BTT v1 proposal — awaiting review
+### Legacy BTT v1 layout
+
+Production playback and authoring use BTT v2. The BTT v1 layout below
+remains available to offline validation and migration tools. BTP and BTDP
+(.btdev) keep their existing encoding. Production application and import
+require 32 rows. Unsupported session data remains available for recovery.
 
 This is a proposed binary envelope and initial Teensy loading profile, not a
 runtime implementation or an upgrade to `current.btsession`. All limits and
@@ -3425,8 +3430,8 @@ The BroTracker realtime core does not depend on any of these external container 
 
 ## Future Specification
 
-The BTT v1 layout, versioning, encodings and integrity rules above are a proposal
-awaiting review, not a finalized specification. `.btproj` representation and future ZIP BTM packaging details
+The legacy BTT v1 layout above supports offline validation and migration.
+`.btproj` representation and future ZIP BTM packaging details
 and runtime implementation remain open. The temporary session layouts below do
 not specify these future formats.
 
@@ -3826,8 +3831,8 @@ See [clock exchange and quality](LOGGING.md#teensy-wall-clock-exchange).
 
 A valid restored session wins over host startup configuration. On confirmed missing /
 invalid / unsupported session, BTX applies `[development] startup_pattern` once;
-`none` uses `[btx] new_pattern_length`. `BTSTORE1 NEWCAP 1` advertises
-`BTSTORE1 NEW 1 rows` (16, 32, 64), a blank eight-channel 125.00-BPM pattern applied
+`none` selects a fixed 32-row blank Pattern. `BTSTORE1 NEWCAP 1` advertises
+`BTSTORE1 NEW 1 32`, a blank eight-channel 125.00-BPM pattern applied
 through the same acknowledged application/readback flow as Load, result label `new`.
 No automatic START or reconnect replay. Valid sessions saved since boot are advertised
 as valid to later host instances, so config does not replace them.
@@ -4141,7 +4146,7 @@ References: [Teensy 4.1](https://www.pjrc.com/store/teensy41.html),
 [SdFat SDIO/SPI discussion](https://github.com/greiman/SdFat/issues/265).
 
 `BTBTT1 NEWCAP 1` advertises `BTBTT1 NEW 1 <rows> <32-lowercase-hex-identity>`.
-Rows are 16, 32 or 64. BTX uses the configured new-pattern length and a fresh
+Rows are fixed at 32. BTX uses a fresh
 nonzero tune identity. This is a whole-tune replacement, separate from legacy
 `BTSTORE1 NEW` (a blank runtime pattern). It never loads a placeholder filename.
 The BTT codec emits a complete unnamed document: required TUNE fields, no INST

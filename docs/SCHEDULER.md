@@ -218,8 +218,9 @@ only after evidence for the chosen audio route and MIDI topology.
 
 ## Prepared Pattern transitions
 
-The following describes the current mixed-length implementation. The approved
-fixed-32 path preserves absolute ticks, voice continuation, state-based handoff
+Production admits exactly 32 rows and prepares targets at entry row zero.
+The scheduler retains its internal row and entry representation for later
+Step 8 cleanup. It preserves absolute ticks, voice continuation, state-based handoff
 and D0054. At the end of the active Pattern, the latest successfully accepted
 compatible target takes precedence. If a newer selection is still being
 prepared, the prior accepted compatible target can commit. Otherwise the

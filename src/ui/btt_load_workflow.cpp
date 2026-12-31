@@ -1504,6 +1504,9 @@ void BringUpSerial::AdoptBtt(const btt::Document& document){
     InstallBtt(document.saved_bytes,document.whole_crc);
 }
 void BringUpSerial::InstallBtt(uint32_t bytes,uint32_t crc){
+    if(bulk_->UsesBinaryUsb() && btt_received_->major!=btt::kNativeVersion) {
+        FailBttLoad("BTT version unsupported; migrate the Tune to BTT v2",true);return;
+    }
     const auto expected_raw=restart_restoring_?std::optional<uint32_t>{restart_read_.raw}:std::nullopt;
     if(btt_working_.AdoptCandidate(btt_received_->backing,expected_raw)!=btt::Result::Ok){
         FailBttLoad("Host BTT adoption failed; prior host draft retained",true);return;

@@ -112,7 +112,7 @@ int main(int argc, char* argv[]) try {
     serial.SetSwapChannelsPreference(host_config.config.swap_channels);
     serial.SetMidiNoteDelay(host_config.config.midi_delay_ms,host_config.config.midi_delay_ms_invalid);
     serial.SetStartupPattern(host_config.config.startup_pattern);
-    serial.ConfigureStartupFallback(host_config.config.new_pattern_length);
+    serial.ConfigureStartupFallback();
     if(host_config.config.startup_pattern_invalid)serial.SetStartupPattern("invalid.filename");
     BroTracker::DiagnosticChannelGainRequest diagnostic_gains(std::getenv("BROTRACKER_DIAGNOSTIC_CHANNEL_GAINS"));
     if(diagnostic_gains.Configuration()==BroTracker::DiagnosticGainConfiguration::Invalid)

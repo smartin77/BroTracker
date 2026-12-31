@@ -135,14 +135,16 @@ and ownership workflows. Deploy matching artifacts.
    the 128-entry MIDI queue, O1 named overwrite validation reuse and O2 typed
    Pattern notice storage. The [Step 7 resource report](TEENSY_RESOURCE_OPTIMIZATION_REPORT.md)
    records the authoritative linked baseline, physical qualification and limits.
-8. **Next implementation stage.** Simplify the playback engine and BTX navigation for fixed 32-row Patterns
-   under D0063. Remove paging and page suffixes in stages, preserve four rows
-   per quarter note and 384 PPQ, and retain mixed-length behavior until migration.
-   LPB remains deferred. Remeasure linked memory and callback costs. Qualify
-   wider channels and optional PSRAM separately.
-9. Implement direct BTX MOD import into native BTT v2. Preserve source files,
-   report unsupported or lossy conversions and validate converted output in
-   native playback. Follow D0031, D0056 and D0063.
+8. Step 8A enforces fixed-32 production admission under D0063. Subsequent
+   stages remove paging and page suffixes and reduce runtime Pattern buffer
+   reservations. Preserve four rows per quarter note and 384 PPQ. Remeasure
+   linked memory and callback costs after those changes. LPB, wider channels
+   and optional PSRAM remain separate.
+9. Implement MOD parsing and conversion exclusively in BTX. Convert each
+   64-row MOD Pattern to two independent 32-row Patterns in native BTT v2.
+   Preserve sources and report unsupported or lossy conversions explicitly.
+   Import does not require content deduplication. Optional exact Pattern
+   deduplication may be assessed later. Follow D0031, D0056 and D0063.
 ## Other development work
 
 ### Deferred Teensy resource opportunities
@@ -242,7 +244,8 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
   at the selected page during Pattern switching.
 * [ ] Design/qualify deferred Live mode for seamless realtime Pattern selection/
   reordering in live arrangement. Ordinary Tune POS browsing is display-only.
-* [ ] Keep 16-row UI work deferred and preserve existing 16-row format support.
+* [ ] Preserve 16-row legacy files for offline recovery. Defer conversion until
+  the relevant playback-flow effects exist.
 
 ### MOD import: remaining work
 
@@ -281,8 +284,8 @@ Project/Module packaging and XM remain deferred. Reuse existing
   Tunes and both canonical session payloads to BTT v2. Verify originals and the
   synchronized backup, and exercise current and rollback selection offline
   against the installed session bytes. [Migration guide](BTT_MIGRATION.md)
-* [ ] Remove temporary v1 writing after the migration phase and retire legacy
-  runtime decoding once the retained-session and project transition is complete.
+* [x] Retire BTT v1 production playback and authoring in Step 8A. Retain the
+  legacy codec for offline migration and preserve unsupported saved sessions.
 * [x] Verify BTT v2 boot recovery and named Tune validation on the replacement
   FAT32 card. Exercise JOES04 looping, contextual edits, prepared target
   replacement and late-target handling through the production serial path.
@@ -363,7 +366,7 @@ Project/Module packaging and XM remain deferred. Reuse existing
 * [ ] Review remaining provisional BTT profile/ID/presence rules, fixed16/sparse16
   and bounded seekable current/next buffering. Validate admission, dirty ownership,
   source-change enforcement, jump invalidation and separate FX runtime state.
-  [Format proposal](FILE_FORMATS.md#btt-v1-proposal--awaiting-review)
+  [Legacy BTT v1 layout](FILE_FORMATS.md#legacy-btt-v1-layout)
   [Buffering](FILE_FORMATS.md#current-working-and-next-pattern-buffering)
 * [ ] Resolve prefetch depth/deadlines, prepared-data exhaustion/disconnect safety
   and bounded instrument preparation. Transfer complete Patterns with all three FX

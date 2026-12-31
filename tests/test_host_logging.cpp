@@ -11,7 +11,7 @@ void Write(const std::filesystem::path& p,const char* text) {std::ofstream out(p
 TEST_CASE(HostLoggingConfigCompatibilityAndRollback) {
     HostConfig c;
     CHECK(c.logging_mode==HostLogMode::Basic); CHECK_EQ(c.preserve_last,0u);
-    const std::string btx="[btx]\nschema_version=1\nnew_pattern_length=64\n";
+    const std::string btx="[btx]\nschema_version=1\n";
     CHECK(ParseHostConfig(btx,c)==HostConfigStatus::Loaded);
     CHECK(c.logging_mode==HostLogMode::Basic);
     for(unsigned n:{0u,5u,20u}) {
@@ -21,7 +21,7 @@ TEST_CASE(HostLoggingConfigCompatibilityAndRollback) {
     for(const char* bad:{"mode=verbose","mode=DEBUG","preserve_last=21","preserve_last=-1","preserve_last=4294967296",
         "mode=basic\nmode=debug","preserve_last=1\npreserve_last=2","unknown=1","[logging]"}) {
         CHECK(ParseHostConfig(btx+"[logging]\n"+bad,c)==HostConfigStatus::Invalid);
-        CHECK(c.logging_mode==HostLogMode::Debug); CHECK_EQ(c.preserve_last,20u); CHECK_EQ(c.new_pattern_length,64u);
+        CHECK(c.logging_mode==HostLogMode::Debug); CHECK_EQ(c.preserve_last,20u);
     }
     CHECK(ParseHostConfig("[logging]\nmode=basic\n"+btx,c)==HostConfigStatus::Loaded);
     CHECK(c.logging_mode==HostLogMode::Basic); CHECK_EQ(c.preserve_last,0u);
@@ -33,7 +33,7 @@ TEST_CASE(HostLoggingConfigCompatibilityAndRollback) {
     auto safe=LoadHostConfig(path,true); CHECK(safe.config.logging_mode==HostLogMode::Basic); CHECK_EQ(safe.config.preserve_last,0u);
     Write(path,(btx+"[logging]\nmode=debug\npreserve_last=21").c_str());
     auto invalid=LoadHostConfig(path,false); CHECK(invalid.status==HostConfigStatus::Invalid);
-    CHECK(invalid.config.logging_mode==HostLogMode::Basic); CHECK_EQ(invalid.config.new_pattern_length,32u);
+    CHECK(invalid.config.logging_mode==HostLogMode::Basic);
     std::filesystem::remove_all(dir);
 }
 TEST_CASE(HostLoggingFilteringTimestampsAndChangedRecovery) {

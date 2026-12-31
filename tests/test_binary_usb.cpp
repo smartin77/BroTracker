@@ -484,11 +484,11 @@ TEST_CASE(BinaryUsbStorageRuntimePatternRequiresMatchingScope) {
     CHECK(!Storage::WriteQuery(exchange.host, packet, request,
                               {Storage::Operation::LoadDevelopmentPattern, 0, false, false, "../x"}));
     Require(Storage::WriteQuery(exchange.host, packet, request,
-                               {Storage::Operation::BlankRuntimePattern, 64}));
+                               {Storage::Operation::BlankRuntimePattern, 32}));
     Storage::Query decoded;
     Require(Storage::Admit(device, packet.frame, decoded) == Result::Accepted);
     CHECK(decoded.operation == Storage::Operation::BlankRuntimePattern);
-    CHECK_EQ(decoded.offset, 64u);
+    CHECK_EQ(decoded.offset, 32u);
 
     using State = Storage::RuntimePatternState;
     using FileResult = BroTracker::PatternFileResult;

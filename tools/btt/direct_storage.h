@@ -58,6 +58,7 @@ public:
             base_=320;bytes_=decoded.bytes;
         }
         const auto result=Validate(ReaderOwner::Pin(*this),doc,work,{},raw_crc);
+        if(result==Result::Unsupported)return session?R::RecoveryRequired:R::Unsupported;
         if(result!=Result::Ok)return result==Result::Io || result==Result::Backing?R::Io:R::Invalid;
         if(session && (doc.saved_bytes!=decoded.bytes || doc.whole_crc!=decoded.crc || !Find(doc,"PATT",decoded.pattern)))return R::Invalid;
         if(info)*info=decoded;
@@ -174,19 +175,20 @@ public:
             // a recovery selection, not permission for automatic replacement.
             auto result=file_.Open(kSessionPath,true,scratch,work);scratch.backing.reset();scratch.accepted=false;
             if(!file_.Close())return false;
+            if(result==PatternFileResult::Ok && scratch.major!=kNativeVersion)return false;
             bool prev=false;if(backend_.Probe("/BroTracker/previous.btsession",prev)!=prototype::Code::Ok)return false;
             if(result==PatternFileResult::Missing && !prev) { /* First explicit checkpoint. */ }
             else if((result==PatternFileResult::Missing || result==PatternFileResult::Invalid) && prev) {
                 // Recover a failed current in place. Never rotate its invalid
                 // bytes over the sole validated previous source.
                 result=file_.Open("/BroTracker/previous.btsession",true,scratch,work);scratch.backing.reset();scratch.accepted=false;
-                if(!file_.Close() || result!=PatternFileResult::Ok)return false;
+                if(!file_.Close() || result!=PatternFileResult::Ok || scratch.major!=kNativeVersion)return false;
             }
             else if(result!=PatternFileResult::Ok)return false;
             else {
                 if(prev) {
                     result=file_.Open("/BroTracker/previous.btsession",true,scratch,work);scratch.backing.reset();scratch.accepted=false;
-                    if(!file_.Close() || result!=PatternFileResult::Ok)return false;
+                    if(!file_.Close() || result!=PatternFileResult::Ok || scratch.major!=kNativeVersion)return false;
                     if(!backend_.Remove("/BroTracker/previous.btsession")){failed_=true;return false;}
                 }
                 if(!backend_.RenameNew(kSessionPath,"/BroTracker/previous.btsession")){failed_=true;return false;}
@@ -224,12 +226,12 @@ public:
     }
     bool ValidateBody(Document& doc,Workspace& work) {
         if(pattern_) {
-            const bool valid=sealed_ && !failed_ && BroTracker::ValidatePatternFile(
+            const bool valid=sealed_ && !failed_ && pattern_bytes_[8]==kNativeRows && BroTracker::ValidatePatternFile(
                 BroTracker::PatternFileKind::Development,pattern_bytes_,length_)==BroTracker::PatternFileResult::Ok;
             if(!file_.Close() || !valid){failed_=true;return false;}
             verified_=true;return true;
         }
-        if(!sealed_ || failed_ || Validate(ReaderOwner::Pin(file_),doc,work)!=Result::Ok || doc.saved_bytes!=length_ || doc.whole_crc!=crc_) {
+        if(!sealed_ || failed_ || Validate(ReaderOwner::Pin(file_),doc,work)!=Result::Ok || doc.major!=kNativeVersion || doc.saved_bytes!=length_ || doc.whole_crc!=crc_) {
             failed_=true;doc.backing.reset();doc.accepted=false;return false;
         }
         if(session_) {

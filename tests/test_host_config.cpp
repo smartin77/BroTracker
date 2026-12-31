@@ -5,36 +5,24 @@
 #include <fstream>
 #include <string>
 using namespace BroTracker;
-TEST_CASE(HostConfigDefaultsAndSupportedLengths) {
+TEST_CASE(HostConfigRejectsRetiredPatternLength) {
     HostConfig config;
-    CHECK_EQ(config.schema_version, 1); CHECK_EQ(config.new_pattern_length, 32);
-    for (unsigned rows : {16u,32u,64u}) {
-        const auto text = "; comment\r\n[btx]\r\n schema_version = 1\nnew_pattern_length=" + std::to_string(rows);
-        CHECK(ParseHostConfig(text, config) == HostConfigStatus::Loaded);
-        CHECK_EQ(config.new_pattern_length, rows);
-    }
+    CHECK(ParseHostConfig("[btx]\nschema_version=1", config) == HostConfigStatus::Loaded);
+    CHECK(ParseHostConfig("[btx]\nschema_version=1\nnew_pattern_length=32", config) == HostConfigStatus::Invalid);
 }
 TEST_CASE(HostConfigTransactionalValidationAndBounds) {
-    HostConfig config; config.new_pattern_length = 64;
-    for (const auto text : {"", "[btx]\nschema_version=2\nnew_pattern_length=16",
-         "[btx]\nschema_version=1\nnew_pattern_length=17",
-         "[btx]\nschema_version=1\nnew_pattern_length=-16",
-         "[btx]\nschema_version=1\nnew_pattern_length=4294967296",
-         "[btx]\nschema_version=1\nnew_pattern_length=16x",
-         "[btx]\nschema_version=1\nschema_version=1\nnew_pattern_length=16",
-         "[btx]\nschema_version=1\nnew_pattern_length=16\nnew_pattern_length=32",
-         "[btx]\nschema_version=1", "[other]\nschema_version=1\nnew_pattern_length=16",
-         "[btx]\nschema_version=1\nnew_pattern_length=16\nunknown=1",
-         "[btx]\n[btx]\nschema_version=1\nnew_pattern_length=16"}) {
+    HostConfig config;
+    for (const auto text : {"", "[btx]\nschema_version=2", "[btx]",
+         "[btx]\nschema_version=1\nschema_version=1", "[other]\nschema_version=1",
+         "[btx]\nschema_version=1\nunknown=1", "[btx]\n[btx]\nschema_version=1"}) {
         CHECK(ParseHostConfig(text, config) == HostConfigStatus::Invalid);
-        CHECK_EQ(config.new_pattern_length,64); CHECK_EQ(config.schema_version,1);
+        CHECK_EQ(config.schema_version,1);
     }
-    std::string text = "[btx]\nschema_version=1\nnew_pattern_length=16\n#";
+    std::string text = "[btx]\nschema_version=1\n#";
     text.resize(kMaxHostConfigBytes,'x');
     CHECK(ParseHostConfig(text, config) == HostConfigStatus::Loaded);
     text += 'x';
     CHECK(ParseHostConfig(text, config) == HostConfigStatus::TooLarge);
-    CHECK_EQ(config.new_pattern_length,16);
 }
 TEST_CASE(HostConfigFileLoadingAndSafeRecovery) {
     TemporaryTestDirectory fixture;
@@ -42,17 +30,17 @@ TEST_CASE(HostConfigFileLoadingAndSafeRecovery) {
     CHECK(std::filesystem::create_directory(directory));
     const auto path = directory / "config.ini";
     CHECK(LoadHostConfig(path,false).status == HostConfigStatus::Missing);
-    { std::ofstream file(path); file << "[btx]\nschema_version=1\nnew_pattern_length=64\n"; }
+    { std::ofstream file(path); file << "[btx]\nschema_version=1\n"; }
     auto result = LoadHostConfig(path,false);
-    CHECK(result.status == HostConfigStatus::Loaded); CHECK_EQ(result.config.new_pattern_length,64);
+    CHECK(result.status == HostConfigStatus::Loaded);
     result = LoadHostConfig(path,true);
-    CHECK(result.status == HostConfigStatus::SafeDefaults); CHECK_EQ(result.config.new_pattern_length,32);
-    { std::ofstream file(path); file << "[btx]\nschema_version=1\nnew_pattern_length=64\nbad=1"; }
+    CHECK(result.status == HostConfigStatus::SafeDefaults);
+    { std::ofstream file(path); file << "[btx]\nschema_version=1\nbad=1"; }
     result = LoadHostConfig(path,false);
-    CHECK(result.status == HostConfigStatus::Invalid); CHECK_EQ(result.config.new_pattern_length,32);
+    CHECK(result.status == HostConfigStatus::Invalid);
     { std::ofstream file(path); file << std::string(kMaxHostConfigBytes+1,'x'); }
     result = LoadHostConfig(path,false);
-    CHECK(result.status == HostConfigStatus::TooLarge); CHECK_EQ(result.config.new_pattern_length,32);
+    CHECK(result.status == HostConfigStatus::TooLarge);
     CHECK(LoadHostConfig(directory,false).status == HostConfigStatus::Unreadable);
     CHECK(LoadHostConfig("relative.ini",false).status == HostConfigStatus::Unreadable);
     CHECK(LoadHostConfig(directory,true).status == HostConfigStatus::SafeDefaults);
@@ -65,7 +53,7 @@ TEST_CASE(HostConfigFileLoadingAndSafeRecovery) {
 }
 
 TEST_CASE(HostConfigNoteDirectionDefaultsValidationAndSafeBypass) {
-    using Direction=ValueStepDirection; const std::string btx="[btx]\nschema_version=1\nnew_pattern_length=32\n";
+    using Direction=ValueStepDirection; const std::string btx="[btx]\nschema_version=1\n";
     HostConfig c; CHECK(c.value_step_direction==Direction::Normal);
     CHECK(ParseHostConfig(btx,c)==HostConfigStatus::Loaded); CHECK(c.value_step_direction==Direction::Normal);
     CHECK(ParseHostConfig(btx+"[editing]\nnote_step_direction=reversed",c)==HostConfigStatus::Loaded);
@@ -73,7 +61,7 @@ TEST_CASE(HostConfigNoteDirectionDefaultsValidationAndSafeBypass) {
     for(auto invalid : {"note_step_direction=other","note_step_direction=Reversed","note_step_direction=",
         "note_step_direction=reversed\nnote_step_direction=normal","unknown=normal","[editing]"}) {
         CHECK(ParseHostConfig(btx+"[editing]\n"+invalid,c)==HostConfigStatus::Invalid);
-        CHECK(c.value_step_direction==Direction::Reversed); CHECK_EQ(c.new_pattern_length,32u);
+        CHECK(c.value_step_direction==Direction::Reversed);
     }
     CHECK(ParseHostConfig("[editing]\nnote_step_direction=normal\n"+btx,c)==HostConfigStatus::Loaded);
     CHECK(c.value_step_direction==Direction::Normal);
@@ -82,7 +70,7 @@ TEST_CASE(HostConfigNoteDirectionDefaultsValidationAndSafeBypass) {
 }
 
 TEST_CASE(ValueStepDirectionCanonicalAliasAndConflictRollback) {
-    const std::string base="[btx]\nschema_version=1\nnew_pattern_length=32\n[editing]\n";
+    const std::string base="[btx]\nschema_version=1\n[editing]\n";
     HostConfig c;
     CHECK(ParseHostConfig(base+"value_step_direction=reversed",c)==HostConfigStatus::Loaded);
     CHECK(c.value_step_direction==ValueStepDirection::Reversed);
@@ -92,12 +80,12 @@ TEST_CASE(ValueStepDirectionCanonicalAliasAndConflictRollback) {
         "note_step_direction=normal\nvalue_step_direction=normal", "value_step_direction=other",
         "value_step_direction=normal\nvalue_step_direction=normal"}) {
         CHECK(ParseHostConfig(base+invalid,c)==HostConfigStatus::Invalid);
-        CHECK(c.value_step_direction==ValueStepDirection::Normal); CHECK_EQ(c.new_pattern_length,32u);
+        CHECK(c.value_step_direction==ValueStepDirection::Normal);
     }
 }
 
 TEST_CASE(HostConfigAudioPrecedenceAndInvalidFieldFallback) {
-    const std::string base="[btx]\nschema_version=1\nnew_pattern_length=64\n";
+    const std::string base="[btx]\nschema_version=1\n";
     HostConfig c;
     CHECK(ParseHostConfig(base,c)==HostConfigStatus::Loaded);
     CHECK(c.audio_output==AudioOutputChoice::Default);
@@ -115,7 +103,7 @@ TEST_CASE(HostConfigAudioPrecedenceAndInvalidFieldFallback) {
     for(const auto value : {"PT8211","Bridge","shield","bad"}) {
         CHECK(ParseHostConfig(base+"[audio]\noutput="+value,c)==HostConfigStatus::Loaded);
         CHECK(c.audio_output_invalid); CHECK(c.audio_output==AudioOutputChoice::Default);
-        CHECK_EQ(c.new_pattern_length,64u);
+
     }
     CHECK(ParseHostConfig(base+"[audio]\noutput=bridge\noutput=pt8211",c)==HostConfigStatus::Invalid);
     CHECK(ParseHostConfig(base+"[audio]\n[Audio]\noutput=bridge",c)==HostConfigStatus::Invalid);
@@ -152,7 +140,7 @@ TEST_CASE(ProductionAudioRequestStrictParsing) {
 }
 
 TEST_CASE(RowNumberingConfigPrecedenceDefaultsInvalidAndTransitions) {
-    const std::string base="[btx]\nschema_version=1\nnew_pattern_length=64\n";
+    const std::string base="[btx]\nschema_version=1\n";
     HostConfig c;CHECK(c.row_numbering==RowNumbering::D1);
     struct Case {const char* name;RowNumbering mode;const char* labels[5];};
     const Case cases[]={
@@ -164,14 +152,14 @@ TEST_CASE(RowNumberingConfigPrecedenceDefaultsInvalidAndTransitions) {
         CHECK(ParseHostConfig(base+"[display]\nrow_numbering="+item.name,c)==HostConfigStatus::Loaded);
         CHECK(c.row_numbering==item.mode);CHECK(!c.row_numbering_invalid);CHECK_EQ(std::string(RowNumberingName(c.row_numbering)),item.name);
         unsigned index=0;for(unsigned row:{0u,9u,15u,16u,31u}) CHECK_EQ(FormatRowNumber(row,c.row_numbering),item.labels[index++]);
-        CHECK_EQ(c.new_pattern_length,64u);
+
     }
     for(const auto suffix:{"","[display]","[display]\nrow_numbering=","[display]\nrow_numbering= \t"}) {
         CHECK(ParseHostConfig(base+suffix,c)==HostConfigStatus::Loaded);CHECK(c.row_numbering==RowNumbering::D1);CHECK(!c.row_numbering_invalid);
     }
     for(const auto value:{"D1","H0","hex","d2","1","d1 ; comment"}) {
         CHECK(ParseHostConfig(base+"[display]\nrow_numbering="+value,c)==HostConfigStatus::Loaded);
-        CHECK(c.row_numbering==RowNumbering::D1);CHECK(c.row_numbering_invalid);CHECK_EQ(c.new_pattern_length,64u);
+        CHECK(c.row_numbering==RowNumbering::D1);CHECK(c.row_numbering_invalid);
     }
     for(const auto suffix:{"[display]\nrow_numbering=d0\nrow_numbering=h1","[display]\n[display]","[display]\nunknown=h0"})
         CHECK(ParseHostConfig(base+suffix,c)==HostConfigStatus::Invalid);
@@ -186,21 +174,21 @@ TEST_CASE(DocumentedExampleParsesWithinBoundAndNeverProvidesRuntimeFallback) {
     auto result=LoadHostConfig(config,false);CHECK(result.status==HostConfigStatus::Missing);
     CHECK(result.config.logging_mode==HostLogMode::Basic);CHECK_EQ(result.config.preserve_last,0u);
     CHECK(result.config.audio_output==AudioOutputChoice::Default);CHECK(!std::filesystem::exists(config));
-    {std::ofstream file(config);file<<"[btx]\nschema_version=1\nnew_pattern_length=32\n[display]\nrow_numbering=h0";}
+    {std::ofstream file(config);file<<"[btx]\nschema_version=1\n[display]\nrow_numbering=h0";}
     result=LoadHostConfig(config,false);CHECK(result.config.row_numbering==RowNumbering::H0);
     result=LoadHostConfig(config,true);CHECK(result.status==HostConfigStatus::SafeDefaults);CHECK(result.config.row_numbering==RowNumbering::D1);
     std::ifstream unchanged(config);const std::string content{std::istreambuf_iterator<char>(unchanged),{}};CHECK(content.find("row_numbering=h0")!=std::string::npos);
 }
 TEST_CASE(InvalidRowNumberingHasUsefulBasicStartupWarning) {
     FILE* file=std::tmpfile();CHECK(file!=nullptr);if(!file)return;
-    HostConfigResolution result;result.status=ParseHostConfig("[btx]\nschema_version=1\nnew_pattern_length=32\n[display]\nrow_numbering=bad",result.config);
+    HostConfigResolution result;result.status=ParseHostConfig("[btx]\nschema_version=1\n[display]\nrow_numbering=bad",result.config);
     ConfigureHostLogging(HostLogMode::Basic);LogHostStartup(file,"fixture",result,std::filesystem::absolute("config.ini"),{});
     std::rewind(file);std::string log;char buffer[512];while(std::fgets(buffer,sizeof(buffer),file)) log+=buffer;std::fclose(file);
     CHECK(log.find("expected lowercase d1/d0/h1/h0; using d1")!=std::string::npos);
 }
 
 TEST_CASE(BridgeAudibleConfigIsOptInSharedAndFieldLocalOnInvalidValues) {
-    const std::string base="[btx]\nschema_version=1\nnew_pattern_length=64\n";
+    const std::string base="[btx]\nschema_version=1\n";
     HostConfig c;CHECK(!c.bridge_audible_test);
     CHECK(ParseHostConfig(base,c)==HostConfigStatus::Loaded);CHECK(!c.bridge_audible_test);
     for(auto value:{"yes","on","true","1"}) {
@@ -213,7 +201,7 @@ TEST_CASE(BridgeAudibleConfigIsOptInSharedAndFieldLocalOnInvalidValues) {
     }
     for(auto value:{"YES","True","2","-1","yes ; inline comment"}) {
         CHECK(ParseHostConfig(base+"[diagnostics]\nbridge_audible_test="+value,c)==HostConfigStatus::Loaded);
-        CHECK(!c.bridge_audible_test);CHECK(c.bridge_audible_test_invalid);CHECK_EQ(c.new_pattern_length,64u);
+        CHECK(!c.bridge_audible_test);CHECK(c.bridge_audible_test_invalid);
     }
     CHECK(ParseHostConfig(base+"[diagnostics]\nbridge_audible_test=yes\nbridge_audible_test=no",c)==HostConfigStatus::Invalid);
     CHECK(ParseHostConfig(base+"[diagnostics]\n[diagnostics]",c)==HostConfigStatus::Invalid);
@@ -238,7 +226,7 @@ TEST_CASE(ExecutableRelativeConfigIgnoresLaunchDirectoryAndExample) {
     CHECK(result.config.row_numbering==RowNumbering::D1);
     CHECK(result.config.audio_output==AudioOutputChoice::Default);
     CHECK(!std::filesystem::exists(path));
-    const std::string bytes="[btx]\r\nschema_version=1\r\nnew_pattern_length=32\r\n[audio]\r\noutput=pt8211\r\n[display]\r\nrow_numbering=h0\r\n";
+    const std::string bytes="[btx]\r\nschema_version=1\r\n[audio]\r\noutput=pt8211\r\n[display]\r\nrow_numbering=h0\r\n";
     {std::ofstream actual(path,std::ios::binary);actual<<bytes;}
     result=LoadHostConfig(path,false);CHECK(result.status==HostConfigStatus::Loaded);
     CHECK(result.config.audio_output==AudioOutputChoice::Pt8211);
@@ -250,7 +238,7 @@ TEST_CASE(ExecutableRelativeConfigIgnoresLaunchDirectoryAndExample) {
     CHECK(LoadHostConfig(ExecutableConfigPath({}),false).status==HostConfigStatus::Unreadable);
 }
 TEST_CASE(HostDevelopmentStartupPatternConfiguration) {
-    const std::string base="[btx]\nschema_version=1\nnew_pattern_length=32\n";
+    const std::string base="[btx]\nschema_version=1\n";
     HostConfig c;CHECK(ParseHostConfig(base,c)==HostConfigStatus::Loaded);CHECK_EQ(std::string(c.startup_pattern.stem),"none");
     for(const std::string value:std::vector<std::string>{"","none","NONE","patern4","patern4.btdev","none.btdev","ambient_Take-7","4",std::string(24,'a'),"../x","x/y","x\\y","x.btdev","\"patern4\"","has space",std::string(25,'a')}) {
         CHECK(ParseHostConfig(base+"[development]\nstartup_pattern="+value,c)==HostConfigStatus::Loaded);
@@ -262,7 +250,7 @@ TEST_CASE(HostDevelopmentStartupPatternConfiguration) {
 }
 
 TEST_CASE(HostConfigSwapChannelsUsesBooleanConventionsIndependentlyOfRoute) {
-    const std::string base="[btx]\nschema_version=1\nnew_pattern_length=64\n[audio]\noutput=pt8211\n";
+    const std::string base="[btx]\nschema_version=1\n[audio]\noutput=pt8211\n";
     HostConfig c;
     CHECK(ParseHostConfig(base,c)==HostConfigStatus::Loaded);
     CHECK(!c.swap_channels && !c.swap_channels_invalid);
@@ -285,7 +273,7 @@ TEST_CASE(HostConfigSwapChannelsUsesBooleanConventionsIndependentlyOfRoute) {
 }
 
 TEST_CASE(HostConfigCaptureHoldbackFramesDefaultsBoundsAndWarnings) {
-    const std::string base="[btx]\nschema_version=1\nnew_pattern_length=64\n";
+    const std::string base="[btx]\nschema_version=1\n";
     HostConfig c; CHECK(ParseHostConfig(base,c)==HostConfigStatus::Loaded);
     CHECK_EQ(c.capture_holdback_frames,0u);CHECK(!c.capture_holdback_frames_invalid);
     for(auto value:{0u,45u,64u,128u}) {
@@ -295,7 +283,7 @@ TEST_CASE(HostConfigCaptureHoldbackFramesDefaultsBoundsAndWarnings) {
     }
     for(auto value:{"","-1","129","4294967296","99999999999999999999999999","45x","1.5","true","+45","45 ; comment"}) {
         CHECK(ParseHostConfig(base+"[audio]\ncapture_holdback_frames="+value,c)==HostConfigStatus::Loaded);
-        CHECK_EQ(c.capture_holdback_frames,0u);CHECK(c.capture_holdback_frames_invalid);CHECK_EQ(c.new_pattern_length,64u);
+        CHECK_EQ(c.capture_holdback_frames,0u);CHECK(c.capture_holdback_frames_invalid);
     }
     CHECK(ParseHostConfig(base+"[audio]\ncapture_holdback_frames=45\ncapture_holdback_frames=0",c)==HostConfigStatus::Invalid);
     CHECK_EQ(LoadHostConfig({},true).config.capture_holdback_frames,0u);
@@ -312,7 +300,7 @@ TEST_CASE(HostConfigCaptureHoldbackFramesDefaultsBoundsAndWarnings) {
 }
 
 TEST_CASE(WaveformCacheConfigUsesDecimalMBAndRejectsInvalidValues) {
-    constexpr auto base="[btx]\nschema_version=1\nnew_pattern_length=32\n";
+    constexpr auto base="[btx]\nschema_version=1\n";
     HostConfig config;
     CHECK_EQ(ParseHostConfig(base,config),HostConfigStatus::Loaded);
     CHECK_EQ(config.waveform_cache_bytes,0u);
@@ -328,7 +316,7 @@ TEST_CASE(WaveformCacheConfigUsesDecimalMBAndRejectsInvalidValues) {
 }
 
 TEST_CASE(HostConfigAcceptsStandaloneMidiConnectSettings) {
-    const std::string base = "[btx]\nschema_version=1\nnew_pattern_length=64\n[audio]\noutput=pt8211\n";
+    const std::string base = "[btx]\nschema_version=1\n[audio]\noutput=pt8211\n";
     HostConfig config;
     CHECK(ParseHostConfig(base + "[midi_connect]\n", config) == HostConfigStatus::Loaded);
     CHECK(config.midi_connect_destination == MidiConnectDestination::H4Midi);
@@ -336,7 +324,7 @@ TEST_CASE(HostConfigAcceptsStandaloneMidiConnectSettings) {
     CHECK(ParseHostConfig(base + "[midi_connect]\ndestination=fm1", config) == HostConfigStatus::Loaded);
     CHECK(config.midi_connect_destination == MidiConnectDestination::Fm1);
     CHECK(config.audio_output == AudioOutputChoice::Pt8211);
-    CHECK_EQ(config.new_pattern_length, 64u);
+
     CHECK(ParseHostConfig(base + "[midi_connect]\ndestination=invalid", config) == HostConfigStatus::Loaded);
     CHECK(config.midi_connect_destination_invalid);
     CHECK(config.audio_output == AudioOutputChoice::Pt8211);

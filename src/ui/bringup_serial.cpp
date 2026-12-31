@@ -1389,7 +1389,7 @@ void BringUpSerial::Send(Command command, std::uint32_t now)
             char token[512];BroTracker::EncodePathToken(pattern_pending_path_.c_str(),token,sizeof(token));
             tx_size_=std::snprintf(tx_,sizeof(tx_),"BTSTORE1 LOAD 2 %lu %s\n",(unsigned long)pattern_request_,token);
         }else if(startup_fallback_ && file_action_==FileAction::Test && startup_pattern_.IsNone())
-            tx_size_=std::snprintf(tx_,sizeof(tx_),"BTSTORE1 NEW 1 %u\n",startup_blank_rows_);
+            tx_size_=std::snprintf(tx_,sizeof(tx_),"BTSTORE1 NEW 1 32\n");
         else tx_size_=std::snprintf(tx_,sizeof(tx_),file_action_==FileAction::Load?"BTSTORE1 DRAFTLOAD 1\n":"BTSTORE1 LOAD 1 %s\n",BroTracker::DevelopmentPatternName(file_action_==FileAction::Pattern?file_pattern_:startup_pattern_));
         startup_attempted_=true;
     }
@@ -2073,8 +2073,8 @@ void BringUpSerial::OnLine(std::uint32_t now)
         !std::strncmp(line_, "BTPATTERN1 END", 13) ||
         !std::strncmp(line_, "BTPATTERN1 SNAPERR", 17))
     {
-        // Old transfer tails cannot satisfy or reject a fresh LOAD readback.
-        if(BttPatternReadback()){
+        // Old transfer tails cannot satisfy or reject a correlated readback.
+        if(BttPatternReadback() || (btt_load_==BttLoad::PatternImport && publication_.NeedsReadback())){
             unsigned version=0,id=0;char kind[16]{};
             if(btt_readback_retry_pending_ || (std::sscanf(line_,"BTPATTERN1 %15s %u %u",kind,&version,&id)==3 && id!=btt_readback_id_))return;
         }
@@ -3985,6 +3985,7 @@ bool BringUpSerial::PreparePatternTarget(const BroTracker::PatternActivation& ac
 
 bool BringUpSerial::StartPatternTarget(const BroTracker::PatternActivation& activation,std::uint32_t pattern,unsigned entry,
                                       const BroTracker::RealtimePattern& draft,std::uint32_t now) {
+    if(bulk_->UsesBinaryUsb() && (draft.active_rows!=32 || entry)) return false;
     const auto* state=pattern_target_.State();
     if(!pattern_target_.Matches(activation) || (!Playing() && !Paused()) || TransportPending() ||
        PublicationBusy() || FilePending() || BttLoading() || BttSaveInProgress() || exit_requested_) return false;

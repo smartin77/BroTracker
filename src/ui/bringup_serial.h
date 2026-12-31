@@ -421,7 +421,7 @@ public:
     // Standalone protocol clients may omit startup initialization entirely.
     void SetStartupPattern(std::string_view value) { startup_configured_=true;startup_pattern_valid_=startup_pattern_.Assign(value); }
     void SetStartupPattern(const BroTracker::DevelopmentPattern& value) { SetStartupPattern(std::string_view(value.stem)); }
-    void ConfigureStartupFallback(unsigned rows) {startup_fallback_enabled_=true;startup_blank_rows_=rows;}
+    void ConfigureStartupFallback() {startup_fallback_enabled_=true;}
     bool RecoverRetainedWork(std::uint32_t now);
     bool RecoveryMenuAvailable()const{return SavedRecoveryAvailable() || ReconnectRecoveryActionsAvailable() || PublicationReadbackRetryAvailable();}
     bool SavedRecoveryAvailable() const;
@@ -871,7 +871,6 @@ private:
     bool startup_context_cleared_=false,startup_editor_ready_=false;
     bool startup_selection_enabled_=false;
     bool startup_fallback_enabled_=false,startup_decided_=false,startup_fallback_=false,boot_status_known_=false,boot_session_valid_=false,boot_fallback_allowed_=false,new_pattern_supported_=false;
-    unsigned startup_blank_rows_=32;
     std::uint32_t startup_revision_=0;
     bool QueueTransport(Command command);
     void PrepareStop();

@@ -901,6 +901,9 @@ namespace
         bool target=false)
     {
 #ifdef BROTRACKER_PATTERN_VARIABLE_RATE
+#ifdef BTT_RAM_SESSION
+        if (transfer.Frozen()->active_rows != btt::kNativeRows) return PatternRequestStatus::InvalidRequest;
+#endif
         using Player = VariableRatePatternPlayer;
         SelectedPatternBringUpControl::PreparationSource source;
         {
@@ -928,6 +931,9 @@ namespace
         if (source.target && source.target==g_usb_targets.accepted.request &&
             source.context==g_usb_targets.accepted.context) accepted_target=&g_storage_pattern;
         if (target) entry=g_usb_targets.incoming.entry;
+#ifdef BTT_RAM_SESSION
+        if (entry) return PatternRequestStatus::InvalidRequest;
+#endif
 #else
         (void)target;
 #endif
@@ -2050,7 +2056,7 @@ namespace
             return;
         }
         std::uint32_t new_rows=0;
-        const bool new_pattern=SnapshotFields(line,std::strlen(line),"BTSTORE1 NEW 1 ",&new_rows,1) && (new_rows==16 || new_rows==32 || new_rows==64);
+        const bool new_pattern=SnapshotFields(line,std::strlen(line),"BTSTORE1 NEW 1 ",&new_rows,1) && new_rows==32;
         std::uint32_t view[4]{};
         const bool snapshot=ParseSessionSnapshotSave(line,std::strlen(line),view);
         PatternPathRequest path_request;const bool explicit_path=ParsePatternPathRequest(line,path_request);
@@ -2810,7 +2816,8 @@ namespace
         case Operation::ApplyPatternFile:
         case Operation::RestoreRuntimePattern: {
             auto result = PatternFileResult::Busy;
-            if (!ContextProtected() && !readback.Active() && !StorageBlock() && !g_storage_ready_wait.Active()) {
+            if (!g_btt_load.PlaybackBlocked() && !ContextProtected() && !readback.Active() &&
+                !StorageBlock() && !g_storage_ready_wait.Active()) {
                 uint32_t tempo = 0;
                 result = ReadRuntimePattern(query, g_pattern_files, g_storage_backend,
                     g_storage_pattern, tempo, [](RealtimePattern& dst) { MakeStoredDevelopmentPattern(dst, 0); });
@@ -3226,7 +3233,7 @@ namespace
         case BinaryUsb::Message::PatternRead:
             if (device.AdmitPattern(frame) == BinaryUsb::Result::Accepted) {
                 const auto result = readback.Open(device, frame, BinaryPatternContext(), g_working,
-                    Snapshot().tempo, now, LegacyPublicationBusy() || g_preview.Busy());
+                    Snapshot().tempo, now, g_btt_load.PlaybackBlocked() || LegacyPublicationBusy() || g_preview.Busy());
                 if (result != PublicationStatus::Receiving) {
                     BinaryPattern::WriteStatus(packet, frame.request, 0, BinaryUsb::Result::Stale, result);
                     packet.frame.epoch = frame.epoch;
@@ -3250,7 +3257,7 @@ namespace
                 return;
             }
             const bool playback = command.operation >= Operation::Start && command.operation <= Operation::Continue;
-            const bool allowed = !playback || (!g_binary_link->PendingStop().request &&
+            const bool allowed = !playback || (!g_btt_load.PlaybackBlocked() && !g_binary_link->PendingStop().request &&
                 (g_output.Ready() || !SelectAudio(AudioOutputChoice::Default)));
 #if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
             if (allowed && playback) g_restart.PlaybackRequested();
@@ -3989,15 +3996,30 @@ namespace
             bool complete_seen=false;
             g_session_result=SelectWorkingSession([&](const char* path) {
                 auto result=g_btt_load.RestoreSession(path,g_session);complete_seen|=g_btt_load.SessionRecognized();
-                if(!g_btt_load.SessionRecognized() && result==PatternFileResult::Unsupported)
+                if(!g_btt_load.SessionRecognized() && result==PatternFileResult::Unsupported) {
                     result=g_session_files.ReadFile(g_storage_backend,path,g_session);
+#ifdef BTT_RAM_SESSION
+                    if(result==PatternFileResult::Unsupported ||
+                       (result==PatternFileResult::Ok &&
+                        (g_session.published.active_rows!=btt::kNativeRows || g_session.working.active_rows!=btt::kNativeRows))) {
+                        complete_seen=true;
+                        return PatternFileResult::RecoveryRequired;
+                    }
+#endif
+                }
                 return result;
             },[&](const char* path){SdReadScope lease;return lease && g_storage_backend.Exists(path);});
             if(g_btt_load.RetainsTune() || (complete_seen && g_session_result!=PatternFileResult::Ok && g_session_result!=PatternFileResult::BackupRetained)) {
                 if(!g_btt_load.RetainsTune())g_btt_load.BlockPlayback("session-storage-recovery-required");
                 // Lossless recovery wins even when it cannot be played. Never
                 // substitute a development fixture for an unavailable saved tune.
-                g_active_pattern={};g_working.working=g_active_pattern;g_selected_bindings={};g_instrument_definitions.Reset(false);
+                g_active_pattern={};
+#ifdef BTT_RAM_SESSION
+                // Keep the storage owner idle and usable for recovery even
+                // when the saved Tune has no playable projection.
+                g_active_pattern.active_rows=btt::kNativeRows;
+#endif
+                g_working.working=g_active_pattern;g_selected_bindings={};g_instrument_definitions.Reset(false);
                 g_boot_tempo=ValidInteractiveTempo(g_btt_load.tempo())?g_btt_load.tempo():kDefaultTempo;
                 g_published_tempo=g_boot_tempo;g_boot_mute=g_session.mute_mask;
                 if(!g_btt_load.PlaybackBlocked()) {

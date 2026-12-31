@@ -104,23 +104,26 @@ bool ReadMedia(const BinaryUsb::Host&, const Frame&, RequestId, MediaFacts&) noe
 template<class Files, class Backend, class MakeBlank>
 PatternFileResult ReadRuntimePattern(const Query& query, Files& files, Backend& backend,
                                      RealtimePattern& scratch, uint32_t& tempo, MakeBlank make_blank) noexcept {
+    const auto admit = [&](PatternFileResult result) {
+        return result == PatternFileResult::Ok && scratch.active_rows != 32 ? PatternFileResult::Unsupported : result;
+    };
     DevelopmentPattern selection;
     switch (query.operation) {
     case Operation::BlankRuntimePattern:
-        if (query.offset && query.offset != 16 && query.offset != 32 && query.offset != 64)
+        if (query.offset && query.offset != 32)
             return PatternFileResult::Invalid;
         make_blank(scratch);
-        if (query.offset) scratch.active_rows = query.offset;
+        scratch.active_rows = 32;
         tempo = kDefaultTempo;
         return PatternFileResult::Ok;
     case Operation::LoadDevelopmentPattern:
         if (!selection.Assign(query.directory) || selection.IsNone()) return PatternFileResult::Invalid;
-        return files.LoadDevelopment(backend, selection.stem, scratch, tempo);
+        return admit(files.LoadDevelopment(backend, selection.stem, scratch, tempo));
     case Operation::ApplyPatternFile:
         if (!ValidPatternTarget(query.directory)) return PatternFileResult::Invalid;
-        return files.LoadRelative(backend, query.directory, scratch, tempo);
+        return admit(files.LoadRelative(backend, query.directory, scratch, tempo));
     case Operation::RestoreRuntimePattern:
-        return files.Load(backend, kSessionPath, PatternFileKind::Session, scratch, tempo);
+        return admit(files.Load(backend, kSessionPath, PatternFileKind::Session, scratch, tempo));
     default:
         return PatternFileResult::Invalid;
     }

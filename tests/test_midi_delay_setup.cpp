@@ -17,7 +17,7 @@ void Reply(HostMidiNoteDelay& host,const MidiDelayReply& reply,unsigned now) {
 }
 }
 TEST_CASE(MidiDelayConfigIsStrictDefaultsZeroAndPreservesOtherFields) {
-    const std::string base="[btx]\nschema_version=1\nnew_pattern_length=64\n[audio]\noutput=pt8211\n";
+    const std::string base="[btx]\nschema_version=1\n[audio]\noutput=pt8211\n";
     HostConfig config;CHECK_EQ(ParseHostConfig(base,config),HostConfigStatus::Loaded);CHECK_EQ(config.midi_delay_ms,0u);
     for(auto value:{"0","25","82","160","00082"}) {
         CHECK_EQ(ParseHostConfig(base+"[audio.bridge]\nmidi_delay_ms="+value,config),HostConfigStatus::Loaded);
@@ -25,7 +25,7 @@ TEST_CASE(MidiDelayConfigIsStrictDefaultsZeroAndPreservesOtherFields) {
     }
     for(auto value:{"","-1","+1","1.0","82ms","82 0","161","4294967296","9999999999999999999999","0x52"}) {
         CHECK_EQ(ParseHostConfig(base+"[audio.bridge]\nmidi_delay_ms="+value,config),HostConfigStatus::Loaded);
-        CHECK(config.midi_delay_ms_invalid);CHECK_EQ(config.audio_output,AudioOutputChoice::Pt8211);CHECK_EQ(config.new_pattern_length,64u);
+        CHECK(config.midi_delay_ms_invalid);CHECK_EQ(config.audio_output,AudioOutputChoice::Pt8211);
         HostMidiNoteDelay host;host.Configure(config.midi_delay_ms,config.midi_delay_ms_invalid);
         CHECK(!host.Ready());CHECK(std::strstr(host.Status(),"invalid configuration"));
     }

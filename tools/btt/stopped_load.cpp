@@ -5,6 +5,16 @@
 #include <cstring>
 
 namespace btt::production {
+namespace {
+constexpr bool RuntimeRowsSupported(unsigned rows) noexcept {
+#ifdef BTT_RAM_SESSION
+    return rows == kNativeRows;
+#else
+    return rows && rows <= BroTracker::kRealtimePatternRowCapacity;
+#endif
+}
+}
+
 #ifdef BTT_RAM_SESSION
 bool StoppedLoad::PrepareDirectSource() noexcept {
     if(active_>=0 && direct_files_[active_].Opened()) {
@@ -396,7 +406,7 @@ bool StoppedLoad::CanEdit(const RealtimePattern& p) const noexcept {
 #ifndef BTT_RAM_SESSION
        p.active_rows!=edit_pattern_.active_rows ||
 #endif
-       !p.active_rows || p.active_rows>kRealtimePatternRowCapacity || p.active_channels!=edit_pattern_.active_channels)return false;
+       !RuntimeRowsSupported(p.active_rows) || p.active_channels!=edit_pattern_.active_channels)return false;
     for(unsigned r=0;r<p.active_rows;++r)for(unsigned c=0;c<p.active_channels;++c) {
         const auto slot=p.cells[r][c].instrument;
         if(slot!=kNoInstrumentUpdate && !StableId(slot))return false;
@@ -614,9 +624,9 @@ PatternFileResult StoppedLoad::RestoreSession(const char* path,WorkingSession& m
     session_generation_=accepted_generation_;btt_generation_=0;
     std::strcpy(active_path_,info.destination);pattern_id_=info.pattern;tempo_=document_.bpm;
     metadata.view=info.view;metadata.mute_mask=info.mute;metadata.RestoreLineage(info.lineage);
-    playback_blocked_=true;reason_="session-runtime-blocked";phase_=LoadPhase::Complete;
-    if(ValidInteractiveTempo(tempo_) && owners_[0].Begin(document_,{pattern_id_,{}},work_,buffers_.pattern,scratch_)==Result::Ok) {
-        bool supported=buffers_.pattern.rows<=kRealtimePatternRowCapacity && buffers_.pattern.channels<=kRealtimePatternChannelCapacity;
+    playback_blocked_=true;reason_=document_.major==kNativeVersion?"session-runtime-blocked":"session-btt-version-migration-required";phase_=LoadPhase::Complete;
+    if(document_.major==kNativeVersion && ValidInteractiveTempo(tempo_) && owners_[0].Begin(document_,{pattern_id_,{}},work_,buffers_.pattern,scratch_)==Result::Ok) {
+        bool supported=RuntimeRowsSupported(buffers_.pattern.rows) && buffers_.pattern.channels<=kRealtimePatternChannelCapacity;
         for(unsigned i=0;i<buffers_.pattern.rows*buffers_.pattern.channels;++i)
             for(unsigned fx=0;fx<3;++fx)supported&=!buffers_.pattern.fx[i][fx];
         if(supported) {
@@ -679,7 +689,7 @@ PatternFileResult StoppedLoad::RestoreSession(const char* path,WorkingSession& m
     metadata.view=info.view;metadata.mute_mask=info.mute;metadata.RestoreLineage(info.lineage);
     playback_blocked_=true;reason_="session-runtime-blocked";phase_=LoadPhase::Complete;
     if(ValidInteractiveTempo(tempo_) && owners_[0].Begin(document_,{pattern_id_,{}},work_,buffers_.pattern,scratch_)==Result::Ok) {
-        bool supported=buffers_.pattern.rows<=kRealtimePatternRowCapacity && buffers_.pattern.channels<=kRealtimePatternChannelCapacity;
+        bool supported=RuntimeRowsSupported(buffers_.pattern.rows) && buffers_.pattern.channels<=kRealtimePatternChannelCapacity;
         for(unsigned i=0;i<buffers_.pattern.rows*buffers_.pattern.channels;++i)
             for(unsigned fx=0;fx<3;++fx)supported&=!buffers_.pattern.fx[i][fx];
         if(supported) {
@@ -924,6 +934,7 @@ void StoppedLoad::Step(bool ready) noexcept {
             CompleteSessionInfo info;uint32_t stamp=0;
             const auto result=direct_files_[staging_].Open(canonical_recovery_?kSessionPath:path_,
                 canonical_recovery_,document_,work_,&info,&stamp);
+            if(result==PatternFileResult::Unsupported){Fail("btt-required-unsupported");return;}
             if(result!=PatternFileResult::Ok){Fail("input-validation-or-io");return;}
             if(canonical_recovery_) {
                 if(stamp!=canonical_stamp_ || info.pattern!=pattern_id_){Fail("checkpoint-changed");return;}
@@ -990,6 +1001,9 @@ void StoppedLoad::Step(bool ready) noexcept {
         uint32_t raw_crc=0;
         const auto result=btt::Validate(sealed_,document_,work_,{},expected_artifact_?&raw_crc:nullptr);
         if(result!=Result::Ok){Fail(result==Result::Capacity?"btt-capacity":result==Result::Unsupported?"btt-required-unsupported":"btt-validation-or-io");return;}
+#ifdef BTT_RAM_SESSION
+        if(document_.major!=kNativeVersion){Fail("btt-version-migration-required");return;}
+#endif
         if(expected_artifact_ && (document_.saved_bytes!=expected_.length || raw_crc!=expected_.raw_crc || document_.whole_crc!=expected_.btt_crc)) {
             Fail("expected-artifact-mismatch");return;
         }
@@ -1004,7 +1018,7 @@ void StoppedLoad::Step(bool ready) noexcept {
                 const auto& e=document_.entries[fresh_attempts_++];if(std::memcmp(e.type,"PATT",4))continue;
                 const auto result=Materialize(document_,e.id,buffers_.pattern,work_);
                 if(result!=Result::Ok){Fail("initial-pattern-read");return;}
-                bool supported=buffers_.pattern.rows<=kRealtimePatternRowCapacity && buffers_.pattern.channels<=kRealtimePatternChannelCapacity;
+                bool supported=RuntimeRowsSupported(buffers_.pattern.rows) && buffers_.pattern.channels<=kRealtimePatternChannelCapacity;
                 for(unsigned i=0;i<buffers_.pattern.rows*buffers_.pattern.channels;++i)
                     for(unsigned fx=0;fx<3;++fx)supported&=!buffers_.pattern.fx[i][fx];
                 if(supported)pattern_id_=e.id;
@@ -1014,7 +1028,7 @@ void StoppedLoad::Step(bool ready) noexcept {
         }
         if(owners_[staging_].Begin(document_,{pattern_id_,{}},work_,buffers_.pattern,scratch_)!=Result::Ok){Fail("initial-pattern-or-definition-scan");return;}
         maps_[staging_].whole_crc=document_.whole_crc;
-        if(buffers_.pattern.rows>kRealtimePatternRowCapacity || buffers_.pattern.channels>kRealtimePatternChannelCapacity){Fail("runtime-pattern-capacity");return;}
+        if(!RuntimeRowsSupported(buffers_.pattern.rows) || buffers_.pattern.channels>kRealtimePatternChannelCapacity){Fail("runtime-pattern-capacity");return;}
         for(unsigned i=0;i<buffers_.pattern.rows*buffers_.pattern.channels;++i)
             for(unsigned slot=0;slot<3;++slot)if(buffers_.pattern.fx[i][slot]){Fail("initial-pattern-fx-unsupported");return;}
         ReleaseDocument();sealed_.reset(); // Candidate retains every original byte.

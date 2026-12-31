@@ -34,14 +34,13 @@ struct HostConfig {
     bool midi_delay_ms_invalid=false; // Reject playback setup; retain unrelated config.
     std::uint64_t waveform_cache_bytes = 0; // [btx] decimal MB. Zero retains the durable lineage.
     std::uint32_t schema_version = 1;
-    std::uint32_t new_pattern_length = 32;
     HostLogMode logging_mode = HostLogMode::Basic;
     unsigned preserve_last = 0;
     ValueStepDirection value_step_direction = ValueStepDirection::Normal;
 };
 constexpr std::size_t kMaxHostConfigBytes = 8192;
 enum class HostConfigStatus { Loaded, Missing, SafeDefaults, Invalid, TooLarge, Unreadable };
-// Strict INI subset: [btx], schema_version and new_pattern_length are required
+// Strict INI subset: [btx] and schema_version are required
 // exactly once. Optional [btx] language=en_US (English), using language_REGION notation.
 // Invalid/empty language falls back to en_US. Optional [logging]: mode=basic/debug, preserve_last=0..20.
 // Optional [editing]: value_step_direction=normal/reversed; deprecated alias
@@ -63,7 +62,7 @@ enum class HostConfigStatus { Loaded, Missing, SafeDefaults, Invalid, TooLarge, 
 // Invalid nonempty display mode warns once and uses d1.
 // Optional [development]: startup_pattern is the fallback only if the Teensy boot
 // session is absent/invalid. Existing name syntax stays unchanged; none selects
-// blank new_pattern_length rows at 125.00 BPM. Valid sessions take precedence.
+// blank 32 rows at 125.00 BPM. Valid sessions take precedence.
 // No fallback replay on reconnect and no automatic START.
 // Whole-line #/; comments and ASCII whitespace are allowed.
 // Unknown settings/sections, unsupported versions and nondecimal values reject.
