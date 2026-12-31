@@ -207,6 +207,13 @@ add_executable(BroTrackerBinaryPatternTests tests/test_main.cpp tests/test_binar
     libraries/scheduler/src/pattern_position.cpp)
 target_link_libraries(BroTrackerBinaryPatternTests PRIVATE BroTrackerBinaryPattern)
 add_test(NAME BroTrackerBinaryPatternTests COMMAND BroTrackerBinaryPatternTests)
+add_executable(BroTrackerFixedPatternPlaybackTests
+    tests/test_main.cpp tests/test_fixed_pattern_playback.cpp
+    libraries/scheduler/src/musical_timing.cpp
+    libraries/scheduler/src/musical_tick_cursor.cpp)
+target_compile_definitions(BroTrackerFixedPatternPlaybackTests PRIVATE BROTRACKER_FIXED_PATTERN_PLAYBACK)
+target_link_libraries(BroTrackerFixedPatternPlaybackTests PRIVATE BroTrackerCore)
+add_test(NAME BroTrackerFixedPatternPlaybackTests COMMAND BroTrackerFixedPatternPlaybackTests)
 set(BROTRACKER_BTT_TEST_ARTIFACT_ROOT "${CMAKE_CURRENT_BINARY_DIR}/artifacts" CACHE PATH
     "Output root for BTT fixture/measurement tests (defaults inside this binary directory)")
 add_executable(BroTrackerBttWorkingTuneTests tests/test_btt_working_tune.cpp)

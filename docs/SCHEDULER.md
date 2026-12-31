@@ -218,9 +218,10 @@ only after evidence for the chosen audio route and MIDI topology.
 
 ## Prepared Pattern transitions
 
-Production admits exactly 32 rows and prepares targets at entry row zero.
-The scheduler retains its internal row and entry representation for later
-Step 8 cleanup. It preserves absolute ticks, voice continuation, state-based handoff
+Step 8A admits exactly 32 rows and prepared targets at entry row zero.
+Step 8B maps the absolute row relative to the most recent activation, using
+a 32-row cycle. The production player no longer stores active or pending
+entry offsets. It preserves absolute ticks, voice continuation, state-based handoff
 and D0054. At the end of the active Pattern, the latest successfully accepted
 compatible target takes precedence. If a newer selection is still being
 prepared, the prior accepted compatible target can commit. Otherwise the

@@ -133,7 +133,7 @@ namespace BroTracker
             VariableRateSampleCommandPreparer preparer;
             const auto configured=preparer.Configure(44100,bindings);
             if(configured!=VariableSampleCommandStatus::Success)return SampleStatus(configured);
-            return ApplyLogicalRows(pattern,preparer,2*pattern.active_rows);
+            return ApplyLogicalRows(pattern,preparer,2 * PlaybackRows(pattern));
         }
         // Audio owner at block boundary, before pattern generation. No output I/O.
         [[nodiscard]] VariableRatePatternPlayerStatus SetMuteMask(unsigned mask) noexcept {
@@ -304,7 +304,7 @@ namespace BroTracker
         ValidationSnapshot CaptureValidation() const noexcept {
             return {this, validation_revision_, NextPlaybackRow(), origin_row_, position_,
                 preparer_.GetLogicalState(), inherited_, sample_rate_hz_, mute_mask_, mute_history_,
-                ActivePattern().active_rows, ActivePattern().active_channels, entry_row_, transition_entry_,
+                PlaybackRows(ActivePattern()), ActivePattern().active_channels, entry_row_, transition_entry_,
                 transport_, configured_, HasPendingWorkingPattern(), HasPendingPatternTransition()};
         }
 
@@ -337,7 +337,9 @@ namespace BroTracker
                 ++validation_revision_;
                 if (!HasPendingPatternTransition()) target_slot_ = FreePatternSlot();
                 patterns_[target_slot_] = pattern;
+#ifndef BROTRACKER_FIXED_PATTERN_PLAYBACK
                 transition_entry_ = prepared.entry;
+#endif
             } else if (transport_ == VariableRatePatternTransportState::Stopped) {
                 preview_slot_ = kNoSlot;
                 ActivePattern() = pattern;
@@ -457,7 +459,7 @@ namespace BroTracker
         // and rejected renders preserve it; tick-free blocks retain it. Configure,
         // Start and Stop clear validity until a tick is successfully consumed.
         VariableRateConsumedPatternPosition GetPlaybackPosition() const noexcept { return position_; }
-        std::uint32_t GetActiveRows() const noexcept { return configured_ ? ActivePattern().active_rows : 0; }
+        std::uint32_t GetActiveRows() const noexcept { return configured_ ? PlaybackRows(ActivePattern()) : 0; }
         std::uint32_t GetActiveChannels() const noexcept { return configured_ ? ActivePattern().active_channels : 0; }
 
         // Zero frames always succeeds as a no-op (nullptr allowed). Positive
@@ -517,7 +519,11 @@ namespace BroTracker
             auto sounding=sounding_instrument_;
             auto slot = active_slot_;
             auto origin_row = origin_row_;
+#ifdef BROTRACKER_FIXED_PATTERN_PLAYBACK
+            constexpr auto entry_row = entry_row_;
+#else
             auto entry_row = entry_row_;
+#endif
             VariableRatePatternTransition occurrence;
             ChannelPlaybackState inherited;
             auto preview_slot = preview_slot_;
@@ -575,7 +581,7 @@ namespace BroTracker
                         cursor.SampleAtTick(stop.tick,stop.sample)!=TickCursorStatus::Success)
                         return VariableRatePatternPlayerStatus::RangeOverflow;
                 }
-                auto local = MapPosition(tick.tick_index, patterns_[slot].active_rows, origin_row, entry_row);
+                auto local = MapPosition(tick.tick_index, PlaybackRows(patterns_[slot]), origin_row, entry_row);
                 const bool activate = target_slot != kNoSlot && AtTransitionBoundary(local, position);
                 if (preview_slot != kNoSlot) {
                     if (activate) {
@@ -600,7 +606,9 @@ namespace BroTracker
                     slot = target_slot;
                     target_slot = kNoSlot;
                     origin_row = local.absolute_row;
+#ifndef BROTRACKER_FIXED_PATTERN_PLAYBACK
                     entry_row = transition_entry_;
+#endif
                     local.pattern_row = entry_row;
                     local.loop_index = 0;
                     occurrence = {tick.tick_index, tick.sample_position, entry_row};
@@ -638,7 +646,7 @@ namespace BroTracker
             const auto flushed = flush(next_sample_ + frame_count, false);
             if (flushed != VariableRatePatternPlayerStatus::Success) return flushed;
             if (position.valid && position.absolute_tick % kTicksPerRow != 0) {
-                const auto local = MapPosition(position.absolute_tick, patterns_[slot].active_rows, origin_row, entry_row);
+                const auto local = MapPosition(position.absolute_tick, PlaybackRows(patterns_[slot]), origin_row, entry_row);
                 position.pattern_row = local.pattern_row;
                 position.loop_index = local.loop_index;
             }
@@ -654,7 +662,9 @@ namespace BroTracker
                 ++validation_revision_;
             active_slot_ = slot;
             origin_row_ = origin_row;
+#ifndef BROTRACKER_FIXED_PATTERN_PLAYBACK
             entry_row_ = entry_row;
+#endif
             if (occurrence.absolute_tick != UINT64_MAX) {
                 transition_ = occurrence;
                 inherited_ = inherited;
@@ -700,7 +710,8 @@ namespace BroTracker
             for (std::uint64_t row=first_row; row<row_count; ++row) {
                 RowEventBatch events{};
                 const MusicalTick tick{row * kTicksPerRow, 0, 0};
-                if (GenerateRowEvents(tick,pattern,events) != RowEventStatus::Success)
+                const auto position = MapPosition(tick.tick_index, PlaybackRows(pattern), 0, 0);
+                if (GenerateRowEvents(tick, pattern, position, events) != RowEventStatus::Success)
                     return VariableRatePatternPlayerStatus::ComponentError;
                 SuppressRows(events,mask);
                 VariableRateMixedVoiceCommandBatch ignored{};
@@ -712,7 +723,7 @@ namespace BroTracker
 
         static VariableRatePatternPlayerStatus ValidatePattern(const RealtimePattern& pattern) noexcept
         {
-            if (pattern.active_rows == 0 || pattern.active_rows > kRealtimePatternRowCapacity ||
+            if (!ValidPlaybackRows(pattern.active_rows) ||
                 pattern.active_channels == 0 || pattern.active_channels > kRealtimePatternChannelCapacity)
                 return VariableRatePatternPlayerStatus::InvalidDimensions;
             for (std::size_t row = 0; row < pattern.active_rows; ++row)
@@ -753,13 +764,38 @@ namespace BroTracker
         unsigned mute_mask_=0,mute_releases_=0,mute_history_=0;
         Pcm16ChannelGains gains_;
         static constexpr std::uint8_t kNoSlot = UINT8_MAX;
+        static constexpr bool ValidPlaybackRows(unsigned rows) noexcept {
+#ifdef BROTRACKER_FIXED_PATTERN_PLAYBACK
+            return rows == kFixedPatternRows;
+#else
+            return rows && rows <= kRealtimePatternRowCapacity;
+#endif
+        }
+
+        static constexpr std::uint8_t PlaybackRows(const RealtimePattern& pattern) noexcept {
+#ifdef BROTRACKER_FIXED_PATTERN_PLAYBACK
+            (void)pattern;
+            return kFixedPatternRows;
+#else
+            return pattern.active_rows;
+#endif
+        }
+
         static PatternPosition MapPosition(std::uint64_t tick, std::uint32_t length,
             std::uint64_t origin_row, std::uint8_t entry_row) noexcept
         {
             const auto absolute_row = tick / kTicksPerRow;
+#ifdef BROTRACKER_FIXED_PATTERN_PLAYBACK
+            (void)length;
+            (void)entry_row;
+            const auto local_row = absolute_row - origin_row;
+            return {absolute_row, static_cast<std::uint32_t>(tick % kTicksPerRow),
+                local_row % kFixedPatternRows, local_row / kFixedPatternRows};
+#else
             const auto local_row = absolute_row - origin_row + entry_row;
             return {absolute_row, static_cast<std::uint32_t>(tick % kTicksPerRow),
                 local_row % length, local_row / length};
+#endif
         }
         static bool AtTransitionBoundary(const PatternPosition& local,
             const VariableRateConsumedPatternPosition& position) noexcept
@@ -810,9 +846,13 @@ namespace BroTracker
 
             result.result = Status::InvalidDimensions;
             if (kind == PreparationKind::Target) {
+#ifdef BROTRACKER_FIXED_PATTERN_PLAYBACK
+                if (entry != 0) return result;
+#else
                 if (candidate.active_rows != 16 && candidate.active_rows != 32 && candidate.active_rows != 64)
                     return result;
                 if (entry != 0 && (entry != 32 || candidate.active_rows != 64)) return result;
+#endif
             } else if ((kind == PreparationKind::Working || s.transport == Transport::Paused) &&
                 (candidate.active_rows != s.rows || candidate.active_channels != s.channels)) return result;
             result.result = ValidatePattern(candidate);
@@ -831,7 +871,7 @@ namespace BroTracker
             }
             if (s.transport == Transport::Stopped) {
                 tentative.Reset();
-                result.result = ApplyLogicalRows(candidate, tentative, 2 * candidate.active_rows,
+                result.result = ApplyLogicalRows(candidate, tentative, 2 * PlaybackRows(candidate),
                     0, kind == PreparationKind::Working);
                 return result;
             }
@@ -865,18 +905,18 @@ namespace BroTracker
             const RealtimePattern& target, std::uint8_t entry, const RealtimePattern& outgoing,
             VariableRateSampleCommandPreparer tentative, std::uint64_t first_row, bool preview) noexcept {
             if (first_row > UINT64_MAX / kTicksPerRow) return VariableRatePatternPlayerStatus::RangeOverflow;
-            const auto local = MapPosition(first_row * kTicksPerRow, outgoing.active_rows, s.origin, s.entry);
+            const auto local = MapPosition(first_row * kTicksPerRow, PlaybackRows(outgoing), s.origin, s.entry);
             if (!AtTransitionBoundary(local, s.position)) {
                 if (preview) {
                     const auto status = RebuildWorking(outgoing, tentative, local.pattern_row,
                         local.loop_index, s.inherited, s.entry, s.mute | s.mute_history);
                     if (status != VariableRatePatternPlayerStatus::Success) return status;
                 }
-                const auto status = ApplyLogicalRows(outgoing, tentative, outgoing.active_rows,
+                const auto status = ApplyLogicalRows(outgoing, tentative, PlaybackRows(outgoing),
                     s.mute, false, local.pattern_row);
                 if (status != VariableRatePatternPlayerStatus::Success) return status;
             }
-            return ApplyLogicalRows(target, tentative, (entry ? 3 : 2) * target.active_rows, s.mute, false, entry);
+            return ApplyLogicalRows(target, tentative, ContinuationRows(target, entry), s.mute, false, entry);
         }
 #ifdef __IMXRT1062__
         __attribute__((section(".flashmem.pattern_replay_projection"), noinline))
@@ -891,19 +931,31 @@ namespace BroTracker
                 ValidateTransitionContinuation(s, target, entry, active, preparer, replay_row, false)
                     == VariableRatePatternPlayerStatus::Success;
         }
+        static constexpr unsigned ContinuationRows(const RealtimePattern& pattern, unsigned entry) noexcept {
+#ifdef BROTRACKER_FIXED_PATTERN_PLAYBACK
+            (void)entry;
+            return 2 * PlaybackRows(pattern);
+#else
+            return (entry ? 3 : 2) * PlaybackRows(pattern);
+#endif
+        }
         static VariableRatePatternPlayerStatus ValidateWorkingContinuation(const RealtimePattern& pattern,
             const ChannelPlaybackState& inherited, std::uint8_t entry,
             VariableRateSampleCommandPreparer& tentative) noexcept {
             tentative.SetLogicalState(inherited);
-            return ApplyLogicalRows(pattern, tentative, (entry ? 3 : 2) * pattern.active_rows, 0, false, entry);
+            return ApplyLogicalRows(pattern, tentative, ContinuationRows(pattern, entry), 0, false, entry);
         }
         static VariableRatePatternPlayerStatus RebuildWorking(const RealtimePattern& pattern,
             VariableRateSampleCommandPreparer& rebuilt, std::uint64_t row, std::uint64_t loop,
             const ChannelPlaybackState& inherited, std::uint8_t entry, unsigned preserve) noexcept {
             const auto current = rebuilt.GetLogicalState();
             rebuilt.SetLogicalState(inherited);
+#ifdef BROTRACKER_FIXED_PATTERN_PLAYBACK
+            const auto complete = loop != 0;
+#else
             const auto complete = entry ? std::min<std::uint64_t>(loop, 2) : (loop != 0 ? 1 : 0);
-            const auto status = ApplyLogicalRows(pattern, rebuilt, complete * pattern.active_rows + row,
+#endif
+            const auto status = ApplyLogicalRows(pattern, rebuilt, complete * PlaybackRows(pattern) + row,
                 preserve, false, entry);
             rebuilt.PreserveLogicalChannels(current, preserve);
             return status;
@@ -918,7 +970,9 @@ namespace BroTracker
             cancel_on_preview_replay_ = false;
             transition_ = {};
             origin_row_ = 0;
+#ifndef BROTRACKER_FIXED_PATTERN_PLAYBACK
             entry_row_ = 0;
+#endif
             inherited_.Reset();
         }
         const RealtimePattern& ActivePattern() const noexcept { return patterns_[active_slot_]; }
@@ -952,7 +1006,11 @@ namespace BroTracker
         VariableRatePatternTransition transition_;
         ChannelPlaybackState inherited_;
         std::uint8_t active_slot_ = 0, preview_slot_ = kNoSlot, target_slot_ = kNoSlot;
+#ifdef BROTRACKER_FIXED_PATTERN_PLAYBACK
+        static constexpr std::uint8_t entry_row_ = 0, transition_entry_ = 0;
+#else
         std::uint8_t entry_row_ = 0, transition_entry_ = 0;
+#endif
         bool cancel_on_preview_replay_ = false;
         VariableRatePatternCoordination coordination_;
         MusicalTickCursor cursor_;

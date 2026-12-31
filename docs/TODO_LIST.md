@@ -135,8 +135,9 @@ and ownership workflows. Deploy matching artifacts.
    the 128-entry MIDI queue, O1 named overwrite validation reuse and O2 typed
    Pattern notice storage. The [Step 7 resource report](TEENSY_RESOURCE_OPTIMIZATION_REPORT.md)
    records the authoritative linked baseline, physical qualification and limits.
-8. Step 8A enforces fixed-32 production admission under D0063. Subsequent
-   stages remove paging and page suffixes and reduce runtime Pattern buffer
+8. Step 8A enforces fixed-32 production admission under D0063. Step 8B
+   simplifies cycle mapping and entry handling in the production player.
+   Subsequent stages remove BTX paging and page suffixes and reduce runtime Pattern buffer
    reservations. Preserve four rows per quarter note and 384 PPQ. Remeasure
    linked memory and callback costs after those changes. LPB, wider channels
    and optional PSRAM remain separate.

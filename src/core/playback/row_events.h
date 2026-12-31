@@ -6,6 +6,8 @@
 
 namespace BroTracker
 {
+    constexpr std::uint8_t kFixedPatternRows = 32;
+
     // Initial realtime storage capacities, not permanent pattern-format limits.
     constexpr std::uint8_t kRealtimePatternRowCapacity = 64;
     constexpr std::uint8_t kRealtimePatternChannelCapacity = 8;
