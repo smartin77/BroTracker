@@ -2287,9 +2287,11 @@ its playback. Offline BTT v1 validation and migration remain available.
 Split every 64-row Pattern into two independent 32-row Patterns. Keep its
 stable ID for the first half and allocate a fresh ID for the second half.
 Replace every Order List occurrence with the ordered pair, including repeated
-occurrences. Update existing project Tunes and the MOD importer in future
-tasks. Protect source data and retained sessions during migration, and defer
-16-row migration until appropriate playback-flow FX exist.
+occurrences. The [Step 9A offline MOD converter](../tools/mod_import/README.md)
+uses this identity policy and writes native BTT v2 directly. Existing project
+Tunes can be migrated offline. Protect source data and retained sessions
+during migration, and defer 16-row migration until appropriate playback-flow
+FX exist.
 
 Fixed-32 PAT intentionally loops only the selected 32-row Pattern. Migration
 can proceed before TUN playback. Full converted arrangement playback requires

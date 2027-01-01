@@ -157,6 +157,11 @@ and ownership workflows. Deploy matching artifacts.
    Preserve sources and report unsupported or lossy conversions explicitly.
    Import does not require content deduplication. Optional exact Pattern
    deduplication may be assessed later. Follow D0031, D0056 and D0063.
+   **Step 9A complete.** The offline host converter writes fixed-32 BTT v2
+   and WAV assets into a common Tune directory, with expanded Orders and
+   explicit capacity and conversion diagnostics. **Step 9B pending.**
+   Integrate the host converter into BTX Load/Save.
+
 ## Other development work
 
 ### Deferred Teensy resource opportunities
@@ -266,11 +271,13 @@ Stopped and Playing.
 
 ### MOD import: remaining work
 
-The partial offline four-channel `M.K.` converter already emits native BTT, WAVs
-and `IMPORT.md`; native reader/preservation checks exist. This is not faithful
-MOD playback. [Tool and limits](../tools/mod_import/README.md)
-[Output evidence](../_backyard/mod-import/NAME_RESULTS.md)
+Step 9A delivers direct fixed-32 BTT v2 conversion for four-channel `M.K.`
+files, with WAV assets and `IMPORT.md`. The report records playback
+approximations and unsupported features. [Tool and limits](../tools/mod_import/README.md)
 
+* [ ] Step 9B: integrate host-side conversion into BTX Load/Save and define
+  Tune-directory publication, diagnostics presentation and the native
+  editing and Save As handoff using the current SD-relative Sample paths.
 * [ ] Verify converted Tune/sample output in actual BroTracker playback, including
   the order and playback flow of converted 32-row Patterns.
 * [ ] Assess and agree native order-list sequencing and pattern transitions using

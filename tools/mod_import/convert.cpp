@@ -77,15 +77,40 @@ constexpr unsigned periods[]={856,808,762,720,678,640,604,570,538,508,480,453,
 bool Convert(const Module& mod,const std::string& directory,Conversion& output,std::string& error) {
     auto fail=[&](const std::string& s){error=s;return false;};
     if(!BroTracker::ValidSamplePath(directory) || directory.size()>230)return fail("invalid SD-relative directory");
-    if(mod.patterns.empty() || mod.patterns.size()>32 || mod.orders.empty())return fail("native pattern/order capacity");
+    constexpr btt::Limits limits;
+    constexpr unsigned halves=2;
+    if(mod.patterns.empty() || mod.orders.empty())return fail("empty source Pattern or Order List");
+    if(mod.patterns.size()>limits.patterns/halves)
+        return fail("expanded Pattern count exceeds native BTT capacity ("+std::to_string(limits.patterns)+")");
+    if(mod.orders.size()>limits.orders/halves)
+        return fail("expanded Order List length exceeds native BTT capacity ("+std::to_string(limits.orders)+")");
+    const unsigned source_patterns=unsigned(mod.patterns.size());
+    const unsigned native_patterns=source_patterns*halves;
     for(auto p:mod.orders)if(p>=mod.patterns.size())return fail("unresolved source order");
+    // Match offline BTT migration: IDs 1..N survive and second halves
+    // are allocated starting at the source layout's next ID (N+1).
+    std::vector<uint32_t> orders;
+    orders.reserve(mod.orders.size()*halves);
+    for(auto p:mod.orders) {
+        orders.push_back(p+1);
+        orders.push_back(p+1+source_patterns);
+    }
+
     Conversion candidate;std::ostringstream report;
     report<<"# MOD partial conversion\n\nProfile: M.K., 31 sample slots, four source channels; eight native channels.\n"
         <<"Title: "<<Text(mod.title)<<"; raw title hex: ";Raw(report,mod.title);
-    report<<"\nPatterns: "<<mod.patterns.size()<<"; orders: "<<mod.orders.size()<<".\n"
+    report<<"\nNative BTT version: "<<btt::kNativeVersion<<".\n"
+        <<"Source Patterns: "<<source_patterns<<" (64 rows); native Patterns: "<<native_patterns
+        <<" ("<<btt::kNativeRows<<" rows).\n"
+        <<"Source Order List entries: "<<mod.orders.size()<<"; native Order List entries: "<<orders.size()<<".\n"
         <<"Orders (source zero-based):";for(auto p:mod.orders)report<<' '<<unsigned(p);
-    report<<"\nStable pattern ID = source pattern + 1; instrument ID = source sample slot.\n"
-        <<"SD directory: "<<directory<<"\nRestart byte: "<<unsigned(mod.restart)
+    report<<"\nOrders (native stable Pattern IDs):";for(auto id:orders)report<<' '<<id;
+    report<<"\nInstrument ID = source Sample slot.\n\n"
+        <<"| Source Pattern (zero-based) | Native ID, rows 0-31 | Native ID, rows 32-63 |\n"
+        <<"| ---: | ---: | ---: |\n";
+    for(unsigned p=0;p<source_patterns;++p)
+        report<<"| "<<p<<" | "<<p+1<<" | "<<p+1+source_patterns<<" |\n";
+    report<<"\nSD directory: "<<directory<<"\nRestart byte: "<<unsigned(mod.restart)
         <<" (not executed; 127 is a sentinel). Trailing bytes: "<<mod.trailing_bytes<<".\n\n"
         <<"## Runtime limitations and approximations\n\n"
         <<"Conversion success is not faithful playback. Saved orders/repeats are preserved; current player loops one selected pattern.\n"
@@ -120,7 +145,6 @@ bool Convert(const Module& mod,const std::string& directory,Conversion& output,s
     tune.bpm=bpm*100;
     report<<"Initial source BPM: "<<bpm<<"; speed: "<<speed<<"; native BPM: "<<bpm<<".\n";
     if(speed!=6)report<<"UNSUPPORTED initial speed: native fixed four rows/quarter assumes speed 6.\n";
-    std::vector<uint32_t> orders;for(auto p:mod.orders)orders.push_back(p+1);
     tune.orders=orders.data();tune.order_count=unsigned(orders.size());
     std::array<std::string,31> paths,names;std::vector<btt::NewSample> samples;
     report<<"\n## Sample text policy\n\n"
@@ -154,10 +178,15 @@ bool Convert(const Module& mod,const std::string& directory,Conversion& output,s
         samples.push_back({i+1,paths[i].c_str(),60,uint16_t(cents),names[i].c_str()});candidate.waves[i]=Wave(s);
     }
     report<<"Nonempty samples: "<<samples.size()<<".\n\n## Cell diagnostics (zero-based pattern/row/channel)\n\n";
-    std::vector<btt::Pattern> patterns(mod.patterns.size());std::vector<btt::NewPattern> definitions;
-    for(unsigned p=0;p<mod.patterns.size();++p) {
-        auto& pattern=patterns[p];pattern.Clear(64,8);
-        for(unsigned r=0;r<64;++r)for(unsigned c=0;c<4;++c) {
+    std::vector<btt::Pattern> patterns(native_patterns);
+    std::vector<btt::NewPattern> definitions;
+    definitions.reserve(native_patterns);
+    for(unsigned i=0;i<native_patterns;++i) {
+        patterns[i].Clear(btt::kNativeRows,tune.channels);
+        definitions.push_back({i+1,&patterns[i]});
+    }
+    for(unsigned p=0;p<source_patterns;++p) {
+        for(unsigned r=0;r<halves*btt::kNativeRows;++r)for(unsigned c=0;c<4;++c) {
             const auto& source=mod.patterns[p][r*4+c];btt::Cell cell;
             auto where=[&](){report<<"p"<<p<<" r"<<r<<" c"<<c<<": ";};
             if(source.sample) {
@@ -182,14 +211,16 @@ bool Convert(const Module& mod,const std::string& directory,Conversion& output,s
                 if(source.effect==15 && source.operand<32 && source.operand!=6)report<<"; speed change cannot be represented by fixed native grid";
                 report<<".\n";
             }
-            pattern.Put(r*8+c,cell);
+            const unsigned pattern_index=p+(r/btt::kNativeRows)*source_patterns;
+            const unsigned native_row=r%btt::kNativeRows;
+            patterns[pattern_index].Put(native_row*tune.channels+c,cell);
         }
-        pattern.ready=true;definitions.push_back({p+1,&pattern});
     }
+    for(auto& pattern:patterns)pattern.ready=true;
     tune.samples=samples.data();tune.sample_count=unsigned(samples.size());
     tune.patterns=definitions.data();tune.pattern_count=unsigned(definitions.size());
     auto bytes=std::make_shared<Bytes>();
-    if(btt::WriteTune(*bytes,tune,btt::kLegacyVersion)!=btt::Result::Ok)return fail("native BTT writer rejected conversion");
+    if(btt::WriteTune(*bytes,tune)!=btt::Result::Ok)return fail("native BTT v2 writer rejected conversion");
     btt::Document checked;btt::Workspace work;
     if(btt::Validate(bytes,checked,work)!=btt::Result::Ok)return fail("native reader rejected generated BTT");
     if(checked.status.unresolved_instruments || checked.status.unresolved_patterns || checked.status.unsupported_values)

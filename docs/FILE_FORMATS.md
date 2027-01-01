@@ -51,8 +51,9 @@ Production Tune playback, editing and authoring require BTT v2. All
 production runtime Patterns have 32 rows. Internal paging and buffer cleanup
 remain later Step 8 work. The existing BTSC envelope is retained. A saved
 BTT v1 payload stays recoverable as data with playback blocked. Boot and
-reconnect never convert a BTT. The offline MOD converter still emits v1,
-which the offline BTT migrator can convert.
+reconnect never convert a BTT. The [offline MOD converter](../tools/mod_import/README.md)
+writes v2 directly. It splits each 64-row MOD Pattern into two independent
+Patterns and expands each Order List occurrence into the corresponding pair.
 
 See [offline BTT migration](BTT_MIGRATION.md) for conversion limits, backup
 handling and usage. The v1 layout and earlier implementation notes follow.

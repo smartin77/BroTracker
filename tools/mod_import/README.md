@@ -8,8 +8,9 @@ cmake --build build/mod-import --target BroTrackerModConvert BroTrackerModConver
 build/mod-import/BroTrackerModConvert.exe D:/audio/Trax/MOD/Joes04.mod NEW_LOCAL_DIRECTORY BroTracker/Mod/Joes04
 ```
 
-Accepts four-channel, 31-slot `M.K.` input. A normal output directory contains
-`<input-stem>.btt`, `sample<source-slot>.wav` and required `IMPORT.md`.
+Accepts four-channel, 31-slot `M.K.` input. The host converter writes native
+BTT v2 directly. A successful conversion publishes a single Tune directory
+containing `<input-stem>.btt`, `sample<source-slot>.wav` and `IMPORT.md`.
 The third argument is the **final SD-relative directory**, without a leading
 slash; WAV references include that directory even while output is only local.
 No device connection or active Tune replacement occurs.
@@ -18,9 +19,19 @@ Existing output or `<output>.partial` is a collision (exit 1). Writes are closed
 reopened and compared before directory promotion. Failures after directory
 creation retain `.partial` for diagnosis; no automatic overwrite.
 
-The existing native BTT reader validates the converted document. Unsupported
-effects, loops, default-volume and tuning limitations are explicit in the report;
-native FX lanes remain empty. Instrument-only cells retain selection without a
+Each 64-row MOD Pattern produces two independent 32-row Patterns, including
+empty and identical halves. For source index `p` and `N` source Patterns,
+the stable IDs are `p+1` for rows 0-31 and `p+1+N` for rows 32-63. The Order
+List expands every occurrence to that pair, in sequence. The native limit
+of 32 Patterns admits 16 source Patterns. The 1,024-entry native Order List
+limit also applies to the expanded list. The parser admits at most 128 source
+entries, so accepted MOD files expand to at most 256. Capacity failures occur
+before staging a directory.
+
+`IMPORT.md` records the BTT version, counts, stable ID mapping, Order Lists,
+Sample facts and conversion limitations. The existing native BTT reader
+validates the converted document. The report lists unsupported effects, loops,
+default volume and tuning limitations. Native FX lanes remain empty. Instrument-only cells retain selection without a
 note trigger. Pattern/order preservation does not imply runtime song sequencing.
 8363 Hz/root 60 with period 428 mapped to note 60 is a consistent native anchor,
 with a documented pitch approximation relative to PAL period playback. No

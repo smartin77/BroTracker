@@ -45,7 +45,9 @@ The scheduler timing model must remain independent of CPU frequency and platform
 ## Phase 5
 
 - Additional playback engines
-- Optional external module import support through GUI-side importers
+- Host-side MOD import through BTX Load/Save. Step 9A delivers the standalone
+  fixed-32 BTT v2 converter and Step 9B covers BTX integration.
+  [Step 9 status](TODO_LIST.md#mod-import-remaining-work)
 
 External module import is not a core engine priority. MOD may be supported first, with XM and other tracker formats considered later as independent importer functionality.
 

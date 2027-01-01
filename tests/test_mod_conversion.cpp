@@ -2,6 +2,7 @@
 #include "ui/btt_working_tune.h"
 #include "core/audio/wav_buffer_loader.h"
 #include "core/audio/note_playback_step.h"
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <cstring>
@@ -50,6 +51,11 @@ static std::vector<uint8_t> ReadFile(const std::filesystem::path& path) {
     std::ifstream in(path,std::ios::binary);Check(bool(in));
     std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(in),{}};Check(!in.bad());return bytes;
 }
+static std::vector<uint8_t> ReadBtt(const btt::Reader& reader) {
+    std::vector<uint8_t> bytes(reader.size());
+    Check(reader.read(0,bytes.data(),unsigned(bytes.size()))==bytes.size());
+    return bytes;
+}
 static void PitchConventions() {
     // Arithmetic only: call native pitch/rate preparation, never render/play audio.
     for(unsigned i=0;i<36;++i) {
@@ -77,28 +83,49 @@ struct WaveReader:BroTracker::WavBufferReader {
 };
 static void Verify(const mod_import::Module& m,const mod_import::Conversion& c) {
     btt::Document d;btt::Workspace w;Check(btt::Validate(c.btt,d,w)==btt::Result::Ok);
-    Check(d.channels==8);BroTracker::BttWorkingTune tune;Check(tune.AdoptCandidate(c.btt)==btt::Result::Ok);
-    const auto order=tune.Order();Check(order.size()==m.orders.size());
-    for(unsigned i=0;i<order.size();++i)Check(order[i]==m.orders[i]+1u);
-    Check(tune.PatternIds().size()==m.patterns.size());
-    for(unsigned p=0;p<m.patterns.size();++p) {
-        btt::Pattern pattern;Check(btt::Materialize(d,p+1,pattern,w)==btt::Result::Ok);Check(pattern.rows==64);
-        for(unsigned r=0;r<64;++r)for(unsigned ch=0;ch<8;++ch) {
-            const auto cell=pattern.At(r*8+ch);
-            if(ch>=4){Check(cell.note==255 && cell.instrument==0);continue;}
-            const auto source=m.patterns[p][r*4+ch];Check(cell.instrument==source.sample);
-            if(!source.period)Check(cell.note==255);
-            else {
-                const auto it=std::find(std::begin(periods),std::end(periods),source.period);
-                Check(it!=std::end(periods) && cell.note==48+unsigned(it-std::begin(periods)));
+    Check(d.major==2 && d.channels==8);
+    Check(!d.status.unresolved_patterns && !d.status.unresolved_instruments && !d.status.unsupported_values);
+    BroTracker::BttWorkingTune tune;Check(tune.AdoptCandidate(c.btt)==btt::Result::Ok);
+    const unsigned source_patterns=unsigned(m.patterns.size());
+    const auto order=tune.Order();Check(order.size()==2*m.orders.size());
+    for(unsigned i=0;i<m.orders.size();++i) {
+        Check(order[2*i]==m.orders[i]+1u);
+        Check(order[2*i+1]==m.orders[i]+1u+source_patterns);
+    }
+    const auto ids=tune.PatternIds();
+    Check(ids.size()==2*source_patterns && d.next_pattern==ids.size()+1);
+    for(unsigned i=0;i<ids.size();++i)Check(ids[i]==i+1);
+    Check(c.report.find("Native BTT version: 2.")!=std::string::npos);
+    Check(c.report.find("Source Patterns: "+std::to_string(source_patterns)+" (64 rows); native Patterns: "+
+        std::to_string(ids.size())+" (32 rows).")!=std::string::npos);
+    Check(c.report.find("Source Order List entries: "+std::to_string(m.orders.size())+
+        "; native Order List entries: "+std::to_string(order.size())+".")!=std::string::npos);
+    for(unsigned p=0;p<source_patterns;++p) {
+        Check(c.report.find("| "+std::to_string(p)+" | "+std::to_string(p+1)+" | "+
+            std::to_string(p+1+source_patterns)+" |")!=std::string::npos);
+        for(unsigned half=0;half<2;++half) {
+            btt::Pattern pattern;
+            Check(btt::Materialize(d,p+1+half*source_patterns,pattern,w)==btt::Result::Ok);
+            Check(pattern.rows==32 && pattern.channels==8);
+            for(unsigned row=0;row<32;++row)for(unsigned ch=0;ch<8;++ch) {
+                const auto cell=pattern.At(row*8+ch);
+                Check(cell.timing==0);
+                for(unsigned f=0;f<3;++f)Check(cell.fx[f]==0 && cell.values[f]==0);
+                if(ch>=4){Check(cell.note==255 && cell.instrument==0);continue;}
+                const unsigned r=row+32*half;
+                const auto source=m.patterns[p][r*4+ch];Check(cell.instrument==source.sample);
+                if(!source.period)Check(cell.note==255);
+                else {
+                    const auto it=std::find(std::begin(periods),std::end(periods),source.period);
+                    Check(it!=std::end(periods) && cell.note==48+unsigned(it-std::begin(periods)));
+                }
+                if(source.effect || source.operand) {
+                    std::ostringstream diagnostic;
+                    diagnostic<<"p"<<p<<" r"<<r<<" c"<<ch<<": "<<std::hex<<std::uppercase
+                        <<unsigned(source.effect)<<std::setw(2)<<std::setfill('0')<<unsigned(source.operand)<<": ";
+                    Check(c.report.find(diagnostic.str())!=std::string::npos);
+                }
             }
-            if(source.effect || source.operand) {
-                std::ostringstream diagnostic;
-                diagnostic<<"p"<<p<<" r"<<r<<" c"<<ch<<": "<<std::hex<<std::uppercase
-                    <<unsigned(source.effect)<<std::setw(2)<<std::setfill('0')<<unsigned(source.operand)<<": ";
-                Check(c.report.find(diagnostic.str())!=std::string::npos);
-            }
-            for(unsigned f=0;f<3;++f)Check(cell.fx[f]==0 && cell.values[f]==0);
         }
     }
     unsigned samples=0;
@@ -114,17 +141,24 @@ static void Verify(const mod_import::Module& m,const mod_import::Conversion& c) 
         Check(resource[0]==0);Check(std::string(resource.begin()+1,resource.end())=="BroTracker/Mod/Joes04/sample"+std::to_string(i+1)+".wav");
     }
     Check(samples==tune.InstrumentIds().size());
-    for(unsigned i=0;i<31;++i)if(m.samples[i].pcm.empty())Check(!btt::Find(d,"INST",i+1));
+    for(unsigned i=0;i<31;++i)if(m.samples[i].pcm.empty())Check(!btt::Find(d,"INST",i+1) && c.waves[i].empty());
     BroTracker::BttWorkingSnapshot snapshot;Check(tune.Snapshot(snapshot)==btt::Result::Ok);
     Check(snapshot.Document().channels==8 && snapshot.Document().bpm==d.bpm);
     // Exercise both changed-Tune and changed-Pattern rewrite paths, without
     // altering any source/candidate/output file or running playback.
     Check(tune.EditBpm(d.bpm+1)==btt::Result::Ok);
     Check(tune.EditCell(m.orders[0]+1,0,0,255,0,0)==btt::Result::Ok);
+    const auto second_id=order[1];
+    Check(tune.EditCell(second_id,0,0,99,0,0)==btt::Result::Ok);
     Check(tune.Snapshot(snapshot)==btt::Result::Ok);
+    Check(snapshot.Document().major==2 && snapshot.Document().bpm==d.bpm+1);
+    btt::Pattern edited;
+    Check(btt::Materialize(snapshot.Document(),order[0],edited,w)==btt::Result::Ok && edited.At(0).note==255);
+    Check(btt::Materialize(snapshot.Document(),second_id,edited,w)==btt::Result::Ok && edited.At(0).note==99);
     auto rewritten=std::make_shared<FileBytes>();
     Check(btt::Rewrite(d,*rewritten,w,d.bpm+2)==btt::Result::Ok);
     btt::Document changed;Check(btt::Validate(rewritten,changed,w)==btt::Result::Ok);
+    Check(changed.major==2 && changed.bpm==d.bpm+2);
     for(unsigned i=0;i<31;++i)if(!m.samples[i].pcm.empty()) {
         std::string before,after,other;
         const bool present=TextField(d,i+1,6,before);
@@ -183,23 +217,60 @@ static void Names() {
     t.samples=large.data();t.sample_count=unsigned(large.size());
     Check(btt::WriteTune(untouched,t,btt::kLegacyVersion)==btt::Result::Capacity && !untouched.touched);
 }
+static void Capacity() {
+    mod_import::Module module;
+    module.patterns.resize(16);
+    // Exercise the native Order List ceiling through the conversion API.
+    // The parser itself admits at most 128 source orders.
+    module.orders.resize(512);
+    for(unsigned i=0;i<module.orders.size();++i)module.orders[i]=uint8_t(i%16);
+    module.samples[30].pcm={0x80,0x7f};
+    module.samples[30].volume=64;
+    module.patterns.back().back()={113,31,0,0};
+    mod_import::Conversion accepted;std::string error;
+    Check(mod_import::Convert(module,"BroTracker/Mod/Joes04",accepted,error));
+    Verify(module,accepted);
+
+    auto candidate=accepted;
+    module.patterns.resize(17);
+    Check(!mod_import::Convert(module,"BroTracker/Mod/Joes04",candidate,error));
+    Check(error=="expanded Pattern count exceeds native BTT capacity (32)");
+    Check(candidate.btt==accepted.btt && candidate.waves==accepted.waves && candidate.report==accepted.report);
+    module.patterns.resize(16);
+    module.orders.push_back(0);
+    Check(!mod_import::Convert(module,"BroTracker/Mod/Joes04",candidate,error));
+    Check(error=="expanded Order List length exceeds native BTT capacity (1024)");
+    Check(candidate.btt==accepted.btt && candidate.waves==accepted.waves && candidate.report==accepted.report);
+}
 int main(int argc,char** argv) {
     try {
         PitchConventions();
         Names();
-        mod_import::Module m;m.orders={1,0,1};m.patterns.resize(2);m.samples[0].pcm={0x80,0xff,0,0x7f};m.samples[0].volume=64;
+        Capacity();
+        mod_import::Module m;m.orders={1,0,1,2};m.patterns.resize(3);m.samples[0].pcm={0x80,0xff,0,0x7f};m.samples[0].volume=64;
         m.patterns[1][0]={428,1,15,140};m.patterns[1][1]={0,0,15,6};
         m.patterns[1][4]={0,1,8,0x12};m.patterns[0][0]={856,1,12,0};
         m.patterns[1][5]={0,0,15,6}; // Early speed-six reaffirmation, as in JOES04 row 1.
+        m.patterns[1][31*4+2]={762,1,0,0};
+        m.patterns[1][32*4+2]={214,1,14,2};
+        m.patterns[2][0]={570,1,0,0};
+        m.patterns[2][32*4]=m.patterns[2][0]; // Identical nonempty halves still have separate IDs.
         mod_import::Conversion c;std::string error;
         Check(mod_import::Convert(m,"BroTracker/Mod/Joes04",c,error));Verify(m,c);
+        mod_import::Conversion repeated;
+        Check(mod_import::Convert(m,"BroTracker/Mod/Joes04",repeated,error));
+        Check(ReadBtt(*c.btt)==ReadBtt(*repeated.btt) && c.waves==repeated.waves && c.report==repeated.report);
         btt::Document d;btt::Workspace w;btt::Pattern p;
         Check(btt::Validate(c.btt,d,w)==btt::Result::Ok && d.bpm==14000);
         Check(btt::Materialize(d,2,p,w)==btt::Result::Ok && p.At(0).note==60 && p.At(8).note==255 && p.At(8).instrument==1);
+        Check(p.At(31*8+2).note==50);
+        Check(btt::Materialize(d,5,p,w)==btt::Result::Ok && p.At(2).note==72);
         Check(btt::Materialize(d,1,p,w)==btt::Result::Ok && p.At(0).note==48);
         Check(c.report.find("ambiguous marker/pan")!=std::string::npos && c.report.find("p1 r1 c0")!=std::string::npos);
         Check(c.report.find("p1 r1 c1: F06: initial speed 6 confirmation")!=std::string::npos);
-        const auto original=c.btt;m.patterns[0][0].period=1;Check(!mod_import::Convert(m,"BroTracker/Mod/Joes04",c,error));Check(c.btt==original);
+        const auto original=c;m.patterns[0][0].period=1;
+        Check(!mod_import::Convert(m,"BroTracker/Mod/Joes04",c,error));
+        Check(c.btt==original.btt && c.waves==original.waves && c.report==original.report);
         if(argc>=2) {
             std::ifstream in(argv[1],std::ios::binary);Check(bool(in));std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(in),{}};
             Check(mod_import::Parse(bytes,m,error));Check(m.patterns.size()==12 && m.orders.size()==16);
@@ -218,15 +289,21 @@ int main(int argc,char** argv) {
             if(argc==3) {
                 const std::filesystem::path directory=argv[2];auto file=std::make_shared<FileBytes>();
                 file->bytes=ReadFile(directory/"Joes04.btt");
-                std::vector<uint8_t> expected(c.btt->size());
-                Check(c.btt->read(0,expected.data(),unsigned(expected.size()))==expected.size());
-                Check(file->bytes==expected);c.btt=file;
-                for(unsigned i=0;i<31;++i)if(!c.waves[i].empty())
-                    c.waves[i]=ReadFile(directory/("sample"+std::to_string(i+1)+".wav"));
-                const auto report=ReadFile(directory/"IMPORT.md");c.report.assign(report.begin(),report.end());
+                Check(file->bytes==ReadBtt(*c.btt));c.btt=file;
+                for(unsigned i=0;i<31;++i) {
+                    const auto path=directory/("sample"+std::to_string(i+1)+".wav");
+                    if(c.waves[i].empty()){Check(!std::filesystem::exists(path));continue;}
+                    auto wave=ReadFile(path);Check(wave==c.waves[i]);c.waves[i]=std::move(wave);
+                }
+                const auto report=ReadFile(directory/"IMPORT.md");
+                const std::string published_report(report.begin(),report.end());
+                Check(published_report.size()>=c.report.size() &&
+                      published_report.compare(published_report.size()-c.report.size(),c.report.size(),c.report)==0);
+                c.report=published_report;
                 Verify(m,c);std::cout<<"Reopened local BTT, 17 WAVs and report verified\n";
             }
-            std::cout<<"JOES04: 12 patterns, 16 orders, 17 samples, 140 BPM; complete native mapping, WAV PCM and host snapshot verified\n";
+            std::cout<<"JOES04: 12 x 64 rows -> 24 x 32 rows, 16 -> 32 orders, 17 samples, 140 BPM, BTT v2; "
+                <<"complete native mapping, WAV PCM and host snapshot verified\n";
         }
         std::cout<<"Native conversion checks passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
