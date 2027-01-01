@@ -20,6 +20,7 @@
 #include "bringup/instrument_commit.h"
 #include "bringup/live_instrument_visit.h"
 #include <string>
+#include <string_view>
 #include <vector>
 #include <algorithm>
 using namespace BroTracker;
@@ -101,10 +102,17 @@ struct StoragePeer:SerialTransport {
     const char* Error() const override {return "fixture disconnect";}
     int Read(char* p,unsigned n) override {if(rx.empty()||!n)return 0;*p=rx.front();rx.erase(0,1);return 1;}
     std::string reject_status;bool hold_start=false;
-    unsigned write_limit=UINT32_MAX;bool zero_write_once=false;
+    unsigned write_limit=UINT32_MAX;
+    unsigned pattern_save_first_write_limit=UINT32_MAX;
+    int pattern_save_first_write=-1;
     int Write(const char* p,unsigned n) override {
-        if(zero_write_once){zero_write_once=false;return 0;}
         n=std::min(n,write_limit);
+        if(pattern_save_first_write<0 && tx.empty() &&
+           std::string_view(p,n).rfind("BTSTORE1 PATTERNSAVE 1 ",0)==0) {
+            n=std::min(n,pattern_save_first_write_limit);
+            pattern_save_first_write=static_cast<int>(n);
+            if(n==0)return 0;
+        }
         tx.append(p,n);auto end=tx.find('\n');if(end==std::string::npos)return n;
         const auto line=tx.substr(0,end);tx.erase(0,end+1);commands.push_back(line);
         PatternPathRequest path_request;const bool explicit_pattern=ParsePatternPathRequest(line,path_request);
@@ -2152,25 +2160,66 @@ TEST_CASE(ExitCancelsOnlyWhollyUnsentManualPatternSaveAndPreservesStartedFrames)
     ConfigureHostLogging(HostLogMode::Debug);
     // Unsent queue for X/Ctrl+X, partial write, uncertain zero Write,
     // complete transmission with successful/rejected/missing acknowledgement.
+    constexpr std::string_view save_frame="BTSTORE1 PATTERNSAVE 1 patern1.btdev\n";
+    constexpr unsigned setup_tick_limit=8;
     for(unsigned mode=0;mode<7;++mode) {
-        auto* log=std::tmpfile();CHECK(log);if(!log)return;
+        const auto initial_failures=test::CurrentCaseFailureCount();
+        auto* log=std::tmpfile();
+        CHECK(log);
+        if(!log) {
+            std::cerr<<"Pattern Save exit fixture mode "<<mode<<": could not open trace\n";
+            continue;
+        }
         auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();wire->pattern_save_cap=wire->metadata_cap=true;
         BringUpSerial serial(log,std::move(peer));LocalPatternEditor editor;BringUpControls controls(serial,log);controls.ObserveEditor(editor);
         unsigned tick=0;const auto step=[&]{wire->now=tick*20;wire->AudioService();serial.SyncEditor(editor,tick*20);controls.Tick(tick++*20);serial.SyncEditor(editor,tick*20);};
-        while(tick<100)step();CHECK(serial.RequestPatternLoad("patern1.btdev",tick*20));while(tick<180)step();
-        CHECK_EQ(std::string(serial.PatternSource()),"patern1.btdev");const auto original=*editor.Draft();
         const auto logs=[&]{std::fflush(log);std::rewind(log);std::string text;char line[2048];while(std::fgets(line,sizeof(line),log))text+=line;std::fseek(log,0,SEEK_END);return text;};
+        const auto report_failure=[&] {
+            std::cerr<<"Pattern Save exit fixture mode "<<mode
+                     <<", tick "<<tick<<", first Pattern Save write bytes "<<wire->pattern_save_first_write
+                     <<", buffered prefix bytes "<<wire->tx.size()
+                     <<", held Pattern Save reply "<<!wire->pattern_save_reply.empty()<<'\n'
+                     <<logs();
+        };
+        while(tick<100)step();CHECK(serial.RequestPatternLoad("patern1.btdev",tick*20));while(tick<180)step();
+        CHECK_EQ(std::string(serial.PatternSource()),"patern1.btdev");
+        CHECK(editor.Draft());
+        if(test::CurrentCaseFailureCount()!=initial_failures) {
+            report_failure();
+            std::fclose(log);
+            continue;
+        }
+        const auto original=*editor.Draft();
         wire->hold_pattern_save=true;wire->pattern_save_result=mode==5?"io":"ok";
         CHECK(serial.RequestFile(BringUpSerial::FileAction::PatternSave,tick*20));
-        if(mode>=2){wire->write_limit=mode==2?3:UINT32_MAX;wire->zero_write_once=mode==3;wire->state="PAUSED";wire->rx+="BTTEST1 STATE PAUSED\n";step();}
+        if(mode>=2) {
+            const auto first_write_bytes=mode==2?3u:mode==3?0u:static_cast<unsigned>(save_frame.size());
+            if(mode<4)wire->pattern_save_first_write_limit=first_write_bytes;
+            wire->state="PAUSED";
+            wire->rx+="BTTEST1 STATE PAUSED\n";
+            // A service tick can queue the frame and exhaust its budget before Write.
+            for(unsigned attempt=0;attempt<setup_tick_limit && wire->pattern_save_first_write<0;++attempt)step();
+            CHECK_EQ(wire->pattern_save_first_write,static_cast<int>(first_write_bytes));
+            CHECK_EQ(wire->tx,save_frame.substr(0,mode==2?first_write_bytes:0));
+            CHECK_EQ(wire->pattern_save_reply.empty(),mode<4);
+            CHECK(serial.Paused());
+        } else {
+            CHECK_EQ(wire->pattern_save_first_write,-1);
+        }
+        if(test::CurrentCaseFailureCount()!=initial_failures) {
+            report_failure();
+            std::fclose(log);
+            continue;
+        }
         const auto began=tick*20;
         controls.Request(BringUpAction::Exit,mode%2?"Ctrl+X":"window close",began);
         if(mode<2) {
             while(tick*20<began+1500 && !controls.Quit())step();
             CHECK(logs().find("Queued Pattern Save cancelled on exit before transmission")!=std::string::npos);
             CHECK_EQ(std::count_if(wire->commands.begin(),wire->commands.end(),[](const auto& c){return c.rfind("BTSTORE1 PATTERNSAVE",0)==0;}),0);
+            CHECK_EQ(wire->pattern_save_first_write,-1);
         } else {
-            wire->write_limit=UINT32_MAX;for(unsigned end=tick+5;tick<end;)step();
+            for(unsigned end=tick+5;tick<end;)step();
             CHECK(!wire->pattern_save_reply.empty());CHECK(!controls.Quit());CHECK(serial.Paused());
             CHECK(logs().find("Pattern Save transmission started; preserving framing")!=std::string::npos);
             // A normal delayed result still completes inside the shared close budget.
@@ -2191,7 +2240,9 @@ TEST_CASE(ExitCancelsOnlyWhollyUnsentManualPatternSaveAndPreservesStartedFrames)
         }
         CHECK(controls.Quit());CHECK_EQ(serial.SessionSaveSucceeded(),mode!=6);CHECK(SamePattern(original,*editor.Draft()));
         CHECK_EQ(std::count_if(wire->commands.begin(),wire->commands.end(),[](const auto& c){return c.rfind("BTSTORE1 SAVE ",0)==0;}),mode==6?0:1);
-        CHECK(wire->tx.empty());std::fclose(log);
+        CHECK(wire->tx.empty());
+        if(test::CurrentCaseFailureCount()!=initial_failures)report_failure();
+        std::fclose(log);
     }
     ConfigureHostLogging(HostLogMode::Basic);
 }
