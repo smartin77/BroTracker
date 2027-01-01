@@ -69,11 +69,12 @@ Engine limitations should be defined by the capabilities of the reference hardwa
 
 ## D0008 — Project and Sample Storage
 
-BroTracker projects must never depend on external file locations.
-
-All samples required by a project must remain part of the project itself, either as individual BroTracker sample files or as part of a future project container.
-
-The exact storage format is intentionally left open for future evaluation.
+Standalone BTT Tunes are editable native Tunes and may depend on external Sample
+files. A self-contained Project collects all required Samples alongside its BTT
+and references the collected copies independently of their original locations.
+The approved future portable BTM Module packages a native BTT and all required
+Sample assets in a single file. See [D0032](#d0032---brotracker-file-and-container-formats)
+for the storage roles and reference policies.
 
 The storage system must be designed with the limitations of the reference platform in mind.
 
@@ -597,36 +598,28 @@ The important distinction is that opening a new tune during playback must never 
 
 ## D0031 - External Format Import
 
-External tracker format compatibility is **not a priority of the BroTracker realtime core**.
+All external tracker format parsing and conversion shall run exclusively on the
+BTX host, outside the Teensy realtime engine. The engine plays BroTracker's
+native internal representation.
 
-The BroTracker playback engine shall operate exclusively on BroTracker's internal data representation and shall not contain format-specific loading logic for external tracker formats.
+The approved future import workflow is:
 
-External formats such as MOD and XM shall be handled by dedicated importers located outside the realtime core.
-
-The intended workflow is:
-
+```text
 External module file
-→ GUI importer
-→ format-specific parser
-→ conversion to BroTracker internal representation
-→ BTM (BroTracker Module / BroTracker Tune)
-→ BroTracker core
+-> BTX Load/Save screen
+-> Host-side parser and conversion
+-> Native BTT and WAV Sample files
+-> Native BroTracker playback
+```
 
-The importer is responsible for:
+The host importer interprets the source format, handles unsupported or
+incompatible features during conversion, and writes a valid BTT with references
+to the resulting WAV Sample files. Future BTM packaging is an optional
+distribution step. Native playback uses the BTT and its WAV Samples directly.
 
-- reading the original file format;
-- interpreting its format-specific structures and semantics;
-- converting compatible data into BroTracker's internal representation;
-- handling unsupported or incompatible features during conversion;
-- producing a valid BroTracker module/tune.
-
-The resulting BTM data must be fully self-contained and suitable for normal BroTracker playback.
-
-MOD is an initial candidate for future import support. XM may be added later. Other tracker formats may be considered in the future, but external format support is not a core development priority.
-
-The importer is primarily a **GUI-side functionality** intended for the target handheld and other UI clients. The realtime engine must not depend on the presence of an external-format importer.
-
-This separation keeps the core engine small, deterministic and focused on realtime playback, while allowing external format support to evolve independently.
+MOD is an initial candidate for future import support. XM and other tracker
+formats may be considered later. External format support remains independent
+of realtime core development.
 
 ## D0032 - BroTracker File and Container Formats
 
@@ -643,28 +636,31 @@ These roles are not different playback representations. The BroTracker realtime 
 
 ### BTT — BroTracker Tune
 
-BTT Foundation is a documentation draft refining this decision in the existing
-[file format sections](FILE_FORMATS.md#btt--brotracker-tune). Layout, schema
-versioning and implementation remain open.
+BTT is the locally valid, editable native Tune format (`<TuneName>.btt`). See
+[Native BTT v2](FILE_FORMATS.md#native-btt-v2) for the implemented format. It owns
+the Tune name, BPM, patterns, instrument definitions, saved instrument
+parameters (including Sample Root Note and Fine Tune), and future Tune-scoped
+settings. These settings remain in the Tune even without a separately saved
+instrument preset. BroTracker and BTX application preferences remain outside BTT.
 
-BTT is `<TuneName>.btt`. It owns the tune name, BPM, patterns, instrument
-definitions, saved instrument parameters (including Sample Root Note and Fine
-Tune), and future tune-scoped settings. These settings remain in the tune even
-without a separately saved instrument preset. BroTracker and BTX application
-preferences remain outside BTT.
+A standalone BTT holds external Sample references. Future external instrument
+or module references can likewise point to assets outside the Tune.
 
-BTT references external samples and future external instruments or modules
-without embedding their assets. Standalone portability within the same system
-depends on the original stored paths remaining resolvable.
+The approved future Sample path policy prefers paths relative to the directory
+containing the BTT, allows supported external Sample library references, and
+may allow absolute paths where necessary. Existing SD-root-relative references
+retain their meaning. Define compatibility and migration separately before
+implementing this policy. Stored paths must never be silently reinterpreted.
 
 Stored references and parameters are separate from runtime resolution and
-validation. Missing or invalid sample references and unavailable external
-instruments retain and display their original paths/references and saved values.
-Missing samples are **not located**; failures and unsupported settings are
-visible. Any effective fallback is distinguishable from the original saved
-value. Loading, playback and ordinary saving preserve unresolved references and
-settings without silent replacement or normalization. Relinking is an explicit
-user action.
+validation. If a Sample is missing or invalid, BTX shall show the original
+reference and let the user locate the original Sample, explicitly select a
+replacement, or retain the unresolved reference. Loading, playback, ordinary
+saving and failure handling must preserve unresolved references and settings
+without silent replacement, discard or normalization. Unavailable external
+instruments likewise retain and display their original references and saved
+values. Any effective runtime fallback must be distinguishable from the saved
+value.
 
 ### BTP — BroTracker Pattern
 
@@ -685,11 +681,11 @@ project waveform cache.
 
 The project directory uses the tune/project name. Renaming the tune/project should also rename the associated project directory automatically.
 
-All samples used by the project are copied into the project directory, with
-project-relative references in its BTT, so those samples no longer depend on
-their original locations. Unavailable samples remain unresolved and visible;
-collection must not silently drop them or report a complete project. External
-instrument/module references do not collect their assets or hardware.
+The Project collects copies of all Samples it uses, with references relative to
+the BTT directory. Unavailable Samples remain unresolved and visible. Project
+collection must never silently drop them or report a complete Project while
+any required Sample is unavailable. External instrument/module references do
+not collect their assets or hardware.
 
 The project waveform cache is rebuildable derived data, separate from tune data
 and samples. It is future work, distinct from the implemented host-local
@@ -711,35 +707,56 @@ This allows descriptive information to have practical or effectively unrestricte
 
 Instrument descriptions are particularly useful for MIDI instruments. A creator may document the external hardware used, MIDI channel, bank/program information, or short notes describing the external instrument configuration.
 
-The exact binary structure, schema versioning and field sizes for future
-Tune/Project/Module specifications remain open. The implemented Pattern BTDP
-behavior above is unchanged.
+Binary structure, schema versioning and field sizes for future extensions to
+Tune, Project and Module specifications remain open.
 
 ### BTM — BroTracker Module
 
-Future BTM is a transport and distribution container for a complete project,
-distinct from the existing temporary BTM working-session format.
+The approved future portable BTM is a self-contained module using standard ZIP
+with the `.btm` extension. It is distinct from the historical temporary BTM
+working-session format.
 
-A BTM file is a ZIP container containing the complete project directory, including the project data and all required samples.
+- Use ZIP STORE (method 0) for all entries. No compression or decompression is required.
+- Include a native BTT document and all required Sample assets, using WAV as the
+  supported Sample file representation.
+- Resolve all packaged Sample references inside the container. A BTM must be
+  independent of external Sample locations.
+- Allow standard ZIP tools to open and extract the contents. The container uses
+  no encryption, DRM or proprietary extraction restrictions.
 
-Inclusion of the rebuildable project waveform cache remains an open packaging
-policy; it is not required to recover the tune and collected samples.
+BTM packages the native Tune and its Sample assets using the existing musical
+representation. Inclusion of the rebuildable project waveform cache remains an
+open packaging policy.
 
-BTM therefore does not define a separate musical or playback representation. It packages an existing project into a single portable file.
+BTX shall create, manage and validate containers. Direct Sample streaming from
+a BTM using validated entry offsets and lengths is an approved future direction,
+subject to separate implementation and physical resource qualification. Any RAM
+savings or SD streaming improvements must be demonstrated by measurement.
+The realtime audio callback must never parse ZIP data, decompress or allocate.
 
-The intended relationship is:
+### Copyright and content licensing
 
-BTT = `<TuneName>.btt`, tune and saved instruments/settings with external asset references
+An open file format does not imply an open license for the Tune or its Samples.
+Authors shall be able to declare rights independently for the Tune and each
+Sample asset. Conceptual metadata includes author, copyright holder, copyright
+year, license identifier, source or attribution, and an optional custom rights
+notice.
 
-BTP = standalone `.btp` Pattern; `.btdev` remains supported for development/legacy Patterns
+Licensing concepts may include All Rights Reserved, CC0, CC BY, CC BY-SA,
+CC BY-NC, Custom License and Unknown. Missing metadata conveys no ownership or
+permission. Imported external content without known licensing information shall
+retain an Unknown rights status.
 
-.btproj = reserved Project designation; project directory with BTT, copied samples
-using project-relative references, and separate rebuildable waveform cache;
-precise representation open
+BTX shall manage rights metadata and display applicable copyright and licensing
+notices. Provide human-readable and machine-readable rights metadata, for
+example `RIGHTS.md` and `rights.json`. BTM remains technically extractable using
+standard ZIP tools regardless of the content license. Reuse, modification and
+redistribution are subject to applicable licenses, permissions and copyright
+law.
 
-BTM = future ZIP container containing a complete project; derived-cache packaging policy open
-
-The separation allows the native project format to remain optimized for BroTracker's storage and runtime requirements while BTM provides a convenient single-file format for transfer, backup and distribution.
+Rights metadata is informational and introduces no realtime processing or
+playback restrictions. The exact metadata schema, BTT representation, container
+layout, compatibility rules and UI are deferred implementation details.
 
 ## D0033 - Development Automation and CI
 
