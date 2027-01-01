@@ -1,4 +1,5 @@
 #include "convert.h"
+#include "workflow.h"
 #include "ui/btt_working_tune.h"
 #include "core/audio/wav_buffer_loader.h"
 #include "core/audio/note_playback_step.h"
@@ -9,8 +10,10 @@
 #include <fstream>
 #include <iostream>
 #include <iomanip>
+#include <iterator>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 static void CheckAt(bool b,int line,const char* expression) {
     if(!b)throw std::runtime_error("conversion check failed at line "+std::to_string(line)+": "+expression);
 }
@@ -81,7 +84,8 @@ struct WaveReader:BroTracker::WavBufferReader {
     bool Seek(uint64_t n)noexcept override{if(n>bytes.size())return false;at=size_t(n);return true;}
     size_t Read(uint8_t* b,size_t n)noexcept override{n=std::min(n,bytes.size()-at);std::memcpy(b,bytes.data()+at,n);at+=n;return n;}
 };
-static void Verify(const mod_import::Module& m,const mod_import::Conversion& c) {
+static void Verify(const mod_import::Module& m,const mod_import::Conversion& c,
+                   const std::string& sd_directory="BroTracker/Mod/Joes04") {
     btt::Document d;btt::Workspace w;Check(btt::Validate(c.btt,d,w)==btt::Result::Ok);
     Check(d.major==2 && d.channels==8);
     Check(!d.status.unresolved_patterns && !d.status.unresolved_instruments && !d.status.unsupported_values);
@@ -138,7 +142,8 @@ static void Verify(const mod_import::Module& m,const mod_import::Conversion& c) 
         const auto fine=m.samples[i].finetune;
         Check(s.fine==(fine<8?unsigned(std::lround(fine*12.5)):0));
         std::vector<char> resource(s.resource_length);Check(d.backing->read(s.resource_offset,resource.data(),unsigned(resource.size()))==resource.size());
-        Check(resource[0]==0);Check(std::string(resource.begin()+1,resource.end())=="BroTracker/Mod/Joes04/sample"+std::to_string(i+1)+".wav");
+        Check(resource[0]==0);
+        Check(std::string(resource.begin()+1,resource.end())==sd_directory+"/sample"+std::to_string(i+1)+".wav");
     }
     Check(samples==tune.InstrumentIds().size());
     for(unsigned i=0;i<31;++i)if(m.samples[i].pcm.empty())Check(!btt::Find(d,"INST",i+1) && c.waves[i].empty());
@@ -242,8 +247,124 @@ static void Capacity() {
     Check(error=="expanded Order List length exceeds native BTT capacity (1024)");
     Check(candidate.btt==accepted.btt && candidate.waves==accepted.waves && candidate.report==accepted.report);
 }
+static void WriteFixture(const std::filesystem::path& path, const std::vector<uint8_t>& bytes) {
+    std::ofstream out(path,std::ios::binary);
+    Check(bool(out.write(reinterpret_cast<const char*>(bytes.data()),std::streamsize(bytes.size()))));
+    out.close();
+    Check(bool(out));
+}
+static void Workflow(const std::filesystem::path& root) {
+    namespace fs=std::filesystem;
+    using namespace mod_import;
+    const auto source=root/"Fixture.mod";
+    const auto output=root/"published"/"Fixture";
+    const auto sd_directory="BroTracker/Mod/Fixture";
+    std::vector<uint8_t> bytes(1084+1024+4);
+    bytes[43]=2;                 // Four signed PCM8 bytes in slot 1.
+    bytes[45]=64;                // Default volume.
+    bytes[950]=1;                // One Order List entry.
+    std::memcpy(bytes.data()+1080,"M.K.",4);
+    bytes[1084]=0x01;            // Period 428 and Sample slot 1.
+    bytes[1085]=0xac;
+    bytes[1086]=0x10;
+    std::copy_n(std::array<uint8_t,4>{0x80,0xff,0,0x7f}.begin(),4,bytes.end()-4);
+    WriteFixture(source,bytes);
+
+    PreparedImport prepared;
+    Check(PublishImport(prepared,output).error==ImportError::Publish);
+    Check(PrepareImport(source,sd_directory,prepared));
+    Check(!fs::exists(output.parent_path()));
+    Check(prepared.Counts().patterns==1 && prepared.Counts().orders==1 && prepared.Counts().samples==1);
+    Check(prepared.Converted().report.find("Source bytes: "+std::to_string(bytes.size()))!=std::string::npos);
+    Check(PublishImport(prepared,output/"")); // A trailing separator still stages beside the destination.
+    Check(!fs::exists(output.parent_path()/"Fixture.partial"));
+    const auto btt=output/"Fixture.btt";
+    const auto wave=output/"sample1.wav";
+    const auto report=output/"IMPORT.md";
+    Check(std::distance(fs::directory_iterator(output),fs::directory_iterator())==3);
+    Check(ReadFile(btt)==ReadBtt(*prepared.Converted().btt));
+    Check(ReadFile(wave)==prepared.Converted().waves[0]);
+    const auto expected_report=prepared.Converted().report;
+    Check(ReadFile(report)==std::vector<uint8_t>(expected_report.begin(),expected_report.end()));
+    Module module;
+    std::string error;
+    Check(Parse(bytes,module,error));
+    auto file=std::make_shared<FileBytes>();
+    file->bytes=ReadFile(btt);
+    auto published=prepared.Converted();
+    published.btt=file;
+    published.waves[0]=ReadFile(wave);
+    Verify(module,published,sd_directory);
+
+    auto result=PublishImport(prepared,output);
+    Check(result.error==ImportError::Collision && result.detail.find("output collision")!=std::string::npos);
+    Check(ReadFile(btt)==file->bytes && ReadFile(wave)==published.waves[0]);
+    const auto blocked=root/"blocked";
+    const auto staging=root/"blocked.partial";
+    Check(fs::create_directory(staging));
+    WriteFixture(staging/"sample1.wav",{5});
+    result=PublishImport(prepared,blocked);
+    Check(result.error==ImportError::Collision && !fs::exists(blocked));
+    Check(ReadFile(staging/"sample1.wav")==std::vector<uint8_t>{5});
+
+    const auto failed=root/"cannot-create"/"Fixture";
+    WriteFixture(failed.parent_path(),{6});
+    result=PublishImport(prepared,failed);
+    Check(result.error==ImportError::Publish && !result.detail.empty());
+    Check(ReadFile(failed.parent_path())==std::vector<uint8_t>{6});
+#ifdef __linux__
+    // The source is valid under a 255-byte component limit, but appending the
+    // BTT suffix fails after the first asset has been written to private staging.
+    const auto long_source=root/std::string(252,'x');
+    WriteFixture(long_source,bytes);
+    PreparedImport staged_failure;
+    Check(PrepareImport(long_source,sd_directory,staged_failure));
+    const auto late=root/"late";
+    result=PublishImport(staged_failure,late);
+    Check(result.error==ImportError::Publish && result.detail.find("cannot create")!=std::string::npos);
+    Check(!fs::exists(late) && ReadFile(root/"late.partial"/"sample1.wav")==published.waves[0]);
+    Check(ReadFile(long_source)==bytes);
+#endif
+
+    const auto original_candidate=prepared.Converted().btt;
+    const auto rejected=root/"rejected.mod";
+    const auto reject=[&](const std::vector<uint8_t>& input, const std::string& message) {
+        WriteFixture(rejected,input);
+        const auto failure=PrepareImport(rejected,sd_directory,prepared);
+        Check(failure.error==ImportError::ParseSource && failure.detail.find(message)!=std::string::npos);
+        Check(ReadFile(rejected)==input);
+        Check(prepared.Converted().btt==original_candidate && prepared.Converted().report==expected_report);
+    };
+    auto invalid=bytes;
+    invalid[950]=0;
+    reject(invalid,"invalid song order");
+    invalid=bytes;
+    invalid[1080]='X';
+    reject(invalid,"unsupported signature");
+    invalid=bytes;
+    invalid.pop_back();
+    reject(invalid,"truncated PCM");
+    const auto oversized=root/"oversized.mod";
+    {
+        std::ofstream out(oversized,std::ios::binary);
+        out.seekp(8*1024*1024);
+        out.put('\0');
+        out.close();
+        Check(bool(out));
+    }
+    result=PrepareImport(oversized,sd_directory,prepared);
+    Check(result.error==ImportError::ReadSource && result.detail.find("oversize input")!=std::string::npos);
+    result=PrepareImport(source,"/invalid",prepared);
+    Check(result.error==ImportError::ConvertSource && result.detail.find("SD-relative directory")!=std::string::npos);
+    Check(prepared.Converted().btt==original_candidate && ReadFile(source)==bytes);
+    std::cout<<"MOD workflow preparation, publication, collision and failure checks passed\n";
+}
 int main(int argc,char** argv) {
     try {
+        if(argc==3 && std::string_view(argv[1])=="--workflow") {
+            Workflow(argv[2]);
+            return 0;
+        }
         PitchConventions();
         Names();
         Capacity();

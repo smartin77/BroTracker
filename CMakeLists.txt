@@ -150,7 +150,7 @@ target_include_directories(BroTrackerModImport PUBLIC tools/mod_import)
 add_executable(BroTrackerModImportTests tests/test_mod_import.cpp)
 target_link_libraries(BroTrackerModImportTests PRIVATE BroTrackerModImport)
 add_test(NAME BroTrackerModImportTests COMMAND BroTrackerModImportTests)
-target_sources(BroTrackerModImport PRIVATE tools/mod_import/convert.cpp)
+target_sources(BroTrackerModImport PRIVATE tools/mod_import/convert.cpp tools/mod_import/workflow.cpp)
 target_include_directories(BroTrackerModImport PRIVATE src libraries/scheduler/src)
 target_link_libraries(BroTrackerModImport PUBLIC BroTrackerBringUp)
 add_executable(BroTrackerModConvert tools/mod_import/main.cpp)
@@ -158,6 +158,12 @@ target_link_libraries(BroTrackerModConvert PRIVATE BroTrackerModImport)
 add_executable(BroTrackerModConversionTests tests/test_mod_conversion.cpp)
 target_link_libraries(BroTrackerModConversionTests PRIVATE BroTrackerModImport)
 add_test(NAME BroTrackerModConversionTests COMMAND BroTrackerModConversionTests)
+add_test(NAME BroTrackerModWorkflowTests
+    COMMAND ${CMAKE_COMMAND}
+        "-DCHECKS=$<TARGET_FILE:BroTrackerModConversionTests>"
+        "-DCONVERTER=$<TARGET_FILE:BroTrackerModConvert>"
+        "-DWORK_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mod_workflow.cmake")
 if(BROTRACKER_BUILD_WINDOWS_TERMINAL)
     add_executable(BroTrackerWindowsWindowPlacementTests tests/test_main.cpp tests/test_windows_window_placement.cpp ui/windows/window_placement.cpp)
     target_include_directories(BroTrackerWindowsWindowPlacementTests PRIVATE src tests ${CMAKE_CURRENT_SOURCE_DIR})

@@ -16,8 +16,19 @@ slash; WAV references include that directory even while output is only local.
 No device connection or active Tune replacement occurs.
 
 Existing output or `<output>.partial` is a collision (exit 1). Writes are closed,
-reopened and compared before directory promotion. Failures after directory
-creation retain `.partial` for diagnosis; no automatic overwrite.
+reopened and compared before atomic promotion to an absent destination. Failures
+after staging retain `.partial` for diagnosis. The local filesystem must support
+atomic directory promotion without replacement.
+
+## Shared host workflow
+
+The CLI uses the [shared workflow API](workflow.h). `PrepareImport` reads a
+regular host-local source file of at most 8 MiB, parses and converts it, and
+returns a prepared import with the validated native candidate, WAV bytes,
+diagnostics and source counts. Failed preparation preserves the caller's
+previous result. `PublishImport` writes the prepared files to a new local
+directory. Both return a failure category and a message suitable for display.
+BTX Load/Save integration and Teensy SD publication are future work.
 
 Each 64-row MOD Pattern produces two independent 32-row Patterns, including
 empty and identical halves. For source index `p` and `N` source Patterns,
@@ -40,7 +51,7 @@ faithful-playback claim is made.
 Conversion tests (no rendering or device access):
 
 ```powershell
-ctest --test-dir build/mod-import -R '^BroTrackerModConversionTests$' --output-on-failure
+ctest --test-dir build/mod-import -R '^BroTrackerMod(Import|Conversion|Workflow)Tests$' --output-on-failure
 # Optional owner JOES04 source and existing generated output verification:
 build/mod-import/BroTrackerModConversionTests.exe D:/audio/Trax/MOD/Joes04.mod LOCAL_JOES04_OUTPUT
 ```

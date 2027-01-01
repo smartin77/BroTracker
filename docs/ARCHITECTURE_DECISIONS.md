@@ -617,9 +617,10 @@ incompatible features during conversion, and writes a valid BTT with references
 to the resulting WAV Sample files. Future BTM packaging is an optional
 distribution step. Native playback uses the BTT and its WAV Samples directly.
 
-MOD is an initial candidate for future import support. XM and other tracker
-formats may be considered later. External format support remains independent
-of realtime core development.
+The [standalone MOD CLI](../tools/mod_import/README.md) uses shared host-local
+preparation and checked publication of native BTT and WAV files. BTX Load/Save
+integration and publication to Teensy SD remain future work. XM and other
+tracker formats may be considered later.
 
 ## D0032 - BroTracker File and Container Formats
 

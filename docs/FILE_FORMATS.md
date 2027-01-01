@@ -54,6 +54,9 @@ BTT v1 payload stays recoverable as data with playback blocked. Boot and
 reconnect never convert a BTT. The [offline MOD converter](../tools/mod_import/README.md)
 writes v2 directly. It splits each 64-row MOD Pattern into two independent
 Patterns and expands each Order List occurrence into the corresponding pair.
+The shared host workflow prepares the validated BTT and WAV assets before
+publishing them together in a local Tune directory. The generated BTT uses
+the caller-supplied final SD-relative Sample directory.
 
 See [offline BTT migration](BTT_MIGRATION.md) for conversion limits, backup
 handling and usage. The v1 layout and earlier implementation notes follow.
