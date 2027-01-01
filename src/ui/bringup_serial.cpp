@@ -376,11 +376,14 @@ void BringUpSerial::FailExit(const std::string& reason) {
 void BringUpSerial::BeginExit(std::uint32_t now) {
     BroTracker::DevTraceRequest trace(log_,"BeginExit");
     if(exit_requested_)return;
-    if((!btt_save_session_ || !BttSaveInProgress()) && !binary_standalone_save_) {
+    const bool checkpoint_in_progress = btt_save_session_ && BttSaveInProgress();
+    if(!checkpoint_in_progress && !binary_standalone_save_) {
         CancelBttSave();
         bulk_->ReleaseUpload();
     }
-    binary_checkpoint_state_current_ = false;
+    // A pending checkpoint still needs its checked STOP state when the
+    // storage reply arrives. A new close checkpoint checks STOP state afresh.
+    if(!checkpoint_in_progress)binary_checkpoint_state_current_ = false;
     exit_requested_=true;exit_done_=false;exit_requested_at_=now;session_save_succeeded_=false;
     if(file_action_==FileAction::PatternSave && !binary_standalone_save_) {
         // A zero Write result may already own bytes in the Windows worker.

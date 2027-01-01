@@ -177,10 +177,55 @@ the owned window resolved it. Playback and STOP then passed on the Step 7C
 Sample fixture, but close reported `Checked Tune context changed before the
 session checkpoint`, including after boot recovery. Selecting a confirmed
 PAT on that fixture reached the contextual path and reported `Contextual
-checkpoint changed or transfer refused`. The specific failed guard is
-unconfirmed. The successful Joes04 run used confirmed PAT selection and
-allowed the Stopped state to settle before closing. The Sample fixture
-close failure remains a separate follow-up. No production code was changed.
+checkpoint changed or transfer refused`. The successful Joes04 run used
+confirmed PAT selection and issued close with no checkpoint in progress.
+
+### Step 8F.4 checkpoint during close
+
+The Sample traces record audio-confirmed STOP and a pending session save
+before the window-close event. `BeginExit` preserved that pending save but
+cleared `binary_checkpoint_state_current_`. The checked Tune path then
+failed `BinaryCheckpointReady()` on the TuneContext reply. The contextual
+path failed the same check on the WaitReady reply, before transfer admission.
+The Teensy was stopped and BTX had already confirmed its transport state
+when it started the checkpoint. The close event invalidated the host flag.
+The production binary USB cutover (`668877fe`) introduced the invalidation
+before Step 8. The Joes04 trace shows that close started a fresh checkpoint,
+which took a fresh transport reading.
+
+BTX now retains the checked transport state while it finishes a session
+checkpoint already in progress. A new close checkpoint still refreshes
+the transport state. Existing state updates, checkpoint validation and
+restart release checks continue to apply.
+
+The binary BTX regression delivers close after the peer receives the final
+validation query and before the host reads the reply. The checked Tune and
+contextual cases reproduce the two refusals against the original code.
+Both pass with the correction and commit exactly once. The contextual case
+also confirms one restart ownership release. `BroTrackerBtxProductionTests`
+and `BroTrackerBttSessionRamTests` passed.
+
+Windows Release BTX was rebuilt locally. The dArkOS ARM64 BTX executable,
+checksum and source provenance were refreshed, with offline ABI and package
+checks passing. The ALSA bridge executable retained its hash. The change is
+host-only, and the final Step 8 production ELF and HEX hashes still match
+the baseline. No firmware build, flash or resource measurement was needed.
+
+On Windows monitor 2 with Teensy on COM3, the named Sample fixture loaded
+with stable PAT 1 and 300 BPM. BTX started playback, received audio-confirmed
+STOP in 72 ms, closed while the STOP checkpoint was pending, and confirmed
+the save before clean exit. A separate close after confirmed Stopped PAT 2
+navigation also overlapped the STOP checkpoint. Teensy confirmed STOP in
+64 ms, BTX confirmed the checkpoint and released restart ownership, and the
+process exited with code 0. The device reported stable PAT 2 and a checkpoint
+with the same 8,049 bytes, raw CRC and native BTT CRC as the fixture.
+A new BTX process restored the Sample Tune on the same Teensy boot, reused
+the unchanged checkpoint and confirmed ownership release before clean exit.
+The Tune path, generation, active PAT 2, checkpoint sequence and both CRCs
+matched the device readings before reconnect.
+
+The [Step 8F.4 evidence](../_backyard/fixed32-final-qualification/checkpoint-fix/EVIDENCE.md)
+indexes the test output, physical traces and focused diff against `0efa870`.
 
 ## Reproduction and evidence
 
@@ -205,5 +250,5 @@ Stopped window and `summarize.py` to print the original observations and regener
 - [8E.1 protocol and size](../_backyard/fixed32-pat-navigation/REPORT-step8e1.md), [8E.2 host build and package](../_backyard/fixed32-pat-navigation/REPORT-step8e2.md), [8E.3 Windows and Joes04](../_backyard/fixed32-pat-navigation/REPORT.md)
 - [Step 7C workload definitions](../_backyard/teensy-midi-runtime-profiling/WORKLOADS.md) and [stack/heap evidence](../_backyard/teensy-stack-heap-profiling/REPORT.md)
 
-The reviewed Step 8 scope is complete. Physical dArkOS, physical legacy
-admission and the Sample fixture close failure remain tracked as future work.
+Step 8F.4 passed the Windows Sample checkpoint and same-boot reconnect
+workflow. Physical dArkOS and legacy admission remain tracked separately.

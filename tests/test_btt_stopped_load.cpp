@@ -6394,10 +6394,11 @@ TEST_CASE(SessionRam_binary_BTX_stop_and_close_checkpoint_the_verified_boot_tune
     namespace transport = BroTracker::BinaryTransport;
     namespace storage = BroTracker::BinaryStorage;
     using Message = BU::Message;
-    for (const unsigned scenario : {0u, 1u, 2u, 3u}) {
-        const bool contextual = scenario == 1 || scenario == 2;
+    for (const unsigned scenario : {0u, 1u, 2u, 3u, 4u, 5u}) {
+        const bool contextual = scenario == 1 || scenario == 2 || scenario == 5;
         const bool recover = scenario == 2;
         const bool lose_keep = scenario == 3;
+        const bool close_during_checkpoint = scenario >= 4;
         Fixture fixture;
         if (contextual) DeviceSd::files["/Tunes/test.btt"].bytes = Tune(false, false, 14500, true, 32, 32, true);
         CHECK(fixture.Begin());
@@ -6462,6 +6463,7 @@ TEST_CASE(SessionRam_binary_BTX_stop_and_close_checkpoint_the_verified_boot_tune
             bool open = false;
             uint32_t now = 0;
             unsigned stop_results = 0, committed_sessions = 0, claimed = 0, released = 0;
+            unsigned wait_ready_queries = 0, tune_context_queries = 0;
             BU::RequestId audition_started = 0;
             unsigned audition_cancelled = 0;
             char transfer_kind = 0;
@@ -6624,8 +6626,10 @@ TEST_CASE(SessionRam_binary_BTX_stop_and_close_checkpoint_the_verified_boot_tune
                     storage::Query query;
                     RequireSession(storage::Admit(device, frame, query) == BU::Result::Accepted);
                     switch (query.operation) {
-                    case storage::Operation::SdStatus:
                     case storage::Operation::WaitReady:
+                        ++wait_ready_queries;
+                        [[fallthrough]];
+                    case storage::Operation::SdStatus:
                         RequireSession(storage::WritePage(device, packet, id, frame.epoch, query.operation,
                                                   {storage::Status::Ok}, 0, true, true));
                         break;
@@ -6640,6 +6644,7 @@ TEST_CASE(SessionRam_binary_BTX_stop_and_close_checkpoint_the_verified_boot_tune
                         RequireSession(inspect.Begin(query, id, frame.epoch, true));
                         return true;
                     case storage::Operation::TuneContext:
+                        ++tune_context_queries;
                         RequireSession(storage::WriteTuneContext(device, packet, id, frame.epoch,
                             storage::TuneContext(session.load, session.load.AcceptedPattern())));
                         break;
@@ -6765,7 +6770,7 @@ TEST_CASE(SessionRam_binary_BTX_stop_and_close_checkpoint_the_verified_boot_tune
         CHECK(serial.WorkingTune().Ready());
         if (!serial.WorkingTune().Ready()) continue;
         CHECK_EQ(peer.claimed, contextual && !recover ? 1u : 0u);
-        if (!contextual) {
+        if (!contextual && !close_during_checkpoint) {
             for (unsigned i=0; i<80 && !serial.VolumeAvailable(); ++i) turn();
             if (!lose_keep) {
                 peer.refuse_volume = true;
@@ -6841,6 +6846,25 @@ TEST_CASE(SessionRam_binary_BTX_stop_and_close_checkpoint_the_verified_boot_tune
         turn();
         const auto requested = peer.now;
         CHECK(serial.Stop());
+        if (close_during_checkpoint) {
+            // Close after the peer receives the final validation query and
+            // before the host consumes its reply.
+            const auto& queries = contextual ? peer.wait_ready_queries : peer.tune_context_queries;
+            const auto before = queries;
+            for (unsigned i = 0; i < 300 && queries == before; ++i) turn();
+            RequireSession(queries == before + 1 && serial.BttSaveInProgress());
+            serial.BeginExit(peer.now);
+            for (unsigned i = 0; i < 300 && !serial.ExitReady(); ++i) turn();
+            if (!serial.SessionSaveSucceeded())
+                std::cerr << "Close during checkpoint: " << serial.BttSaveResult().reason << '\n';
+            CHECK(serial.ExitReady());
+            CHECK(serial.SessionSaveSucceeded());
+            CHECK_EQ(peer.stop_results, 1u);
+            CHECK_EQ(peer.committed_sessions, 1u);
+            CHECK_EQ(session.metadata.view.row, 2u);
+            CHECK_EQ(peer.released, contextual ? 1u : 0u);
+            continue;
+        }
         for (unsigned i = 0; i < 300 && !serial.SessionSaveSucceeded(); ++i) turn();
         CHECK(peer.now - requested < 1000u);
         if (!serial.SessionSaveSucceeded())

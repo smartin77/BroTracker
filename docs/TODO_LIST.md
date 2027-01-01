@@ -187,8 +187,10 @@ Stopped and Playing.
   exact Playing transition boundary, and D0054 replay in loops 0 and 1.
 * [x] Verify multi-row Windows playback ribbon movement, a stationary edit
   cursor, STOP and successful session exit on Joes04.
-* [ ] Investigate the 8F.2 close-time checkpoint refusal on the Step 7C
-  Sample fixture. Preserve the observed failures from both exit paths.
+* [x] Reproduce and correct the Step 7C Sample checkpoint refusal in both
+  binary close paths, and verify both paths with regression tests.
+* [x] Physically qualify the corrected Sample checkpoint and reconnect
+  workflow on Windows with the Teensy production firmware.
 * [ ] Qualify platform-specific held-edit release barriers and JOES04 listening
   separately. Multi-Pattern and Tune playback acceptance remain open.
 * [ ] Investigate the owner's report that some expected JOES04 Samples are
