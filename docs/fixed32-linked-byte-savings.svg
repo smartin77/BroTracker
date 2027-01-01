@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="340" viewBox="0 0 720 340" role="img" aria-labelledby="title">
+<title id="title">Reduction in linked bytes from Step 7A and final Step 7</title>
+<rect width="720" height="340" fill="#141916"/>
+<g fill="#e1ebe4" font-family="system-ui,sans-serif" font-size="15">
+<text x="24" y="34" font-size="21">Linked byte savings (%)</text>
+<text x="24" y="61" fill="#69da92">Step 7A</text>
+<text x="124" y="61" fill="#b4e9c2">Final Step 7</text>
+<path d="M225 77V313" stroke="#718278"/>
+<text x="24" y="103">Flash with headers</text>
+<rect x="225.0" y="81" width="78.0" height="12" fill="#69da92"/>
+<text x="310.0" y="93" fill="#69da92">+4.88%</text>
+<rect x="225.0" y="101" width="18.0" height="12" fill="#b4e9c2"/>
+<text x="250.0" y="113" fill="#b4e9c2">+1.13%</text>
+<text x="24" y="160">ITCM code</text>
+<rect x="225.0" y="138" width="1.3" height="12" fill="#69da92"/>
+<text x="233.3" y="150" fill="#69da92">+0.08%</text>
+<rect x="223.7" y="158" width="1.3" height="12" fill="#b4e9c2"/>
+<text x="231.0" y="170" fill="#b4e9c2">-0.08%</text>
+<text x="24" y="217">Static RAM1 / DTCM</text>
+<rect x="225.0" y="195" width="378.2" height="12" fill="#69da92"/>
+<text x="610.2" y="207" fill="#69da92">+23.64%</text>
+<rect x="225.0" y="215" width="164.4" height="12" fill="#b4e9c2"/>
+<text x="396.4" y="227" fill="#b4e9c2">+10.28%</text>
+<text x="24" y="274">Static RAM2</text>
+<rect x="225.0" y="252" width="27.0" height="12" fill="#69da92"/>
+<text x="259.0" y="264" fill="#69da92">+1.69%</text>
+<rect x="225.0" y="272" width="27.0" height="12" fill="#b4e9c2"/>
+<text x="259.0" y="284" fill="#b4e9c2">+1.69%</text>
+</g>
+</svg>

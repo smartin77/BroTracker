@@ -373,7 +373,7 @@ to row zero. Stopped and Paused keep their bounded row movement.
 
 Step 8E.2 integrates native PAT controls. Physical qualification belongs to Step 8E.3. Tune POS
 browsing, sequencing, playback-mode cycling, LIVE and Play Page remain
-future work. See the [remaining TODO](TODO_LIST.md#pattern-paging-next-implementation).
+future work. See the [remaining TODO](TODO_LIST.md#native-pat-navigation).
 
 ### 3. Instrument foundation
 

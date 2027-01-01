@@ -135,7 +135,7 @@ and ownership workflows. Deploy matching artifacts.
    the 128-entry MIDI queue, O1 named overwrite validation reuse and O2 typed
    Pattern notice storage. The [Step 7 resource report](TEENSY_RESOURCE_OPTIMIZATION_REPORT.md)
    records the authoritative linked baseline, physical qualification and limits.
-8. Step 8A enforces fixed-32 production admission under D0063. Step 8B
+8. **Complete.** Step 8A enforces fixed-32 production admission under D0063. Step 8B
    simplifies cycle mapping and entry handling in the production player.
    Step 8C reduces production Pattern buffers to 32 rows while retaining
    three playback slots. Step 8D.0 removes BTX Pattern paging and a/b
@@ -144,11 +144,14 @@ and ownership workflows. Deploy matching artifacts.
    native BTT v2 session restoration on Windows and corrected the frontend
    gate that ignored Stopped PAT input. Windows testing confirmed Stopped
    navigation, draft retention, Playing handoff, Pause/Continue, STOP and
-   checkpoint release. Exact device playback ticks, ribbon advancement
-   and physical dArkOS handheld qualification remain open.
-   Preserve four rows per quarter note and 384 PPQ. Remeasure
-   linked memory and callback costs for final Step 8 qualification. LPB,
-   wider channels and optional PSRAM remain separate.
+   checkpoint release. [Step 8F qualification](FIXED32_PLAYBACK_OPTIMIZATION_REPORT.md)
+   verifies the linked budget, START on the selected row zero, the exact
+   3,072-tick Playing boundary and paused-row replay on COM3. Step 8F.1
+   records production callback peaks for eight Sample voices, dense MIDI,
+   and mixed Sample/MIDI. Step 8F.2 verifies independent multi-row Windows
+   ribbon movement, START, STOP and session persistence on Joes04.
+   Physical dArkOS and legacy admission remain deferred. Preserve four rows per quarter
+   note and 384 PPQ. LPB, wider channels and optional PSRAM remain separate.
 9. Implement MOD parsing and conversion exclusively in BTX. Convert each
    64-row MOD Pattern to two independent 32-row Patterns in native BTT v2.
    Preserve sources and report unsupported or lossy conversions explicitly.
@@ -172,7 +175,7 @@ and ownership workflows. Deploy matching artifacts.
   read the shared BTX configuration. FM-1 is the primary test device, and
   H4MIDI remains supported and the default.
 
-### Pattern paging: next implementation
+### Native PAT navigation
 
 Step 8D.0 removed native BTX Pattern paging and page suffixes. Follow the
 [current mode table](UI_SCREEN_MAP.md#mode-table) for PAT behavior. The
@@ -180,8 +183,12 @@ Step 8D.0 removed native BTX Pattern paging and page suffixes. Follow the
 previous paging implementation. Native PAT navigation is implemented for
 Stopped and Playing.
 
-* [ ] Physically qualify Step 8E PAT navigation, including stopped handoff,
-  explicit START, Playing transitions and D0054 Pause/Continue.
+* [x] Physically verify Stopped handoff, START on the selected PAT, and the
+  exact Playing transition boundary, and D0054 replay in loops 0 and 1.
+* [x] Verify multi-row Windows playback ribbon movement, a stationary edit
+  cursor, STOP and successful session exit on Joes04.
+* [ ] Investigate the 8F.2 close-time checkpoint refusal on the Step 7C
+  Sample fixture. Preserve the observed failures from both exit paths.
 * [ ] Qualify platform-specific held-edit release barriers and JOES04 listening
   separately. Multi-Pattern and Tune playback acceptance remain open.
 * [ ] Investigate the owner's report that some expected JOES04 Samples are
