@@ -8,6 +8,9 @@
 #include "bringup/binary_pattern_notice_queue.h"
 #include "bringup/host_pattern_target.h"
 #include "bringup/variable_rate_player_adapter.h"
+#ifdef BROTRACKER_BTX_BINARY_ONLY
+#include "ui/bringup_controls.h"
+#endif
 
 #include <stdexcept>
 
@@ -103,7 +106,7 @@ struct Fixture {
     using Player = VariableRatePatternPlayer;
     using Control = BasicPatternBringUpControl<VariableRateBringUpPlayer, VariableRateSampleBindings, true>;
     Link link;
-    RealtimePattern baseline = Pattern(16), target_storage;
+    RealtimePattern baseline = Pattern(32), target_storage;
     PatternPreviewReadback working;
     PatternPublication publication, preview;
     UsbPatternTargetState targets;
@@ -131,7 +134,8 @@ struct Fixture {
         auto& self = *static_cast<Fixture*>(context);
         using Prep = Player::PreparationKind;
         const auto source = self.control.CapturePreparation();
-        const auto kind = begin.kind == Kind::Publication ? Prep::Publication :
+        const auto kind = begin.ActivatesStopped() ? Prep::StoppedTarget :
+            begin.kind == Kind::Publication ? Prep::Publication :
             begin.kind == Kind::Target ? Prep::Target : Prep::Working;
         self.plan = Player::Prepare(source.playback, kind, *store.Frozen(), self.bindings, &self.working.working,
             source.pending ? &self.working.pending : nullptr,
@@ -311,10 +315,10 @@ struct Fixture {
 };
 }
 
-TEST_CASE(BinaryPatternPublishesAndReadsEveryGeometry) {
-    for (const unsigned rows : {16u, 32u, 64u}) {
+TEST_CASE(BinaryPatternPublishesAndReadsFixedGeometry) {
+    {
         Fixture f;
-        const auto pattern = Pattern(rows);
+        const auto pattern = Pattern(32);
         auto begin = f.Full(Kind::Publication, 10, pattern);
         begin.tempo = 12000;
         HostPatternPublication host_publication;
@@ -352,6 +356,96 @@ TEST_CASE(BinaryPatternPublishesAndReadsEveryGeometry) {
         CHECK(!f.reader.VerifiedFor(f.Stamp()));
         Same(f.snapshots.Snapshot()->pattern, pattern);
     }
+}
+
+TEST_CASE(BinaryPatternRejectsLegacyDimensionsAndNonzeroTargetEntry) {
+    Fixture f;
+    for (unsigned rows : {16u, 64u}) {
+        auto legacy = f.Full(Kind::Publication, 10, f.baseline);
+        legacy.rows = rows;
+        f.Open(legacy, PublicationStatus::Dimensions);
+        legacy.kind = Kind::Preview;
+        f.Open(legacy, PublicationStatus::Dimensions);
+    }
+    f.Transport(PatternRequest::Start);
+    auto target = f.Full(Kind::Target, 11, f.baseline, 51);
+    target.entry = 1;
+    f.Open(target, PublicationStatus::Dimensions);
+    target.rows = 64;
+    target.entry = 32;
+    f.Open(target, PublicationStatus::Dimensions);
+    f.BeginRead();
+    f.Read();
+    Require(f.reader.VerifiedFor(f.Stamp()) != nullptr);
+    Same(f.reader.VerifiedFor(f.Stamp())->pattern, f.baseline);
+    CHECK_EQ(f.Stamp().pattern, 0u);
+}
+
+TEST_CASE(BinaryPatternStoppedActivationConfirmsContentAndStartsAtZero) {
+    Fixture f;
+    f.targets.active_pattern = 51;
+    auto next = Pattern(32);
+    next.cells[31][7].note = NOTE_OFF;
+    auto target = f.Full(Kind::Target, 12, next, 52);
+    f.Open(target, PublicationStatus::Busy); // Legacy intent cannot switch while Stopped.
+    target.tempo = kActivateStopped;
+    const auto old = f.Stamp();
+    f.Transfer(target, next);
+    CHECK(f.Stamp() == old);
+    Same(f.working.working, f.baseline);
+    (void)f.control.OutputPlayer().MidiPlayer().TakeMidiReset();
+    f.Audio();
+    CHECK(!f.control.OutputPlayer().MidiPlayer().TakeMidiReset());
+    CHECK_EQ(f.control.Snapshot().transport, PatternTransportState::Stopped);
+    CHECK_EQ(f.Event(PatternRequest::Target).result, PatternPlayerStatus::Success);
+    CHECK_EQ(f.targets.active_pattern, 51u);
+    const auto confirmed = f.Event(PatternRequest::TransitionCommitted);
+    CHECK_EQ(confirmed.pattern, 52u);
+    CHECK_EQ(confirmed.activation, old.activation + 1);
+    CHECK_EQ(confirmed.occurrence.absolute_tick, 0u);
+    CHECK_EQ(confirmed.occurrence.entry_row, 0u);
+    f.BeginRead();
+    f.Read();
+    Require(f.reader.VerifiedFor(f.Stamp()) != nullptr);
+    Same(f.reader.VerifiedFor(f.Stamp())->pattern, next);
+    f.Transport(PatternRequest::Start);
+    f.Audio(1);
+    const auto started = f.control.Snapshot();
+    CHECK_EQ(started.transport, PatternTransportState::Playing);
+    CHECK_EQ(started.position.pattern_row, 0u);
+    CHECK_EQ(f.Stamp().pattern, 52u);
+}
+
+TEST_CASE(BinaryPatternStoppedActivationRejectsIncompleteStaleAndWrongMode) {
+    Fixture f;
+    auto target = f.Full(Kind::Target, 20, f.baseline, 91);
+    target.tempo = kActivateStopped;
+    target.rows = 64;
+    f.Open(target, PublicationStatus::Dimensions);
+    target.rows = 32;
+    target.entry = 1;
+    f.Open(target, PublicationStatus::Dimensions);
+    target.entry = 0;
+    ++target.base.revision;
+    f.Open(target, PublicationStatus::StaleBase);
+    --target.base.revision;
+    auto id = f.Open(target);
+    CHECK_EQ(f.Commit(id, target.identity, BeginHash(target)), PublicationStatus::Completion);
+    ++target.identity;
+    id = f.Open(target);
+    f.receiver.Cancel();
+    f.Finish(id, f.link.host.ReadyEpoch());
+    ++target.identity;
+    id = f.Open(target);
+    f.Transport(PatternRequest::Start);
+    CHECK_EQ(f.Commit(id, target.identity, BeginHash(target)), PublicationStatus::Busy);
+    ++target.identity;
+    f.Open(target, PublicationStatus::Busy);
+    f.Transport(PatternRequest::Pause);
+    ++target.identity;
+    f.Open(target, PublicationStatus::Busy);
+    CHECK_EQ(f.targets.active_pattern, 0u);
+    Same(f.working.working, f.baseline);
 }
 
 TEST_CASE(BinaryPatternSparseAndFailedTransfersLeaveVerifiedBaseline) {
@@ -438,7 +532,7 @@ TEST_CASE(BinaryPatternNoticeQueueCapacityOrderingAndReuse) {
 TEST_CASE(BinaryPatternTargetReplacementStopAndConnectionGates) {
     Fixture f;
     f.Transport(PatternRequest::Start);
-    auto pattern = Pattern(16);
+    auto pattern = Pattern(32);
     f.Transfer(f.Full(Kind::Target, 10, pattern, 51), pattern);
     f.Audio();
     CHECK_EQ(f.Event(PatternRequest::Target).pattern, 51u);
@@ -567,9 +661,9 @@ TEST_CASE(BinaryPatternPendingTargetOrdersOutgoingEditBeforeCommit) {
     Require(ReconcileState(host_target, initial));
     f.Finish(state_id, query_state.epoch);
     f.Transport(PatternRequest::Start);
-    const auto boundary = f.Boundary(16);
+    const auto boundary = f.Boundary(32);
     f.RenderTo(boundary);
-    auto next = Pattern(16);
+    auto next = Pattern(32);
     next.cells[2][1].note = NOTE_OFF;
     f.Transfer(f.Full(Kind::Target, 10, next, 55), next);
     f.Audio();
@@ -635,12 +729,12 @@ TEST_CASE(BinaryPatternPendingTargetOrdersOutgoingEditBeforeCommit) {
 TEST_CASE(BinaryPatternLateTargetWaitsForFollowingBoundary) {
     Fixture f;
     f.Transport(PatternRequest::Start);
-    f.RenderTo(f.Boundary(16) + 1);
-    const auto pattern = Pattern(16);
+    f.RenderTo(f.Boundary(32) + 1);
+    const auto pattern = Pattern(32);
     f.Transfer(f.Full(Kind::Target, 10, pattern, 51), pattern);
     f.Audio();
     CHECK_EQ(f.Event(PatternRequest::Target).result, PatternPlayerStatus::Success);
-    f.RenderTo(f.Boundary(32));
+    f.RenderTo(f.Boundary(64));
     CHECK_EQ(f.Stamp().pattern, 0u);
     f.Audio(1);
     CHECK_EQ(f.Event(PatternRequest::TransitionCommitted).pattern, 51u);
@@ -651,12 +745,12 @@ TEST_CASE(BinaryPatternHistoricalDoneCannotReconcileAsACommit) {
     HostPatternTarget host_target;
     f.QueryState(host_target);
     f.Transport(PatternRequest::Start);
-    const auto pattern = Pattern(16);
+    const auto pattern = Pattern(32);
     for (unsigned index = 0; index < 2; ++index) {
         f.Transfer(f.Full(Kind::Target, 10 + index, pattern, 51 + index), pattern);
         f.Audio();
         f.Event(PatternRequest::Target);
-        f.RenderTo(f.Boundary((index + 1) * 16));
+        f.RenderTo(f.Boundary((index + 1) * 32));
         f.Audio(1);
         f.Event(PatternRequest::TransitionCommitted);
     }
@@ -686,7 +780,7 @@ TEST_CASE(BinaryPatternHistoricalDoneCannotReconcileAsACommit) {
     CHECK_EQ(reply.body.size, 39u);
     CHECK(!receipt.historical_done);
     CHECK_EQ(receipt.activation, 2u);
-    CHECK_EQ(receipt.occurrence.sample_position, f.Boundary(32));
+    CHECK_EQ(receipt.occurrence.sample_position, f.Boundary(64));
     Require(ReconcileTarget(host_target, receipt));
     CHECK_EQ(host_target.Latest().phase, TargetPhase::Committed);
     CHECK_EQ(host_target.Occurrence().target.request, 11u);
@@ -706,7 +800,7 @@ TEST_CASE(BinaryPatternQueriesAcceptedTargetAfterHistoryEviction) {
     Fixture f;
     HostPatternTarget host_target;
     f.Transport(PatternRequest::Start);
-    const auto pattern = Pattern(16);
+    const auto pattern = Pattern(32);
     f.Transfer(f.Full(Kind::Target, 10, pattern, 51), pattern);
     f.Audio();
     f.Event(PatternRequest::Target);
@@ -1079,7 +1173,6 @@ TEST_CASE(BinaryTransportDeviceAndDiagnosticsReadback) {
 }
 
 #ifdef BROTRACKER_BTX_BINARY_ONLY
-#include "ui/bringup_serial.h"
 
 struct BtxBusyRegression {
     struct DownloadEndpoint final : BroTracker::Bulk::Endpoint {
@@ -1100,6 +1193,256 @@ struct BtxBusyRegression {
         void Finished(BroTracker::Bulk::Outcome) override {}
         void Abandoned() override {}
     };
+
+    struct TuneBytes final : btt::Reader, btt::Writer {
+        std::vector<uint8_t> bytes;
+        uint32_t size() const override { return bytes.size(); }
+        const void* identity() const override { return this; }
+        bool resize(uint32_t length) override { bytes.resize(length); return true; }
+        unsigned read(uint32_t offset, void* data, unsigned length) const override {
+            if (offset > size() || length > size()-offset) return 0;
+            std::memcpy(data, bytes.data()+offset, length);
+            return length;
+        }
+        unsigned write(uint32_t offset, const void* data, unsigned length) override {
+            if (offset > size() || length > size()-offset) return 0;
+            std::memcpy(bytes.data()+offset, data, length);
+            return length;
+        }
+    };
+
+    static void StoppedNavigation(bool single) {
+        Fixture device;
+        BringUpSerial serial(nullptr, MakeSerialTransport(), {}, true);
+        BringUpControls controls(serial, nullptr);
+        LocalPatternEditor editor;
+        auto& host=serial.bulk_->BinaryHost();
+        auto& board=device.link.device;
+        board.Disconnect();
+        board.Connect();
+        Usb::Control hello, reply, probe, confirmed, unused;
+        Require(host.Start(2,hello));
+        Require(board.Receive(hello.View(),reply));
+        Require(host.Receive(reply.View(),probe));
+        Require(board.Receive(probe.View(),confirmed));
+        Require(host.Receive(confirmed.View(),unused));
+
+        const uint32_t order[]{51,79,51};
+        btt::Pattern first, second;
+        first.Clear(32,8); second.Clear(32,8);
+        second.Put(255,{NOTE_OFF,1,0});
+        first.ready=second.ready=true;
+        const btt::NewPattern patterns[]{{51,&first},{79,&second}};
+        btt::NewTune tune;
+        tune.identity.fill(0x27);
+        tune.title="Stopped navigation fixture";
+        tune.orders=order; tune.order_count=single ? 1 : 3;
+        tune.patterns=patterns; tune.pattern_count=single ? 1 : 2;
+        auto bytes=std::make_shared<TuneBytes>();
+        Require(btt::WriteTune(*bytes,tune)==btt::Result::Ok);
+        Require(serial.btt_working_.AdoptCandidate(bytes)==btt::Result::Ok);
+        serial.btt_pattern_=51;
+        serial.connected_=serial.stopped_=serial.initial_sync_ready_=true;
+        serial.binary_startup_=BringUpSerial::BinaryStartup::Ready;
+        std::strcpy(serial.device_facts_.boot,"01000000000000000000000000000000");
+        Require(serial.pattern_target_.BindBinary(serial.device_facts_.boot));
+        device.targets.active_pattern=51;
+        device.targets.contextual_only=true;
+        Require(serial.ReadTuneTarget(51,device.baseline));
+        device.working.Published(device.baseline,0);
+        Require(device.control.InitializeAudio(12500,100,device.baseline,device.bindings)==PatternPlayerStatus::Success);
+        const auto finish_read=[&](uint32_t now) {
+            Require(serial.RequestBinaryStartup(now));
+            auto read=serial.bulk_->BinaryPacket().frame;
+            Require(read.message==Usb::Message::PatternRead);
+            Require(board.AdmitPattern(read)==Usb::Result::Accepted);
+            Require(device.readback.Open(board,read,device.Stamp(),device.working,12500,now,false)==PublicationStatus::Receiving);
+            while(device.readback.Active()) {
+                Require(device.readback.Next(device.link.packet,board,device.Stamp(),0,now));
+                Require(serial.ReceiveBinaryStartup(device.link.packet.frame));
+            }
+            Require(board.FinishPattern(read.epoch,read.request));
+        };
+        const auto refresh=[&](uint32_t now,bool complete) {
+            serial.diagnostic_now_=now;
+            Require(serial.RequestBinaryStartup(now));
+            auto query=serial.bulk_->BinaryPacket().frame;
+            Require(query.message==Usb::Message::PatternQuery);
+            Require(board.AdmitPattern(query)==Usb::Result::Accepted);
+            Require(AnswerQuery(board,query,device.link.packet,device.control.Snapshot(),device.targets,
+                                device.working,device.publication,device.preview));
+            Require(serial.ReceiveBinaryStartup(device.link.packet.frame));
+            Require(board.FinishPattern(query.epoch,query.request));
+            if(complete) finish_read(now);
+        };
+        serial.next_refresh_=true;
+        refresh(1,true);
+        const auto& baseline=*serial.btt_restore_snapshot_.Snapshot();
+        serial.live_.telemetry_available=true;
+        serial.live_.position.rows=32;
+        serial.live_.position.channels=8;
+        serial.live_.device_pattern=baseline;
+        editor.Sync(serial.live_);
+        Require(editor.Ready());
+        serial.tune_activation_={*serial.pattern_target_.Activation(),51,true};
+        serial.observed_editor_=*editor.Draft();
+        serial.editor_seen_=true;
+        serial.SyncEditor(editor,2);
+        controls.ObserveEditor(editor);
+        editor.RestoreCursor({31,7,EditField::Note});
+        CHECK(!controls.NavigatePattern(PatternNavigation::PreviousPattern,2));
+        if(single) {
+            CHECK(!controls.NavigatePattern(PatternNavigation::NextPattern,2));
+            CHECK_EQ(controls.DisplayedPattern(),51u);
+            return;
+        }
+
+        Require(editor.Apply(EditorAction::NoteOff));
+        serial.SyncEditor(editor,3);
+        RealtimePattern edited;
+        Require(serial.ReadTuneTarget(51,edited));
+        CHECK_EQ(edited.cells[31][7].note,NOTE_OFF);
+        // Deliver the already verified outgoing edit, independently of target reception.
+        auto edited_snapshot=baseline;
+        edited_snapshot.pattern=edited;
+        serial.preview_.BinaryReadback(edited_snapshot,0,0,0);
+        const auto go=[&](PatternNavigation direction,uint32_t outgoing,uint32_t incoming,
+                          uint32_t now,bool legacy) {
+            controls.BeginPatternNavigation(direction,now);
+            CHECK_EQ(controls.DisplayedPattern(),outgoing);
+            CHECK(editor.Locked());
+            CHECK(!controls.NavigatePattern(direction,now));
+            CHECK(!serial.Start());
+            CHECK(serial.Stopped());
+            auto& packet=serial.bulk_->BinaryPacket();
+            Require(serial.ServiceBinaryPublication(now));
+            auto frame=packet.frame;
+            Begin begin;
+            Require(ReadBegin(frame,begin));
+            CHECK(begin.ActivatesStopped());
+            CHECK_EQ(begin.target_pattern,incoming);
+            Require(board.AdmitPattern(frame)==Usb::Result::Accepted);
+            const auto response=[&](Usb::Result result,PublicationStatus status) {
+                WriteStatus(device.link.packet,frame.request,begin.identity,result,status);
+                Require(board.StampPattern(device.link.packet.frame));
+                Require(serial.ReceiveBinaryPublication(device.link.packet.frame,now));
+            };
+            if(legacy) {
+                response(Usb::Result::Stale,PublicationStatus::Dimensions);
+                Require(board.FinishPattern(frame.epoch,frame.request));
+                serial.SyncEditor(editor,now);
+                CHECK_EQ(controls.DisplayedPattern(),outgoing);
+                CHECK(!editor.Locked());
+                return;
+            }
+            Require(device.Dispatch(frame)==PublicationStatus::Receiving);
+            WriteStatus(device.link.packet,frame.request,begin.identity,Usb::Result::Accepted,
+                        PublicationStatus::Receiving);
+            device.link.packet.frame.epoch=frame.epoch-1;
+            CHECK(!serial.ReceiveBinaryPublication(device.link.packet.frame,now));
+            CHECK_EQ(controls.DisplayedPattern(),outgoing);
+            response(Usb::Result::Accepted,PublicationStatus::Receiving);
+            do {
+                packet.frame={};
+                Require(serial.ServiceBinaryPublication(now));
+                frame=packet.frame;
+                const auto received=device.Dispatch(frame);
+                Require(received==(frame.message==Usb::Message::PatternCommit ?
+                    PublicationStatus::Ready : PublicationStatus::Receiving));
+            } while(frame.message!=Usb::Message::PatternCommit);
+            response(Usb::Result::Completed,PublicationStatus::Ready);
+            Require(board.FinishPattern(frame.epoch,frame.request));
+            CHECK_EQ(serial.OwnedTunePattern(),outgoing);
+            device.Audio();
+            for(auto phase:{PatternRequest::Target,PatternRequest::TransitionCommitted}) {
+                PatternAppliedRequest event;
+                Require(device.control.TakeApplied(event));
+                CHECK_EQ(event.request,phase);
+                Require(device.targets.Complete(event,device.publication,device.target_storage,device.working));
+                WriteNotice(device.link.packet,{phase,event.result,event.publication_id,incoming,
+                    device.targets.active_context,0,0,event.transition});
+                device.link.packet.frame.epoch=host.ReadyEpoch();
+                Require(serial.ReceiveBinaryPublication(device.link.packet.frame,now));
+            }
+            serial.SyncEditor(editor,now);
+            CHECK_EQ(serial.OwnedTunePattern(),outgoing);
+            CHECK(editor.Locked());
+            refresh(now,false);
+            serial.SyncEditor(editor,now);
+            CHECK_EQ(serial.OwnedTunePattern(),outgoing);
+            CHECK(editor.Locked());
+            finish_read(now);
+            serial.SyncEditor(editor,now);
+            controls.ObserveEditor(editor);
+            CHECK_EQ(serial.OwnedTunePattern(),incoming);
+            CHECK_EQ(controls.DisplayedPattern(),incoming);
+            CHECK(!editor.Locked());
+            CHECK(!editor.CanUndo());
+            CHECK_EQ(editor.Cursor().row,31u);
+            CHECK_EQ(editor.Cursor().channel,7u);
+            CHECK_EQ(editor.Cursor().field,EditField::Note);
+            CHECK(serial.Stopped());
+            const auto& pattern_list=serial.WorkingTune().PatternList();
+            CHECK_EQ(pattern_list[incoming==51 ? 0u : 1u],controls.DisplayedPattern());
+        };
+        go(PatternNavigation::NextPattern,51,79,4,true);
+        go(PatternNavigation::NextPattern,51,79,5,false);
+        CHECK(!controls.NavigatePattern(PatternNavigation::NextPattern,6));
+        go(PatternNavigation::PreviousPattern,79,51,7,false);
+        Same(*editor.Draft(),edited);
+        CHECK_EQ(serial.WorkingTune().Order(),(std::vector<uint32_t>{51,79,51}));
+        BttTuneSettings settings;
+        Require(serial.WorkingTune().Settings(settings)==btt::Result::Ok);
+        CHECK_EQ(settings.identity,tune.identity);
+        const auto completed_request=serial.PatternTarget().Request().request;
+        controls.Tick(3000);
+        CHECK_EQ(serial.PatternTarget().Request().request,completed_request);
+        Require(serial.Start());
+        device.Transport(PatternRequest::Start);
+        device.Audio(1);
+        CHECK_EQ(device.control.Snapshot().position.pattern_row,0u);
+        CHECK_EQ(device.targets.active_pattern,51u);
+    }
+
+    static void StoppedTargetAgainstLegacyDevice() {
+        BringUpSerial serial(nullptr, MakeSerialTransport(), {}, true);
+        auto& host = serial.bulk_->BinaryHost();
+        Usb::Device device({1});
+        device.Connect();
+        Usb::Control hello, reply, probe, confirmed, unused;
+        Require(host.Start(1, hello));
+        Require(device.Receive(hello.View(), reply));
+        Require(host.Receive(reply.View(), probe));
+        Require(device.Receive(probe.View(), confirmed));
+        Require(host.Receive(confirmed.View(), unused));
+        Require(serial.bulk_->BinaryLink().Attach());
+
+        auto& target = serial.pattern_target_;
+        Require(target.BindBinary("01000000000000000000000000000000"));
+        TargetContext context;
+        context.context = context.pattern = context.next = 1;
+        Require(target.AcceptState(context));
+        serial.binary_pattern_context_ = {1, 1, 0};
+        const auto active = target.Activation();
+        Require(bool(active));
+        Require(serial.StartPatternTarget(*active, 2, 0, Pattern(32), 1, true));
+        CHECK(serial.ContextEditorHeld());
+        Require(serial.ServiceBinaryPublication(1));
+        const auto frame = serial.bulk_->BinaryPacket().frame;
+        Begin begin;
+        Require(ReadBegin(frame, begin));
+        CHECK(begin.ActivatesStopped());
+        CHECK_EQ(begin.target_pattern, 2u);
+        CHECK_EQ(begin.entry, 0u);
+        Require(device.AdmitPattern(frame) == Usb::Result::Accepted);
+        auto& packet = serial.bulk_->BinaryPacket();
+        WriteStatus(packet, frame.request, begin.identity, Usb::Result::Stale, PublicationStatus::Dimensions);
+        Require(device.StampPattern(packet.frame));
+        serial.OnBinaryFrame(packet.frame);
+        CHECK_EQ(target.Request().phase, TargetPhase::Rejected);
+        CHECK(target.Matches(*active));
+        CHECK(!serial.ContextEditorHeld());
+    }
 
     static void Run() {
         BringUpSerial serial(nullptr, MakeSerialTransport(), {}, true);
@@ -1211,5 +1554,12 @@ struct BtxBusyRegression {
 
 TEST_CASE(SessionRam_binary_busy_settles_multipart_requests_across_the_refusal_range) {
     BtxBusyRegression::Run();
+}
+TEST_CASE(SessionRam_binary_stopped_navigation_confirms_editor_before_selection) {
+    BtxBusyRegression::StoppedNavigation(false);
+    BtxBusyRegression::StoppedNavigation(true);
+}
+TEST_CASE(SessionRam_binary_host_stopped_target_refusal_preserves_active_context) {
+    BtxBusyRegression::StoppedTargetAgainstLegacyDevice();
 }
 #endif

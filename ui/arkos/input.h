@@ -30,10 +30,8 @@ struct ArkOSInputResult {
 inline PatternNavigation MapArkOSPatternNavigation(unsigned button,bool right_trigger) noexcept {
     if(!right_trigger) return PatternNavigation::None;
     switch(button) {
-    case SDL_CONTROLLER_BUTTON_DPAD_UP: return PatternNavigationDirection(false,false);
-    case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return PatternNavigationDirection(true,false);
-    case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return PatternNavigationDirection(false,true);
-    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return PatternNavigationDirection(true,true);
+    case SDL_CONTROLLER_BUTTON_DPAD_UP: return PatternNavigationDirection(false);
+    case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return PatternNavigationDirection(true);
     default: return PatternNavigation::None;
     }
 }
@@ -105,7 +103,7 @@ public:
             if(pressed_[b]) blocked_|=1u<<b;
     }
     void Tick(std::uint32_t now, bool connected, LocalPatternEditor& editor) noexcept {
-        ObservePage(editor);
+        ObserveEditorContext(editor);
         if(!connected || !focused_ || !editor.Ready()) {
             // Exit detection is local and remains available without Teensy/session data.
             if(!focused_ || (!instrument_transport_ && !Held(SDL_CONTROLLER_BUTTON_LEFTSHOULDER))) start_pending_=false;
@@ -122,7 +120,7 @@ public:
     }
     ArkOSInputResult Handle(const SDL_Event& event, std::uint32_t now,
                            bool connected, LocalPatternEditor& editor) noexcept {
-        ObservePage(editor);
+        ObserveEditorContext(editor);
         if(!connected && !instrument_transport_ && !Held(SDL_CONTROLLER_BUTTON_LEFTSHOULDER))start_pending_=false;
         if(!connected || !editor.Ready() || (editor.Locked() && !navigation_.Active())) Cancel();
         if(event.type==SDL_QUIT) { Cancel(); return {BringUpAction::Exit,false}; }
@@ -163,13 +161,13 @@ public:
         return {};
     }
 private:
-    void ObservePage(const LocalPatternEditor& editor) noexcept {
-        if(page_revision_!=editor.PageRevision()) {
+    void ObserveEditorContext(const LocalPatternEditor& editor) noexcept {
+        if(context_revision_!=editor.ContextRevision()) {
             if(repeat_direction_>=0 && !navigation_.Active()) Cancel();
-            page_revision_=editor.PageRevision();
+            context_revision_=editor.ContextRevision();
         }
     }
-    std::uint32_t page_revision_=0;
+    std::uint32_t context_revision_=0;
     bool Held(unsigned button) const noexcept {
         return pressed_[button] && !(consumed_blocked_ & (1u<<button));
     }
@@ -301,7 +299,7 @@ private:
             ArkOSInputResult result;
             if(connected && !was_blocked) {
                 result.pattern=MapArkOSPatternNavigation(b,true);
-                pattern_direction_=static_cast<int>(b);
+                if(result.pattern!=PatternNavigation::None) pattern_direction_=static_cast<int>(b);
             }
             return result;
         }

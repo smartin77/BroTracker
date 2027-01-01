@@ -18,7 +18,7 @@ TEST_CASE(WarningCatalogUtf8HardBreaksAndFallback) {
 }
 TEST_CASE(OptionalWarningLanguageKeepsExistingConfigCompatible) {
     BroTracker::HostConfig c;
-    const std::string old="[btx]\nschema_version=1\nnew_pattern_length=32\n";
+    const std::string old="[btx]\nschema_version=1\n";
     CHECK(BroTracker::ParseHostConfig(old,c)==BroTracker::HostConfigStatus::Loaded);
     CHECK_EQ(std::string(c.language),"en_US");
     CHECK(BroTracker::ParseHostConfig(old+"language=sk_sk\n",c)==BroTracker::HostConfigStatus::Loaded);
@@ -34,7 +34,7 @@ TEST_CASE(CanonicalLocaleLoadsEditedIniInsteadOfEnglishFallback) {
     WarningText text;
     for(const auto* language:{"en_US","en","en_us",""}) {
         BroTracker::HostConfig config;
-        const std::string ini="[btx]\nschema_version=1\nnew_pattern_length=32\nlanguage="+std::string(language)+"\n";
+        const std::string ini="[btx]\nschema_version=1\nlanguage="+std::string(language)+"\n";
         CHECK(BroTracker::ParseHostConfig(ini,config)==BroTracker::HostConfigStatus::Loaded);
         CHECK_EQ(std::string(config.language),"en_US");
         text.Select(temp.Path(),config.language);
@@ -45,7 +45,7 @@ TEST_CASE(CanonicalLocaleLoadsEditedIniInsteadOfEnglishFallback) {
     text.Select(temp.Path());CHECK_EQ(text.Get(WarningText::SdBody),"Reloaded English");
     {std::ofstream file(temp.Path()/"translations/sk_SK.ini");file<<"[warnings]\nsd_body=Slovak catalog sentinel\n";}
     BroTracker::HostConfig config;
-    CHECK(BroTracker::ParseHostConfig("[btx]\nschema_version=1\nnew_pattern_length=32\nlanguage=sk_SK\n",config)==BroTracker::HostConfigStatus::Loaded);
+    CHECK(BroTracker::ParseHostConfig("[btx]\nschema_version=1\nlanguage=sk_SK\n",config)==BroTracker::HostConfigStatus::Loaded);
     text.Select(temp.Path(),config.language);CHECK_EQ(text.Get(WarningText::SdBody),"Slovak catalog sentinel");
     text.Select(temp.Path(),"../en_US");CHECK_EQ(text.Get(WarningText::SdBody),"The application cannot continue without an SD card.");
 }

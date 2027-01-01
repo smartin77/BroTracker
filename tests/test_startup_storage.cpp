@@ -1263,9 +1263,10 @@ TEST_CASE(PatternDirectoryBrowserSpacePathSurvivesModeChangesAndLoadsFromSelecte
 }
 
 TEST_CASE(StartupSessionPrecedesConfigAndMissingInvalidSessionsUseConfiguredFallbackOnce) {
-    for(const char* session:{"ok","backup-retained","missing","invalid"})for(unsigned rows:{16u,32u,64u}) {
+    constexpr unsigned rows=32;
+    for(const char* session:{"ok","backup-retained","missing","invalid"}) {
         auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();wire->boot_session=session;
-        BringUpSerial serial(nullptr,std::move(peer));serial.SetStartupPattern("none");serial.ConfigureStartupFallback(rows);LocalPatternEditor editor;
+        BringUpSerial serial(nullptr,std::move(peer));serial.SetStartupPattern("none");serial.ConfigureStartupFallback();LocalPatternEditor editor;
         Pump(serial,0,230,&editor);CHECK(editor.Ready());CHECK(serial.StartupPatternReady());if(!editor.Ready()){std::printf("fallback session=%s rows=%u status=%s file=%s\n",session,rows,serial.Status(),serial.PublicationStatus());continue;}
         const bool valid=std::string(session)=="ok" || std::string(session)=="backup-retained";
         CHECK_EQ(editor.Draft()->active_rows,valid?32u:rows);
@@ -1276,7 +1277,7 @@ TEST_CASE(StartupSessionPrecedesConfigAndMissingInvalidSessionsUseConfiguredFall
     }
     for(const char* session:{"ok","missing","invalid"}) {
         auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();wire->boot_session=session;
-        BringUpSerial serial(nullptr,std::move(peer));serial.SetStartupPattern("patern2.btdev");serial.ConfigureStartupFallback(64);LocalPatternEditor editor;
+        BringUpSerial serial(nullptr,std::move(peer));serial.SetStartupPattern("patern2.btdev");serial.ConfigureStartupFallback();LocalPatternEditor editor;
         Pump(serial,0,230,&editor);CHECK(serial.StartupPatternReady());CHECK_EQ(wire->Loads(),std::string(session)=="ok"?0u:1u);
     }
 }
@@ -1300,7 +1301,7 @@ TEST_CASE(ReconnectRecoveryMenuRetainsWorkUntilExplicitConfirmationAndCancel) {
 
 TEST_CASE(InterruptedFirstReadbackCannotApplyStaleMissingSessionFallback) {
     auto peer=std::make_unique<StoragePeer>();auto* wire=peer.get();wire->boot_session="missing";wire->hold_baseline=true;
-    BringUpSerial serial(nullptr,std::move(peer));serial.SetStartupPattern("patern2.btdev");serial.ConfigureStartupFallback(64);LocalPatternEditor editor;
+    BringUpSerial serial(nullptr,std::move(peer));serial.SetStartupPattern("patern2.btdev");serial.ConfigureStartupFallback();LocalPatternEditor editor;
     Pump(serial,0,30,&editor);CHECK(!editor.Ready());CHECK_EQ(wire->Loads(),0u);
     wire->healthy=false;serial.Tick(601);serial.SyncEditor(editor,601);
     wire->boot_session="ok";wire->hold_baseline=false;wire->baseline_reply.clear();wire->rx.clear();wire->healthy=true;

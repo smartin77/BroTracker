@@ -40,25 +40,20 @@ struct PatternDisplayState
     bool playback_highlight = false;
     std::uint32_t row = 0, rows = 0, channels = 0;
     const BroTracker::DevicePatternSnapshot* device_pattern = nullptr;
-    std::uint32_t first_row = 0; // Absolute musical row at screen row zero.
 };
 inline PatternDisplayState ResolvePatternDisplay(
-    const std::optional<LivePlaybackView>& live, bool preview = false, unsigned first_row = ~0u) noexcept
+    const std::optional<LivePlaybackView>& live, bool preview = false) noexcept
 {
     if (!live) { PatternDisplayState unavailable; unavailable.device_mode=!preview; return unavailable; }
     const auto& p = live->position;
     const bool dimensions = live->telemetry_available && p.rows > 0 &&
-        p.rows <= BroTracker::kRealtimePatternRowCapacity && p.channels > 0 &&
+        p.rows <= PatternGrid::visible_rows && p.channels > 0 &&
         p.channels <= BroTracker::kRealtimePatternChannelCapacity;
     const bool highlight = dimensions && live->fresh &&
         BroTracker::ValidPatternTelemetry(p) && p.running && !p.paused && p.valid;
     const auto* snapshot = live->device_pattern ? &*live->device_pattern : nullptr;
     if (!dimensions || !snapshot || snapshot->pattern.active_rows != p.rows ||
         snapshot->pattern.active_channels != p.channels) snapshot = nullptr;
-    if(first_row == ~0u) first_row = highlight ? (p.row / PatternGrid::visible_rows) * PatternGrid::visible_rows : 0;
-    if(!dimensions || first_row >= p.rows) first_row = 0;
-    first_row = (first_row / PatternGrid::visible_rows) * PatternGrid::visible_rows;
-    const bool visible = highlight && snapshot && p.row >= first_row && p.row < first_row + PatternGrid::visible_rows;
-    return {true, visible, highlight ? static_cast<std::uint32_t>(p.row) : 0,
-        dimensions ? p.rows : 0, dimensions ? p.channels : 0, snapshot, first_row};
+    return {true, highlight && snapshot, highlight ? static_cast<std::uint32_t>(p.row) : 0,
+        dimensions ? p.rows : 0, dimensions ? p.channels : 0, snapshot};
 }

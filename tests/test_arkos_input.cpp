@@ -964,28 +964,28 @@ TEST_CASE(SharedExitStillHeldDirectionsAndShouldersRequirePhysicalRelease) {
     }
 }
 
-TEST_CASE(ArkOSPlaybackPageChangeBlocksHeldValueUntilPhysicalRelease) {
-    auto view=PatternView();view->position.rows=64;view->position.version=2;
-    view->device_pattern->pattern.active_rows=64;
-    view->device_pattern->pattern.cells[15][0]={60,0};view->device_pattern->pattern.cells[47][0]={69,0};
+TEST_CASE(ArkOSPatternActivationBlocksHeldValueUntilPhysicalRelease) {
+    auto view=PatternView();view->position.version=2;
+    view->device_pattern->pattern.cells[15][0]={60,0};
     InputFixture f;f.editor.ResetContext();f.editor.Sync(view);f.editor.RestoreCursor({15,0,EditField::Note});
     f.Edge(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);f.Edge(SDL_CONTROLLER_BUTTON_DPAD_UP);
     CHECK_EQ(f.editor.Draft()->cells[15][0].note,61);
-    view->fresh=true;view->position.running=true;view->position.valid=true;
-    view->position.row=32;view->position.tick=32*96;f.editor.Sync(view);
-    CHECK_EQ(f.editor.Cursor().row,47u);f.input.Tick(400,true,f.editor);
-    CHECK_EQ(f.editor.Draft()->cells[47][0].note,69);
+    auto next=view;
+    next->device_pattern->pattern.cells[15][0]={69,0};
+    f.editor.ResetContext(true);f.editor.Sync(next);
+    CHECK_EQ(f.editor.Cursor().row,15u);f.input.Tick(400,true,f.editor);
+    CHECK_EQ(f.editor.Draft()->cells[15][0].note,69);
     f.Edge(SDL_CONTROLLER_BUTTON_DPAD_UP);f.input.Tick(800,true,f.editor);
-    CHECK_EQ(f.editor.Draft()->cells[47][0].note,69);
+    CHECK_EQ(f.editor.Draft()->cells[15][0].note,69);
     f.Edge(SDL_CONTROLLER_BUTTON_DPAD_UP,false);f.now=801;f.Edge(SDL_CONTROLLER_BUTTON_DPAD_UP);
-    CHECK_EQ(f.editor.Draft()->cells[47][0].note,70);
+    CHECK_EQ(f.editor.Draft()->cells[15][0].note,70);
 }
 
 TEST_CASE(ArkOSPATTriggerDirectionsMatchKeyboardNavigation) {
     CHECK_EQ(MapArkOSPatternNavigation(SDL_CONTROLLER_BUTTON_DPAD_UP,true),PatternNavigation::PreviousPattern);
     CHECK_EQ(MapArkOSPatternNavigation(SDL_CONTROLLER_BUTTON_DPAD_DOWN,true),PatternNavigation::NextPattern);
-    CHECK_EQ(MapArkOSPatternNavigation(SDL_CONTROLLER_BUTTON_DPAD_LEFT,true),PatternNavigation::PreviousPage);
-    CHECK_EQ(MapArkOSPatternNavigation(SDL_CONTROLLER_BUTTON_DPAD_RIGHT,true),PatternNavigation::NextPage);
+    CHECK_EQ(MapArkOSPatternNavigation(SDL_CONTROLLER_BUTTON_DPAD_LEFT,true),PatternNavigation::None);
+    CHECK_EQ(MapArkOSPatternNavigation(SDL_CONTROLLER_BUTTON_DPAD_RIGHT,true),PatternNavigation::None);
     CHECK_EQ(MapArkOSPatternNavigation(SDL_CONTROLLER_BUTTON_DPAD_UP,false),PatternNavigation::None);
 }
 

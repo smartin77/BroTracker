@@ -279,7 +279,7 @@ public:
     BroTracker::SampleTuning InstrumentCommitTuning() const {return define_success_ && define_edit_?define_applied_tuning_:BroTracker::SampleTuning{};}
     const std::string& InstrumentCommitError() const {return define_error_;}
     const BroTracker::HostPatternTarget& PatternTarget() const { return pattern_target_; }
-    bool PrepareTunePatternTarget(std::uint32_t pattern,unsigned entry,const LocalPatternEditor& editor,
+    bool PrepareTunePatternTarget(std::uint32_t pattern,const LocalPatternEditor& editor,
                                   std::uint32_t now,BroTracker::RealtimePattern* selected=nullptr);
     bool ReadTuneTarget(std::uint32_t pattern,BroTracker::RealtimePattern& snapshot) const {
         return btt_working_.TransitionPattern(pattern,btt_map_.data(),unsigned(btt_map_.size()),snapshot);
@@ -421,7 +421,7 @@ public:
     // Standalone protocol clients may omit startup initialization entirely.
     void SetStartupPattern(std::string_view value) { startup_configured_=true;startup_pattern_valid_=startup_pattern_.Assign(value); }
     void SetStartupPattern(const BroTracker::DevelopmentPattern& value) { SetStartupPattern(std::string_view(value.stem)); }
-    void ConfigureStartupFallback(unsigned rows) {startup_fallback_enabled_=true;startup_blank_rows_=rows;}
+    void ConfigureStartupFallback() {startup_fallback_enabled_=true;}
     bool RecoverRetainedWork(std::uint32_t now);
     bool RecoveryMenuAvailable()const{return SavedRecoveryAvailable() || ReconnectRecoveryActionsAvailable() || PublicationReadbackRetryAvailable();}
     bool SavedRecoveryAvailable() const;
@@ -871,7 +871,6 @@ private:
     bool startup_context_cleared_=false,startup_editor_ready_=false;
     bool startup_selection_enabled_=false;
     bool startup_fallback_enabled_=false,startup_decided_=false,startup_fallback_=false,boot_status_known_=false,boot_session_valid_=false,boot_fallback_allowed_=false,new_pattern_supported_=false;
-    unsigned startup_blank_rows_=32;
     std::uint32_t startup_revision_=0;
     bool QueueTransport(Command command);
     void PrepareStop();
@@ -1031,8 +1030,9 @@ private:
     enum class TuneBootProof { None, Checking, Verified, Failed };
     TuneBootProof tune_boot_proof_=TuneBootProof::None;
     bool tune_reconnect_=false;
+    bool binary_stopped_target_=false;
     bool StartPatternTarget(const BroTracker::PatternActivation&,std::uint32_t,unsigned,
-                            const BroTracker::RealtimePattern&,std::uint32_t);
+                            const BroTracker::RealtimePattern&,std::uint32_t,bool stopped=false);
     bool SyncTuneActivation(LocalPatternEditor&,std::uint32_t now);
     bool VerifyTuneReboot(const BroTracker::PatternActivation&,std::uint32_t now);
     void RetainTuneOutgoing(std::uint32_t edit);
@@ -1043,6 +1043,8 @@ private:
     bool ContextEditorHeld() const {
         const auto* state=pattern_target_.State();
         return pattern_target_.supported && (!state || explicit_context_edit_ ||
+            (binary_stopped_target_ && (pattern_target_.Busy() ||
+                pattern_target_.Request().phase==BroTracker::TargetPhase::Accepted)) ||
             (state->protected_preview && (!tune_activation_.pattern ||
                 !pattern_target_.Matches(tune_activation_.activation))));
     }

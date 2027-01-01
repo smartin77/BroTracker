@@ -34,7 +34,7 @@ HostConfigStatus ParseHostConfig(std::string_view text, HostConfig& output) noex
     bool midi_connect=false,midi_destination=false;
     bool development=false,startup_pattern=false,language=false;
     bool waveform_cache=false;
-    bool btx=false,logging=false,version=false,length=false,mode=false,preserve=false,editing=false,direction=false,audio=false,audio_output=false,midi=false;
+    bool btx=false,logging=false,version=false,mode=false,preserve=false,editing=false,direction=false,audio=false,audio_output=false,midi=false;
     while (!text.empty()) {
         const auto end=text.find('\n');
         auto line=Trim(text.substr(0,end));
@@ -115,12 +115,9 @@ HostConfigStatus ParseHostConfig(std::string_view text, HostConfig& output) noex
         } else if(section==1 && key=="schema_version" && !version) {
             if(!Decimal(raw,value) || value!=1) return HostConfigStatus::Invalid;
             version=true; candidate.schema_version=value;
-        } else if(section==1 && key=="new_pattern_length" && !length) {
-            if(!Decimal(raw,value) || (value!=16 && value!=32 && value!=64)) return HostConfigStatus::Invalid;
-            length=true; candidate.new_pattern_length=value;
         } else return HostConfigStatus::Invalid;
     }
-    if(!btx || !version || !length) return HostConfigStatus::Invalid;
+    if(!btx || !version) return HostConfigStatus::Invalid;
     output = candidate; return HostConfigStatus::Loaded;
 }
 bool UseSafeConfig(int argc, char* const argv[]) noexcept {

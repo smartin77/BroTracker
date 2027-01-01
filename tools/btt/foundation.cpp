@@ -256,7 +256,7 @@ Result Materialize(const Document& d,uint32_t id,Pattern& p,Workspace& w,unsigne
     if(!d.accepted || !d.backing)return Result::Backing;
     const auto* e=Find(d,"PATT",id);if(!e)return Result::Invalid;
     auto result=Check(*d.backing,*e,w);if(result!=Result::Ok)return result;
-    auto status=d.status;return Cells(d,*e,w,status,&p,std::min(512u,capacity));
+    auto status=d.status;return Cells(d,*e,w,status,&p,std::min(Pattern::kCellCapacity,capacity));
 }
 
 Result InspectInstrument(const Document& d,uint32_t id,SavedInstrument& out,Workspace& w) {
@@ -308,7 +308,8 @@ BTT_FLASHMEM("emit") Result Emit(const Document& d,const Entry& e,Workspace& w,u
     if(pattern && Type(e,"PATT") && e.id==pattern_id) {
         Status status;auto result=Fields(r,e,w,status,d.major);if(result!=Result::Ok)return result;
         const unsigned rows=pattern->rows;
-        if(!pattern->ready || !rows || rows>64 || pattern->channels!=d.channels)return Result::Invalid;
+        if(!pattern->ready || !rows || rows>64 || pattern->channels!=d.channels ||
+           rows*d.channels>Pattern::kCellCapacity)return Result::Invalid;
         // Preserve all TLVs and their order. Only cells and their codec change.
         for(uint32_t at=e.offset;at<e.offset+e.length;) {
             uint8_t h[8];if(!Read(r,at,h,8))return Result::Io;
@@ -489,7 +490,8 @@ Result WriteTune(Writer& output,const NewTune& tune,unsigned version) {
     for(unsigned i=0;i<tune.pattern_count;++i) {
         const auto& p=tune.patterns[i];
         if(!p.id || p.id==UINT32_MAX || !p.pattern || !p.pattern->ready ||
-           !p.pattern->rows || p.pattern->rows>64 || p.pattern->channels!=tune.channels)return Result::Invalid;
+           !p.pattern->rows || p.pattern->rows>64 || p.pattern->channels!=tune.channels ||
+           p.pattern->rows*tune.channels>Pattern::kCellCapacity)return Result::Invalid;
         if(version==kNativeVersion && p.pattern->rows!=kNativeRows)return Result::Unsupported;
         for(unsigned j=0;j<i;++j)if(tune.patterns[j].id==p.id)return Result::Invalid;
         next_pattern=std::max(next_pattern,p.id+1);

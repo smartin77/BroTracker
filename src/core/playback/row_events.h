@@ -6,10 +6,24 @@
 
 namespace BroTracker
 {
-    // Initial realtime storage capacities, not permanent pattern-format limits.
+    constexpr std::uint8_t kFixedPatternRows = 32;
+
+    // Keep host and diagnostic layouts independent of the production firmware.
+#ifdef BROTRACKER_FIXED_PATTERN_PLAYBACK
+    constexpr std::uint8_t kRealtimePatternRowCapacity = kFixedPatternRows;
+#else
     constexpr std::uint8_t kRealtimePatternRowCapacity = 64;
+#endif
     constexpr std::uint8_t kRealtimePatternChannelCapacity = 8;
     constexpr std::uint8_t kNoInstrumentUpdate = 0xFF;
+
+    constexpr bool SupportedRuntimePatternRows(unsigned rows) noexcept {
+#ifdef BROTRACKER_FIXED_PATTERN_PLAYBACK
+        return rows == kFixedPatternRows;
+#else
+        return rows && rows <= kRealtimePatternRowCapacity;
+#endif
+    }
 
     // Core metadata, never encoded as an instrument ID or UI glyph.
     enum class NoteOffTiming : std::uint8_t { Arrival, EndOfPosition };
@@ -19,8 +33,12 @@ namespace BroTracker
 
     struct RealtimePattern
     {
-        // Preserve the legacy implicit length; firmware selects its fixture length explicitly.
+#ifdef BROTRACKER_FIXED_PATTERN_PLAYBACK
+        std::uint8_t active_rows = kFixedPatternRows;
+#else
+        // Preserve the legacy implicit length for host and diagnostic callers.
         std::uint8_t active_rows = 16;
+#endif
         std::uint8_t active_channels = kRealtimePatternChannelCapacity;
         // Row-major cells reuse Event's NOTE_EMPTY / 0xFF defaults.
         Event cells[kRealtimePatternRowCapacity][kRealtimePatternChannelCapacity]{};
@@ -64,7 +82,7 @@ namespace BroTracker
     [[nodiscard]] inline RowEventStatus GenerateRowEvents(const MusicalTick& tick,
         const RealtimePattern& pattern, const PatternPosition& position, RowEventBatch& batch) noexcept
     {
-        if (pattern.active_rows == 0 || pattern.active_rows > kRealtimePatternRowCapacity ||
+        if (!SupportedRuntimePatternRows(pattern.active_rows) ||
             pattern.active_channels == 0 || pattern.active_channels > kRealtimePatternChannelCapacity)
             return RowEventStatus::InvalidDimensions;
 

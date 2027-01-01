@@ -127,21 +127,21 @@ TEST_CASE(PatternLengthsSnapshotPublicationPreviewAllCells) {
         }
     }
 }
-TEST_CASE(PatternLengthsUpperRowEditorHistoryRestoreAndRollback) {
+TEST_CASE(PatternLengthsLastNativeRowEditorHistoryRestoreAndRollback) {
     LocalPatternEditor editor;
-    LivePlaybackView live; live.telemetry_available=true; live.position.rows=64; live.position.channels=8;
+    LivePlaybackView live; live.telemetry_available=true; live.position.rows=32; live.position.channels=8;
     DevicePatternSnapshot snapshot; snapshot.version=2; snapshot.transfer_id=1; snapshot.tempo_hundredths=12753;
-    snapshot.pattern.active_rows=64; snapshot.pattern.active_channels=8; live.device_pattern=snapshot;
+    snapshot.pattern.active_rows=32; snapshot.pattern.active_channels=8; live.device_pattern=snapshot;
     editor.Sync(live); CHECK(editor.Ready());
-    for(unsigned r=1;r<64;++r) CHECK(editor.Apply(EditorAction::Down));
+    for(unsigned r=1;r<32;++r) CHECK(editor.Apply(EditorAction::Down));
     for(unsigned c=1;c<8;++c) CHECK(editor.Apply(EditorAction::NextChannel));
     CHECK(editor.Apply(EditorAction::SetValue,74)); CHECK(editor.Undo()); CHECK(editor.Redo());
-    CHECK_EQ(editor.Draft()->cells[63][7].note,74);
+    CHECK_EQ(editor.Draft()->cells[31][7].note,74);
     CHECK(!editor.Apply(EditorAction::Down)); CHECK(!editor.Apply(EditorAction::SetValue,23));
-    CHECK_EQ(editor.Draft()->cells[63][7].note,74);
+    CHECK_EQ(editor.Draft()->cells[31][7].note,74);
     CHECK(editor.Apply(EditorAction::Restore)); CHECK(!editor.Dirty()); CHECK(editor.Undo());
-    CHECK_EQ(editor.Draft()->cells[63][7].note,74); CHECK_EQ(editor.Baseline()->pattern.cells[63][7].note,NOTE_EMPTY);
-    PatternEditHistory history; auto before=snapshot.pattern; auto after=before;
+    CHECK_EQ(editor.Draft()->cells[31][7].note,74); CHECK_EQ(editor.Baseline()->pattern.cells[31][7].note,NOTE_EMPTY);
+    PatternEditHistory history; auto before=snapshot.pattern; before.active_rows=64; auto after=before;
     for(unsigned r=0;r<64;++r) for(unsigned c=0;c<8;++c) after.cells[r][c]={60,0};
     history.Record(before,after); CHECK(history.Undo(after)); CHECK(SamePattern(after,before));
     CHECK(history.Redo(after)); CHECK_EQ(after.cells[63][7].note,60);

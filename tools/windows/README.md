@@ -74,6 +74,8 @@ No SDL preference/APPDATA file is loaded as a fallback. Missing config uses buil
 defaults; the packaged `config/config.ini.example` is a template only. Copy/merge it
 manually if needed, retaining the required `[btx]` fields. Packaging never creates
 or overwrites the actual user config and verifies an existing file is unchanged.
+Remove the retired `new_pattern_length` key manually. If it remains, BTX
+rejects the entire configuration and uses built-in defaults.
 Startup logs the resolved absolute config path and load/error status. Logs retain
 their existing SDL user-data location; changing config location does not move logs.
 

@@ -282,7 +282,9 @@ the example is never loaded automatically. Restart BTX after editing.
 Run as the normal Ports user using the existing writable installation; no sudo,
 chmod 777 or unrelated permission changes are needed. Installation/update copies
 only the example and preserves an existing `config/config.ini` byte-for-byte.
-The console's existing `output=pt8211` and `row_numbering=h0` file is used directly.
+Remove the retired `new_pattern_length` key manually. If it remains, BTX
+rejects the entire configuration and uses built-in defaults.
+Valid console settings such as `output=pt8211` and `row_numbering=h0` still apply.
 Logging and diagnostic recordings keep their existing locations; the per-user
 listening evidence directory is independent of the installed config directory.
 

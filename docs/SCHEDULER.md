@@ -218,17 +218,22 @@ only after evidence for the chosen audio route and MIDI topology.
 
 ## Prepared Pattern transitions
 
-The following describes the current mixed-length implementation. The approved
-fixed-32 path preserves absolute ticks, voice continuation, state-based handoff
+Step 8A admits exactly 32 rows and prepared targets at entry row zero.
+Step 8B maps the absolute row relative to the most recent activation, using
+a 32-row cycle. The production player no longer stores active or pending
+entry offsets. It preserves absolute ticks, voice continuation, state-based handoff
 and D0054. At the end of the active Pattern, the latest successfully accepted
 compatible target takes precedence. If a newer selection is still being
 prepared, the prior accepted compatible target can commit. Otherwise the
 active Pattern loops. The realtime callback never waits for BTX or USB.
+Step 8D.0 removes host Pattern pages and page-relative entry selection.
+The compatible target entry field still carries zero for native BTX.
 [D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns)
 
 The existing musical tick cursor owns the global timeline, with four rows per
-quarter note and 96 ticks per row. The variable-rate player derives local row
-and loop from the absolute activation row and the selected entry row. Row
+quarter note and 96 ticks per row. The variable-length diagnostic player
+derives local row and loop from the absolute activation row and the selected
+entry row. Row
 interpretation uses the local position with the cursor's original tick and sample.
 Pause retains the mapping and target. Continue replays the reported row start.
 Replaying an already consumed wrap preserves the pending transition.

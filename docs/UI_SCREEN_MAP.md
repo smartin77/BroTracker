@@ -204,8 +204,9 @@ compatibility, overwrite behavior and undo semantics remain deferred.
 
 Initially display actual order positions and whole-Pattern references from the
 BTX working Tune, including MOD imports converted to BTT. Repeated references
-to one Pattern remain distinct POS entries. The PAT column uses whole-Pattern
-IDs without page suffixes. Keep displayed PAT/POS, playing PAT/POS, pending
+to one Pattern remain distinct POS entries. The PAT column uses the numeric
+Pattern-list index, with the stable ID retained as the reference. Keep
+displayed PAT/POS, playing PAT/POS, pending
 playback target, order contents and editing selection distinct. Browsing and
 playback target selection leave the order list intact.
 
@@ -233,9 +234,8 @@ Use BroTracker's visual design.
 #### Effect Event section
 
 The approved section follows the actual orange edit cursor. Its context is the
-selected Pattern identity, absolute row and channel. When automatic Pattern
-page following remaps the cursor's absolute row, the FX context follows the
-remapped cell. Playback ribbon movement alone leaves the context unchanged.
+selected Pattern identity, row and channel. When Pattern selection changes
+the editor context, the FX context follows the selected cell. Playback ribbon movement alone leaves the context unchanged.
 Reserve three fixed rows for the independent FX lanes, with a three-character
 mnemonic and two
 hexadecimal parameter digits. An empty slot uses a fixed placeholder such as
@@ -258,110 +258,56 @@ in the implementation notes below. The owner is architect and final decision-mak
 technical guidance/review and Codex implements agreed tasks. See
 [D0056](ARCHITECTURE_DECISIONS.md#d0056--pattern-length-and-playback-flow).
 
-#### Common page and cursor model
+#### Common Pattern and cursor model
 
-32-row Patterns use one page; 64-row Patterns use two fixed 32-row pages with no
-row scrolling. Examples use decimal one-based rows **01-32** and **33-64**.
-D0016's alternative numbering modes remain presentation choices. 16-row UI work
-is deferred; existing 16-row format support is preserved.
-
-Playback ribbon and edit cursor are independent. Playback-driven page changes
-preserve cursor channel, field and relative on-screen row: screen row 16 maps to
-absolute row 16 or 48. Page changes cancel held edit repetition and require a
-fresh press. Realtime editing/jamming and the independent edit frame remain
-available while Playing. Native display follows actual playback with priority,
-subject to the explicit browsing intervals below. Teensy owns actual playback
-timing/transitions; BTX owns UI and suitable preparation. This contract designs
-no new protocol or host-driven playback clock.
+The native editor displays all 32 rows of one Pattern. Internal row indices
+run from 0 to 31. D0016's display numbering and four-row beat highlighting
+are preserved. The playback ribbon follows validated telemetry independently
+of the edit cursor. The cursor retains its row, channel and field through a
+verified PAT handoff. Held edits are fenced at the editor context change.
 
 #### Mode table
 
-The table describes the approved contract. See implementation notes below for current controls.
-
-| State / mode | Ribbon and row arrows | PgUp / PgDn and display return |
+| State / mode | Ribbon and row arrows | Pattern / POS selection |
 |---|---|---|
-| Stopped | No playback ribbon. The edit frame and arrows can cross the page boundary. | Previous/next page of the displayed Pattern. |
-| Paused | Same edit navigation as Stopped. | Independent page browsing preserves saved playback continuation. |
-| Playing - Pattern | Independent edit frame; ordinary row arrows wrap within the displayed page (32 -> 1), without changing pages. | Browse/select previous/next Patterns immediately; one replaceable pending target. Transition after the previous playing Pattern finishes; enter at the selected displayed page's beginning. Pattern changes are protected during unresolved playback-context handover. |
-| Playing - Tune | Same page-local arrow wrapping and independent editing. | Browse previous/next POS entries, including repeated references to the same Pattern. Display-only browsing persists until the currently playing POS finishes; at actual next-POS transition, follow the now-playing POS/page. Key release and internal page boundaries do not end browsing. |
+| Stopped | No playback ribbon. Up at row zero reaches the channel header. | PgUp/PgDn or mapped R2+D-pad Up/Down selects the adjacent Pattern. The editor changes only after confirmation and verified readback. |
+| Paused | Same edit navigation as Stopped. The saved continuation is independent. | PAT navigation is inactive. Pause clears temporary host browsing and retains the accepted target. |
+| Playing - Pattern | The ribbon follows the actual playing row. Up/Down wraps between rows 0 and 31. | PgUp/PgDn or mapped R2+D-pad Up/Down browses the Pattern list and prepares one replaceable target at entry row zero. |
+| Playing - Tune (planned) | Independent ribbon and editing follow the authoritative playing context. | Display-only POS browsing preserves repeated order positions and restores playback following at the actual next-POS transition. |
 
-While Playing, Shift+PgUp/PgDn selects the previous/next page of the browsed
-Pattern independently of PAT/POS selection. In PAT it selects the pending
-target's entry page and retains the selection on release. With no pending
-target it temporarily browses the active Pattern's pages. Release returns to
-the current playback page, preserving the editing cursor's page-relative
-row, channel and field. In TUN it changes the displayed page only.
-These gestures introduce no separate playback command or Play Page action.
-
-Mapped R2+D-pad Up/Down mirrors PgUp/PgDn. R2+D-pad Left/Right selects the
-browsed page independently. Physical R2 availability and mapping remain unverified.
+Shift+PgUp/PgDn and R2+D-pad Left/Right formerly selected pages. Those
+page-only actions were removed in Step 8D.0.
 
 #### Pause and Continue
 
 [D0054](ARCHITECTURE_DECISIONS.md#d0054---paused-pattern-row-replay) remains
-unchanged and authoritative: Continue resumes from the **beginning of the reported
-paused row**, preserving its loop index and existing exactly-once row-command
-semantics. It does not resume at the next row. Browsing/editing while Paused must
-not move this saved continuation.
-
-Intended UI behavior consistent with D0054: Continue restores the display to the
-original paused playback Pattern/page, even after another page or screen was
-browsed or edited. The edit cursor's browsing position must not become the resume
-point. Playback continuation context and editor/view context are independent.
-Playback-page return is implemented in the Pattern screen, including after
-browsing a pending PAT target. Cross-screen return remains future work.
+authoritative. Continue replays the beginning of the reported paused row and
+retains its loop index and exactly-once row-command semantics. The editor
+cursor and saved continuation remain independent. Cross-screen return
+remains future work.
 
 #### Pattern playback browsing and switching
 
-PgUp/PgDn traverses the working Tune Pattern list as a continuous page sequence.
-Each 32-row Pattern contributes one page, and each 64-row Pattern contributes two.
-The current navigation supports mixed lengths. In the approved fixed-32
-design, each Pattern occupies one screen. PAT navigation selects the next
-or previous Pattern in the existing list. The header drops page suffixes
-and inverts the displayed PAT value in the playback-mode style only when
-that Pattern is actually playing. Browsing and acceptance alone leave the
-target unhighlighted.
-[D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns)
-Moving forward across a Pattern boundary enters its first page. Moving backward
-enters its last page. Both ends clamp. PAT navigation leaves POS unchanged.
-
-Across a Pattern boundary, the selected page is displayed while the
-previous Pattern continues playing. Held navigation uses the existing
-navigation repeat timing. Each admitted boundary step submits one target.
-Ordinary PgUp/PgDn browsing keeps the last page selected on release. There is
-one pending target and subsequent admitted selections replace it. A browsed target is read-only
-until confirmed and synchronized. Rejection returns to the still-accepted
-target if present, or to the playing Pattern. STOP and Pause/Continue show
-the active Pattern. Pause retains the pending target. The previous playing Pattern
-finishes before the seamless transition. At actual transition playback starts at
-the beginning of the selected displayed page: for a 64-row target this can be
-absolute row 33, rather than always row 1. The ribbon appears in the now-playing
-displayed page.
+PAT traverses the existing working Tune Pattern list, bounded at both ends.
+It leaves POS unchanged. While Stopped, a fresh press requests one
+activation and the displayed PAT stays on the confirmed editor until
+readback verifies the target. Stopped activation does not start playback
+or save the Tune. While Playing, the browsed target is read-only while the active
+Pattern continues playing. Release retains the selection. Rejection returns
+to the still-accepted target if present, or the playing Pattern. STOP and
+Pause/Continue show the active Pattern. Fresh target preparation uses row
+zero and Teensy commits at the actual Pattern boundary.
 
 The [D0056 protection policy](ARCHITECTURE_DECISIONS.md#approved-navigation-and-playback-intent)
-keeps the displayed, playing and pending contexts distinct during accelerated
-browsing. Teensy confirms actual committed transitions. While playback-context
-handover is unresolved, ignore further Pattern-change requests without queuing
-them for later execution. Release protection once the new playback context is
-consistent and confirmed. Direction, Pattern distance and entry page use
-the same policy. Editing and playback continue, with normal automatic page
-following when no pending target replaces that flow. Entry at the selected
-page is distinct from deferred Play Page.
+keeps displayed, playing and pending contexts distinct. Pattern-change
+requests are ignored during unresolved handover. A held direction can resume
+after verified synchronization.
 
 #### Tune playback browsing
 
-PgUp/PgDn browses previous/next **POS entries in the Tune order list**, not unique
-Patterns. Two POS entries referencing the same Pattern remain distinct positions.
-Browsing changes display only: playback order, timing, playing POS and its
-completion remain unchanged. Releasing PgUp/PgDn does not immediately restore
-playback following. The selected browsing view remains until the currently playing
-POS finishes. Further browsing before that transition updates the viewed POS
-without changing the playback transition.
-
-At the actual transition to the next POS, restore the display to the now-playing
-POS and its playback page containing the ribbon. An internal 32-row page boundary
-within the same playing POS does not end this browsing interval. Ordinary Tune
-browsing is distinct from deferred Live mode.
+Planned Tune browsing traverses distinct POS entries. Multiple order
+positions may reference the same stable Pattern ID. Browsing changes display
+only and returns to the now-playing POS when the actual transition occurs.
 
 #### Playback mode controls and header
 
@@ -381,12 +327,9 @@ TUNE: Joes04.btt    BPM:140.00  PAT:01  POS:01  ► PAT
 ```
 
 PAT identifies the displayed Pattern even during browsing. The header uses
-one-based Pattern list positions such as `01`, `02`, `03` for one-page
-Patterns and `01a`, `01b`, `02a`, `02b` for 64-row Patterns. The
-stable Pattern ID remains the ownership and protocol identity. Reserve fixed
-space for a lowercase suffix and sufficient numeric width so neighboring fields
-stay aligned. In TUN browsing POS identifies the displayed order entry and
-actual playback is indicated independently. PAT changes preserve POS context.
+one-based Pattern-list positions such as `PAT:01`, `PAT:02` and `PAT:03`.
+The stable Pattern ID remains the ownership and protocol identity. In planned
+TUN browsing POS identifies the displayed order entry independently of PAT.
 
 The mode indicator is rightmost and always visible. This implementation displays
 only `► PAT`. The owner visually confirmed Playing inversion and
@@ -409,48 +352,28 @@ transition rules apply at the actual playing Pattern end.
   playing Patterns for live arrangement. Requires later design and practical
   qualification; ordinary Tune browsing does not provide it.
 - **Play Page:** separate deferred explicit action; its playback scope/controls
-  need later design. It is not Pattern-switch entry at a selected page.
+  need later design.
 - Qualify accelerated PAT browsing, cross-Pattern display return and mapped R2
   on hardware. Consult the owner before adopting another lock policy if
   state-based protection proves insufficient.
 
 #### Current implementation differences
 
-Implemented same-Pattern foundation (2026-12-22): one fixed page for 32 rows,
-two for existing 64-row Patterns, with absolute row labels/cell targeting and all
-existing numbering modes. Stopped/Paused row navigation reveals the adjacent page
-at 32/33. Windows PgUp/PgDn selects the previous/next page, bounded within the
-current Pattern and preserving cursor channel/field/relative screen row.
+Historical BTX builds displayed mixed-length Patterns using 32-row pages
+and an a/b suffix for 64-row Patterns. Step 8D.0 removes this presentation
+and page-specific target selection. Legacy file validation and migration
+remain available offline.
 
-Fresh, validated Playing telemetry follows page boundaries and loop wrap, preserving
-the independent edit frame's relative row/channel/field. Stopped/Paused has no
-ribbon; a Playing ribbon requires matching displayed dimensions/data and page.
-Page changes cancel held value repetition until a physical release/fresh press;
-already captured edits retain their original absolute cells. Continue follows
-D0054 unchanged and returns the viewport to the reported playback page after
-same-Pattern paused browsing. No viewport change sends a playback command.
-Existing 16-row support remains; its UI is not redesigned.
+BTX implements the PAT path above with held direction, read-only target
+browsing and verified ownership handoff. The
+[transition foundation](SCHEDULER.md#prepared-pattern-transitions) retains
+wire entry fields for compatibility and uses zero for native targets.
+Previous Beat from row zero enters the header. Down or Next Beat returns
+to row zero. Stopped and Paused keep their bounded row movement.
 
-BTX implements the PAT path above with keyboard and mapped R2 input, held
-navigation, read-only target browsing and the confirmed ownership handoff.
-Teensy's existing POS frames carry the absolute tick and local row and loop.
-For a contextual activation these coordinates use the committed origin and
-entry page. BTX rejects outgoing positions against that origin once known,
-and uses received telemetry to place the ribbon and follow the active page.
-
-While Playing a 32- or 64-row Pattern, Up/Down wraps on the displayed page
-and preserves channel and field. Previous Beat from the first visible row
-enters the channel header. Down or Next Beat returns to the first row of the
-current page, including after playback changes pages with a header selected.
-Beat steps stay within the page. Stopped/Paused and 16-row navigation retain
-their existing behavior. Cross-screen/Pattern Continue display return remains
-deferred.
-
-The [internal Pattern transition foundation](SCHEDULER.md#prepared-pattern-transitions)
-supports PAT delivery, handover protection, Playing Pattern/page selection, and
-the PAT header and page suffix. Tune POS browsing and sequencing, playback mode
-cycling, LIVE and Play Page remain future work. The owner physically accepted
-single-Pattern paging and editing. See the [remaining TODO](TODO_LIST.md#pattern-paging-next-implementation).
+Step 8E.2 integrates native PAT controls. Physical qualification belongs to Step 8E.3. Tune POS
+browsing, sequencing, playback-mode cycling, LIVE and Play Page remain
+future work. See the [remaining TODO](TODO_LIST.md#native-pat-navigation).
 
 ### 3. Instrument foundation
 

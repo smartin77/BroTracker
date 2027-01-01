@@ -40,11 +40,11 @@ inline void Header(Framebuffer& fb,const std::string& title,const std::string& t
         }else DrawFixedText(fb,x,9,value,color);
     };
     if(auxiliary){text(7,"TUNE:",purple);text(43,title,{255,255,255});}
-    else {DrawText(fb,7,9,"TUNE:",purple);DrawClippedText(fb,43,9,433-43,title,{255,255,255});}
-    text(437,"BPM:",purple);
-    text(461,tempo,pending?Color{255,160,64}:Color{255,255,255});
-    text(509,"PAT:",purple);
-    text(533,"01",{255,255,255});
+    else {DrawText(fb,7,9,"TUNE:",purple);DrawClippedText(fb,43,9,439-43,title,{255,255,255});}
+    text(443,"BPM:",purple);
+    text(467,tempo,pending?Color{255,160,64}:Color{255,255,255});
+    text(515,"PAT:",purple);
+    text(539,"01",{255,255,255});
     text(561,"POS:",purple);
     text(585,"01",{255,255,255});
     const Color ink=playing?Color{0,0,0}:turquoise;

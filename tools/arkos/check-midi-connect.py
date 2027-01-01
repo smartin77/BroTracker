@@ -720,7 +720,7 @@ sys.stdin.read()
     def test_destination_config_defaults_and_rejects_bad_values(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'config.ini'
-            base = '[btx]\nschema_version=1\nnew_pattern_length=64\n[logging]\nmode=debug\n'
+            base = '[btx]\nschema_version=1\n[logging]\nmode=debug\n'
             path.with_name('midi-connect.ini').write_text('[midi_connect]\ndestination=fm1\n')
             self.assertEqual(tool.configured_destination(path), 'h4midi')
             for fields in ('', '[midi_connect]\n'):
@@ -1008,7 +1008,7 @@ sys.stdin.read()
                 self.assertTrue((directory / 'brotracker-midi-connect.log').exists())
                 self.assertEqual((directory / 'brotracker-midi-connect(1).log').read_text(), 'x' * 131100)
                 self.assertFalse((root / 'BroTracker').exists())
-                (root / 'config/config.ini').write_text('[btx]\nschema_version=1\nnew_pattern_length=32\n[midi_connect]\ndestination=fm1\n')
+                (root / 'config/config.ini').write_text('[btx]\nschema_version=1\n[midi_connect]\ndestination=fm1\n')
                 switch = subprocess.run(commands[0], env=env, stderr=subprocess.PIPE, timeout=5)
                 self.assertEqual(switch.returncode, 1)
                 self.assertIn(b'is using h4midi', switch.stderr)

@@ -64,7 +64,6 @@ struct HostPanelInformation
     uint32_t btt_displayed_pattern=0; // Stable Tune Pattern ID, independent of display ordinal.
     unsigned btt_pattern_digits=2;
     const BroTracker::DevicePatternSnapshot* browsed_pattern=nullptr;
-    unsigned browsed_page=0;
     uint32_t btt_tempo_hundredths=0;
     std::string_view project_name{},btt_destination{};
     BroTracker::TuneTitleState tune_title_state=BroTracker::TuneTitleState::Normal;

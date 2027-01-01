@@ -5,7 +5,7 @@
 namespace BroTracker {
 // Temporary BTM stores one working Pattern/BPM and the complete definition table.
 // Legacy BTWS/BTSS remain readable. No transport/request identity is persisted.
-constexpr std::size_t kWorkingSessionCapacity=32+kSessionLineageSize+kPatternFileCapacity+kResourcePathBytes+99*7;
+constexpr std::size_t kWorkingSessionCapacity=32+kSessionLineageSize+kLegacyPatternFileCapacity+kResourcePathBytes+99*7;
 struct SessionView {
     std::uint8_t row=0,channel=0,field=0,header=0;
 };
@@ -51,7 +51,7 @@ inline PatternFileResult DecodeWorkingSession(const std::uint8_t* b,std::size_t 
             if(with_lineage && !ValidSessionLineage(lineage))return PatternFileResult::Invalid;
             if(b[5] || b[6]!=24 || b[7] || PatternFileU32(b+20)!=PatternFileCrc(b,n))return PatternFileResult::Invalid;
             const auto a=PatternFileU32(b+8),count=PatternFileU32(b+12),paths=PatternFileU32(b+16);
-            if(a>kPatternFileCapacity || count>99 || paths>99 || n>kWorkingSessionCapacity || payload_end<24+a+count*record_size)return PatternFileResult::Invalid;
+            if(a>kLegacyPatternFileCapacity || count>99 || paths>99 || n>kWorkingSessionCapacity || payload_end<24+a+count*record_size)return PatternFileResult::Invalid;
             const auto records=24+a;std::size_t at=records+count*record_size;
             const char* resources[99]{};unsigned path_bytes=0;
             for(unsigned i=0;i<paths;++i){
@@ -76,14 +76,15 @@ inline PatternFileResult DecodeWorkingSession(const std::uint8_t* b,std::size_t 
                 if(!definitions.Append(i,d[0],path?resources[path-1]:nullptr,
                     midi?(with_channel?id:kLegacyMidiInstrumentChannel):0,tuning))return PatternFileResult::Invalid;
             }
-            const auto* m=b+payload_end;if(m[5]||m[6]||m[7] || ValidatePatternFile(PatternFileKind::Session,b+24,a)!=PatternFileResult::Ok)return PatternFileResult::Invalid;
-            DecodePatternFile(PatternFileKind::Session,b+24,a,out.working,out.working_tempo);
+            const auto* m=b+payload_end;if(m[5]||m[6]||m[7])return PatternFileResult::Invalid;
+            const auto result=DecodePatternFile(PatternFileKind::Session,b+24,a,out.working,out.working_tempo);
+            if(result!=PatternFileResult::Ok)return result;
             out.published=out.working;out.published_tempo=out.working_tempo;out.definitions=definitions;
             out.view=ValidatedSessionView({m[0],m[1],m[2],m[3]},out.working);out.mute_mask=m[4];out.RestoreLineage(lineage);return PatternFileResult::Ok;
         }
         if(b[4]!=1 || b[5] || b[6]!=24 || b[7])return PatternFileResult::Unsupported;
         const auto a=PatternFileU32(b+8),count=PatternFileU32(b+12);
-        if(count>99 || a>kPatternFileCapacity || n!=32+a+count*65 || PatternFileU32(b+16) || PatternFileU32(b+20)!=PatternFileCrc(b,n))return PatternFileResult::Invalid;
+        if(count>99 || a>kLegacyPatternFileCapacity || n!=32+a+count*65 || PatternFileU32(b+16) || PatternFileU32(b+20)!=PatternFileCrc(b,n))return PatternFileResult::Invalid;
         InstrumentDefinitions definitions(false);
         for(unsigned i=0;i<count;++i) {
             const auto* d=b+24+a+i*65;
@@ -95,8 +96,8 @@ inline PatternFileResult DecodeWorkingSession(const std::uint8_t* b,std::size_t 
             if(!definitions.Append(i,d[0],*r?r:nullptr,d[0]==2?kLegacyMidiInstrumentChannel:0))return PatternFileResult::Invalid;
         }
         const auto* m=b+n-8;if(m[5] || m[6] || m[7])return PatternFileResult::Invalid;
-        if(ValidatePatternFile(PatternFileKind::Session,b+24,a)!=PatternFileResult::Ok)return PatternFileResult::Invalid;
-        DecodePatternFile(PatternFileKind::Session,b+24,a,out.working,out.working_tempo);
+        const auto result=DecodePatternFile(PatternFileKind::Session,b+24,a,out.working,out.working_tempo);
+        if(result!=PatternFileResult::Ok)return result;
         out.published=out.working;out.published_tempo=out.working_tempo;out.definitions=definitions;
         out.view=ValidatedSessionView({m[0],m[1],m[2],m[3]},out.working);out.mute_mask=m[4];out.RestoreLineage();return PatternFileResult::Ok;
     }
@@ -104,7 +105,7 @@ inline PatternFileResult DecodeWorkingSession(const std::uint8_t* b,std::size_t 
     if(std::memcmp(b,"BTWS",4) || (b[4]!=1 && b[4]!=2) || b[5] || b[6]!=24 || b[7])return PatternFileResult::Unsupported;
     for(unsigned i=16;i<20;++i)if(b[i])return PatternFileResult::Invalid;
     const auto a=PatternFileU32(b+8),c=PatternFileU32(b+12);
-    if(a>kPatternFileCapacity || c>kPatternFileCapacity || n!=24+a+c+(b[4]==2?8:0) || PatternFileU32(b+20)!=PatternFileCrc(b,n))return PatternFileResult::Invalid;
+    if(a>kLegacyPatternFileCapacity || c>kLegacyPatternFileCapacity || n!=24+a+c+(b[4]==2?8:0) || PatternFileU32(b+20)!=PatternFileCrc(b,n))return PatternFileResult::Invalid;
     if(a<24 || c<24 || b[32]!=b[24+a+8] || b[33]!=b[24+a+9])return PatternFileResult::Invalid;
     // Validate metadata and both records before touching caller state.
     if(b[4]==2) {

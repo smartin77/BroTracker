@@ -21,7 +21,7 @@ public:
     bool NavigatePattern(PatternNavigation action,std::uint32_t now);
     void BeginPatternNavigation(PatternNavigation action,std::uint32_t now);
     void EndPatternNavigation() noexcept;
-    PatternPage DisplayedPatternPage() const;
+    std::uint32_t DisplayedPattern() const;
     void DescribePattern(HostPanelInformation& panel) const;
     bool PatternCellsBlocked() const { return pattern_browse_.has_value(); }
     const BroTracker::DevicePatternSnapshot* BrowsedPattern() const {
@@ -152,7 +152,7 @@ private:
     ScreenPhase screen_phase_=ScreenPhase::Idle;
     LocalPatternEditor* editor_=nullptr;
     struct PatternBrowse {
-        PatternPage page;
+        std::uint32_t pattern=0;
         BroTracker::PatternActivation origin;
         std::uint32_t request=0;
         BroTracker::DevicePatternSnapshot snapshot;
@@ -163,7 +163,6 @@ private:
         return held_pattern_navigation_==PatternNavigation::PreviousPattern ||
             held_pattern_navigation_==PatternNavigation::NextPattern;
     }
-    bool temporary_playback_page_=false;
     NavigationRepeatClock pattern_repeat_;
     InstrumentEntry instrument_entry_{};
     // Host-only entry copy. Editor history stays in LocalPatternEditor.

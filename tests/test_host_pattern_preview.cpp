@@ -705,7 +705,7 @@ TEST_CASE(SparseSerialAsyncCrossChannelLatestStopAndReconnect) {
 
 TEST_CASE(SparseSerialModeledLatencySeparatesTransmitAcceptanceAndApplication) {
     std::size_t reference=0;
-    for(unsigned rows:{16u,32u,64u}) {
+    for(unsigned rows:{16u,32u}) {
         PreviewSession s;s.port->sparse_capability=true;s.port->limit=96;
         s.port->baseline.pattern.active_rows=static_cast<std::uint8_t>(rows);s.port->baseline.pattern.active_channels=8;
         NativeRateSampleBindings bindings{};bindings.count=1;bindings.bindings[0]={7,60,{s.port->pcm,64,100}};

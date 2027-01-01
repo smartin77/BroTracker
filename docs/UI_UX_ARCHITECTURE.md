@@ -231,13 +231,10 @@ The default `d1` display uses two screens for a 64-row pattern:
 33 ... 64
 ```
 
-Approved intended behavior uses one fixed page for 32 rows and two for 64 rows,
-without row scrolling. Alternative numbering modes change presentation only.
-16-row UI work remains deferred while format support is preserved. See the
-[Pattern navigation/playback contract](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented);
-the same-Pattern fixed-page foundation is implemented, with the full mode contract
-still incomplete. The owner confirmed physical acceptance of single-Pattern
-paging and editing. Multi-Pattern and Tune playback acceptance remain open.
+The example above is historical. Step 8D.0 shows one 32-row Pattern per
+view. Alternative numbering modes change presentation only. The
+[Pattern navigation/playback contract](UI_SCREEN_MAP.md#mode-table) records
+the current PAT controls and deferred Tune navigation.
 
 ## Pattern Row Geometry
 
@@ -482,10 +479,9 @@ The playback marker may be rendered as a horizontal frame/highlight spanning the
 Editing and realtime jamming retain an independent edit frame while Playing.
 The approved
 [Pattern navigation/playback contract](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented)
-replaces centered cursor/row scrolling: fixed pages, cross-page arrows while
-Stopped/Paused, and page-local row-arrow wrap while Playing 32- and 64-row Patterns. Playback-driven page
-changes preserve channel, field and relative screen row; page changes cancel
-held edit repetition until a fresh press.
+uses one full 32-row view with Playing row-arrow wrap. A verified Pattern
+handoff retains row, channel and field, and cancels held value edits until
+a fresh press.
 
 Playback continuation and editor/view contexts remain separate. Continue follows
 D0054's reported paused-row beginning/loop semantics and is intended to return the

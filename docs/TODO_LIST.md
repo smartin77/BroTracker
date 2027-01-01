@@ -135,14 +135,28 @@ and ownership workflows. Deploy matching artifacts.
    the 128-entry MIDI queue, O1 named overwrite validation reuse and O2 typed
    Pattern notice storage. The [Step 7 resource report](TEENSY_RESOURCE_OPTIMIZATION_REPORT.md)
    records the authoritative linked baseline, physical qualification and limits.
-8. **Next implementation stage.** Simplify the playback engine and BTX navigation for fixed 32-row Patterns
-   under D0063. Remove paging and page suffixes in stages, preserve four rows
-   per quarter note and 384 PPQ, and retain mixed-length behavior until migration.
-   LPB remains deferred. Remeasure linked memory and callback costs. Qualify
-   wider channels and optional PSRAM separately.
-9. Implement direct BTX MOD import into native BTT v2. Preserve source files,
-   report unsupported or lossy conversions and validate converted output in
-   native playback. Follow D0031, D0056 and D0063.
+8. **Complete.** Step 8A enforces fixed-32 production admission under D0063. Step 8B
+   simplifies cycle mapping and entry handling in the production player.
+   Step 8C reduces production Pattern buffers to 32 rows while retaining
+   three playback slots. Step 8D.0 removes BTX Pattern paging and a/b
+   suffixes. Step 8E.1 adds confirmed stopped activation and Step 8E.2 wires
+   BTX PAT controls. Step 8E.3 confirmed COM3 device identity and blank
+   native BTT v2 session restoration on Windows and corrected the frontend
+   gate that ignored Stopped PAT input. Windows testing confirmed Stopped
+   navigation, draft retention, Playing handoff, Pause/Continue, STOP and
+   checkpoint release. [Step 8F qualification](FIXED32_PLAYBACK_OPTIMIZATION_REPORT.md)
+   verifies the linked budget, START on the selected row zero, the exact
+   3,072-tick Playing boundary and paused-row replay on COM3. Step 8F.1
+   records production callback peaks for eight Sample voices, dense MIDI,
+   and mixed Sample/MIDI. Step 8F.2 verifies independent multi-row Windows
+   ribbon movement, START, STOP and session persistence on Joes04.
+   Physical dArkOS and legacy admission remain deferred. Preserve four rows per quarter
+   note and 384 PPQ. LPB, wider channels and optional PSRAM remain separate.
+9. Implement MOD parsing and conversion exclusively in BTX. Convert each
+   64-row MOD Pattern to two independent 32-row Patterns in native BTT v2.
+   Preserve sources and report unsupported or lossy conversions explicitly.
+   Import does not require content deduplication. Optional exact Pattern
+   deduplication may be assessed later. Follow D0031, D0056 and D0063.
 ## Other development work
 
 ### Deferred Teensy resource opportunities
@@ -161,16 +175,22 @@ and ownership workflows. Deploy matching artifacts.
   read the shared BTX configuration. FM-1 is the primary test device, and
   H4MIDI remains supported and the default.
 
-### Pattern paging: next implementation
+### Native PAT navigation
 
-Follow the [approved navigation/playback contract and mode table](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented).
-The full contract remains intended behavior. The same-Pattern foundation below is
-implemented with automated coverage and owner-confirmed physical acceptance
-of single-Pattern paging and editing.
-See the [implementation report](../_backyard/pattern-paging/REPORT.md).
+Step 8D.0 removed native BTX Pattern paging and page suffixes. Follow the
+[current mode table](UI_SCREEN_MAP.md#mode-table) for PAT behavior. The
+[historical report](../_backyard/pattern-paging/REPORT.md) records the
+previous paging implementation. Native PAT navigation is implemented for
+Stopped and Playing.
 
-* [ ] In the fixed-32 architecture, make PgUp/PgDn navigate between Patterns
-  during STOP as well as playback. Preserve D0054 Pause/Continue behavior.
+* [x] Physically verify Stopped handoff, START on the selected PAT, and the
+  exact Playing transition boundary, and D0054 replay in loops 0 and 1.
+* [x] Verify multi-row Windows playback ribbon movement, a stationary edit
+  cursor, STOP and successful session exit on Joes04.
+* [x] Reproduce and correct the Step 7C Sample checkpoint refusal in both
+  binary close paths, and verify both paths with regression tests.
+* [x] Physically qualify the corrected Sample checkpoint and reconnect
+  workflow on Windows with the Teensy production firmware.
 * [ ] Qualify platform-specific held-edit release barriers and JOES04 listening
   separately. Multi-Pattern and Tune playback acceptance remain open.
 * [ ] Investigate the owner's report that some expected JOES04 Samples are
@@ -178,10 +198,9 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
   The root cause is unconfirmed.
 * [ ] Tune playback: PgUp/PgDn browses distinct POS entries, including duplicate
   Pattern references, changing display only. Keep the browsing view after release
-  and internal page boundaries; restore now-playing POS/page at actual next-POS
+  and restore now-playing POS at the actual next-POS
   transition. Further browsing updates view without changing playback.
 * [ ] Qualify physical R2 and both approved handheld direction mappings.
-* [ ] Physically qualify legacy target entry pages during accelerated browsing.
 * [ ] Qualify displayed POS separate from authoritative TUN playback context
   when TUN playback is implemented.
 
@@ -239,10 +258,11 @@ See the [implementation report](../_backyard/pattern-paging/REPORT.md).
 ### Later Pattern proposals
 
 * [ ] Assess a separate explicit Play Page action; do not conflate it with entry
-  at the selected page during Pattern switching.
+  at row zero during native Pattern switching.
 * [ ] Design/qualify deferred Live mode for seamless realtime Pattern selection/
   reordering in live arrangement. Ordinary Tune POS browsing is display-only.
-* [ ] Keep 16-row UI work deferred and preserve existing 16-row format support.
+* [ ] Preserve 16-row legacy files for offline recovery. Defer conversion until
+  the relevant playback-flow effects exist.
 
 ### MOD import: remaining work
 
@@ -281,8 +301,8 @@ Project/Module packaging and XM remain deferred. Reuse existing
   Tunes and both canonical session payloads to BTT v2. Verify originals and the
   synchronized backup, and exercise current and rollback selection offline
   against the installed session bytes. [Migration guide](BTT_MIGRATION.md)
-* [ ] Remove temporary v1 writing after the migration phase and retire legacy
-  runtime decoding once the retained-session and project transition is complete.
+* [x] Retire BTT v1 production playback and authoring in Step 8A. Retain the
+  legacy codec for offline migration and preserve unsupported saved sessions.
 * [x] Verify BTT v2 boot recovery and named Tune validation on the replacement
   FAT32 card. Exercise JOES04 looping, contextual edits, prepared target
   replacement and late-target handling through the production serial path.
@@ -363,7 +383,7 @@ Project/Module packaging and XM remain deferred. Reuse existing
 * [ ] Review remaining provisional BTT profile/ID/presence rules, fixed16/sparse16
   and bounded seekable current/next buffering. Validate admission, dirty ownership,
   source-change enforcement, jump invalidation and separate FX runtime state.
-  [Format proposal](FILE_FORMATS.md#btt-v1-proposal--awaiting-review)
+  [Legacy BTT v1 layout](FILE_FORMATS.md#legacy-btt-v1-layout)
   [Buffering](FILE_FORMATS.md#current-working-and-next-pattern-buffering)
 * [ ] Resolve prefetch depth/deadlines, prepared-data exhaustion/disconnect safety
   and bounded instrument preparation. Transfer complete Patterns with all three FX

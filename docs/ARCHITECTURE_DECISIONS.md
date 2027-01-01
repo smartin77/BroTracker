@@ -1841,9 +1841,8 @@ playback implementation or changes to the native-rate baseline.
 
 ## D0056 — Pattern Length and Playback Flow
 
-The current engine and legacy file paths support 16-, 32- and 64-row
-Patterns, including mixed-length BTT v1 Tunes. New native BTT v2 Tunes
-store exactly 32 rows per Pattern under
+Production playback and native BTT v2 Tunes use exactly 32 rows per
+Pattern under
 [D0063](#d0063---fixed-32-row-native-patterns). Stored length is distinct
 from playback flow and from the number of rows visible in the UI. Row numbering remains a presentation choice
 per [D0016](#d0016---pattern-row-numbering), with zero-based internal indices.
@@ -1869,6 +1868,9 @@ responsible for conversion per [D0031](#d0031---external-format-import); this
 decision does not adopt an external format's FX encoding or combination rules.
 
 ### Approved navigation and playback intent
+
+Historical mixed-length design. For the native 32-row implementation and
+removed page selection, see [D0063](#d0063---fixed-32-row-native-patterns).
 
 The owner-approved [Pattern navigation/playback contract](UI_SCREEN_MAP.md#future-pattern-paging---owner-agreed-draft-not-implemented)
 is the canonical UI specification: fixed 32-row pages, independent edit/playback
@@ -1977,7 +1979,8 @@ the [mode controls and header](UI_SCREEN_MAP.md#playback-mode-controls-and-heade
 
 ### Implementation status
 
-Runtime mixed-length support and paging remain in place through migration.
+Production admission now requires 32 rows under D0063. Paging remains
+in place for the later implementation stage.
 Production binary USB delivers prepared PAT targets and contextual readback.
 BTX supports accelerated PAT browsing during playback. Teensy commits a
 prepared handoff at the actual Pattern boundary, and BTX resumes editing under
@@ -1993,10 +1996,9 @@ BTX has optional `config.ini` settings with versioned validation. The later
 manual `[audio] output=bridge/pt8211/audio_shield` extension requests the Teensy production
 route through serial negotiation; it is not a host playback-device selector.
 See `TEENSY_AUDIO_ARCHITECTURE.md` for precedence and restart requirements.
-Built-in defaults are always available: schema version 1 and new-pattern length
-32 rows. The current host creation preference accepts 16, 32 and 64 rows and
-leaves existing Patterns intact. The approved future native geometry is fixed
-under [D0063](#d0063---fixed-32-row-native-patterns).
+Built-in defaults use schema version 1. New native Patterns always contain
+32 rows under [D0063](#d0063---fixed-32-row-native-patterns). Earlier versions
+of the application exposed a creation preference for 16, 32 or 64 rows.
 
 Windows and ArkOS resolve `config/config.ini` beside the loaded executable using
 SDL_GetBasePath, independent of launch working directory (location corrected
@@ -2010,8 +2012,10 @@ restart. BTX recognizes the section while the standalone helper owns routing.
 Diagnostic evidence and Windows logs retain their independent
 per-user locations, so existing evidence does not move with configuration.
 
-Schema 1 requires one `[btx]` section and exactly one each of `schema_version=1`
-and `new_pattern_length=16`, `32` or `64`. Keys/section names are case-sensitive.
+Schema 1 requires one `[btx]` section containing `schema_version=1`. Keys and
+section names are case-sensitive. Remove the retired `new_pattern_length`
+directive manually. If it remains, strict validation rejects the entire file
+and BTX uses built-in defaults. BTX preserves the user file byte-for-byte.
 ASCII spaces/tabs/CR around fields and whole-line `;`/`#` comments are accepted;
 inline comments, unknown settings, duplicate settings/sections, malformed unsigned
 decimals and unsupported versions are rejected. File size is bounded to 8192 bytes;
@@ -2198,18 +2202,22 @@ references and data-protection workflows belong to the future Project/Tune
 settings design. Import normalization and migration of mixed-length Tunes
 require separate decisions.
 
-The current engine, file formats, import behavior, runtime validation and
-navigation retain their mixed-length capabilities and regression coverage.
-Playback scheduling remains as implemented.
+Legacy codecs and offline conversion retain their mixed-length capabilities
+and regression coverage. Production admission follows D0063. Playback
+scheduling and navigation paging remain as implemented.
 
 ## D0063 - Fixed 32-row native Patterns
 
-All native Patterns will contain exactly 32 stored rows. Project and Tune
-share this fixed geometry. Future implementation stages remove variable
-stored length and Pattern paging from native authoring and playback.
+All native Patterns contain exactly 32 stored rows. Project and Tune
+share this fixed geometry.
 Future playback-flow FX such as Pattern Break provide shorter effective
-playback. Native BTT v2 storage is fixed at 32 rows. Runtime mixed-length
-geometry and BTX paging remain in place pending roadmap step 8.
+playback. Native BTT v2 storage and production runtime admission use exactly
+32 rows. Production loading requires BTT v2. Complete Pattern transfers use
+entry row zero. Step 8B uses a fixed playback cycle and removes stored
+production entry offsets. Step 8C reserves 32 rows per production
+Pattern buffer and retains all three playback slots. Legacy codec limits
+and recovery reads remain available. Step 8D.0 removes BTX Pattern paging
+and a/b suffixes. Step 8E owns final navigation and shortcut reassignment.
 
 At four rows per quarter note, a Pattern spans two bars in 4/4. The geometry
 supports sequencer-oriented composition and realtime editing, with reusable
@@ -2232,18 +2240,32 @@ for BTX or USB. Preserve state-based handoff protection, realtime editing,
 voice continuation, authoritative Teensy timing and the paused-row replay
 contract in D0054. A fixed four-row lock remains outside this contract.
 
+Step 8E.1 adds confirmed activation while Stopped to the existing PAT
+Target transaction. An explicit stopped-mode request validates a complete
+32-row draft for an existing stable Pattern ID in the working Tune. It
+activates at row zero without advancing playback and uses the existing
+commit notice and contextual readback to establish editor ownership.
+Transport stays Stopped. The active Tune, unsaved working drafts, saved
+checkpoint and POS remain distinct. Step 8E.2 connects the existing PAT
+controls to stopped activation and preserves Playing and Paused behavior.
+Physical qualification remains for Step 8E.3.
+
+
 PAT identifies the displayed Pattern. Invert its label and value using the
 existing playback-mode colors only while the displayed Pattern is actually
 playing. An uncommitted browsed or accepted target has no playing inversion.
 Both highlights are 20 logical pixels high and vertically centered, with two
 logical pixels of the original header background at the top and bottom.
-Remove page suffixes when fixed-32 navigation is implemented.
+The native header displays a one-based Pattern-list index such as `PAT:01`.
+Each native Pattern corresponds to one 32-row editor view. Stable Pattern
+IDs and Tune order positions retain their existing meanings.
 
 ### BTT and migration
 
 The approved native BTT schema update is implemented in BTT v2 with an
 implicit 32-row count. Keep legacy decoding as needed for migration tooling.
-Permanent legacy realtime compatibility is outside the target architecture.
+Production retains unsupported saved session data for recovery and blocks
+its playback. Offline BTT v1 validation and migration remain available.
 
 Split every 64-row Pattern into two independent 32-row Patterns. Keep its
 stable ID for the first half and allocate a fresh ID for the second half.

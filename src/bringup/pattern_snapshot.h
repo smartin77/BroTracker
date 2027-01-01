@@ -147,7 +147,7 @@ namespace BroTracker
             const auto* f = message.fields;
             if (message.kind == SnapshotMessageKind::Begin)
             {
-                if (begun_ || f[1] == 0 || f[1] > kRealtimePatternRowCapacity ||
+                if (begun_ || !SupportedRuntimePatternRows(f[1]) ||
                     f[2] == 0 || f[2] > kRealtimePatternChannelCapacity || !f[3] ||
                     f[4] != f[1] * f[2]) return Reject();
                 staging_ = {}; staging_.transfer_id = id_; staging_.tempo_hundredths = f[3]; staging_.version = version_;
@@ -198,8 +198,8 @@ namespace BroTracker
             : pattern_(pattern), tempo_hundredths_(tempo_hundredths) {}
         bool Begin(std::uint32_t id, std::uint32_t now, unsigned version = 1, bool publication_busy = false,unsigned window = 0) noexcept
         {
-            if (publication_busy || (version != 1 && version != 2) || !id || HasData() || !tempo_hundredths_ || !pattern_.active_rows ||
-                pattern_.active_rows > kRealtimePatternRowCapacity || !pattern_.active_channels ||
+            if (publication_busy || (version != 1 && version != 2) || !id || HasData() || !tempo_hundredths_ ||
+                !SupportedRuntimePatternRows(pattern_.active_rows) || !pattern_.active_channels ||
                 pattern_.active_channels > kRealtimePatternChannelCapacity) return false;
             for (std::size_t r = 0; r < pattern_.active_rows; ++r)
                 for (std::size_t c = 0; c < pattern_.active_channels; ++c)

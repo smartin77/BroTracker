@@ -112,7 +112,7 @@ int main(int argc, char* argv[]) try {
     serial.SetSwapChannelsPreference(host_config.config.swap_channels);
     serial.SetMidiNoteDelay(host_config.config.midi_delay_ms,host_config.config.midi_delay_ms_invalid);
     serial.SetStartupPattern(host_config.config.startup_pattern);
-    serial.ConfigureStartupFallback(host_config.config.new_pattern_length);
+    serial.ConfigureStartupFallback();
     if(host_config.config.startup_pattern_invalid)serial.SetStartupPattern("invalid.filename");
     BroTracker::DiagnosticChannelGainRequest diagnostic_gains(std::getenv("BROTRACKER_DIAGNOSTIC_CHANNEL_GAINS"));
     if(diagnostic_gains.Configuration()==BroTracker::DiagnosticGainConfiguration::Invalid)
@@ -204,18 +204,15 @@ int main(int argc, char* argv[]) try {
                     controls.Request(action,"warning input",SDL_GetTicks());
                 continue;
             }
-            if(event.type==SDL_KEYDOWN && serial.Playing()) {
-                const auto pattern_action=MapWindowsPatternNavigation(event.key.keysym.sym,
-                    static_cast<SDL_Keymod>(event.key.keysym.mod));
-                if(pattern_action!=PatternNavigation::None) {
-                    if(!event.key.repeat && held_pattern_key!=event.key.keysym.sym) {
-                        held_pattern_key=event.key.keysym.sym;
-                        held_pattern_modifiers=event.key.keysym.mod&kWindowsPatternModifiers;
-                        editor_input.Cancel();
-                        controls.BeginPatternNavigation(pattern_action,SDL_GetTicks());
-                    }
-                    input_event.Decision("PAT navigation");continue;
+            if(const auto pattern_action=RouteWindowsPatternNavigation(event,serial.Paused());
+               pattern_action!=PatternNavigation::None) {
+                if(!event.key.repeat && held_pattern_key!=event.key.keysym.sym) {
+                    held_pattern_key=event.key.keysym.sym;
+                    held_pattern_modifiers=event.key.keysym.mod&kWindowsPatternModifiers;
+                    editor_input.Cancel();
+                    controls.BeginPatternNavigation(pattern_action,SDL_GetTicks());
                 }
+                input_event.Decision("PAT navigation");continue;
             }
             int mouse_x=0,mouse_y=0;
             const bool mouse=event.type==SDL_MOUSEBUTTONDOWN || event.type==SDL_MOUSEBUTTONUP;

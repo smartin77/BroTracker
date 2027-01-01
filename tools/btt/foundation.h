@@ -92,10 +92,15 @@ struct Cell {
 // Naturally aligned arrays retain the 15 logical bytes per cell without
 // retaining Cell's ABI padding. Cell remains a temporary accessor value.
 struct Pattern {
-    std::array<uint8_t,512> notes{}, timing{};
-    std::array<uint32_t,512> instruments{};
-    std::array<std::array<uint16_t,3>,512> fx{};
-    std::array<std::array<uint8_t,3>,512> values{};
+#ifdef BROTRACKER_FIXED_PATTERN_PLAYBACK
+    static constexpr unsigned kCellCapacity = kNativeRows * 8;
+#else
+    static constexpr unsigned kCellCapacity = 512;
+#endif
+    std::array<uint8_t,kCellCapacity> notes{}, timing{};
+    std::array<uint32_t,kCellCapacity> instruments{};
+    std::array<std::array<uint16_t,3>,kCellCapacity> fx{};
+    std::array<std::array<uint8_t,3>,kCellCapacity> values{};
     uint16_t rows=0;
     uint8_t channels=0;
     bool ready=false;

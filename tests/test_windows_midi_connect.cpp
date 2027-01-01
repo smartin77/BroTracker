@@ -129,7 +129,7 @@ int main()
     std::filesystem::create_directories(fixture / "config");
     const auto path = BroTracker::ExecutableConfigPath(fixture);
     const auto legacy = path.parent_path() / "midi-connect.ini";
-    const std::string base = "[btx]\nschema_version=1\nnew_pattern_length=64\n[audio]\noutput=pt8211\n";
+    const std::string base = "[btx]\nschema_version=1\n[audio]\noutput=pt8211\n";
     { std::ofstream file(legacy); file << "[midi_connect]\ndestination=fm1\n"; }
     require(load_config(path) == Destination::H4Midi, "Absent config did not select H4MIDI");
     for (const auto* section : {"", "[midi_connect]\n", "[midi_connect]\ndestination=h4midi\n",

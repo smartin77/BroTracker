@@ -44,10 +44,11 @@ Sample playback, SD streaming and MIDI instrument foundations.
 
 Production Teensy and BTX use binary-only USB application protocol 2.1 over CDC.
 It includes priority STOP handling under device TX backpressure. BTX supports
-contextual checkpoints and checked same-boot session recovery. New native BTT v2
-Tunes store fixed 32-row Patterns. Runtime mixed-length support and paging remain
-during migration, with simplification scheduled for step 8. Complete Tune
-sequencing, seamless mode changes and Sample slicing remain future work.
+contextual checkpoints and checked same-boot session recovery. Production accepts exactly 32 rows per
+Pattern and requires BTT v2 for Tune playback and authoring. Offline tools can
+validate and migrate BTT v1 files. Native BTX shows one 32-row view per Pattern
+and numeric PAT labels. Complete Tune sequencing, seamless mode changes and
+Sample slicing remain future work.
 See [BTX controls](docs/BTX_CONTROLS.md), [native file formats](docs/FILE_FORMATS.md)
 and the [development checklist](docs/TODO_LIST.md). The [Teensy resource report](docs/TEENSY_RESOURCE_OPTIMIZATION_REPORT.md) records the completed eight-channel, PSRAM-free Step 7 baseline and qualification.
 
@@ -71,7 +72,9 @@ BTX reads `config/config.ini` beside the installed executable: Windows
 `deploy/windows/config/config.ini`, ArkOS/dArkOS
 `/roms/ports/brotracker/config/config.ini`. The launch working directory does not
 matter. Missing config uses built-in defaults; `config.ini.example` is a template
-only. Updates preserve existing user settings. Restart BTX to apply edits.
+only. Installers preserve the existing file. Remove the retired
+`new_pattern_length` key manually. If it remains, strict validation rejects
+the entire file and BTX uses built-in defaults. Restart BTX to apply edits.
 See the [Windows](tools/windows/README.md#runtime-configuration) and
 [ArkOS](tools/arkos/README.md#installed-runtime-configuration-arkos-and-darkos) guides.
 The planned `keep_session_forever=false` directive is described in the

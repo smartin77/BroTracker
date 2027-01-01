@@ -78,7 +78,7 @@ namespace BroTracker
     // Call Freeze BEFORE publishing the pointer under the platform critical section.
     // Neither HELLO, timeout nor disconnect may release submitted storage. Finish
     // only after the audio-owner acknowledgement and snapshot-source synchronization.
-    // No locks, allocation, I/O or player access here. <=512 cells, constant work
+    // No locks, allocation, I/O or player access here. Bounded cells, constant work
     // per input line; no indefinite scan. IDs increase across sessions for this boot,
     // preventing replay after lost ACK/HELLO. Exhaustion requires explicit reboot.
     class PatternPublication
@@ -141,7 +141,7 @@ namespace BroTracker
             if (message.kind == PublicationKind::Begin) {
                 if (Busy()) return PublicationStatus::Busy;
                 if (!f[0] || f[0] <= last_id_) return PublicationStatus::Identity;
-                if (!f[1] || f[1] > kRealtimePatternRowCapacity || !f[2] ||
+                if (!SupportedRuntimePatternRows(f[1]) || !f[2] ||
                     f[2] > kRealtimePatternChannelCapacity || f[3] != f[1] * f[2])
                     return PublicationStatus::Dimensions;
                 if(message.version==2 && !ValidInteractiveTempo(f[4])) return PublicationStatus::Dimensions;
@@ -179,8 +179,8 @@ namespace BroTracker
                 if(Busy()) return PublicationStatus::Busy;
                 if(!f[0] || f[0]<=last_id_) return PublicationStatus::Identity;
                 if(f[1]!=base_revision) return PublicationStatus::StaleBase;
-                if(!f[2] || f[2]>kSparsePreviewCellCapacity || !base.active_rows ||
-                    base.active_rows>kRealtimePatternRowCapacity || !base.active_channels ||
+                if(!f[2] || f[2]>kSparsePreviewCellCapacity ||
+                    !SupportedRuntimePatternRows(base.active_rows) || !base.active_channels ||
                     base.active_channels>kRealtimePatternChannelCapacity) return PublicationStatus::Dimensions;
                 staging_=base; id_=last_id_=f[0]; base_id_=base_revision;
                 count_=f[2]; next_=0; started_=now; delta_=receiving_=true;

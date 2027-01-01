@@ -24,10 +24,8 @@ void PutContext(uint8_t* p, Context context) noexcept {
     Put(p + 8, context.revision);
 }
 
-bool Geometry(unsigned rows, unsigned channels, bool variable_rows) noexcept {
-    const bool valid_rows = variable_rows ? rows && rows <= kRealtimePatternRowCapacity :
-        rows == 16 || rows == 32 || rows == 64;
-    return valid_rows && channels && channels <= kRealtimePatternChannelCapacity;
+bool Geometry(unsigned rows, unsigned channels) noexcept {
+    return rows == 32 && channels && channels <= kRealtimePatternChannelCapacity;
 }
 
 Begin GetBegin(const uint8_t* p) noexcept {
@@ -109,7 +107,7 @@ bool ReadStatus(const BinaryUsb::Host& host, const Frame& frame, uint32_t identi
 uint32_t BeginHash(const Begin& begin) noexcept {
     if (begin.kind == Kind::Sparse)
         return SparsePreviewHeaderHash(begin.identity, begin.base.revision, begin.count);
-    if (begin.tempo) return SnapshotHeaderHash(begin.rows, begin.channels, begin.tempo);
+    if (begin.kind == Kind::Publication && begin.tempo) return SnapshotHeaderHash(begin.rows, begin.channels, begin.tempo);
     return PublicationHeaderHash(begin.rows, begin.channels);
 }
 
@@ -118,7 +116,7 @@ unsigned WriteBlock(Packet& packet, RequestId id,
                     uint32_t& hash) noexcept {
     const unsigned channels = pattern.active_channels;
     const unsigned total = pattern.active_rows * channels;
-    if (!Geometry(pattern.active_rows, channels, true) || first >= total) return 0;
+    if (!Geometry(pattern.active_rows, channels) || first >= total) return 0;
     const auto count = std::min(kCellsPerBlock, total - first);
     auto* p = packet.Init(message, id, 2 + 3 * count);
     Put(p, first, 2);
@@ -276,7 +274,7 @@ bool ReconcileTarget(HostPatternTarget& target, const Notice& notice) {
             feedback.phase = TargetPhase::Done;
             return notice.result == PatternPlayerStatus::Success && target.AcceptFeedback(feedback);
         }
-        if (!notice.activation || notice.result != PatternPlayerStatus::Success) return false;
+        if (!notice.activation || notice.occurrence.entry_row || notice.result != PatternPlayerStatus::Success) return false;
         feedback.phase = TargetPhase::Committed;
         feedback.context = notice.activation - 1;
         return target.AcceptOccurrence({feedback, notice.activation, notice.occurrence.entry_row,
@@ -287,6 +285,7 @@ bool ReconcileTarget(HostPatternTarget& target, const Notice& notice) {
 }
 
 bool ReconcileState(HostPatternTarget& target, const State& state) {
+    if (state.entry) return false;
     return target.AcceptState({state.active.activation, state.active.pattern, state.published,
         state.active.revision, state.pending_edit, state.pending_target, state.pending_pattern,
         state.entry, state.next_publication, state.contextual});
@@ -312,7 +311,7 @@ SnapshotAssemblyStatus Reader::Receive(const BinaryUsb::Host& host, const Frame&
     const auto* p = frame.body.data;
     SnapshotMessage value{2, SnapshotMessageKind::Error, {request_}};
     if (frame.message == Message::PatternReadBegin) {
-        if (GetContext(p) == expected_ && Geometry(p[12], p[13], true) && bool(p[18]) == pending_) {
+        if (GetContext(p) == expected_ && Geometry(p[12], p[13]) && bool(p[18]) == pending_) {
             count_ = uint16_t(p[12] * p[13]);
             value = {2, SnapshotMessageKind::Begin, {request_, p[12], p[13], uint32_t(Get(p + 14)), count_}};
         }
@@ -356,19 +355,21 @@ PublicationStatus Receiver::Receive(const BinaryUsb::Device& device, const Frame
         if (begin.kind == Kind::Sparse) {
             if (begin.rows || begin.channels || begin.entry || Get(p + 22, 2))
                 return Status::Malformed;
-        } else if (!Geometry(begin.rows, begin.channels, begin.kind == Kind::Publication) ||
-                   (begin.entry && (begin.kind != Kind::Target || begin.entry != 32 || begin.rows != 64)) ||
-                   (begin.tempo && begin.kind != Kind::Publication)) return Status::Dimensions;
-        if ((begin.kind == Kind::Target && transport == PatternTransportState::Stopped) ||
+            if (!Geometry(working.active_rows, working.active_channels)) return Status::Dimensions;
+        } else if (!Geometry(begin.rows, begin.channels) ||
+                   begin.entry ||
+                   (begin.tempo && begin.kind != Kind::Publication && !begin.ActivatesStopped())) return Status::Dimensions;
+        if ((begin.kind == Kind::Target && begin.ActivatesStopped() != (transport == PatternTransportState::Stopped)) ||
             (begin.kind == Kind::Publication && transport == PatternTransportState::Playing))
             return Status::Busy;
+        const auto tempo = begin.kind == Kind::Publication ? begin.tempo : 0;
         begin_ = begin;
         const auto result = begin.kind == Kind::Sparse
             ? Store().AcceptSparse({PublicationKind::Begin, {begin.identity, current.revision, begin.count}},
                                   now, working, current.revision)
             : Store().Accept({PublicationKind::Begin,
-                             {begin.identity, begin.rows, begin.channels, unsigned(begin.rows * begin.channels), begin.tempo},
-                             begin.tempo ? 2u : 1u}, now);
+                             {begin.identity, begin.rows, begin.channels, unsigned(begin.rows * begin.channels), tempo},
+                             tempo ? 2u : 1u}, now);
         if (result == Status::Receiving) {
             request_ = frame.request;
             epoch_ = frame.epoch;
@@ -380,7 +381,7 @@ PublicationStatus Receiver::Receive(const BinaryUsb::Device& device, const Frame
     // Full/sparse edits bind the working revision. A target can coexist with
     // outgoing edits. The existing prepared-plan validation checks coherence.
     if (current.activation != begin_.base.activation || current.pattern != begin_.base.pattern ||
-        (begin_.kind != Kind::Target && current.revision != begin_.base.revision)) {
+        ((begin_.kind != Kind::Target || begin_.ActivatesStopped()) && current.revision != begin_.base.revision)) {
         Cancel();
         return Status::StaleBase;
     }
@@ -410,7 +411,7 @@ PublicationStatus Receiver::Receive(const BinaryUsb::Device& device, const Frame
     }
     if (frame.message != Message::PatternCommit) return Status::Malformed;
     if (blocked || (begin_.kind == Kind::Publication && transport == PatternTransportState::Playing) ||
-        (begin_.kind == Kind::Target && transport == PatternTransportState::Stopped)) {
+        (begin_.kind == Kind::Target && begin_.ActivatesStopped() != (transport == PatternTransportState::Stopped))) {
         Cancel();
         return Status::Busy;
     }
@@ -460,7 +461,7 @@ PublicationStatus Readback::Open(const BinaryUsb::Device& device, const Frame& f
 PublicationStatus Readback::Stage(RequestId id, uint64_t epoch, Context current, const RealtimePattern& source,
                                    uint32_t tempo, uint32_t now, bool blocked, bool pending) noexcept {
     if (!id || !epoch) return PublicationStatus::NotConnected;
-    if (!tempo || !Geometry(source.active_rows, source.active_channels, true)) return PublicationStatus::Dimensions;
+    if (!tempo || !Geometry(source.active_rows, source.active_channels)) return PublicationStatus::Dimensions;
     if (!storage_.StageSnapshot(source, Active() || blocked)) return PublicationStatus::SnapshotBusy;
     stamp_ = current;
     epoch_ = epoch;

@@ -165,7 +165,7 @@ namespace BroTracker
             if (!id || !plan.pattern) return PatternRequestStatus::InvalidRequest;
             if (tempo && !ValidInteractiveTempo(tempo)) return PatternRequestStatus::InvalidTempo;
             if (publication_pending_ || request_count_ == kPatternRequestCapacity) return PatternRequestStatus::Full;
-            const auto request = plan.kind == Kind::Target ? PatternRequest::Target :
+            const auto request = (plan.kind == Kind::Target || plan.kind == Kind::StoppedTarget) ? PatternRequest::Target :
                 plan.kind == Kind::Working ? PatternRequest::Preview : PatternRequest::Replace;
             if (request == PatternRequest::Target && id <= highest_target_id_) return PatternRequestStatus::Identity;
             auto& entry = requests_[(request_head_ + request_count_) % kPatternRequestCapacity];
@@ -307,9 +307,11 @@ namespace BroTracker
                 request_count_ != 0 && !notification_count_ && applied_count_ < kPatternRequestCapacity; ++budget)
             {
                 const auto entry = requests_[request_head_];
+                const bool activate_stopped = entry.request == PatternRequest::Target &&
+                    entry.plan->kind == VariableRatePatternPlayer::PreparationKind::StoppedTarget;
                 const std::size_t needed = status_.pending_target_id ? 4 :
                     entry.request == PatternRequest::Preview || entry.request == PatternRequest::Replace
-                    ? 3 : status_.pending_preview_id ? 2 : 1;
+                    ? 3 : (activate_stopped || status_.pending_preview_id) ? 2 : 1;
                 if (kPatternRequestCapacity - applied_count_ < needed) break;
                 const auto request = entry.request;
                 request_head_ = (request_head_ + 1) % kPatternRequestCapacity;
@@ -405,6 +407,11 @@ namespace BroTracker
                 applied_[(applied_head_ + applied_count_) % kPatternRequestCapacity] =
                     {request,result,entry.id,player_.GetTempo(),status_.pattern_context,0,{}};
                 ++applied_count_;
+                if (activate_stopped && result == PatternPlayerStatus::Success) {
+                    Notify(PatternRequest::TransitionCommitted, entry.id, {0, 0, 0});
+                    status_.pending_target_id = status_.working_id = 0;
+                    ++status_.pattern_context;
+                }
                 DrainPatternNotices();
                 if (request == PatternRequest::Replace && result == PatternPlayerStatus::Success)
                     ++status_.pattern_context;

@@ -41,9 +41,10 @@ not a hard realtime bound on an individual OS/logging call.
 
 ### BTT version during recovery
 
-The BTSC envelope is unchanged and can carry either BTT v1 or fixed 32-row BTT
-v2. Recovery and reconnect adopt the verified payload in its original format.
-New Tune starts a v2 payload. Use the separate
+The BTSC envelope is unchanged. Production checkpoints and playable Tune
+recovery use fixed 32-row BTT v2. A retained BTSC session carrying BTT v1
+remains available as data with playback blocked. Reconnect preserves the
+saved bytes and performs no conversion. New Tune starts a v2 payload. Use the separate
 [offline migration tool](BTT_MIGRATION.md) for named Tune files. Keep retained
 session and draft files as recovery copies.
 
