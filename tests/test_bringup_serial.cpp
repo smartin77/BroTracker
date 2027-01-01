@@ -80,17 +80,18 @@ static void Synchronize(BringUpSerial& serial,LocalPatternEditor& editor,Peer& p
     peer.ExpectNoData();
 }
 
-// Real Linux PTY transport with deterministic write ownership/backpressure.
+// Real Linux PTY transport for the text-protocol peer and write backpressure tests.
 // Zero return owns the complete attempted payload until a positive completion.
 class ControlledPtyTransport : public SerialTransport {
 public:
     explicit ControlledPtyTransport(const char* device):device_(device),port_(MakeSerialTransport()) {}
     bool gated=false;
-    unsigned credit=0, start_attempts=0;
+    unsigned credit=0, open_attempts=0, start_attempts=0;
     std::string owned;
     const char* owned_pointer=nullptr;
     void CheckOwned() const { if(owned_pointer) CHECK(std::memcmp(owned_pointer,owned.data(),owned.size())==0); }
-    bool Open(FILE* log,const char*) override {return port_->Open(log,device_);}
+    bool Open(FILE* log,const char*) override {++open_attempts; return port_->Open(log,device_);}
+    bool AccessDenied() const override {return port_->AccessDenied();}
     bool Healthy() override {CheckOwned(); return port_->Healthy();}
     void Close() override {CheckOwned(); owned.clear(); owned_pointer=nullptr; port_->Close();}
     int Read(char* data,unsigned count) override {return port_->Read(data,count);}
@@ -131,8 +132,11 @@ int main()
                     CHECK(permission_log);
                     char device[128];
                     std::strcpy(device, denied.path);
-                    BringUpSerial serial(permission_log, device);
+                    auto port = std::make_unique<ControlledPtyTransport>(device);
+                    const auto& pty = *port;
+                    BringUpSerial serial(permission_log, std::move(port));
                     auto check_retry_log = [&](unsigned attempts, unsigned unavailable) {
+                        CHECK(pty.open_attempts == attempts);
                         CHECK(std::fflush(permission_log) == 0);
                         const long end = std::ftell(permission_log);
                         CHECK(end >= 0);
@@ -217,7 +221,7 @@ int main()
             // Mutable path simulates re-enumeration with another tty number.
             char device[128];
             std::strcpy(device, peer.path);
-            BringUpSerial serial(log, device);
+            BringUpSerial serial(log, std::make_unique<ControlledPtyTransport>(device));
             LocalPatternEditor editor;
             CHECK(!serial.Start());
             serial.Tick(0);
@@ -301,7 +305,7 @@ int main()
         // Regression: both presses arrive while a STATUS reply is pending.
         {
             Peer peer;
-            BringUpSerial serial(log, peer.path);
+            BringUpSerial serial(log, std::make_unique<ControlledPtyTransport>(peer.path));
             LocalPatternEditor editor;
             serial.Tick(0); peer.Expect("BTTEST1 HELLO\n");
             peer.Reply("BTTEST1 STATE DONE\n"); serial.Tick(1);
@@ -386,7 +390,7 @@ int main()
         // STOP remains bounded: no acknowledgement is not success.
         {
             Peer peer;
-            BringUpSerial serial(log, peer.path);
+            BringUpSerial serial(log, std::make_unique<ControlledPtyTransport>(peer.path));
             serial.Tick(0); peer.Expect("BTTEST1 HELLO\n");
             peer.Reply("BTTEST1 STATE PLAYING\n"); serial.Tick(1);
             CHECK(!serial.StartPending());

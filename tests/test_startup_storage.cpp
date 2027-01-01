@@ -3715,7 +3715,7 @@ TEST_CASE(RetainedSampleTypeRejectionSettlesEscapeAndCheckpoint) {
         wire->retained_instrument_gate=true;
         wire->define_cap=wire->path_cap=true;
         const unsigned slot=imported?3:5;
-        const unsigned rows=imported?64:32;
+        constexpr unsigned rows=kFixedPatternRows;
         const unsigned rate=imported?8363:16000;
         const char* path=imported?"BroTracker/Mod/Joes04/sample5.wav":"Samples/Wav-LQ/Acid/303-02_a.wav";
         if(slot==wire->definitions.Count())CHECK(wire->definitions.Append(slot,1,path));
