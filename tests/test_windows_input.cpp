@@ -536,6 +536,23 @@ int main() {
     CHECK(MapWindowsPatternNavigation(SDLK_PAGEUP,KMOD_SHIFT)==PatternNavigation::None);
     CHECK(MapWindowsPatternNavigation(SDLK_PAGEDOWN,KMOD_SHIFT)==PatternNavigation::None);
     CHECK(MapWindowsPatternNavigation(SDLK_PAGEUP,KMOD_ALT)==PatternNavigation::None);
+    SDL_Event pat{};
+    pat.type=SDL_KEYDOWN;
+    pat.key.keysym.sym=SDLK_PAGEUP;
+    CHECK(RouteWindowsPatternNavigation(pat,false)==PatternNavigation::PreviousPattern); // Stopped
+    pat.key.keysym.sym=SDLK_PAGEDOWN;
+    CHECK(RouteWindowsPatternNavigation(pat,false)==PatternNavigation::NextPattern); // Playing
+    CHECK(RouteWindowsPatternNavigation(pat,true)==PatternNavigation::None); // Paused
+    pat.key.repeat=1;
+    CHECK(RouteWindowsPatternNavigation(pat,false)==PatternNavigation::NextPattern); // Consume repeats.
+    CHECK(!EndsWindowsPatternNavigation(pat,SDLK_PAGEDOWN,KMOD_NONE));
+    pat.type=SDL_KEYUP;
+    CHECK(RouteWindowsPatternNavigation(pat,false)==PatternNavigation::None);
+    CHECK(EndsWindowsPatternNavigation(pat,SDLK_PAGEDOWN,KMOD_NONE));
+    pat.type=SDL_KEYDOWN;
+    pat.key.repeat=0;
+    pat.key.keysym.mod=KMOD_SHIFT;
+    CHECK(RouteWindowsPatternNavigation(pat,false)==PatternNavigation::None);
     SDL_Event opposite{};
     opposite.type=SDL_KEYDOWN;
     opposite.key.keysym.sym=SDLK_PAGEUP;

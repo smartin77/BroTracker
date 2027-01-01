@@ -140,7 +140,12 @@ and ownership workflows. Deploy matching artifacts.
    Step 8C reduces production Pattern buffers to 32 rows while retaining
    three playback slots. Step 8D.0 removes BTX Pattern paging and a/b
    suffixes. Step 8E.1 adds confirmed stopped activation and Step 8E.2 wires
-   BTX PAT controls. Step 8E.3 covers physical qualification.
+   BTX PAT controls. Step 8E.3 confirmed COM3 device identity and blank
+   native BTT v2 session restoration on Windows and corrected the frontend
+   gate that ignored Stopped PAT input. Windows testing confirmed Stopped
+   navigation, draft retention, Playing handoff, Pause/Continue, STOP and
+   checkpoint release. Exact device playback ticks, ribbon advancement
+   and physical dArkOS handheld qualification remain open.
    Preserve four rows per quarter note and 384 PPQ. Remeasure
    linked memory and callback costs for final Step 8 qualification. LPB,
    wider channels and optional PSRAM remain separate.

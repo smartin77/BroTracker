@@ -132,7 +132,10 @@ beginning and loop index. The editor cursor stays independent of playback.
 The PAT header uses a numeric Pattern-list index, such as `PAT:01`, and
 inverts only when Teensy confirms playback of that displayed Pattern.
 See [D0063](ARCHITECTURE_DECISIONS.md#d0063---fixed-32-row-native-patterns).
-Step 8E.3 owns physical PAT qualification. Tune POS browsing,
+Step 8E.3 corrected the Windows input routing that ignored Page Up and
+Page Down while Stopped. Windows testing confirmed Stopped PAT navigation, retained
+drafts, Playing handoff, Pause/Continue and checkpoint release. Exact
+playback tick and ribbon advancement evidence remain open. Tune POS browsing,
 mode cycling and cross-screen Continue return remain future work.
 
 Instrument entry preserves Pattern playback with current live-edit firmware and

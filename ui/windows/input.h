@@ -49,6 +49,12 @@ inline PatternNavigation MapWindowsPatternNavigation(SDL_Keycode key,SDL_Keymod 
         return PatternNavigation::None;
     return PatternNavigationDirection(key==SDLK_PAGEDOWN);
 }
+// The shared controls own Stopped and Playing admission and activation.
+inline PatternNavigation RouteWindowsPatternNavigation(const SDL_Event& event,bool paused) noexcept {
+    if(event.type!=SDL_KEYDOWN || paused) return PatternNavigation::None;
+    return MapWindowsPatternNavigation(event.key.keysym.sym,
+        static_cast<SDL_Keymod>(event.key.keysym.mod));
+}
 constexpr unsigned kWindowsPatternModifiers=KMOD_SHIFT|KMOD_ALT|KMOD_CTRL|KMOD_GUI;
 inline bool EndsWindowsPatternNavigation(const SDL_Event& event,SDL_Keycode key,unsigned modifiers) noexcept {
     if(event.type==SDL_WINDOWEVENT) return event.window.event==SDL_WINDOWEVENT_FOCUS_LOST;
