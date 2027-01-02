@@ -371,8 +371,12 @@ reached the device's file admission check, while 245- and 255-byte source
 paths received no correlated OPEN reply. Step 9C.2.3 corrects the shared
 OPEN and ACCEPT decoder to admit the full 256-byte selector. Native wire
 tests cover a complete download and a correlated missing-file error at the
-255-byte source path boundary. Physical verification of the corrected firmware
-remains pending.
+255-byte source path boundary. On Teensy 4.1 with FAT32, Step 9C.2.4
+confirmed correlated missing-file errors at 244, 245 and 255 bytes and
+rejection at 256 bytes. The same run verified repeat Joes04 downloads,
+active cancellation, CDC disconnect recovery and priority STOP with
+transfer credit exhausted. exFAT and a full 8 MiB physical transfer
+remain deferred.
 
 The endpoint is read-only and requires Stopped transport and settled storage.
 A checked SD lease prevents competing writes, and the foreground admission

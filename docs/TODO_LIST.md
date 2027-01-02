@@ -161,14 +161,13 @@ and ownership workflows. Deploy matching artifacts.
    and WAV assets into a common Tune directory, with expanded Orders and
    explicit capacity and conversion diagnostics. **Step 9B complete.** The
    standalone CLI uses shared host-local preparation and checked Tune-directory
-   publication. **Step 9C.2** adds capability-gated stopped MOD download to a
-   verified host temp file. **Step 9C.2.2 partial.** Optimized firmware
-   negotiated the capability on Teensy 4.1 and completed native read-only
-   operations on FAT32. **Step 9C.2.3** corrects the
-   [MOD path limit defect](USB_APPLICATION_PROTOCOL.md#read-only-mod-download)
-   and covers the advertised boundary in native wire tests. Physical
-   verification of the corrected firmware, successful transfer and recovery
-   qualification, and exFAT coverage remain pending.
+   publication. **Step 9C.2 complete.** The capability-gated stopped MOD
+   download writes a verified host temp file. Step 9C.2.3 corrected the
+   [MOD path limit defect](USB_APPLICATION_PROTOCOL.md#read-only-mod-download).
+   Step 9C.2.4 completed required physical checks on FAT32, including the
+   corrected boundary, repeat Joes04 transfers, host conversion, active
+   cancellation and disconnect recovery, priority STOP and storage arbitration.
+   exFAT and a complete 8 MiB physical transfer remain deferred.
    SD publication and BTX Load/Save integration remain pending.
 
 ## Other development work

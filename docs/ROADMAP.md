@@ -47,10 +47,10 @@ The scheduler timing model must remain independent of CPU frequency and platform
 - Additional playback engines
 - Host-side MOD import through BTX Load/Save. Step 9A delivers fixed-32 BTT v2
   conversion. Step 9B delivers the shared host-local workflow used by the CLI.
-  Step 9C.2 adds stopped, read-only MOD download over USB 2.1. Step 9C.2.2
-  confirmed USB 2.1 capability negotiation on Teensy 4.1. Step 9C.2.3
-  corrects the advertised MOD path boundary in the shared codec.
-  Physical transfer and recovery qualification, Teensy SD publication and
+  Step 9C.2 adds stopped, read-only MOD download over USB 2.1. Step 9C.2.4
+  completed the required FAT32 qualification on Teensy 4.1, including
+  verified transfer, host conversion, recovery and priority STOP.
+  exFAT, a full 8 MiB physical transfer, Teensy SD publication and
   Load/Save integration remain pending.
   [Step 9 status](TODO_LIST.md#mod-import-remaining-work)
 
