@@ -911,6 +911,7 @@ void StoppedLoad::Cleanup() noexcept {
     if(committed_cleanup_){committed_cleanup_=false;reason_="ok";}
 }
 void StoppedLoad::Step(bool ready) noexcept {
+    if(import_scratch_)return;
     if(BackingRelocationActive()){(void)StepBackingRelocation(ready);return;}
     if(named_.state==BttCommitState::Pending){StepNamed(ready);return;}
     if(TargetActive()){StepTarget(ready);return;}

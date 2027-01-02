@@ -5,6 +5,7 @@
 
 namespace btt::named_record {class FsSlot;}
 namespace btt::production {class DirectFile;class DirectStorage;}
+namespace BroTracker::ModImport {class SdStaging;}
 namespace btt::prototype {
 class FsBackend {
     template<class> friend class Backings;
@@ -12,6 +13,7 @@ class FsBackend {
     friend class btt::production::DirectFile;
     friend class btt::production::DirectStorage;
     friend class btt::named_record::FsSlot;
+    friend class BroTracker::ModImport::SdStaging;
     bool ready_;
     class Lease {
         bool write_,held_;
@@ -57,6 +59,11 @@ class FsBackend {
         Lease lease(true,ready_);
         return lease && h.isOpen() && n<=512 && at<=1048576 && n<=1048576-at &&
             Grow(h,at) && h.seekSet(at) && h.write(p,n)==n && !h.getError();
+    }
+    bool WriteChunk(Handle& h,uint32_t at,const void* p,unsigned n) noexcept {
+        Lease lease(true,ready_);
+        return lease && h.isOpen() && n && n<=512 &&
+            (h.curPosition()==at || h.seekSet(at)) && h.write(p,n)==n && !h.getError();
     }
     BTT_FLASHMEM("fs_resize") bool Resize(Handle& h,uint32_t n) noexcept {
         Lease lease(true,ready_);

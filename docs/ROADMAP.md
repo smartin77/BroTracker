@@ -50,8 +50,10 @@ The scheduler timing model must remain independent of CPU frequency and platform
   Step 9C.2 adds stopped, read-only MOD download over USB 2.1. Step 9C.2.4
   completed the required FAT32 qualification on Teensy 4.1, including
   verified transfer, host conversion, recovery and priority STOP.
-  exFAT, a full 8 MiB physical transfer, Teensy SD publication and
-  Load/Save integration remain pending.
+  Step 9C.3a implements private verified staging with native harness
+  coverage. Production publication capability stays disabled.
+  Physical staging qualification, directory promotion and reconciliation,
+  exFAT and full 8 MiB source checks, and Load/Save integration remain pending.
   [Step 9 status](TODO_LIST.md#mod-import-remaining-work)
 - BTX-local file browsing, import, export and native saving alongside the
   separate Teensy SD location. Prepare required native files on Teensy SD

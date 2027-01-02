@@ -7,12 +7,25 @@ namespace BroTracker {
 constexpr unsigned kSamplePathMaximum=255;
 constexpr unsigned kPathProtocolCapacity=640;
 constexpr unsigned kResourcePathBytes=8192,kResourcePathEntries=256;
+inline bool FatNameEqual(std::string_view a,std::string_view b) noexcept {
+    if(a.size()!=b.size())return false;
+    const auto fold=[](char c){return c>='A' && c<='Z'?char(c+('a'-'A')):c;};
+    for(size_t i=0;i<a.size();++i)if(fold(a[i])!=fold(b[i]))return false;
+    return true;
+}
+inline bool PrivateImportEntry(std::string_view parent,std::string_view name) noexcept {
+    if(!parent.empty() && parent.front()=='/')parent.remove_prefix(1);
+    return FatNameEqual(parent,"BroTracker") && FatNameEqual(name,"BTIMPORT");
+}
 // Printable conservative FAT names, including ordinary internal spaces. Reject
 // traversal, empty components, control bytes, reserved punctuation and FAT aliases.
 inline bool ValidSamplePath(std::string_view path,bool absolute=false) noexcept {
     if(path.empty() || path.size()>kSamplePathMaximum)return false;
     if(absolute){if(path=="/")return true;if(path.front()!='/')return false;path.remove_prefix(1);}
     else if(path.front()=='/')return false;
+    constexpr unsigned root_length=10, private_length=8, end=root_length+1+private_length;
+    if(path.size()>=end && path[root_length]=='/' && (path.size()==end || path[end]=='/') &&
+       PrivateImportEntry(path.substr(0,root_length),path.substr(root_length+1,private_length)))return false;
     while(!path.empty()) {
         const auto slash=path.find('/');const auto part=path.substr(0,slash);
         if(part.empty() || part=="." || part==".." || part.front()==' ' || part.back()==' ' || part.back()=='.')return false;

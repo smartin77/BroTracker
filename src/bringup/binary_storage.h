@@ -100,8 +100,9 @@ struct MediaFacts {
 };
 bool WriteMedia(const BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch, const MediaFacts&) noexcept;
 bool ReadMedia(const BinaryUsb::Host&, const Frame&, RequestId, MediaFacts&) noexcept;
-bool WriteModCaps(const BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch) noexcept;
+bool WriteModCaps(const BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch,uint32_t features=1) noexcept;
 bool ReadModCaps(const BinaryUsb::Host&, const Frame&, RequestId, uint32_t& max_source) noexcept;
+bool ReadModCaps(const BinaryUsb::Host&, const Frame&, RequestId, uint32_t& max_source,uint32_t& features) noexcept;
 
 template<class Files, class Backend, class MakeBlank>
 PatternFileResult ReadRuntimePattern(const Query& query, Files& files, Backend& backend,

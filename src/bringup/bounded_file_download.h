@@ -28,8 +28,10 @@ public:
     bool OwnsStorage() const {return backend_.Owned();}
     BTT_FLASHMEM("file_download_open") bool Open(const Descriptor& d,bool sender) override {
         fault_=Fault::Unsupported;
-        if(!sender || !d.path.data || d.path.size<=Policy::kPathOffset ||
+        if(!sender || !d.path.data ||
            d.path.size>Policy::kMaxSelectorBytes || !Policy::Accepts(d))return false;
+        const auto path_offset=Policy::PathStart(d.path);
+        if(!path_offset || d.path.size<=path_offset)return false;
         fault_=Fault::Bounds;
         if(!Policy::AllowsPath(d.path))return false;
         fault_=Fault::Conflict;
@@ -40,7 +42,7 @@ public:
         selector_[selector_size_]=0;
         // Use the byte before the path for the SD root slash while opening.
         // Restore the wire selector for ACCEPT.
-        auto* absolute_path = selector_ + Policy::kPathOffset - 1;
+        auto* absolute_path = selector_ + path_offset - 1;
         const auto prefix = *absolute_path;
         *absolute_path = '/';
         uint64_t bytes=0;
@@ -77,6 +79,7 @@ public:
     Outcome Cancel() override {return Release()?Outcome::Ok:Outcome::Failed;}
     void Stop() override {}
     void Text(Bytes) override {}
+    bool FinishRead() {return Release();}
     void Finished(Outcome) override {Release();}
     void Abandoned() override {Release();}
 };

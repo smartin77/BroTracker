@@ -1,5 +1,5 @@
 #include "mod_download.h"
-#include "bringup/mod_source_protocol.h"
+#include "bringup/mod_import_protocol.h"
 #include <algorithm>
 #include <cstring>
 #include <utility>
@@ -32,7 +32,7 @@ bool ModDownload::Probe(BinaryUsb::Host& host,BinaryPattern::Packet& packet,uint
 }
 
 bool ModDownload::Receive(BinaryUsb::Host& host,const BinaryUsb::Frame& frame) {
-    if(!probe_ || !BinaryStorage::ReadModCaps(host,frame,probe_,max_source_))return false;
+    if(!probe_ || !BinaryStorage::ReadModCaps(host,frame,probe_,max_source_,features_))return false;
     host.FinishStorage(probe_);
     probe_=0;
     return true;
@@ -40,6 +40,10 @@ bool ModDownload::Receive(BinaryUsb::Host& host,const BinaryUsb::Frame& frame) {
 
 bool ModDownload::Supported(const BinaryUsb::Host& host) const {
     return max_source_ && epoch_==host.ReadyEpoch();
+}
+
+bool ModDownload::StagingSupported(const BinaryUsb::Host& host) const {
+    return Supported(host) && (features_&ModImport::kPublication);
 }
 
 void ModDownload::Poll(BinaryUsb::Host& host,BinaryBtt::Link& link,BinaryPattern::Packet& packet,uint32_t now) {
@@ -63,10 +67,12 @@ void ModDownload::Poll(BinaryUsb::Host& host,BinaryBtt::Link& link,BinaryPattern
 }
 
 bool ModDownload::Begin(BinaryUsb::Host& host,BinaryBtt::Link& link,const Bulk::Id& id,std::string_view path,
-                        const fs::path& root,uint32_t now,Bulk::Endpoint& router) {
+                        const fs::path& root,uint32_t now,Bulk::Endpoint& router,const Bulk::Id& import_id) {
     if(active_)return false;
     error_.clear();
     if(!Supported(host))return Fail("MOD download capability unavailable");
+    const bool scoped=import_id!=Bulk::Id{};
+    if(scoped && !StagingSupported(host))return Fail("MOD import capability unavailable");
     if(!ModSource::PathValid(path) || !root.is_absolute() || id==Bulk::Id{})
         return Fail("Invalid MOD source path, temporary root or operation ID");
     try {
@@ -84,7 +90,8 @@ bool ModDownload::Begin(BinaryUsb::Host& host,BinaryBtt::Link& link,const Bulk::
         pending_.file=directory_/std::string(ModSource::Basename(path));
         pending_.source=std::string(path);
         pending_.boot=host.Boot();
-        selector_.assign(1,'\0');
+        selector_.assign(1,scoped?'\1':'\0');
+        if(scoped)selector_.append(reinterpret_cast<const char*>(import_id.data()),import_id.size());
         selector_.append(path);
         file_=io_->CreateExclusive(pending_.file);
         if(!file_) {
@@ -215,5 +222,6 @@ void ModDownload::Disconnected() {
     probe_=0;
     epoch_=0;
     max_source_=0;
+    features_=0;
 }
 }

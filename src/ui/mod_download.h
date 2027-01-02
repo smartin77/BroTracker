@@ -20,8 +20,10 @@ public:
     bool Receive(BinaryUsb::Host&,const BinaryUsb::Frame&);
     void Poll(BinaryUsb::Host&,BinaryBtt::Link&,BinaryPattern::Packet&,uint32_t now);
     bool Supported(const BinaryUsb::Host&) const;
+    bool StagingSupported(const BinaryUsb::Host&) const;
     bool Begin(BinaryUsb::Host&,BinaryBtt::Link&,const Bulk::Id&,std::string_view sd_path,
-               const std::filesystem::path& private_root,uint32_t now,Bulk::Endpoint& router);
+               const std::filesystem::path& private_root,uint32_t now,Bulk::Endpoint& router,
+               const Bulk::Id& import_id={});
     bool RequestCancel(BinaryBtt::Link&);
     void Disconnected();
     bool Active() const {return active_;}
@@ -52,7 +54,7 @@ private:
     FILE* file_=nullptr;
     BinaryUsb::RequestId probe_=0;
     BinaryUsb::ConnectionSessionId epoch_=0;
-    uint32_t probe_at_=0,max_source_=0,offset_=0,checked_=0,crc_=0xffffffffu,cancel_at_=0;
+    uint32_t probe_at_=0,max_source_=0,features_=0,offset_=0,checked_=0,crc_=0xffffffffu,cancel_at_=0;
     bool active_=false,reading_=false,verified_=false,owns_file_=false,cancelling_=false,cancel_timed_=false;
 };
 }

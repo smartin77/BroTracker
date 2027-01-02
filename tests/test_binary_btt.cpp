@@ -11,6 +11,9 @@
 #include "bringup/mod_source_download.h"
 #include "ui/mod_download.h"
 #include "workflow.h"
+#include "staging_client.h"
+#include "bringup/mod_import_staging.h"
+#include <map>
 
 #include <algorithm>
 #include <cstdlib>
@@ -993,6 +996,255 @@ struct ModLinkFixture {
     }
 };
 
+namespace Import = ModImport;
+struct StageScratch {
+    btt::Workspace workspace;
+    btt::Document document;
+    bool held=false;
+    bool Acquire(bool) {if(held)return false;held=true;return true;}
+    void Release() {REQUIRE(held);held=false;}
+    btt::Workspace& Work() {return workspace;}
+    btt::Document& Candidate() {return document;}
+};
+
+struct StageStorage {
+    enum class Fault { None, Collision, Create, Write, Sync, CloseWrite, Reopen, Read, Length, Crc, CloseRead };
+    std::map<std::string,std::shared_ptr<Memory>> private_files;
+    std::shared_ptr<Memory> file;
+    Id media{9};
+    uint64_t epoch=0;
+    uint32_t now=0;
+    unsigned creates=0, reads=0, writes=0, files_closed=0;
+    bool directory=false, writer=false, fenced=false, storage_pending=false, create_collision=false;
+    std::string path;
+    Fault fault=Fault::None;
+
+    uint64_t Epoch() const {return epoch;}
+    uint32_t Now() const {return now;}
+    Id Media() const {return media;}
+    void BindMedia(const Id&) {}
+    bool Fenced() const {return fenced;}
+    bool CreateCollision() const {return create_collision;}
+    void BeginStage(std::string_view,const Id&) {storage_pending=true;}
+    bool StageStep(uint8_t& flags,Import::Error& result) {
+        REQUIRE(storage_pending);
+        storage_pending=false;
+        if(fault==Fault::Collision || directory) {
+            flags=24;
+            result=Import::Error::Collision;
+        } else {
+            directory=true;
+            flags=14;
+            result=Import::Error::Ok;
+        }
+        return true;
+    }
+    void CancelStage() {storage_pending=false;}
+    void AssetPath(std::string_view name,unsigned index) {
+        if(!index)path=std::string(name)+".btt";
+        else if(index==Import::kReport)path="IMPORT.md";
+        else path="sample"+std::to_string(index)+".wav";
+    }
+    const char* Path() const {return path.c_str();}
+    bool Create(const char* name) {
+        ++creates;
+        REQUIRE(directory && !file && !fenced);
+        create_collision=private_files.count(name)!=0;
+        if(fault==Fault::Create || create_collision)return false;
+        file=private_files[name]=std::make_shared<Memory>();
+        writer=true;
+        return true;
+    }
+    bool Write(uint32_t at,const void* bytes,unsigned n) {
+        REQUIRE(file && writer && file->size()==at && n<=Bulk::kPayload);
+        ++writes;
+        const auto count=fault==Fault::Write?n-1:n;
+        file->resize(at+count);
+        REQUIRE(file->write(at,bytes,count)==count);
+        return count==n;
+    }
+    bool Sync() {return fault!=Fault::Sync;}
+    bool Close() {
+        if(fenced)return false;
+        if(file && fault==(writer?Fault::CloseWrite:Fault::CloseRead)) {
+            fenced=true;
+            return false;
+        }
+        if(file)++files_closed;
+        file.reset();
+        return true;
+    }
+    bool Reopen(const char* name,uint32_t& size) {
+        REQUIRE(!file);
+        if(fault==Fault::Reopen)return false;
+        file=private_files.at(name);
+        writer=false;
+        size=file->size()+(fault==Fault::Length);
+        return true;
+    }
+    bool Read(uint32_t at,void* out,unsigned n) {
+        REQUIRE(file && !writer && n<=Bulk::kPayload);
+        ++reads;
+        if(fault==Fault::Read || file->read(at,out,n)!=n)return false;
+        if(fault==Fault::Crc)static_cast<uint8_t*>(out)[n-1]^=1;
+        return true;
+    }
+    btt::ReaderOwner Pin() {return btt::ReaderOwner(file);}
+};
+
+struct StageLinkFixture {
+    struct Side final : BinaryBtt::Link::Application {
+        StageLinkFixture& owner;
+        bool device;
+        uint8_t scratch[Usb::kMaxPayload]{};
+        BinaryPattern::Packet packet{scratch};
+        Side(StageLinkFixture& parent,bool is_device):owner(parent),device(is_device){}
+        bool Receive(const Usb::Frame& frame) override {
+            if(!device){owner.client.Receive(owner.pair.host,frame);return true;}
+            if(packet.frame.message!=Usb::Message::Invalid)return false;
+            auto& peer=owner.pair.device;
+            BinaryStorage::Query query;
+            Import::Command command;
+            if(BinaryStorage::Admit(peer,frame,query)==Usb::Result::Accepted) {
+                if(query.operation==BinaryStorage::Operation::ModCaps && owner.features) {
+                    if(BinaryStorage::WriteModCaps(peer,packet,frame.request,frame.epoch,owner.features)) {
+                        owner.staging.Grant(frame.epoch,owner.features);
+                        owner.download_storage.advertised=true;
+                    }
+                }
+                peer.FinishStorage(frame.epoch,frame.request);
+            } else if(Import::ParseCommand(frame,command) && peer.AdmitStorage(frame)==Usb::Result::Accepted) {
+                auto status=owner.staging.Dispatch(command,frame.epoch,owner.storage.media,
+                    owner.admission,owner.pair.now);
+                if(command.operation==Import::kStatus) {
+                    ++owner.status_queries;
+                    if(owner.report_receiving && status.state==Import::State::Ready)
+                        status.state=Import::State::Receiving;
+                }
+                if(command.operation!=Import::kStatus || !owner.drop_status)
+                    REQUIRE(Import::WriteReply(peer,packet,frame.request,frame.epoch,command,status));
+                peer.FinishStorage(frame.epoch,frame.request);
+            }
+            return true;
+        }
+        bool Next(Usb::Frame& frame) override {frame=packet.frame;return frame.message!=Usb::Message::Invalid;}
+        void Queued(const Usb::Frame&) override {packet.frame={};}
+        void Disconnected() override {
+            packet.frame={};
+            if(device)owner.staging.Abort(Import::Error::Scope);
+        }
+    };
+
+    struct Router final : Endpoint {
+        StageLinkFixture& owner;
+        Endpoint* active=nullptr;
+        explicit Router(StageLinkFixture& fixture):owner(fixture){}
+        bool Open(const Descriptor& d,bool sender) override {
+            if(d.object==ModSource::kObject) {
+                auto& reservation=owner.staging.Owner();
+                if(!owner.staging.Granted(owner.storage.epoch) ||
+                   reservation.CheckSource(ModSource::ImportId(d.path),owner.storage.epoch,owner.storage.media)!=Import::Error::Ok)
+                    return false;
+                if(!owner.download.Open(d,sender))return false;
+                reservation.OpenSource();
+                active=&owner.download;
+                return true;
+            }
+            active=&owner.staging;
+            return active->Open(d,sender);
+        }
+        Descriptor Describe() const override {return active->Describe();}
+        bool Accepted(const Descriptor&) override {return false;}
+        int Source(uint32_t at,uint8_t* out,unsigned n) override {return active->Source(at,out,n);}
+        int Sink(uint32_t at,const uint8_t* in,unsigned n) override {return active->Sink(at,in,n);}
+        Outcome Verify(uint32_t n,uint32_t crc) override {return active->Verify(n,crc);}
+        bool CommitSupported() const override {return active->CommitSupported();}
+        Outcome Commit() override {return active->Commit();}
+        Outcome Cancel() override {
+            if(active!=&owner.download)return active->Cancel();
+            const auto outcome=active->Cancel();
+            owner.staging.Abort(Import::Error::Ok);
+            return outcome;
+        }
+        void Stop() override {++owner.stops;}
+        void Text(Bytes) override {}
+        void Finished(Outcome result) override {
+            if(active==&owner.download)
+                owner.staging.Owner().SourceFinished(owner.download.FinishRead() && result==Outcome::Ok,owner.pair.now);
+            else active->Finished(result);
+        }
+        void Abandoned() override {
+            if(active)active->Abandoned();
+            owner.staging.Abort(Import::Error::Scope);
+        }
+    };
+
+    uint32_t features=ModSource::kDownload|Import::kPublication;
+    Import::Error admission=Import::Error::Ok;
+    uint8_t next_id=1;
+    unsigned stops=0,status_queries=0;
+    bool drop_status=false,report_receiving=false;
+    StageStorage storage;
+    StageScratch scratch;
+    Import::Staging<StageStorage,StageScratch> staging{storage,scratch};
+    ModFixtureBackend download_storage;
+    ModSource::ImportDownload<ModFixtureBackend> download{download_storage};
+    mod_import::StagingClient client{[this]{return Id{next_id++};}};
+    Side host_app{*this,false}, device_app{*this,true};
+    Router router{*this};
+    Pair pair{&host_app,&device_app};
+    std::filesystem::path root=std::filesystem::temp_directory_path()/
+        ("bt-import-staging-"+std::to_string(std::random_device{}()));
+    Id import_id{92};
+
+    StageLinkFixture() {
+        pair.host_endpoint=&client;
+        pair.device_endpoint=&router;
+        storage.epoch=pair.device.ReadyEpoch();
+    }
+    ~StageLinkFixture(){
+        pair.a.Disconnect(client);
+        pair.b.Disconnect(router);
+        std::error_code error;
+        const auto& file=client.SourceFacts().file;
+        if(!file.empty()) {
+            std::filesystem::remove(file,error);
+            std::filesystem::remove(file.parent_path(),error);
+        }
+        std::filesystem::remove(root,error);
+    }
+    void Tick() {
+        storage.now=pair.now;
+        storage.epoch=pair.device.ReadyEpoch();
+        pair.Tick();
+        const auto stop=pair.b.PendingStop();
+        if(stop.request)pair.b.CompleteStop(stop,Usb::Result::Completed);
+        if(pair.b.Transfer().OperationPhase()==Phase::Retained)
+            staging.TransferFault(pair.b.Transfer().Failure());
+        staging.Service(storage.epoch,storage.media,pair.now,pair.b.Transfer().Active());
+        if(staging.CancelRequested() && pair.b.Cancel())staging.CancelSent();
+        client.Poll(pair.host,pair.a,host_app.packet,pair.now);
+    }
+    template<class Predicate> void Until(Predicate predicate) {
+        for(unsigned i=0;i<12000 && !predicate();++i)Tick();
+        REQUIRE(predicate());
+    }
+    bool Begin(std::string path) {
+        bool began=false;
+        for(unsigned i=0;i<2400 && !began;++i) {
+            Tick();
+            began=client.Begin(import_id,storage.media,"Fixture",path,root,pair.host);
+        }
+        return began;
+    }
+    void Ready() {
+        REQUIRE(Begin("Songs/Fixture.MOD"));
+        Until([&]{return client.Progress()==mod_import::StagingClient::Phase::ReadyObserved;});
+        CHECK(client.CompletedStaging());
+    }
+    Import::Status State() const {return const_cast<StageLinkFixture*>(this)->staging.Owner().Inspect(import_id,storage.media);}
+};
+
 std::string ModPath(unsigned length) {
     const std::string suffix="/Fixture.MOD";
     return std::string(length-suffix.size(),'D')+suffix;
@@ -1007,6 +1259,403 @@ std::vector<uint8_t> DescriptorBytes(uint16_t object, const std::string& selecto
     for(unsigned i=0;i<payload.size;++i)result[i]=payload.byte(payload.context,i);
     return result;
 }
+}
+
+TEST_CASE(ModImportStagingUsesScopedMaximumPathAndVerifiedSerialFiles) {
+    StageLinkFixture f;
+    const auto path=ModPath(255);
+    f.download_storage.expected_path="/"+path;
+    REQUIRE(f.Begin(path));
+    f.Until([&]{return f.pair.b.Transfer().Active() && f.storage.creates==1;});
+    f.pair.dp.stalled=true;
+    REQUIRE(f.pair.a.Stop());
+    f.Until([&]{return f.stops==1;});
+    CHECK(f.staging.Owner().Active());
+    CHECK_EQ(f.State().completed,0u);
+    f.pair.dp.stalled=false;
+    f.Until([&]{return f.client.Progress()==mod_import::StagingClient::Phase::ReadyObserved;});
+    CHECK(f.client.Error().empty());
+    CHECK_EQ(f.State().state,Import::State::Ready);
+    CHECK_EQ(f.State().completed,(uint64_t{1}<<32)|3);
+    CHECK_EQ(f.State().completed,f.State().expected);
+    CHECK_EQ(f.download_storage.closes,1u);
+    CHECK_EQ(f.client.SourceFacts().source,path);
+    CHECK_EQ(f.client.SourceFacts().raw_crc,FullCrc(f.download_storage.bytes));
+    CHECK_EQ(f.storage.private_files.size(),3u);
+    CHECK_EQ(f.storage.files_closed,6u);
+    CHECK_EQ(FullCrc(f.storage.private_files.at("Fixture.btt")->bytes),f.client.Declared().entries[0].crc);
+    CHECK_EQ(FullCrc(f.storage.private_files.at("sample1.wav")->bytes),f.client.Declared().entries[1].crc);
+    CHECK_EQ(FullCrc(f.storage.private_files.at("IMPORT.md")->bytes),f.client.Declared().entries[32].crc);
+    CHECK(!f.scratch.held);
+    CHECK(!f.storage.file);
+    f.client.RequestCancel();
+    f.Until([&]{return f.client.Progress()==mod_import::StagingClient::Phase::Aborted;});
+    CHECK_EQ(f.State().state,Import::State::Aborted);
+    CHECK_EQ(f.State().completed,f.State().expected);
+    CHECK_EQ(f.storage.private_files.size(),3u);
+    CHECK(f.client.CompletedStaging());
+}
+
+TEST_CASE(ModImportReadyObservationExpiresDespiteStatusPolling) {
+    using Client=mod_import::StagingClient;
+    StageLinkFixture f;
+    f.Ready();
+    const auto queries=f.status_queries;
+    for(unsigned i=0;i<32000 && f.client.Progress()==Client::Phase::ReadyObserved;++i)f.Tick();
+    CHECK_EQ(f.client.Progress(),Client::Phase::Failed);
+    CHECK_EQ(f.client.Status().state,Import::State::Aborted);
+    CHECK_EQ(f.client.Status().error,Import::Error::Timeout);
+    CHECK(f.status_queries>queries+1);
+    CHECK(f.client.CompletedStaging());
+}
+
+TEST_CASE(ModImportReadyObservationRevokedOnDisconnectAndSameBootReconnect) {
+    using Client=mod_import::StagingClient;
+    StageLinkFixture f;
+    f.Ready();
+    f.pair.a.Disconnect(f.client);
+    f.pair.b.Disconnect(f.router);
+    f.Tick();
+    CHECK_EQ(f.client.Progress(),Client::Phase::Failed);
+    CHECK_EQ(f.client.Status().state,Import::State::None);
+    CHECK(f.client.CompletedStaging());
+    f.pair.Connect(11);
+    f.client.RequestStatus();
+    f.Until([&]{return f.client.Status().state==Import::State::Aborted;});
+    CHECK_EQ(f.client.Progress(),Client::Phase::Failed);
+    CHECK_EQ(f.client.Status().completed,f.client.Status().expected);
+}
+
+TEST_CASE(ModImportReadyObservationRevokedOnDeviceResetBeforeNextClientPoll) {
+    using Client=mod_import::StagingClient;
+    StageLinkFixture f;
+    f.Ready();
+    f.pair.a.Disconnect(f.client);
+    f.pair.b.Disconnect(f.router);
+    f.pair.device=Usb::Device(Usb::BootId{2});
+    f.staging.Owner()=Import::Reservation{};
+    f.pair.Connect(12);
+    const auto queries=f.status_queries;
+    f.client.RequestStatus();
+    for(unsigned i=0;i<3000;++i)f.Tick();
+    CHECK_EQ(f.status_queries,queries);
+    CHECK_EQ(f.client.Progress(),Client::Phase::Failed);
+    CHECK_EQ(f.client.Status().state,Import::State::None);
+    CHECK(f.client.CompletedStaging());
+}
+
+TEST_CASE(ModImportReadyObservationRevokedByMediaChangeBetweenPolls) {
+    using Client=mod_import::StagingClient;
+    StageLinkFixture f;
+    f.Ready();
+    const auto previous=f.storage.media;
+    Import::Command query{Import::kStatus,0,f.import_id};
+    const auto reply=f.staging.Dispatch(query,f.storage.epoch,Id{10},Import::Error::Ok,f.pair.now);
+    CHECK_EQ(reply.state,Import::State::None);
+    CHECK_EQ(f.staging.Owner().Inspect(f.import_id,previous).error,Import::Error::Media);
+    CHECK_EQ(f.State().state,Import::State::Aborted);
+    f.client.RequestStatus();
+    f.Until([&]{return f.client.Progress()==Client::Phase::Failed;});
+    CHECK(f.client.CompletedStaging());
+}
+
+TEST_CASE(ModImportReadyObservationRevokedByNonReadyOrMissingStatus) {
+    using Client=mod_import::StagingClient;
+    for(bool drop:{false,true}) {
+        StageLinkFixture f;
+        f.Ready();
+        f.drop_status=drop;
+        f.report_receiving=!drop;
+        f.Until([&]{return f.client.Progress()==Client::Phase::Failed;});
+        CHECK_EQ(f.client.Status().state,drop?Import::State::None:Import::State::Receiving);
+        CHECK(f.client.CompletedStaging());
+        CHECK_EQ(f.State().state,Import::State::Ready);
+    }
+}
+
+TEST_CASE(ModImportStagingPreservesDownloadOnlyAndUnknownPeers) {
+    for(const auto features:{0u,ModSource::kDownload}) {
+        StageLinkFixture f;
+        f.features=features;
+        CHECK(!f.Begin("Songs/Fixture.MOD"));
+        CHECK_EQ(f.State().state,Import::State::None);
+        CHECK(!f.storage.directory);
+    }
+    StageLinkFixture f;
+    CHECK(!f.Begin(ModPath(256)));
+}
+
+TEST_CASE(ModImportReservationFencesSourceAndExpiryAndKeepsManifestImmutable) {
+    Import::Reservation owner;
+    const Id id{1}, other{2}, media{3};
+    constexpr uint64_t epoch=4;
+    CHECK_EQ(owner.Begin(id,media,"Mix_1",epoch,10),Import::Error::Ok);
+    CHECK_EQ(owner.Begin(other,media,"Mix_2",epoch,10),Import::Error::Busy);
+    uint8_t bytes[Import::kManifestBytes]{};
+    Import::Put(bytes,32,4);
+    Import::Put(bytes+Import::kReport*8,1,4);
+    CHECK_EQ(owner.Declare(id,epoch,media,{bytes,sizeof(bytes)},11),Import::Error::Scope);
+    CHECK_EQ(owner.CheckSource(other,epoch,media),Import::Error::Scope);
+    CHECK_EQ(owner.CheckSource(id,epoch+1,media),Import::Error::Scope);
+    CHECK_EQ(owner.CheckSource(id,epoch,other),Import::Error::Media);
+    CHECK_EQ(owner.CheckSource(id,epoch,media),Import::Error::Ok);
+    owner.OpenSource();
+    CHECK_EQ(owner.Declare(id,epoch,media,{bytes,sizeof(bytes)},11),Import::Error::Busy);
+    owner.SourceFinished(true,20);
+    CHECK_EQ(owner.CheckSource(id,epoch,media),Import::Error::Scope);
+    CHECK_EQ(owner.Declare(id,epoch,media,{bytes,sizeof(bytes)},21),Import::Error::Ok);
+    const auto crc=owner.Inspect(id,media).declaration_crc;
+    owner.Staged(Import::Error::Ok,14,30);
+    bytes[0]=33;
+    CHECK_EQ(owner.Declare(id,epoch,media,{bytes,sizeof(bytes)},31),Import::Error::Manifest);
+    CHECK_EQ(owner.Inspect(id,media).declaration_crc,crc);
+    CHECK_EQ(owner.Declared().entries[0].length,32u);
+    uint8_t selector[Import::kSelectorBytes]{1,1,1};
+    Descriptor asset;
+    asset.object=Import::kAssetObject;
+    asset.path={selector,sizeof(selector)};
+    asset.total=46;
+    CHECK_EQ(owner.CheckAsset(asset,epoch,media),Import::Error::Asset);
+    selector[0]=selector[1]=0;
+    asset.total=32;
+    CHECK_EQ(owner.CheckAsset(asset,epoch,media),Import::Error::Ok);
+    owner.OpenAsset(0);
+    owner.AssetFinished(30);
+    CHECK_EQ(owner.CheckAsset(asset,epoch,media),Import::Error::Asset);
+    CHECK_EQ(owner.Inspect(id,other).state,Import::State::None);
+    CHECK_EQ(owner.Fence(epoch,other,31),Import::Error::Media);
+    CHECK_EQ(owner.Fence(epoch+1,media,31),Import::Error::Scope);
+    CHECK_EQ(owner.Fence(epoch,media,30029),Import::Error::Ok);
+    CHECK_EQ(owner.Inspect(id,media).state,Import::State::Receiving);
+    CHECK_EQ(owner.Fence(epoch,media,30030),Import::Error::Timeout);
+    owner.Abort(Import::Error::Timeout);
+    CHECK_EQ(owner.Inspect(id,media).state,Import::State::Aborted);
+    CHECK_EQ(owner.Inspect(id,media).error,Import::Error::Timeout);
+}
+
+TEST_CASE(ModImportManifestLimitsAndPrivateNamespace) {
+    Import::Manifest manifest;
+    uint64_t mask=0;
+    manifest.entries[0].length=Import::kMaxBtt;
+    manifest.entries[32].length=Import::kMaxReport;
+    for(unsigned i=1;i<32;++i)manifest.entries[i].length=Import::kMaxWav;
+    CHECK_EQ(manifest.Check(mask),Import::Error::Ok);
+    CHECK_EQ(mask,Import::kEntryMask);
+    manifest.entries[31].length++;
+    CHECK_EQ(manifest.Check(mask),Import::Error::Capacity);
+    manifest.entries[31]={0,1};
+    CHECK_EQ(manifest.Check(mask),Import::Error::Manifest);
+    manifest.entries[31]={};
+    manifest.entries[32]={};
+    CHECK_EQ(manifest.Check(mask),Import::Error::Missing);
+    for(const auto invalid:{"BTIMPORT","bTImport","CON","com6","_Name","A/B","A..B","FoO~1","Name "})
+        CHECK(!Import::DestinationValid(invalid));
+    CHECK(Import::DestinationValid(std::string(63,'A')));
+    CHECK(!Import::DestinationValid(std::string(64,'A')));
+    CHECK(!ValidSamplePath("BROTRACKER/btimport/id/sample1.wav"));
+    CHECK(!ValidWavDirectory("/brotracker/BTIMPORT"));
+    CHECK(!ValidSamplePath("BROTRA~1/BTIMPORT/id/sample1.wav"));
+    CHECK(!ValidBttTarget("BroTracker/BTIMPORT/id/tune.btt"));
+    CHECK(PrivateImportEntry("/BROTRACKER","btimport"));
+    CHECK(ValidSamplePath("Samples/BTIMPORT/sample1.wav"));
+}
+
+TEST_CASE(ModImportStorageFailuresRetainPrivateEvidenceWithoutCompletion) {
+    using F=StageStorage::Fault;
+    const std::pair<F,Import::Error> cases[]{
+        {F::Collision,Import::Error::Collision},{F::Create,Import::Error::Io},{F::Write,Import::Error::Io},
+        {F::Sync,Import::Error::Io},{F::CloseWrite,Import::Error::Uncertain},{F::Reopen,Import::Error::Io},
+        {F::Read,Import::Error::Io},{F::Length,Import::Error::Integrity},{F::Crc,Import::Error::Integrity},
+        {F::CloseRead,Import::Error::Uncertain}
+    };
+    for(const auto& failure:cases) {
+        StageLinkFixture f;
+        f.storage.fault=failure.first;
+        REQUIRE(f.Begin("Songs/Fixture.MOD"));
+        f.Until([&]{return f.State().state==Import::State::Failed;});
+        CHECK_EQ(f.State().error,failure.second);
+        CHECK_EQ(f.State().completed,0u);
+        CHECK_EQ(f.storage.fenced,failure.second==Import::Error::Uncertain);
+        CHECK(!f.scratch.held);
+        if(failure.first==F::Collision)CHECK(!f.storage.directory);
+        else CHECK(f.storage.directory);
+        if(failure.first!=F::Collision && failure.first!=F::Create)CHECK_EQ(f.storage.private_files.size(),1u);
+    }
+}
+
+TEST_CASE(ModImportActiveFileCancelAndDisconnectNeverReplay) {
+    for(bool disconnect:{false,true}) {
+        StageLinkFixture f;
+        REQUIRE(f.Begin("Songs/Fixture.MOD"));
+        f.Until([&]{return f.storage.writes>0 && f.pair.b.Transfer().Active();});
+        if(disconnect) {
+            f.pair.a.Disconnect(f.client);
+            f.pair.b.Disconnect(f.router);
+        } else f.client.RequestCancel();
+        f.Until([&]{return f.State().state==Import::State::Aborted;});
+        CHECK_EQ(f.State().completed,0u);
+        CHECK_EQ(f.storage.creates,1u);
+        CHECK_EQ(f.storage.private_files.size(),1u);
+        CHECK(!f.storage.file);
+        CHECK(!f.scratch.held);
+    }
+}
+
+TEST_CASE(ModImportLostFileResultIsQueryableAndNeverReplayed) {
+    StageLinkFixture f;
+    REQUIRE(f.Begin("Songs/Fixture.MOD"));
+    f.Until([&]{return f.State().completed==1;});
+    REQUIRE(f.pair.a.Transfer().OperationPhase()==Phase::AwaitResult);
+    REQUIRE(!f.pair.ba.bytes.empty());
+    f.pair.ba.bytes.clear();
+    f.client.RequestStatus();
+    f.Until([&]{return f.client.Status().completed==1;});
+    CHECK_EQ(f.client.Status().state,Import::State::Receiving);
+    f.pair.now+=15100;
+    f.Until([&]{return f.client.Progress()==mod_import::StagingClient::Phase::Failed;});
+    CHECK_EQ(f.storage.creates,1u);
+    CHECK_EQ(f.State().completed,1u);
+    CHECK(f.storage.directory);
+    CHECK(f.State().state!=Import::State::Ready);
+}
+
+TEST_CASE(ModImportMediaChangeAbortsActiveTransfer) {
+    StageLinkFixture f;
+    REQUIRE(f.Begin("Songs/Fixture.MOD"));
+    f.Until([&]{return f.storage.writes>0 && f.pair.b.Transfer().Active();});
+    const auto previous=f.storage.media;
+    f.storage.media={10};
+    f.Tick();
+    const auto retained=f.staging.Owner().Inspect(f.import_id,previous);
+    CHECK_EQ(retained.state,Import::State::Aborted);
+    CHECK_EQ(retained.error,Import::Error::Media);
+    CHECK_EQ(retained.completed,0u);
+    CHECK_EQ(f.State().state,Import::State::None);
+    CHECK(!f.storage.file);
+    CHECK(!f.scratch.held);
+}
+
+TEST_CASE(ModImportAbortWaitsForAdmittedFileCommit) {
+    StageLinkFixture f;
+    REQUIRE(f.Begin("Songs/Fixture.MOD"));
+    f.Until([&]{return f.pair.a.Transfer().OperationPhase()==Phase::AwaitResult;});
+    f.pair.dp.stalled=true;
+    f.Until([&]{return f.pair.b.Transfer().OperationPhase()==Phase::AwaitResult;});
+    Import::Command abort{Import::kAbort,0,f.import_id};
+    const auto accepted=f.staging.Dispatch(abort,f.storage.epoch,f.storage.media,Import::Error::Ok,f.pair.now);
+    CHECK_EQ(accepted.state,Import::State::Receiving);
+    CHECK(f.staging.CancelRequested());
+    CHECK_EQ(accepted.completed,0u);
+    f.pair.dp.stalled=false;
+    f.Until([&]{return f.State().state==Import::State::Aborted;});
+    CHECK_EQ(f.State().completed,1u);
+    CHECK_EQ(f.storage.private_files.size(),1u);
+}
+
+TEST_CASE(ModImportAssetRejectsExistingFileAndIncorrectBttReferences) {
+    {
+        StageLinkFixture f;
+        REQUIRE(f.Begin("Songs/Fixture.MOD"));
+        f.Until([&]{return f.State().state==Import::State::Receiving;});
+        auto prior=RawObject(30);
+        f.storage.private_files["Fixture.btt"]=prior;
+        f.Until([&]{return f.State().state==Import::State::Failed;});
+        CHECK_EQ(f.State().error,Import::Error::Collision);
+        CHECK_EQ(f.State().completed,0u);
+        CHECK(f.storage.private_files.at("Fixture.btt")==prior);
+        CHECK_EQ(prior->size(),30u);
+    }
+
+    StageStorage storage;
+    StageScratch scratch;
+    Import::Staging<StageStorage,StageScratch> staging(storage,scratch);
+    storage.epoch=5;
+    staging.Grant(storage.epoch,ModSource::kDownload|Import::kPublication);
+    Import::Command command{Import::kBegin,0,Id{1},storage.media,"Fixture"};
+    CHECK_EQ(staging.Dispatch(command,storage.epoch,storage.media,Import::Error::Ok,0).state,Import::State::Declaring);
+    staging.Owner().OpenSource();
+    staging.Owner().SourceFinished(true,1);
+    auto btt=std::make_shared<Memory>();
+    btt::Pattern pattern;
+    pattern.Clear(32,8);
+    pattern.ready=true;
+    const btt::NewPattern definition{1,&pattern};
+    const uint32_t order=1;
+    const btt::NewSample sample{1,"BroTracker/Elsewhere/sample1.wav"};
+    btt::NewTune tune;
+    tune.identity[0]=1;
+    tune.orders=&order;
+    tune.order_count=1;
+    tune.patterns=&definition;
+    tune.pattern_count=1;
+    tune.samples=&sample;
+    tune.sample_count=1;
+    REQUIRE(btt::WriteTune(*btt,tune)==btt::Result::Ok);
+    uint8_t bytes[Import::kManifestBytes]{};
+    Import::Put(bytes,btt->size(),4);
+    Import::Put(bytes+4,FullCrc(btt->bytes),4);
+    Import::Put(bytes+8,46,4);
+    Import::Put(bytes+32*8,1,4);
+    const auto embedded=Import::Read32(btt->bytes.data()+20);
+    Import::Put(bytes+33*8,embedded,4);
+    command.operation=Import::kDeclare;
+    command.name={};
+    command.declaration={bytes,sizeof(bytes)};
+    CHECK_EQ(staging.Dispatch(command,storage.epoch,storage.media,Import::Error::Ok,2).error,Import::Error::Ok);
+    staging.Service(storage.epoch,storage.media,3,false);
+    storage.now=3;
+    uint8_t selector[Import::kSelectorBytes]{0,0,1};
+    Descriptor descriptor;
+    descriptor.object=Import::kAssetObject;
+    descriptor.path={selector,sizeof(selector)};
+    descriptor.total=btt->size();
+    descriptor.raw_crc=FullCrc(btt->bytes);
+    descriptor.btt_crc=embedded;
+    REQUIRE(staging.Open(descriptor,false));
+    for(unsigned at=0;at<descriptor.total;) {
+        const auto n=std::min<unsigned>(kPayload,descriptor.total-at);
+        REQUIRE(staging.Sink(at,btt->bytes.data()+at,n)==int(n));
+        at+=n;
+    }
+    Outcome result=Outcome::Pending;
+    for(unsigned i=0;i<200 && result==Outcome::Pending;++i)
+        result=staging.Verify(descriptor.total,descriptor.raw_crc);
+    CHECK_EQ(result,Outcome::Failed);
+    CHECK_EQ(staging.Owner().Inspect(command.id,storage.media).error,Import::Error::Reference);
+    CHECK(!scratch.held);
+}
+
+TEST_CASE(ModImportTypedReportAndWaveValidation) {
+    const uint8_t prefix[]{'a',0xf4,0x8f};
+    const uint8_t suffix[]{0xbf,0xbf,'\n'};
+    Import::ReportUtf8 text;
+    CHECK(text.Feed(prefix,sizeof(prefix)));
+    CHECK(!text.Complete());
+    CHECK(text.Feed(suffix,sizeof(suffix)));
+    CHECK(text.Complete());
+    for(const auto bad:std::vector<std::vector<uint8_t>>{{0},{0x80},{0xc0,0x80},
+            {0xe0,0x9f,0xbf},{0xed,0xa0,0x80},{0xf4,0x90,0x80,0x80}}) {
+        text={};
+        CHECK(!text.Feed(bad.data(),unsigned(bad.size())));
+    }
+    uint8_t wave[46]{};
+    std::memcpy(wave,"RIFF",4);
+    Import::Put(wave+4,38,4);
+    std::memcpy(wave+8,"WAVEfmt ",8);
+    Import::Put(wave+16,16,4);
+    Import::Put(wave+20,1,2);
+    Import::Put(wave+22,1,2);
+    Import::Put(wave+24,8363,4);
+    Import::Put(wave+28,8363,4);
+    Import::Put(wave+32,1,2);
+    Import::Put(wave+34,8,2);
+    std::memcpy(wave+36,"data",4);
+    Import::Put(wave+40,2,4);
+    CHECK(Import::CheckWaveHeader(wave,sizeof(wave),sizeof(wave)));
+    CHECK(!Import::CheckWaveHeader(wave,43,sizeof(wave)));
+    CHECK(!Import::CheckWaveHeader(wave,sizeof(wave),48));
+    ++wave[24];
+    CHECK(!Import::CheckWaveHeader(wave,sizeof(wave),sizeof(wave)));
 }
 
 TEST_CASE(ModDownloadPathBoundariesOnSharedWire) {

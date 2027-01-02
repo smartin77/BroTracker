@@ -83,8 +83,7 @@ public:
     }
     bool Write(uint32_t at,const uint8_t* p,unsigned n) {
         if(uncertain_ || refs_ || at!=bytes_ || !n || n>512 || at>1048576 || n>1048576-at)return false;
-        prototype::FsBackend::Lease lease(true,true);
-        if(!lease || !file_.isOpen() || !file_.seekSet(base_+at) || file_.write(p,n)!=n || file_.getError())return false;
+        if(!backend_.WriteChunk(file_,base_+at,p,n))return false;
         bytes_+=n;return true;
     }
     bool Seal() {

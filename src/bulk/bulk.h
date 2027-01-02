@@ -131,6 +131,7 @@ class Pump {
     uint8_t text_pause_=0;
     static constexpr uint8_t kPeerError=4;
     uint8_t recovery_=0; // Cancellation, commit barrier, and checked peer failure.
+    Fault failure_{};
     bool Queue(Kind,const Id&,uint16_t,uint32_t=0,uint32_t=0,Bytes={});
     bool Status(Kind,const Id&,uint16_t,uint32_t);
     void Fail(Fault,uint32_t);
@@ -174,6 +175,7 @@ public:
     Mode LinkMode()const noexcept{return mode_;}
     Phase OperationPhase()const noexcept{return phase_;}
     bool PeerError()const noexcept{return (recovery_&kPeerError)!=0;}
+    Fault Failure()const noexcept{return failure_;}
     bool Active()const noexcept{return phase_!=Phase::Idle;}
     const Id& Operation()const noexcept{return id_;}
     const Id& LinkIdentity()const noexcept{return link_;}

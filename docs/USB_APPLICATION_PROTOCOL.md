@@ -391,9 +391,76 @@ candidate and releases the handle when close succeeds. An uncertain device
 close fences ownership until reset. A retry is an explicit new transfer from
 offset zero. STOP retains its existing priority slot.
 
-The approved publication design is future work. Scope 1, object 5,
-selectors 24 through 28, destination publication, and BTX Load/Save
-integration remain outside this capability.
+### Private MOD import staging
+
+Step 9C.3a implements private staging for the SD-sourced MOD profile. The
+production CAPS reply still advertises bit 0 (read-only download). The
+staging transaction requires a validated bit 0 and bit 1 CAPS reply on
+the current connection. Native harnesses exercise that contract with
+synthetic media and capabilities. Production bit 1 remains disabled
+pending directory publication and reconciliation in Step 9C.3b.
+
+The staging profile uses the existing seven-byte StorageCommand prefix.
+The cursor and flags are zero. Only BEGIN uses the name field, which is an
+ASCII Tune basename of 1–63 bytes matching `[A-Za-z0-9][A-Za-z0-9_-]{0,62}`.
+
+| Selector | Body after the prefix and any name | Request bytes |
+|---|---|---:|
+| 24 BEGIN | Import ID[16], mode u8 (0), card CID[16] | 40 + name length |
+| 25 DECLARE | Import ID[16], 33 entries of length u32 and raw CRC u32, embedded BTT CRC u32 | 291 |
+| 27 ABORT | Import ID[16] | 23 |
+| 28 STATUS | Import ID[16] | 23 |
+
+Replies use selector u8, layout u8 (1), state u8, error u8, flags u8,
+failing entry u8 (255 if absent), reserved u16, echoed import ID[16],
+completed and expected masks (u64 each), declaration CRC u32 and zero
+detail u32. The declaration CRC covers the 268 bytes after the import ID.
+Flags report known and present facts for the private and final directories
+in bits 1–4. The rename-attempted bit remains zero in 9C.3a. Staging uses
+states None (0), Declaring (1), Receiving (2), Ready (3), Aborted (6) and
+Failed (7).
+
+| Error | Meaning |
+|---:|---|
+| 0–3 | OK, Busy, transport not Stopped, invalid or reserved path |
+| 4–9 | Malformed manifest, collision, capacity, unknown or stale scope, wrong asset, missing asset |
+| 10–13 | Storage I/O, length or CRC mismatch, typed validation, BTT reference mismatch |
+| 14–18 | Too late, uncertain storage outcome, unsupported, timeout, media change |
+
+One reservation pins stopped admission, connection identity and current
+media through the source and asset transfers. STATUS uses fresh request
+IDs and has no effect on the 30-second idle expiry. Bulk CANCEL settles
+any current file transfer before the reservation is released. The current
+boot can report the latest retained outcome for the matching ID and CID.
+Failures, cancellation and expiry retain private files for inspection.
+Priority STOP uses its independent lane.
+
+Object 4 scope 1 inserts the 16-byte import ID after the scope byte.
+The path limit is still 255 bytes. Maximum selector, OPEN and ACCEPT
+lengths are 272, 329 and 316 bytes. The device requires the same live
+BEGIN and successful source VERIFIED settlement before DECLARE.
+
+Object 5 uses direction 1 and the 18-byte selector `kind, slot, import
+ID[16]`. The fixed pairs are BTT (0,0), WAV (1,1–31) and report (2,0).
+OPEN and ACCEPT carry 75 and 62 payload bytes. OPEN supplies declared
+length and raw CRC, plus the embedded BTT CRC for BTT only. Revision and
+base fields are zero. The same 512-byte DATA blocks, 2,048-byte credit
+window and 36-byte RESULT, ERROR and STATUS records apply. Each file
+undergoes checked close, reopen, stored-byte CRC and typed validation
+before VERIFIED. Per-file COMMIT and RESULT record the completed bit.
+Ready means every declared file completed in the private directory.
+The staged files and limits are specified in the [file format
+reference](FILE_FORMATS.md#private-mod-import-assets).
+
+The host staging client records completion separately from its latest
+Ready observation. It refreshes the observation with STATUS on the
+admitting connection. A non-Ready, failed or unconfirmed reply retires
+that observation. Connection loss and a device reset also retire it.
+Same-boot reconnect can inspect retained facts. A different boot cannot
+confirm those facts. The device retires a Ready reservation when a status
+request observes the idle deadline or a changed media identity, including
+between foreground media polls. The device remains the authority for
+admitting any future directory mutation.
 
 ## Session ownership and recovery
 

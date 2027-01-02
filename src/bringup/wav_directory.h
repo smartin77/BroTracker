@@ -92,7 +92,9 @@ template<class Backend> WavDirectoryResult ReadWavBrowsePage(Backend& b,const Wa
                 char name[257]{};bool end=false,is_directory=false;
                 if(!b.NextDirectoryEntry(directory,page.next,name,sizeof(name),end,is_directory)){result=WavDirectoryResult::ReadError;break;}
                 if(end){page.done=true;break;}++page.scanned;
-                if((request.version<3 && std::strlen(name)>63) || !WavEntryName(name) || (!is_directory && request.version!=9 && !(request.version>=3?WavFilename(name):CompatibleWavName(name))))continue;
+                if((request.version<3 && std::strlen(name)>63) || !WavEntryName(name) ||
+                   PrivateImportEntry(directory,name) ||
+                   (!is_directory && request.version!=9 && !(request.version>=3?WavFilename(name):CompatibleWavName(name))))continue;
                 auto& entry=page.entries[page.count++];std::strcpy(entry.name,name);entry.kind=is_directory?WavEntryKind::Directory:WavEntryKind::File;
                 if(!is_directory && request.version>=3 && request.version!=9) {
                     entry.facts=b.ReadWavFacts(directory,name);

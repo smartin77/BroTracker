@@ -6,11 +6,13 @@ namespace BroTracker::ModSource {
 struct StandaloneDownloadPolicy {
     static constexpr auto kObject = ModSource::kObject;
     static constexpr auto kMaxFileBytes = ModSource::kMaxBytes;
-    static constexpr auto kMaxSelectorBytes = ModSource::kMaxSelectorBytes;
+    static constexpr auto kMaxSelectorBytes = ModSource::kMaxStandaloneSelectorBytes;
     static constexpr unsigned kPathOffset = 1;
+    static unsigned PathStart(Bulk::Bytes) {return kPathOffset;}
 
     static bool Accepts(const Bulk::Descriptor& descriptor) {
-        return DescriptorValid(descriptor, true);
+        return DescriptorValid(descriptor, true) &&
+            PathOffset(descriptor.path)==kPathOffset;
     }
 
 #if defined(__IMXRT1062__) && defined(__GNUC__)
@@ -23,6 +25,17 @@ struct StandaloneDownloadPolicy {
     }
 };
 
+struct ImportDownloadPolicy : StandaloneDownloadPolicy {
+    static constexpr auto kMaxSelectorBytes = ModSource::kMaxSelectorBytes;
+    static unsigned PathStart(Bulk::Bytes selector) {return PathOffset(selector);}
+    static bool Accepts(const Bulk::Descriptor& descriptor) {
+        return DescriptorValid(descriptor,true);
+    }
+};
+
 template<class Backend>
 using Download = Bulk::FileDownload<Backend, StandaloneDownloadPolicy>;
+
+template<class Backend>
+using ImportDownload = Bulk::FileDownload<Backend, ImportDownloadPolicy>;
 }

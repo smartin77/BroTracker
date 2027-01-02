@@ -38,7 +38,18 @@ returns a prepared import with the validated native candidate, WAV bytes,
 diagnostics and source counts. Failed preparation preserves the caller's
 previous result. `PublishImport` writes the prepared files to a new local
 directory. Both return a failure category and a message suitable for display.
-BTX Load/Save integration and Teensy SD publication are future work.
+The [staging client](staging_client.h) uses the verified, reservation-bound
+SD download as input to `PrepareImport`. It submits the prepared bytes
+serially and checks the manifest status through Ready. The client
+retains the source path and CRC, import ID, CID, destination and manifest.
+The native binary-link harness exercises it. Production CAPS currently
+enable standalone download. SD publication and BTX Load/Save integration
+remain pending. [Staging contract](../../docs/USB_APPLICATION_PROTOCOL.md#private-mod-import-staging)
+
+`CompletedStaging()` records a successful observation for the client
+instance. `ReadyObserved` is the latest checked STATUS on the admitting
+connection. Missing or contradictory status and connection loss retire
+the observation. Same-boot inspection can still retrieve retained facts.
 
 Each 64-row MOD Pattern produces two independent 32-row Patterns, including
 empty and identical halves. For source index `p` and `N` source Patterns,

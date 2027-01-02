@@ -136,6 +136,7 @@ private:
     bool playback_blocked_=false,session_recognized_=false;
     Document document_;
     Workspace work_;
+    bool import_scratch_=false;
     // Only one is live: load decoding or synchronous Save comparison. Neither
     // is an active playback buffer. All comparison pins are released by Run.
     union ScratchBuffers {
@@ -209,6 +210,20 @@ private:
     void UseComparison() noexcept;
     BTT_FLASHMEM("edit_snapshot") bool SnapshotEdits() noexcept;
 public:
+    // Private import holds its own stopped admission reservation. Busy also
+    // guards native callers during the shorter readback/validation lifetime.
+    bool BorrowImportScratch() noexcept {
+        if(Busy() || UploadOwned() || ExportActive() || SaveRecoveryPending() ||
+           PrivateCleanupPending() || document_.backing)return false;
+        import_scratch_=true;
+        return true;
+    }
+    Workspace& ImportWork() noexcept {return work_;}
+    Document& ImportCandidate() noexcept {return document_;}
+    void ReleaseImportScratch() noexcept {
+        ReleaseDocument();
+        import_scratch_=false;
+    }
     // Backend coordinator operation only: no wire command or new production
     // naming. Destination remains an exact generated private backing name in
     // this slice. Begin gates acquisition before detaching its completed owners.
@@ -291,7 +306,7 @@ public:
         const RealtimePattern& published,const RealtimePattern& working,uint32_t published_tempo,
         const PatternBringUpStatus&,const InstrumentDefinitions&,const VariableRateSampleBindings&,
         uint32_t& digest, bool verify_working = false) const noexcept;
-    bool Busy() const noexcept {return BackingRelocationActive() || TargetActive() ||
+    bool Busy() const noexcept {return import_scratch_ || BackingRelocationActive() || TargetActive() ||
 #ifdef BTT_WORKING_FILES
         private_scanning_ ||
 #endif

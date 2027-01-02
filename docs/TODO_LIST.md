@@ -173,7 +173,11 @@ and ownership workflows. Deploy matching artifacts.
    corrected boundary, repeat Joes04 transfers, host conversion, active
    cancellation and disconnect recovery, priority STOP and storage arbitration.
    exFAT and a complete 8 MiB physical transfer remain deferred.
-   SD publication and BTX Load/Save integration remain pending.
+   **Step 9C.3a implements private staging.** Native harnesses cover the
+   scoped source, immutable manifest and per-file settlement. Production
+   publication capability stays disabled. Physical staging qualification,
+   directory promotion and reconciliation, and BTX Load/Save integration
+   remain pending. [Staging protocol](USB_APPLICATION_PROTOCOL.md#private-mod-import-staging)
    BTX-local storage browsing, offline native editing and saving, and
    deployment of native content with dependencies are future work under
    the [BTX and Teensy storage policy](ARCHITECTURE_DECISIONS.md#btx-local-storage-and-teensy-sd).
@@ -295,6 +299,10 @@ approximations and unsupported features. [Tool and limits](../tools/mod_import/R
 
 * [x] Step 9B: share host-local preparation and Tune-directory publication
   between the CLI and future BTX callers.
+* [x] Step 9C.3a: implement and exercise stopped private staging in native
+  harnesses, with publication capability disabled in production.
+* [ ] Step 9C.3b: implement directory promotion and reconciliation, and
+  qualify publication and private staging on physical media.
 * [ ] Integrate MOD import into BTX Load/Save after deciding how to obtain MOD
   bytes and publish verified assets on Teensy SD. Preserve native loading,
   editing and Save As with the current SD-relative Sample paths.

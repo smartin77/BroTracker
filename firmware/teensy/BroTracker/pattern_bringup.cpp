@@ -43,6 +43,8 @@ extern volatile uint8_t usb_configuration;
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
 #include "bulk/binary_btt.h"
 #include "bringup/mod_source_download.h"
+#include "bringup/mod_import_staging.h"
+#include "sd_import_staging.h"
 #include "bringup/binary_transport.h"
 #include <new>
 #include "../../../tools/btt/bulk_download.h"
@@ -400,8 +402,10 @@ namespace
 #endif
     std::uint32_t g_last_position_ms = 0;
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-    bool BulkSettled();
+    bool BulkSettled(bool import_source=false);
     bool BttIdle();
+    const char* BttIdleBlock(bool import_source=false);
+    void AbortImportOnDisconnect();
 #if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
     void CompleteBinaryRecoveryFailure();
 #endif
@@ -447,6 +451,7 @@ namespace
         }
         void Queued(const BinaryUsb::Frame&) override { packet.frame = {}; }
         void Disconnected() override {
+            AbortImportOnDisconnect();
             stop = {};
             transport = {};
             packet.frame = {};
@@ -462,6 +467,7 @@ namespace
         }
         void Service(uint32_t now);
         void Dispatch(const BinaryUsb::Frame& frame, uint32_t now);
+        bool ImportCommand(const BinaryUsb::Frame& frame, uint32_t now);
         void Storage(const BinaryUsb::Frame& frame, uint32_t now);
         void Pattern(const BinaryUsb::Frame& frame, uint32_t now);
         void Instrument(const BinaryUsb::Frame& frame, uint32_t now);
@@ -568,11 +574,24 @@ namespace
     } g_upload_storage;
     btt::VerifiedBttUpload g_upload(g_upload_storage);
 
+    uint64_t ImportEpoch() {return g_binary_device?g_binary_device->ReadyEpoch():0;}
+    struct ImportScratch {
+        bool Acquire(bool) {return g_btt_load.BorrowImportScratch();}
+        void Release() {g_btt_load.ReleaseImportScratch();}
+        btt::Workspace& Work() {return g_btt_load.ImportWork();}
+        btt::Document& Candidate() {return g_btt_load.ImportCandidate();}
+    } g_import_scratch;
+    // Both import directions borrow the same physical handle. The binary
+    // transfer slot and the import reservation exclude overlapping OPENs.
+    FsFile g_import_file;
+    ModImport::SdStaging g_import_storage(g_storage_backend.ready,ImportEpoch,g_import_file);
+    ModImport::Staging<ModImport::SdStaging,ImportScratch> g_import(g_import_storage,g_import_scratch);
+    FLASHMEM void AbortImportOnDisconnect() {g_import.Abort(ModImport::Error::Scope);}
+
     struct ModStorage {
-        FsFile file;
         cid_t cid{};
         uint64_t cap_epoch=0;
-        bool held=false, close_uncertain=false;
+        bool held=false, close_uncertain=false, scoped=false;
 
         bool Owned() const {return held;}
         FLASHMEM bool Ready() const {
@@ -580,43 +599,71 @@ namespace
                 g_protocol_connected && !ContextProtected() && !g_binary_link->PendingStop().request &&
                 !g_binary_application.transport.Pending() &&
                 g_binary_application.waveform.Transfer().Pull().pending==WaveformPull::Reply::None &&
-                BulkSettled() && BttIdle();
+                BulkSettled(scoped) && !BttIdleBlock(scoped);
         }
         FLASHMEM Bulk::Fault Open(const char* path,uint64_t& bytes) {
             if(!SdAccess::AcquireRead())return Bulk::Fault::Conflict;
             held=true;
             auto* card=SD.sdfs.card();
-            if(!card || card->errorCode() || !card->readCID(&cid) || !file.open(path,O_RDONLY))return Bulk::Fault::Io;
+            if(!card || card->errorCode() || !card->readCID(&cid))return Bulk::Fault::Io;
+            if(scoped && std::memcmp(&cid,g_import.Owner().Media().data(),sizeof(cid)))return Bulk::Fault::Conflict;
+            if(!g_import_file.open(path,O_RDONLY))return Bulk::Fault::Io;
             char basename[kSamplePathMaximum+1];
-            const auto length=file.getName(basename,sizeof(basename));
-            if(!file.isFile() || !length || !ModSource::SameName({basename,length},ModSource::Basename(path)))
+            const auto length=g_import_file.getName(basename,sizeof(basename));
+            if(!g_import_file.isFile() || !length || !ModSource::SameName({basename,length},ModSource::Basename(path)))
                 return Bulk::Fault::Bounds;
-            bytes=file.size();
+            bytes=g_import_file.size();
             return Bulk::Fault{};
         }
         FLASHMEM bool Read(uint8_t* out,unsigned n,uint32_t length,bool last) {
             auto* card=SD.sdfs.card();
-            if(!g_storage_backend.ready || !card || card->errorCode() || file.size()!=length ||
-               file.read(out,n)!=int(n) || file.getError() || card->errorCode())return false;
+            if(!g_storage_backend.ready || !card || card->errorCode() || g_import_file.size()!=length ||
+               g_import_file.read(out,n)!=int(n) || g_import_file.getError() || card->errorCode())return false;
             if(!last)return true;
             cid_t current{};
             return card->readCID(&current) && !std::memcmp(&cid,&current,sizeof(cid));
         }
         FLASHMEM bool Close() {
             if(close_uncertain)return false;
-            if(file.isOpen() && !file.close()) {close_uncertain=true;return false;}
+            if(g_import_file.isOpen() && !g_import_file.close()) {close_uncertain=true;return false;}
             SdAccess::ReleaseRead();
             held=false;
             return true;
         }
     } g_mod_storage;
-    ModSource::Download<ModStorage> g_mod_download(g_mod_storage);
+    ModSource::ImportDownload<ModStorage> g_mod_download(g_mod_storage);
+    bool ImportStorageBusy() {return g_mod_download.OwnsStorage() || g_import.Busy();}
 
     struct BinaryTransferEndpoint final : Bulk::Endpoint {
         Bulk::Endpoint* active = nullptr;
         FLASHMEM bool Open(const Bulk::Descriptor& d, bool sender) override {
-            active = d.object==ModSource::kObject ? static_cast<Bulk::Endpoint*>(&g_mod_download) :
-                sender ? static_cast<Bulk::Endpoint*>(&g_download) : &g_upload;
+            active=nullptr;
+            if(d.object==ModSource::kObject) {
+                const auto scope=ModSource::ImportId(d.path);
+                g_mod_storage.scoped=scope!=Bulk::Id{};
+                if(g_mod_storage.scoped) {
+                    if(!g_import.Granted(ImportEpoch()))return false;
+                    const auto media=g_import_storage.Media();
+                    const auto fence=g_import.Owner().Fence(ImportEpoch(),media,millis());
+                    if(fence!=ModImport::Error::Ok)g_import.Abort(fence);
+                    if(g_import.Owner().CheckSource(scope,ImportEpoch(),media)!=ModImport::Error::Ok ||
+                       !ModSource::ImportDownloadPolicy::AllowsPath(d.path))return false;
+                }
+                active=&g_mod_download;
+                const bool opened=active->Open(d,sender);
+                if(g_mod_storage.scoped) {
+                    if(opened)g_import.Owner().OpenSource();
+                    else if(active->OpenFailure()==Bulk::Fault::Io || active->OpenFailure()==Bulk::Fault::Bounds ||
+                            active->OpenFailure()==Bulk::Fault::Capacity)
+                        g_import.Abort(g_mod_storage.close_uncertain?ModImport::Error::Uncertain:ModImport::Error::Io);
+                }
+                return opened;
+            }
+            if(d.object==ModImport::kAssetObject)active=&g_import;
+            else {
+                if(g_import.Busy())return false;
+                active=sender?static_cast<Bulk::Endpoint*>(&g_download):&g_upload;
+            }
             return active->Open(d, sender);
         }
         Bulk::Fault OpenFailure() const override {
@@ -629,11 +676,26 @@ namespace
         Bulk::Outcome Verify(uint32_t n, uint32_t crc) override { return active->Verify(n, crc); }
         bool CommitSupported() const override { return active && active->CommitSupported(); }
         Bulk::Outcome Commit() override { return active->Commit(); }
-        Bulk::Outcome Cancel() override { return active ? active->Cancel() : Bulk::Outcome::Ok; }
+        Bulk::Outcome Cancel() override {
+            const auto closed=active?active->Cancel():Bulk::Outcome::Ok;
+            if(active==&g_mod_download && g_mod_storage.scoped && closed!=Bulk::Outcome::Pending)
+                g_import.Abort(closed==Bulk::Outcome::Ok?ModImport::Error::Ok:ModImport::Error::Uncertain);
+            return closed;
+        }
         void Stop() override {}
         void Text(Bulk::Bytes) override {}
-        void Finished(Bulk::Outcome result) override { if (active) active->Finished(result); }
-        void Abandoned() override { if (active) active->Abandoned(); active = nullptr; }
+        FLASHMEM void Finished(Bulk::Outcome result) override {
+            if(active==&g_mod_download && g_mod_storage.scoped) {
+                if(!g_mod_download.FinishRead())g_import.Abort(ModImport::Error::Uncertain);
+                else g_import.Owner().SourceFinished(result==Bulk::Outcome::Ok,millis());
+            } else if(active)active->Finished(result);
+        }
+        FLASHMEM void Abandoned() override {
+            if(active)active->Abandoned();
+            if(active==&g_mod_download && g_mod_storage.scoped)
+                g_import.Abort(g_mod_storage.close_uncertain?ModImport::Error::Uncertain:ModImport::Error::Scope);
+            active=nullptr;
+        }
     } g_binary_transfer;
 
     bool BinaryReady() { return g_binary_link && g_binary_link->Ready(); }
@@ -1227,9 +1289,12 @@ namespace
     }
 #endif
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
-    const char* StorageControlBlock(bool allow_paused=false) {
+    const char* StorageControlBlock(bool allow_paused=false,bool import_source=false) {
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-        if(g_mod_download.OwnsStorage()) return "mod-source";
+        if(ImportStorageBusy() && (!import_source || g_mod_download.OwnsStorage() || g_import_storage.Fenced()))
+            return "import-storage";
+#else
+        (void)import_source;
 #endif
         InterruptGuard guard;
         if(!g_audio_ready || !g_control.Snapshot().tempo) return "audio-initializing";
@@ -1244,7 +1309,7 @@ namespace
 #endif
         return nullptr;
     }
-    const char* StorageBlock(bool allow_paused=false) {
+    const char* StorageBlock(bool allow_paused=false,bool import_source=false) {
 #ifdef BROTRACKER_USB_PATTERN_TARGET
         if (TargetStorageReserved()) return "target-buffer";
 #endif
@@ -1255,10 +1320,10 @@ namespace
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
         if(g_binary_application.readback.Active()) return "readback";
 #endif
-        return StorageControlBlock(allow_paused);
+        return StorageControlBlock(allow_paused,import_source);
     }
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-    const char* BttIdleBlock() {
+    const char* BttIdleBlock(bool import_source) {
         if(!g_storage_backend.ready)return "sd-unavailable";
         if(g_audition.Busy() || g_audition.Snapshot().sample)return "audition";
         if(g_live_pending || g_live_preparing)return "instrument-operation";
@@ -1267,7 +1332,7 @@ namespace
         if(g_storage_ready_wait.Active())return "storage-readiness-owner";
         if(Snapshot().transport==PatternTransportState::Paused)return "paused";
         if(Snapshot().transport==PatternTransportState::Playing)return "playing";
-        return StorageBlock();
+        return StorageBlock(false,import_source);
     }
     bool BttIdle() { return !BttIdleBlock(); }
     FLASHMEM void BttReply() {
@@ -1585,7 +1650,7 @@ namespace
         if(g_btt_load.NamedFacts().state==BttCommitState::Recovery && line=="BTBTT1 CLEANUP 1")return BttSerialDisposition::Dispatch;
         if(g_btt_load.TargetActive() && (line=="BTTEST1 STOP" || line=="BTBTT1 CLEANUP 1"))return BttSerialDisposition::Dispatch;
         if(g_btt_load.UploadCleanupPending() && line=="BTBTT1 CLEANUP 1")return BttSerialDisposition::Dispatch;
-        return BttSerialPolicy(line,g_btt_load.Busy(),g_btt_load.RetainsTune(),g_btt_load.SaveRecoveryPending(),BttIdle(),g_btt_load.ExportActive() || g_btt_load.UploadOwned(),g_btt_load.PlaybackBlocked(),g_btt_load.BinaryExportActive() || g_btt_load.UploadOwned(),g_btt_load.PrivateCleanupActive(),!g_audio_ready && g_btt_load.BootAudioSetupPending(),
+        return BttSerialPolicy(line,g_btt_load.Busy(),g_btt_load.RetainsTune(),g_btt_load.SaveRecoveryPending(),BttIdle(),g_btt_load.ExportActive() || g_btt_load.UploadOwned() || g_import.Busy(),g_btt_load.PlaybackBlocked(),g_btt_load.BinaryExportActive() || g_btt_load.UploadOwned(),g_btt_load.PrivateCleanupActive(),!g_audio_ready && g_btt_load.BootAudioSetupPending(),
 #if defined(BTT_RAM_SESSION) && defined(BROTRACKER_PATTERN_VARIABLE_RATE)
             g_live_process!=LiveInstrumentVisit::ProcessIdentity{} && g_live_visit.OwnedBy(g_live_process)
 #else
@@ -2225,7 +2290,7 @@ namespace
 #endif
     void SubmitTransport(PatternRequest request) {
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
-        if(request!=PatternRequest::Stop && g_mod_download.OwnsStorage()) {
+        if(request!=PatternRequest::Stop && ImportStorageBusy()) {
             (void)QueueLine("BTTEST1 ERROR command-busy\n");return;
         }
 #endif
@@ -2782,6 +2847,31 @@ namespace
         return true;
     }
 
+    BTT_FLASHMEM("import_dispatch") bool BinaryApplication::ImportCommand(const BinaryUsb::Frame& frame, uint32_t now) {
+        ModImport::Command import;
+        if(!ModImport::ParseCommand(frame,import))return false;
+        auto& device=*g_binary_device;
+        if(device.AdmitStorage(frame)!=BinaryUsb::Result::Accepted)return true;
+        using E=ModImport::Error;
+        auto admission=E::Ok;
+        Bulk::Id media{};
+        if(g_import.Granted(frame.epoch)) {
+            if(import.operation==ModImport::kBegin) {
+                if(Snapshot().transport!=PatternTransportState::Stopped)admission=E::Transport;
+                else if(ContextProtected() || !BulkSettled() || !BttIdle() || g_session_recovery_blocked ||
+                        g_btt_load.PrivateCleanupPending() || pattern.request() || browse.Pending() ||
+                        transport.Pending() || g_binary_link->PendingStop().request ||
+                        g_binary_link->Transfer().Active() || !g_binary_link->Transfer().WireIdle() ||
+                        waveform.Transfer().Pull().pending!=WaveformPull::Reply::None)admission=E::Busy;
+            }
+            if(admission==E::Ok)media=g_import_storage.Media();
+        }
+        const auto status=g_import.Dispatch(import,frame.epoch,media,admission,now);
+        ModImport::WriteReply(device,packet,frame.request,frame.epoch,import,status);
+        device.FinishStorage(frame.epoch,frame.request);
+        return true;
+    }
+
     FLASHMEM void BinaryApplication::Storage(const BinaryUsb::Frame& frame, uint32_t now) {
         using namespace BinaryStorage;
         auto& device = *g_binary_device;
@@ -2792,9 +2882,14 @@ namespace
         const auto operation = query.operation;
         const auto pattern = RestartReading() ? g_restart.pattern : g_btt_load.AcceptedPattern();
         switch (operation) {
-        case Operation::ModCaps:
-            if(WriteModCaps(device,packet,id,epoch))g_mod_storage.cap_epoch=epoch;
+        case Operation::ModCaps: {
+            constexpr auto features=ModSource::kDownload;
+            if(WriteModCaps(device,packet,id,epoch,features)) {
+                g_mod_storage.cap_epoch=epoch;
+                g_import.Grant(epoch,features);
+            }
             break;
+        }
         case Operation::SdStatus:
         case Operation::WaitReady:
             if (readiness.Begin(operation, id, epoch, now)) return;
@@ -3023,7 +3118,7 @@ namespace
         const auto state = Snapshot();
         const bool stopped_target = opening ? begin.ActivatesStopped() : pattern.ActivatesStopped();
         const bool exclusive = kind == Kind::Publication || kind == Kind::Target;
-        const bool blocked = g_mod_download.OwnsStorage() || readback.Active() || g_storage_restore_id || g_btt_load.Busy() ||
+        const bool blocked = ImportStorageBusy() || readback.Active() || g_storage_restore_id || g_btt_load.Busy() ||
             g_btt_load.HandoffActive() || g_btt_load.UploadOwned() || g_btt_load.PlaybackBlocked() ||
             (stopped_target && (!g_btt_load.RetainsTune() || !g_audio_ready || state.pending_preview_id ||
                 g_working.pending_id || g_preview.Busy() || g_usb_targets.accepted.request ||
@@ -3088,7 +3183,7 @@ namespace
         const auto epoch = frame.epoch;
         unsigned result = 2;
         if (request.operation == Operation::Collection) result = g_instrument_definitions.Count();
-        else if (g_mod_download.OwnsStorage() || g_live_rollback || g_live_pending || live_request) result = 3;
+        else if (ImportStorageBusy() || g_live_rollback || g_live_pending || live_request) result = 3;
         else if (request.operation >= Operation::Define && request.operation <= Operation::Replace) {
             if (!g_btt_load.RetainsTune() && !g_live_visit.Active() && !ContextProtected() &&
                 !g_binary_link->PendingStop().request && BttIdle()) {
@@ -3184,7 +3279,7 @@ namespace
             const auto* definition = g_instrument_definitions.At(command.slot);
             const auto source = definition && definition->resource && command.path == definition->resource
                 ? BoundWaveform(command.slot) : WaveformSource{};
-            if (!g_mod_download.OwnsStorage() && source.token && waveform.Transfer().Pull().pending != WaveformPull::Reply::Data) {
+            if (!ImportStorageBusy() && source.token && waveform.Transfer().Pull().pending != WaveformPull::Reply::Data) {
                 waveform.Transfer().Open(epoch, id, command.slot, source);
                 if (WriteWave(device, packet, id, epoch, command.operation,
                         {Status::Ok, id, source, g_streaming.DescribeWaveformFingerprint(source.token)}))
@@ -3204,7 +3299,7 @@ namespace
         case Operation::WaveNext:
         case Operation::WaveResume:
         case Operation::WaveRange:
-            if (!g_mod_download.OwnsStorage() &&
+            if (!ImportStorageBusy() &&
                 waveform.Submit(epoch, id, command, BoundWaveform(waveform.Transfer().Pull().slot))) return;
             WriteWave(device, packet, id, epoch, command.operation, {Status::Stale, command.transfer});
             break;
@@ -3242,7 +3337,7 @@ namespace
     }
 
     FLASHMEM void BinaryApplication::ServiceWave(bool refill_serviced) {
-        if (refill_serviced || !BinaryReady() || packet.frame.message != BinaryUsb::Message::Invalid ||
+        if (refill_serviced || ImportStorageBusy() || !BinaryReady() || packet.frame.message != BinaryUsb::Message::Invalid ||
             g_tx.Count() || g_storage_ready_wait.Active() || g_publication.Busy() || g_preview.Busy() ||
             Serial.available() || g_binary_link->PendingStop().request) return;
         const auto& pull = waveform.Transfer().Pull();
@@ -3275,13 +3370,14 @@ namespace
             BinarySession::Answer(device, frame, packet,
                 {state, g_usb_targets, g_session, g_btt_load.MusicalGeneration(),
                  g_session_saved_valid, ContextProtected(), BulkSettled() && BttIdle(),
-                 g_boot_session_result, BinarySession::LineageAdmission::Allowed},
+                 g_boot_session_result, ImportStorageBusy()?BinarySession::LineageAdmission::Rejected:
+                     BinarySession::LineageAdmission::Allowed},
                 g_restart, g_recovery_offer, g_binary_session_storage);
             return;
         }
 #endif
         case BinaryUsb::Message::StorageCommand:
-            Storage(frame, now);
+            if(!ImportCommand(frame,now))Storage(frame,now);
             return;
         case BinaryUsb::Message::InstrumentCommand:
             Instrument(frame, now);
@@ -3301,7 +3397,7 @@ namespace
         case BinaryUsb::Message::PatternRead:
             if (device.AdmitPattern(frame) == BinaryUsb::Result::Accepted) {
                 const auto result = readback.Open(device, frame, BinaryPatternContext(), g_working,
-                    Snapshot().tempo, now, g_btt_load.PlaybackBlocked() || LegacyPublicationBusy() || g_preview.Busy());
+                    Snapshot().tempo, now, ImportStorageBusy() || g_btt_load.PlaybackBlocked() || LegacyPublicationBusy() || g_preview.Busy());
                 if (result != PublicationStatus::Receiving) {
                     BinaryPattern::WriteStatus(packet, frame.request, 0, BinaryUsb::Result::Stale, result);
                     packet.frame.epoch = frame.epoch;
@@ -3325,7 +3421,7 @@ namespace
                 return;
             }
             const bool playback = command.operation >= Operation::Start && command.operation <= Operation::Continue;
-            const bool allowed = (!g_mod_download.OwnsStorage() || command.operation==Operation::Query) &&
+            const bool allowed = (!ImportStorageBusy() || command.operation==Operation::Query) &&
                 (!playback || (!g_btt_load.PlaybackBlocked() && !g_binary_link->PendingStop().request &&
                 (g_output.Ready() || !SelectAudio(AudioOutputChoice::Default))));
 #if defined(BTT_RAM_SESSION) && defined(BROTRACKER_USB_PATTERN_TARGET)
@@ -3339,8 +3435,8 @@ namespace
         }
         if (command.operation == Operation::ClockGet || command.operation == Operation::ClockSet) {
             const auto status = Snapshot();
-            const bool can_write = status.transport != PatternTransportState::Playing ||
-                (!g_streaming.RefillNeeded() && g_streaming.BackgroundHeadroom(1024));
+            const bool can_write = !g_import.Busy() && (status.transport != PatternTransportState::Playing ||
+                (!g_streaming.RefillNeeded() && g_streaming.BackgroundHeadroom(1024)));
             const auto result = ApplyClock(device, g_wall_clock, frame, command, now, can_write);
             if (result == ClockResult::Applied && Teensy3Clock.get() != command.clock.utc)
                 Teensy3Clock.set(command.clock.utc);
@@ -3354,11 +3450,12 @@ namespace
         } else {
             auto status = BinaryDeviceStatus();
             if (command.operation == Operation::AudioSelect) {
-                if(g_mod_download.OwnsStorage())status.condition=uint8_t(AudioSelectionResult::Failed);
+                if(ImportStorageBusy())status.condition=uint8_t(AudioSelectionResult::Failed);
                 else ApplyAudioSelection(command, SelectAudio, BinaryDeviceStatus, status);
             } else if (command.operation == Operation::MidiDelayGet || command.operation == Operation::MidiDelaySet) {
                 InterruptGuard guard;
-                ApplyMidiDelay(command, frame.request, g_protocol_connected,
+                ApplyMidiDelay(command, frame.request,g_protocol_connected &&
+                               (!g_import.Busy() || command.operation==Operation::MidiDelayGet),
                                g_control.Snapshot().transport, g_output, g_midi, status);
             }
             WriteDeviceStatus(device, packet, frame.request, command.operation, status);
@@ -3387,10 +3484,34 @@ namespace
                     g_publication.Cancel();
                     g_usb_targets.DiscardIncoming(PatternPlayerStatus::InvalidTransportState);
                 }
-                g_session_save.Changed();
+                if(!g_import.Owner().Active())g_session_save.Changed();
             }
             stop.SendLinkResult(*g_binary_link);
         }
+        if(g_import.Owner().Active()) {
+            const auto& transfer=g_binary_link->Transfer();
+            if(transfer.OperationPhase()==Bulk::Phase::Retained) {
+                if(g_import.Owner().CurrentFile()==ModImport::Reservation::File::Source) {
+                    const auto closed=g_mod_download.FinishRead();
+                    g_import.Abort(!closed?ModImport::Error::Uncertain:
+                        transfer.Failure()==Bulk::Fault::Timeout?ModImport::Error::Timeout:ModImport::Error::Io);
+                } else g_import.TransferFault(transfer.Failure());
+            }
+            if(g_import.Owner().Active() && !g_binary_link->PendingStop().request) {
+                // CID is sampled on mutation/OPEN and at a low rate between
+                // commands so holding a reservation does not spin on SD.
+                static uint32_t media_at=0;
+                auto media=g_import.Owner().Media();
+                if(uint32_t(now-media_at)>=1000) {
+                    media=g_import_storage.Media();
+                    media_at=now;
+                }
+                const bool source=g_import.Owner().CurrentFile()==ModImport::Reservation::File::Source;
+                g_import.Service(ImportEpoch(),media,now,transfer.Active());
+                if(source && !g_import.Owner().Active())g_mod_download.FinishRead();
+            }
+        }
+        if(g_import.CancelRequested() && g_binary_link->Cancel())g_import.CancelSent();
         if (!BinaryReady() || packet.frame.message != BinaryUsb::Message::Invalid) return;
         if (live_request && !g_live_pending && g_last_live_request.request == live_request) {
             const auto epoch = g_binary_device->ReadyEpoch();
@@ -3456,8 +3577,8 @@ namespace
         }
     }
 
-    bool BulkSettled(){
-        if(g_mod_download.OwnsStorage())return false;
+    bool BulkSettled(bool import_source){
+        if(g_mod_download.OwnsStorage() || g_import_storage.Fenced() || (!import_source && g_import.Busy()))return false;
         const auto status=Snapshot();
         if(status.transport!=PatternTransportState::Stopped||g_publication.Busy()||g_preview.Busy())return false;
         {InterruptGuard guard;
@@ -3769,7 +3890,11 @@ namespace
 #endif
             }
 #ifdef BROTRACKER_PATTERN_SD_PREPARE
-            if(applied.result==PatternPlayerStatus::Success) g_session_save.Changed();
+            if(applied.result==PatternPlayerStatus::Success
+#ifdef BROTRACKER_BTT_STOPPED_LOAD
+               && !(applied.request==PatternRequest::Stop && g_import.Owner().Active())
+#endif
+            ) g_session_save.Changed();
 #endif
 #ifdef BROTRACKER_BTT_STOPPED_LOAD
             g_binary_application.Applied(applied);

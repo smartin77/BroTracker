@@ -1824,6 +1824,31 @@ values. They must not silently clear, normalize or substitute saved intent.
 The user must be able to relink an unavailable reference explicitly; runtime
 resolution alone does not rewrite the stored reference.
 
+### Private MOD import assets
+
+Step 9C.3a stages files under
+`/BroTracker/BTIMPORT/<32-lowercase-hex-import-ID>/`. The ID names a new
+private directory per attempt. The manifest assigns entry 0 to
+`<TuneName>.btt`, entries 1–31 to optional `sample<slot>.wav` files
+and entry 32 to `IMPORT.md`. Zero length and zero CRC mark an absent
+WAV. Each present entry declares its exact byte length and raw CRC-32.
+The total limit is 6,161,686 bytes.
+
+| Asset | Length in bytes | Verification |
+|---|---:|---|
+| BTT | 32–1,048,576 | Native BTT 2.0, fixed 32 rows, eight channels, existing structural limits and embedded CRC. Every instrument is a Sample for exactly one declared WAV slot. |
+| WAV | 46–131,114 | Exact converter RIFF layout with one 16-byte PCM format chunk and one data chunk. Mono unsigned PCM8 at 8,363 Hz. The positive PCM extent is even and agrees with the RIFF and physical file lengths. |
+| Report | 1–1,048,576 | Well-formed UTF-8 without NUL. The Teensy runtime treats the report as text. |
+
+Sample references must match the exact bytes
+`BroTracker/<TuneName>/sample<slot>.wav` with base 0. The validator uses
+that intended final directory as a virtual mapping to the manifest. The
+private directory is excluded from ordinary browse, native Load and
+Sample paths. Failed files remain private. Ready records a verified
+private set. Directory promotion, final reconciliation and native
+activation are separate operations. See the [staging wire
+contract](USB_APPLICATION_PROTOCOL.md#private-mod-import-staging).
+
 ### Legacy BTT v1 layout
 
 Production playback and authoring use BTT v2. The BTT v1 layout below

@@ -1,5 +1,6 @@
 #include "bulk.h"
 #include "../bringup/mod_source_protocol.h"
+#include "../bringup/mod_import_protocol.h"
 #include "cobs.h"
 #include "bringup/btt_export_protocol.h"
 #include <algorithm>
@@ -44,6 +45,7 @@ BROTRACKER_BULK_FLASH uint8_t DescriptorByte(const void* p,unsigned i) {
 }
 BROTRACKER_BULK_FLASH bool DescriptorValid(const Descriptor& d,bool download_request) {
     if(d.object==ModSource::kObject)return ModSource::DescriptorValid(d,download_request);
+    if(d.object==ModImport::kAssetObject)return !download_request && ModImport::AssetDescriptorValid(d);
     // Capability-gated direct BTT sink. Binary envelope metadata fits the same
     // 512-byte OPEN frame; legacy UTF-8 path validation remains unchanged.
     if(d.object==3) {
@@ -131,7 +133,8 @@ BROTRACKER_BULK_FLASH bool ParseDescriptor(Bytes bytes,Descriptor& d) noexcept {
     if(bytes.size<40 || !bytes.data)return false;
     const auto* p=bytes.data;const auto n=Le(p+36,2);
     const auto object=uint16_t(Le(p,2));
-    const auto max_selector=object==3?329u:object==ModSource::kObject?ModSource::kMaxSelectorBytes:245u;
+    const auto max_selector=object==3?329u:object==ModSource::kObject?ModSource::kMaxSelectorBytes:
+        object==ModImport::kAssetObject?ModImport::kSelectorBytes:245u;
     if(n>max_selector || bytes.size!=40+n || Le(p+2,2) || Le(p+38,2))return false;
     Descriptor candidate;candidate.object=object;
     candidate.revision=uint64_t(Le(p+4,4))|(uint64_t(Le(p+8,4))<<32);
@@ -174,7 +177,10 @@ BROTRACKER_BULK_FLASH bool Pump::Status(Kind kind,const Id& id,uint16_t directio
     return true;
 }
 BROTRACKER_BULK_FLASH void Pump::Fail(Fault f,uint32_t now) {
-    if(Active())phase_=Phase::Retained;
+    if(Active()) {
+        phase_=Phase::Retained;
+        failure_=f;
+    }
     Status(Kind::Error,id_,direction_,uint32_t(f));at_=now;
 }
 BROTRACKER_BULK_FLASH bool Pump::BeginEntry(const Id& nonce,uint32_t now) noexcept {
@@ -204,13 +210,14 @@ BROTRACKER_BULK_FLASH bool Pump::Open(const Id& id,Direction direction,const Des
     if(role_!=Role::Host || mode_!=Mode::Framed || Active() || control_count_ || tx_size_ || Zero(id) ||
        uint16_t(direction)>1 ||
        (requested.object==ModSource::kObject && direction!=Direction::Download) ||
+       (requested.object==ModImport::kAssetObject && text_) ||
        !DescriptorValid(requested,direction==Direction::Download))return false;
     if(!endpoint.Open(requested,direction==Direction::Upload))return false;
     id_=id;direction_=uint16_t(direction);object_=requested.object;revision_=requested.revision;
     total_=requested.total;raw_=requested.raw_crc;
     sent_=accepted_=staged_=grant_=peer_accepted_=peer_staged_=peer_grant_=0;
     rolling_=0xffffffffu;partial_=count_=head_=0;flags_&=kDiscard|kBoundary;
-    recovery_=0;phase_=Phase::Opening;Progress(now);window_at_=keepalive_=now;window_staged_=0;
+    recovery_=0;failure_={};phase_=Phase::Opening;Progress(now);window_at_=keepalive_=now;window_staged_=0;
     return Queue(Kind::Open,id_,direction_);
 }
 BROTRACKER_BULK_FLASH bool Pump::Stop() {
@@ -279,6 +286,7 @@ BROTRACKER_BULK_FLASH void Pump::Dispatch(const Header& h,Bytes body,Endpoint& e
         Descriptor requested;
         if(role_!=Role::Device || Zero(h.operation) || h.offset || h.value || !ParseDescriptor(body,requested) ||
            (requested.object==ModSource::kObject && h.flags) ||
+           (requested.object==ModImport::kAssetObject && text_) ||
            !DescriptorValid(requested,h.flags==0))return;
         if(Active() || tx_size_ || control_count_) {
             // Only response storage changes. No adapter call, active rebind,
@@ -304,7 +312,7 @@ BROTRACKER_BULK_FLASH void Pump::Dispatch(const Header& h,Bytes body,Endpoint& e
         total_=actual.total;raw_=actual.raw_crc;
         sent_=accepted_=staged_=peer_accepted_=peer_staged_=peer_grant_=0;
         grant_=Sender()?0:std::min<uint32_t>(total_,4u*DataQuantum());rolling_=0xffffffffu;partial_=head_=count_=0;
-        flags_&=kDiscard|kBoundary|kAdapterStepped;recovery_=0;phase_=Sender()?Phase::Sending:Phase::Receiving;
+        flags_&=kDiscard|kBoundary|kAdapterStepped;recovery_=0;failure_={};phase_=Sender()?Phase::Sending:Phase::Receiving;
         Progress(now);window_at_=keepalive_=now;window_staged_=0;
         Queue(Kind::Accept,id_,direction_,0,grant_);return;
     }
@@ -386,11 +394,11 @@ BROTRACKER_BULK_FLASH void Pump::Dispatch(const Header& h,Bytes body,Endpoint& e
     }
     if(h.kind==Kind::Status || h.kind==Kind::Error || h.kind==Kind::Result) {
         if(h.offset || body.size<32 || body.size!=32+Le(body.data+22,2) || Le(body.data+22,2)>245 ||
-           (h.kind!=Kind::Result && Le(body.data+16,4)>63) || Le(body.data+20,2)>4 ||
+           (h.kind!=Kind::Result && Le(body.data+16,4)>63) || Le(body.data+20,2)>ModImport::kAssetObject ||
            Le(body.data+4,4)>Le(body.data,4) || Le(body.data,4)>Le(body.data+8,4))return;
         if((h.kind==Kind::Status && h.value>9) || (h.kind==Kind::Error && (h.value<1 || h.value>9)))return;
-        // A MOD OPEN refused before ACCEPT has no device transfer to cancel.
-        if(object_==ModSource::kObject && phase_==Phase::Opening &&
+        // A refused import OPEN has no device transfer to cancel.
+        if((object_==ModSource::kObject || object_==ModImport::kAssetObject) && phase_==Phase::Opening &&
            (h.kind==Kind::Error || (h.kind==Kind::Status && h.value==9))) {
             phase_=Phase::Idle;
             endpoint.Finished(Outcome::Failed);

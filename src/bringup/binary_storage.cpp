@@ -1,5 +1,6 @@
 #include "binary_storage.h"
 #include "mod_source_protocol.h"
+#include "mod_import_protocol.h"
 
 namespace BroTracker::BinaryStorage {
 namespace {
@@ -268,27 +269,46 @@ bool ReadMedia(const BinaryUsb::Host& host, const Frame& frame, RequestId id, Me
     return true;
 }
 
-bool WriteModCaps(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint64_t epoch) noexcept {
+bool WriteModCaps(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint64_t epoch,uint32_t features) noexcept {
+    if(features!=ModSource::kDownload && features!=(ModSource::kDownload|ModImport::kPublication))return false;
     auto* p=packet.Init(BinaryUsb::Message::StorageReply,id,32);
     packet.frame.epoch=epoch;
     std::memset(p,0,32);
     p[0]=uint8_t(Operation::ModCaps);
     p[1]=1;
-    Write(p+4,ModSource::kDownload);
+    Write(p+4,features);
     Write(p+8,ModSource::kMaxBytes);
+    if(features&ModImport::kPublication) {
+        Write(p+12,ModImport::kMaxBtt);
+        Write(p+16,ModImport::kMaxWav);
+        Write(p+20,ModImport::kMaxReport);
+        Write(p+24,ModImport::kMaxTotal);
+        p[28]=31;
+        p[29]=ModImport::kNameBytes;
+    }
     Write(p+30,kSamplePathMaximum,2);
     return device.StampStorage(packet.frame);
 }
 
 bool ReadModCaps(const BinaryUsb::Host& host,const Frame& frame,RequestId id,uint32_t& max_source) noexcept {
+    uint32_t features=0;
+    return ReadModCaps(host,frame,id,max_source,features);
+}
+
+bool ReadModCaps(const BinaryUsb::Host& host,const Frame& frame,RequestId id,uint32_t& max_source,uint32_t& granted) noexcept {
     if(frame.request!=id || frame.body.size!=32 || !host.MatchStorage(frame))return false;
     const auto* p=frame.body.data;
     const auto features=Read(p+4);
     if(p[0]!=uint8_t(Operation::ModCaps) || p[1]!=1 || p[2] || p[3] ||
        !(features&ModSource::kDownload) || Read(p+8)!=ModSource::kMaxBytes ||
        Read(p+30,2)!=kSamplePathMaximum)return false;
-    if(!(features&2u))for(unsigned i=12;i<30;++i)if(p[i])return false;
+    if(features&ModImport::kPublication) {
+        if(Read(p+12)!=ModImport::kMaxBtt || Read(p+16)!=ModImport::kMaxWav ||
+           Read(p+20)!=ModImport::kMaxReport || Read(p+24)!=ModImport::kMaxTotal ||
+           p[28]!=31 || p[29]!=ModImport::kNameBytes)return false;
+    } else for(unsigned i=12;i<30;++i)if(p[i])return false;
     max_source=Read(p+8);
+    granted=features;
     return true;
 }
 

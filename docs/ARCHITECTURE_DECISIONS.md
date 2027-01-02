@@ -111,6 +111,14 @@ capability. Deployment, synchronization and local-copy management remain
 deferred. See [D0032](#d0032---brotracker-file-and-container-formats) for
 format and rights decisions.
 
+The SD-sourced MOD import profile reserves one stopped transfer owner
+through source verification and private staging. Teensy validates the
+stored native bytes and exact manifest references against the intended
+destination. BTX owns parsing and file generation. Each file settles
+independently, and the complete private set leaves the working Tune and
+session intact. Step 9C.3a keeps publication capability disabled pending
+directory promotion and reconciliation. [Staging contract](USB_APPLICATION_PROTOCOL.md#private-mod-import-staging)
+
 ## D0009 — Project Memory
 
 The GitHub repository is the primary source of truth for the BroTracker project.

@@ -7,11 +7,7 @@ inline constexpr const char* kBttPreviousWork="/BroTracker/previous.bttwork";
 inline bool BttPathEqual(std::string_view a,std::string_view b) noexcept {
     if(!a.empty() && a.front()=='/')a.remove_prefix(1);
     if(!b.empty() && b.front()=='/')b.remove_prefix(1);
-    if(a.size()!=b.size())return false;
-    for(unsigned i=0;i<a.size();++i) {
-        const auto lower=[](char c){return c>='A'&&c<='Z'?char(c+32):c;};
-        if(lower(a[i])!=lower(b[i]))return false;
-    }return true;
+    return FatNameEqual(a,b);
 }
 inline bool BttWorkLoadPath(std::string_view path) noexcept {
     return BttPathEqual(path,kBttCurrentWork) || BttPathEqual(path,kBttPreviousWork);

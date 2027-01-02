@@ -1,6 +1,7 @@
 #pragma once
 // Provisional BTT schema, shared by developer loading and isolated diagnostics.
 #include "code_placement.h"
+#include "../../src/core/utf8_text.h"
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -82,6 +83,38 @@ struct Document {
     uint16_t major=0, minor=0;
     Status status{};
     bool accepted=false;
+};
+struct ValidationFields {
+    uint32_t field_at=0, text_at=0, text_end=0;
+    BroTracker::Utf8Text text{};
+    bool done=false;
+};
+struct SavedInstrument;
+// Foreground validation cursor. The caller owns the candidate, work block and
+// immutable reader exclusively until Done(). Only the candidate retains a pin.
+class Validation {
+public:
+    // stored_crc may supply the embedded-CRC calculation from an independent
+    // readback of this exact reader. The caller also checks the raw file CRC.
+    BTT_FLASHMEM("validation_begin") void Begin(ReaderOwner,Document&,Limits = {},
+                                                bool raw_crc=false,const uint32_t* stored_crc=nullptr) noexcept;
+    BTT_FLASHMEM("validation_step") void Step(Document&,Workspace&);
+    bool Done() const noexcept {return phase_==Phase::Done;}
+    Result Status() const noexcept {return result_;}
+    uint32_t RawCrc() const noexcept {return raw_^0xffffffffu;}
+    uint32_t CheckedInstrument() const noexcept {return instrument_;}
+    BTT_FLASHMEM("validated_instrument") Result ReadCheckedInstrument(const Document&,const Workspace&,SavedInstrument&) const;
+private:
+    enum class Phase:uint8_t { Header, Whole, Entry, Section, Tune, Content, Resource, Done };
+    BTT_FLASHMEM("validation_advance") Result Advance(Document&,Workspace&);
+    Limits limits_{};
+    uint32_t position_=0, end_=0, crc_=0xffffffffu, raw_=0xffffffffu;
+    uint32_t instrument_=0;
+    uint16_t count_=0, index_=0, patterns_=0, instruments_=0, tunes_=0, orders_=0;
+    Phase phase_=Phase::Done;
+    Result result_=Result::Backing;
+    bool raw_requested_=false, whole_checked_=false, fields_started_=false;
+    ValidationFields fields_{};
 };
 struct Cell {
     uint8_t note=255, timing=0;

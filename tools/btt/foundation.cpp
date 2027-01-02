@@ -50,21 +50,6 @@ Result Check(const Reader& r,const Entry& e,Workspace& w) {
     uint32_t crc=0; const auto result=Crc(r,e.offset,e.length,w,crc);
     return result!=Result::Ok?result:crc==e.crc?Result::Ok:Result::Invalid;
 }
-Result Utf8(const Reader& r,Span s,Workspace& w) {
-    Cursor c(r,w,s.offset,s.length); unsigned left=0; uint32_t value=0,minimum=0;
-    for(uint32_t i=0;i<s.length;++i) {
-        uint8_t b; if(!c.bytes(&b,1))return Result::Io;
-        if(left) {
-            if((b&0xc0)!=0x80)return Result::Invalid;
-            value=(value<<6)|(b&63);
-            if(!--left && (value<minimum || value>0x10ffff || (value>=0xd800 && value<=0xdfff)))return Result::Invalid;
-        } else if(b<128) { if(!b)return Result::Invalid; }
-        else if(b>=0xc2 && b<=0xdf) {left=1;value=b&31;minimum=128;}
-        else if(b>=0xe0 && b<=0xef) {left=2;value=b&15;minimum=2048;}
-        else if(b>=0xf0 && b<=0xf4) {left=3;value=b&7;minimum=65536;}
-        else return Result::Invalid;
-    } return left?Result::Invalid:Result::Ok;
-}
 unsigned Encoding(const Entry& e,unsigned tag) {
     if(Type(e,"TUNE")) { constexpr unsigned a[]={0,4,5,3,1,3,3}; return tag<7?a[tag]:0; }
     if(Type(e,"PATT")) { constexpr unsigned a[]={0,2,6,2}; return tag<4?a[tag]:0; }
@@ -75,38 +60,74 @@ unsigned Encoding(const Entry& e,unsigned tag) {
 unsigned Required(const Entry& e) { return Type(e,"TUNE")?6:Type(e,"PATT")?3:1; }
 // Complete TLV framing/duplicates, including unknown tags. Only seven known spans
 // survive this scan; optional payloads stay in immutable backing.
-Result Fields(const Reader& r,const Entry& e,Workspace& w,Status& status,unsigned version=kLegacyVersion) {
+void StartFields(const Entry& e,Workspace& w,ValidationFields& scan) {
+    w.fields={};
+    w.field_count=0;
+    scan={};
+    scan.field_at=e.offset;
+}
+
+Result StepText(const Reader& r,Workspace& w,ValidationFields& scan) {
+    const auto n=std::min<uint32_t>(512,scan.text_end-scan.text_at);
+    if(!Read(r,scan.text_at,w.block.data(),n))return Result::Io;
+    w.logical_fields+=n;
+    if(!scan.text.Feed(w.block.data(),n))return Result::Invalid;
+    scan.text_at+=n;
+    return scan.text_at==scan.text_end && !scan.text.Complete()?Result::Invalid:Result::Ok;
+}
+
+void StartText(ValidationFields& scan,uint32_t at,uint32_t length) {
+    scan.text={};
+    scan.text_at=at;
+    scan.text_end=at+length;
+}
+
+BTT_FLASHMEM("validation_field") Result StepFields(const Reader& r,const Entry& e,Workspace& w,
+                                        Status& status,unsigned version,ValidationFields& scan) {
+    if(scan.text_at!=scan.text_end)return StepText(r,w,scan);
     const unsigned last_required=Required(e);
     const unsigned first_required=version==kNativeVersion && Type(e,"PATT")?2:1;
-    w.fields={};w.field_count=0; unsigned count=0; uint32_t at=e.offset,end=at+e.length;
-    while(at<end) {
-        uint8_t h[8]; if(end-at<8)return Result::Invalid;
-        if(!Read(r,at,h,8))return Result::Io;
-        ++w.logical_fields;
-        const unsigned tag=LE(h,2),encoding=h[2],flags=h[3];const uint32_t n=LE(h+4,4); at+=8;
-        if(n>end-at)return Result::Invalid;
-        if(count==256)return Result::Capacity;
-        for(unsigned i=0;i<count;++i)if(w.tags[i]==tag)return Result::Invalid;
-        w.tags[count++]=uint16_t(tag);
-        if(flags&~1u)return Result::Unsupported;
-        if(tag==1 && first_required==2)return Result::Unsupported;
-        const auto expected=Encoding(e,tag); const bool required=tag>=first_required && tag<=last_required;
-        if(required && flags!=1)return Result::Invalid;
-        if(!expected && flags)return Result::Unsupported;
-        if(expected && encoding!=expected) {
-            if(encoding>=1 && encoding<=6)return Result::Invalid;
-            if(required || flags)return Result::Unsupported;
-            status.unsupported_values=true;
-        }
-        if(encoding>=1 && encoding<=4) {
-            constexpr unsigned sizes[]={0,1,2,4,16};if(n!=sizes[encoding])return Result::Invalid;
-        }
-        if(encoding==5) { auto v=Utf8(r,{at,n,uint8_t(encoding),true},w);if(v!=Result::Ok)return v; }
-        if(expected)w.fields[tag]={at,n,uint8_t(encoding),true};
-        at+=n;
+    auto& at=scan.field_at;
+    const auto end=e.offset+e.length;
+    if(at==end) {
+        for(unsigned tag=first_required;tag<=last_required;++tag)if(!w.fields[tag].present)return Result::Invalid;
+        scan.done=true;
+        return Result::Ok;
     }
-    for(unsigned tag=first_required;tag<=last_required;++tag)if(!w.fields[tag].present)return Result::Invalid;
-    w.field_count=count;
+    uint8_t h[8]; if(end-at<8)return Result::Invalid;
+    if(!Read(r,at,h,8))return Result::Io;
+    ++w.logical_fields;
+    const unsigned tag=LE(h,2),encoding=h[2],flags=h[3];const uint32_t n=LE(h+4,4); at+=8;
+    if(n>end-at)return Result::Invalid;
+    if(w.field_count==256)return Result::Capacity;
+    for(unsigned i=0;i<w.field_count;++i)if(w.tags[i]==tag)return Result::Invalid;
+    w.tags[w.field_count++]=uint16_t(tag);
+    if(flags&~1u)return Result::Unsupported;
+    if(tag==1 && first_required==2)return Result::Unsupported;
+    const auto expected=Encoding(e,tag); const bool required=tag>=first_required && tag<=last_required;
+    if(required && flags!=1)return Result::Invalid;
+    if(!expected && flags)return Result::Unsupported;
+    if(expected && encoding!=expected) {
+        if(encoding>=1 && encoding<=6)return Result::Invalid;
+        if(required || flags)return Result::Unsupported;
+        status.unsupported_values=true;
+    }
+    if(encoding>=1 && encoding<=4) {
+        constexpr unsigned sizes[]={0,1,2,4,16};if(n!=sizes[encoding])return Result::Invalid;
+    }
+    if(encoding==5)StartText(scan,at,n);
+    if(expected)w.fields[tag]={at,n,uint8_t(encoding),true};
+    at+=n;
+    return Result::Ok;
+}
+
+Result Fields(const Reader& r,const Entry& e,Workspace& w,Status& status,unsigned version=kLegacyVersion) {
+    ValidationFields scan;
+    StartFields(e,w,scan);
+    while(!scan.done) {
+        const auto result=StepFields(r,e,w,status,version,scan);
+        if(result!=Result::Ok)return result;
+    }
     return Result::Ok;
 }
 Result Scalar(const Reader& r,Span s,uint32_t& value) {
@@ -114,9 +135,10 @@ Result Scalar(const Reader& r,Span s,uint32_t& value) {
     if(!Read(r,s.offset,b,s.length))return Result::Io;
     value=LE(b,s.length);return Result::Ok;
 }
-Result Cells(const Document& d,const Entry& e,Workspace& w,Status& status,Pattern* out,unsigned capacity) {
+Result Cells(const Document& d,const Entry& e,Workspace& w,Status& status,Pattern* out,unsigned capacity,bool fields_checked=false) {
     const auto& r=*d.backing;
-    auto result=Fields(r,e,w,status,d.major);if(result!=Result::Ok)return result;
+    auto result=Result::Ok;
+    if(!fields_checked && (result=Fields(r,e,w,status,d.major))!=Result::Ok)return result;
     uint32_t rows=kNativeRows,codec;
     if(d.major==kLegacyVersion && (result=Scalar(r,w.fields[1],rows))!=Result::Ok)return result;
     if((result=Scalar(r,w.fields[3],codec))!=Result::Ok)return result;
@@ -162,93 +184,199 @@ const Entry* Find(const Document& d,const char* type,uint32_t id) {
     for(unsigned i=0;i<d.count;++i)if(d.entries[i].id==id && Type(d.entries[i],type))return &d.entries[i];
     return nullptr;
 }
-Result Validate(ReaderOwner source,Document& d,Workspace& w,Limits limits,uint32_t* raw_crc) {
+void Validation::Begin(ReaderOwner source,Document& d,Limits limits,bool raw_crc,const uint32_t* stored_crc) noexcept {
+    *this=Validation{};
     d.accepted=false;d.backing=std::move(source);d.count=0;d.status={};
+    limits_=limits;
+    raw_requested_=raw_crc;
+    if(stored_crc) {
+        whole_checked_=true;
+        crc_=*stored_crc^0xffffffffu;
+    }
+    phase_=Phase::Header;
+}
+
+void Validation::Step(Document& d,Workspace& w) {
+    if(Done())return;
+    instrument_=0;
+    result_=Advance(d,w);
+    if(result_!=Result::Ok)phase_=Phase::Done;
+    d.accepted=Done() && result_==Result::Ok;
+}
+
+Result Validation::Advance(Document& d,Workspace& w) {
     if(!d.backing || !d.backing->identity())return Result::Backing;
-    const auto& r=*d.backing;uint8_t h[32];
-    if(r.size()<32)return Result::Invalid;
-    if(r.size()>1048576)return Result::Capacity;
-    if(!Read(r,0,h,32))return Result::Io;
-    if(std::memcmp(h,"BTT1",4))return Result::Invalid;
-    d.major=uint16_t(LE(h+4,2));
-    if((d.major!=kLegacyVersion && d.major!=kNativeVersion) || LE(h+24,4))return Result::Unsupported;
-    const unsigned count=LE(h+12,2);d.minor=uint16_t(LE(h+6,2));
-    d.saved_bytes=r.size();d.whole_crc=LE(h+20,4);
-    if(LE(h+8,4)!=32 || LE(h+14,2)!=24 || LE(h+16,4)!=r.size() || LE(h+28,4) || !count)return Result::Invalid;
-    if(count>256 || count>limits.entries)return Result::Capacity;
-    uint32_t crc,raw=0;auto result=Crc(r,0,r.size(),w,crc,true,raw_crc?&raw:nullptr);if(result!=Result::Ok)return result;
-    if(crc!=LE(h+20,4))return Result::Invalid;
-    uint32_t end=32+count*24;unsigned patterns=0,instruments=0,tunes=0,orders=0;
-    for(unsigned i=0;i<count;++i) {
-        uint8_t b[24];if(!Read(r,32+i*24,b,24))return Result::Io;
-        auto& e=d.entries[i];std::memcpy(e.type,b,4);e.id=LE(b+4,4);e.offset=LE(b+8,4);e.length=LE(b+12,4);e.crc=LE(b+16,4);e.flags=LE(b+20,4);
-        if(e.offset!=end || end>r.size() || e.length>r.size()-end)return Result::Invalid;
+    const auto& r=*d.backing;
+    auto result=Result::Ok;
+    switch(phase_) {
+    case Phase::Header: {
+        uint8_t h[32];
+        if(r.size()<32)return Result::Invalid;
+        if(r.size()>1048576)return Result::Capacity;
+        if(!Read(r,0,h,32))return Result::Io;
+        if(std::memcmp(h,"BTT1",4))return Result::Invalid;
+        d.major=uint16_t(LE(h+4,2));
+        if((d.major!=kLegacyVersion && d.major!=kNativeVersion) || LE(h+24,4))return Result::Unsupported;
+        count_=uint16_t(LE(h+12,2));d.minor=uint16_t(LE(h+6,2));
+        d.saved_bytes=r.size();d.whole_crc=LE(h+20,4);
+        if(LE(h+8,4)!=32 || LE(h+14,2)!=24 || LE(h+16,4)!=r.size() || LE(h+28,4) || !count_)return Result::Invalid;
+        if(count_>256 || count_>limits_.entries)return Result::Capacity;
+        end_=32+count_*24;
+        if(whole_checked_ && (crc_^0xffffffffu)!=d.whole_crc)return Result::Invalid;
+        phase_=whole_checked_?Phase::Entry:Phase::Whole;
+        return Result::Ok;
+    }
+    case Phase::Whole: {
+        const auto n=std::min<uint32_t>(512,r.size()-position_);
+        if(!Read(r,position_,w.block.data(),n))return Result::Io;
+        if(raw_requested_)raw_=btt::Step(raw_,w.block.data(),n);
+        if(position_==0) {
+            crc_=btt::Step(crc_,w.block.data(),20);
+            crc_=btt::Step(crc_,w.block.data()+24,n-24);
+        } else crc_=btt::Step(crc_,w.block.data(),n);
+        position_+=n;
+        if(position_!=r.size())return Result::Ok;
+        if((crc_^0xffffffffu)!=d.whole_crc)return Result::Invalid;
+        phase_=Phase::Entry;
+        return Result::Ok;
+    }
+    case Phase::Entry: {
+        if(d.count==count_) {
+            if(end_!=r.size() || tunes_!=1 || orders_!=1 || !patterns_)return Result::Invalid;
+            if(patterns_>limits_.patterns || instruments_>limits_.instruments)return Result::Capacity;
+            StartFields(*Find(d,"TUNE",0),w,fields_);
+            phase_=Phase::Tune;
+            return Result::Ok;
+        }
+        uint8_t b[24];if(!Read(r,32+d.count*24,b,24))return Result::Io;
+        auto& e=d.entries[d.count];std::memcpy(e.type,b,4);e.id=LE(b+4,4);e.offset=LE(b+8,4);e.length=LE(b+12,4);e.crc=LE(b+16,4);e.flags=LE(b+20,4);
+        if(e.offset!=end_ || end_>r.size() || e.length>r.size()-end_)return Result::Invalid;
         if(e.length>65536)return Result::Capacity;
         if(e.flags&~1u)return Result::Unsupported;
         if(Known(e)) {
             if(e.flags!=1)return Result::Invalid;
-            if(Type(e,"TUNE")) {if(e.id)return Result::Invalid;++tunes;}
-            if(Type(e,"ORDR")) {if(e.id)return Result::Invalid;++orders;}
-            if(Type(e,"PATT")) {if(!e.id)return Result::Invalid;++patterns;}
-            if(Type(e,"INST")) {if(!e.id)return Result::Invalid;++instruments;}
+            if(Type(e,"TUNE")) {if(e.id)return Result::Invalid;++tunes_;}
+            if(Type(e,"ORDR")) {if(e.id)return Result::Invalid;++orders_;}
+            if(Type(e,"PATT")) {if(!e.id)return Result::Invalid;++patterns_;}
+            if(Type(e,"INST")) {if(!e.id)return Result::Invalid;++instruments_;}
         } else if(e.flags)return Result::Unsupported;
-        for(unsigned j=0;j<i;++j)if(e.id==d.entries[j].id && !std::memcmp(e.type,d.entries[j].type,4))return Result::Invalid;
-        end+=e.length;++d.count;
-        if((result=Check(r,e,w))!=Result::Ok)return result;
+        for(unsigned j=0;j<d.count;++j)if(e.id==d.entries[j].id && !std::memcmp(e.type,d.entries[j].type,4))return Result::Invalid;
+        position_=e.offset;
+        end_+=e.length;
+        ++d.count;
+        crc_=0xffffffffu;
+        phase_=Phase::Section;
+        return Result::Ok;
     }
-    if(end!=r.size() || tunes!=1 || orders!=1 || !patterns)return Result::Invalid;
-    if(patterns>limits.patterns || instruments>limits.instruments)return Result::Capacity;
-    const auto* tune=Find(d,"TUNE",0);
-    if((result=Fields(r,*tune,w,d.status))!=Result::Ok)return result;
-    uint8_t id[16];if(!Read(r,w.fields[1].offset,id,16))return Result::Io;
-    bool nonzero=false;for(auto b:id)nonzero|=b!=0;
-    if(!nonzero || w.fields[2].length>255)return Result::Invalid;
-    if((result=Scalar(r,w.fields[3],d.bpm))!=Result::Ok)return result;
-    uint32_t channels;
-    if((result=Scalar(r,w.fields[4],channels))!=Result::Ok)return result;
-    d.channels=channels;
-    if((result=Scalar(r,w.fields[5],d.next_instrument))!=Result::Ok)return result;
-    if((result=Scalar(r,w.fields[6],d.next_pattern))!=Result::Ok)return result;
-    if(!d.bpm || !channels || !d.next_instrument || !d.next_pattern)return Result::Invalid;
-    if(channels>8)return Result::Capacity;
-    if(d.bpm<3200 || d.bpm>30000)d.status.unsupported_values=true;
-    for(unsigned i=0;i<d.count;++i) {
-        const auto& e=d.entries[i];
+    case Phase::Section: {
+        const auto n=std::min<uint32_t>(512,end_-position_);
+        if(n && !Read(r,position_,w.block.data(),n))return Result::Io;
+        crc_=btt::Step(crc_,w.block.data(),n);
+        position_+=n;
+        if(position_!=end_)return Result::Ok;
+        if((crc_^0xffffffffu)!=d.entries[d.count-1].crc)return Result::Invalid;
+        phase_=Phase::Entry;
+        return Result::Ok;
+    }
+    case Phase::Tune: {
+        const auto* tune=Find(d,"TUNE",0);
+        result=StepFields(r,*tune,w,d.status,kLegacyVersion,fields_);
+        if(result!=Result::Ok || !fields_.done)return result;
+        uint8_t id[16];if(!Read(r,w.fields[1].offset,id,16))return Result::Io;
+        bool nonzero=false;for(auto b:id)nonzero|=b!=0;
+        if(!nonzero || w.fields[2].length>255)return Result::Invalid;
+        if((result=Scalar(r,w.fields[3],d.bpm))!=Result::Ok)return result;
+        uint32_t channels;
+        if((result=Scalar(r,w.fields[4],channels))!=Result::Ok)return result;
+        d.channels=channels;
+        if((result=Scalar(r,w.fields[5],d.next_instrument))!=Result::Ok)return result;
+        if((result=Scalar(r,w.fields[6],d.next_pattern))!=Result::Ok)return result;
+        if(!d.bpm || !channels || !d.next_instrument || !d.next_pattern)return Result::Invalid;
+        if(channels>8)return Result::Capacity;
+        if(d.bpm<3200 || d.bpm>30000)d.status.unsupported_values=true;
+        phase_=Phase::Content;
+        return Result::Ok;
+    }
+    case Phase::Content: {
+        if(index_==d.count) {
+            phase_=Phase::Done;
+            return Result::Ok;
+        }
+        const auto& e=d.entries[index_];
+        if(!Known(e) || Type(e,"TUNE")) {
+            ++index_;
+            return Result::Ok;
+        }
+        if(!fields_started_) {
+            StartFields(e,w,fields_);
+            fields_started_=true;
+        }
+        result=StepFields(r,e,w,d.status,d.major,fields_);
+        if(result!=Result::Ok || !fields_.done)return result;
+        fields_started_=false;
+        ++index_;
         if(Type(e,"PATT")) {
             if(e.id>=d.next_pattern)return Result::Invalid;
-            if((result=Cells(d,e,w,d.status,nullptr,limits.cells))!=Result::Ok)return result;
-        } else if(Type(e,"ORDR")) {
-            if((result=Fields(r,e,w,d.status))!=Result::Ok)return result;
-            const auto s=w.fields[1];if(s.length%4)return Result::Invalid;
-            if(s.length/4>limits.orders)return Result::Capacity;
-            Cursor cursor(r,w,s.offset,s.length);uint8_t b[4];
-            for(unsigned j=0;j<s.length/4;++j) {
+            return Cells(d,e,w,d.status,nullptr,limits_.cells,true);
+        }
+        if(Type(e,"ORDR")) {
+            const auto orders=w.fields[1];
+            if(orders.length%4)return Result::Invalid;
+            if(orders.length/4>limits_.orders)return Result::Capacity;
+            Cursor cursor(r,w,orders.offset,orders.length);
+            uint8_t b[4];
+            for(unsigned j=0;j<orders.length/4;++j) {
                 if(!cursor.bytes(b,4))return Result::Io;
                 const auto ref=LE(b,4);
                 if(!ref || ref>=d.next_pattern)return Result::Invalid;
                 if(!Find(d,"PATT",ref))d.status.unresolved_patterns=true;
             }
-        } else if(Type(e,"INST")) {
-            if(e.id>=d.next_instrument)return Result::Invalid;
-            if((result=Fields(r,e,w,d.status))!=Result::Ok)return result;
-            uint32_t type;if((result=Scalar(r,w.fields[1],type))!=Result::Ok)return result;
-            if(type<1 || type>3)d.status.unsupported_values=true;
-            const auto resource=w.fields[2];
-            if(resource.present) {
-                d.status.resources_unchecked=true;
-                if(resource.encoding==6) {
-                    if(!resource.length)return Result::Invalid;
-                    if((result=Utf8(r,{resource.offset+1,resource.length-1,5,true},w))!=Result::Ok)return result;
-                }
-            }
-            for(unsigned tag=3;tag<=5;++tag)if(w.fields[tag].present && w.fields[tag].encoding==2) {
-                uint32_t v;if((result=Scalar(r,w.fields[tag],v))!=Result::Ok)return result;
-                if((tag==3 && (type!=1 || v<24 || v>127)) || (tag==4 && (type!=1 || v>99)) ||
-                   (tag==5 && (type!=2 || v<1 || v>16)))d.status.unsupported_values=true;
+            return Result::Ok;
+        }
+        if(e.id>=d.next_instrument)return Result::Invalid;
+        uint32_t type;
+        if((result=Scalar(r,w.fields[1],type))!=Result::Ok)return result;
+        if(type<1 || type>3)d.status.unsupported_values=true;
+        for(unsigned tag=3;tag<=5;++tag)if(w.fields[tag].present && w.fields[tag].encoding==2) {
+            uint32_t value;
+            if((result=Scalar(r,w.fields[tag],value))!=Result::Ok)return result;
+            if((tag==3 && (type!=1 || value<24 || value>127)) || (tag==4 && (type!=1 || value>99)) ||
+               (tag==5 && (type!=2 || value<1 || value>16)))d.status.unsupported_values=true;
+        }
+        const auto resource=w.fields[2];
+        if(resource.present) {
+            d.status.resources_unchecked=true;
+            if(resource.encoding==6) {
+                if(!resource.length)return Result::Invalid;
+                StartText(fields_,resource.offset+1,resource.length-1);
+                phase_=Phase::Resource;
+                return Result::Ok;
             }
         }
+        instrument_=e.id;
+        return Result::Ok;
     }
-    d.accepted=true;if(raw_crc)*raw_crc=raw;return Result::Ok;
+    case Phase::Resource:
+        if(fields_.text_at!=fields_.text_end) {
+            result=StepText(r,w,fields_);
+            if(result!=Result::Ok || fields_.text_at!=fields_.text_end)return result;
+        }
+        instrument_=d.entries[index_-1].id;
+        phase_=Phase::Content;
+        return Result::Ok;
+    case Phase::Done:
+        return result_;
+    }
+    return Result::Invalid;
+}
+
+Result Validate(ReaderOwner source,Document& d,Workspace& w,Limits limits,uint32_t* raw_crc) {
+    Validation validation;
+    validation.Begin(std::move(source),d,limits,raw_crc!=nullptr);
+    while(!validation.Done())validation.Step(d,w);
+    const auto result=validation.Status();
+    if(raw_crc && result==Result::Ok)*raw_crc=validation.RawCrc();
+    return result;
 }
 
 Result Materialize(const Document& d,uint32_t id,Pattern& p,Workspace& w,unsigned capacity) {
@@ -259,11 +387,12 @@ Result Materialize(const Document& d,uint32_t id,Pattern& p,Workspace& w,unsigne
     auto status=d.status;return Cells(d,*e,w,status,&p,std::min(Pattern::kCellCapacity,capacity));
 }
 
-Result InspectInstrument(const Document& d,uint32_t id,SavedInstrument& out,Workspace& w) {
-    if(!d.accepted || !d.backing)return Result::Backing;
-    const auto* e=Find(d,"INST",id);if(!e)return Result::Invalid;
-    auto result=Check(*d.backing,*e,w);if(result!=Result::Ok)return result;
-    auto status=d.status;result=Fields(*d.backing,*e,w,status);if(result!=Result::Ok)return result;
+namespace {
+BTT_FLASHMEM("instrument_fields") Result ReadInstrumentFields(const Document& d,const Entry& entry,
+                                                          const Workspace& w,SavedInstrument& out) {
+    const auto* e=&entry;
+    const auto id=e->id;
+    Result result=Result::Ok;
     SavedInstrument value;value.id=id;value.section_offset=e->offset;value.section_length=e->length;
     uint32_t n=0;result=Scalar(*d.backing,w.fields[1],n);if(result!=Result::Ok)return result;
     value.type=static_cast<uint16_t>(n);
@@ -280,6 +409,20 @@ Result InspectInstrument(const Document& d,uint32_t id,SavedInstrument& out,Work
         }
     }
     out=value;return Result::Ok;
+}
+}
+
+Result Validation::ReadCheckedInstrument(const Document& d,const Workspace& w,SavedInstrument& out) const {
+    if(!instrument_ || !index_ || !d.backing)return Result::Backing;
+    return ReadInstrumentFields(d,d.entries[index_-1],w,out);
+}
+
+Result InspectInstrument(const Document& d,uint32_t id,SavedInstrument& out,Workspace& w) {
+    if(!d.accepted || !d.backing)return Result::Backing;
+    const auto* e=Find(d,"INST",id);if(!e)return Result::Invalid;
+    auto result=Check(*d.backing,*e,w);if(result!=Result::Ok)return result;
+    auto status=d.status;result=Fields(*d.backing,*e,w,status);if(result!=Result::Ok)return result;
+    return ReadInstrumentFields(d,*e,w,out);
 }
 
 namespace {
