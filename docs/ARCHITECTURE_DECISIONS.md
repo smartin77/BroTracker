@@ -2350,6 +2350,58 @@ improvement uses matched Debug runs. The observed timings describe those
 test runs and do not set performance targets.
 [Windows startup measurements](../_backyard/windows-btx-startup-optimization/REPORT.md)
 
+### Preventing resource growth in production firmware
+
+Teensy realtime performance has the highest priority under D0003 and D0041.
+Prevent avoidable resource growth as part of implementation. Move suitable
+non-realtime processing to BTX within the ownership and timing boundaries in
+D0041. Reuse existing transfer engines, buffers, storage ownership mechanisms
+and validation infrastructure while preserving typed admission and
+format-specific safety checks. Avoid redundant buffers, copies, validation
+passes, allocations and duplicated code paths.
+
+Keep realtime-critical code in ITCM. Check call paths and timing requirements
+before using existing `FLASHMEM` placement mechanisms for suitable foreground
+or other non-realtime code. Preserve eight-channel operation without PSRAM and
+keep the production image within eight ITCM banks. A bank-count change requires
+a measured justification and explicit owner approval. Consider the impact on
+future 9–16-channel operation and optional PSRAM under D0040 and D0063.
+Necessary resource growth is acceptable when justified.
+
+### Resource review for production firmware changes
+
+1. **Before implementation.** Identify reusable mechanisms, consider what BTX
+   could handle, estimate the expected resource impact and preserve the latest
+   relevant verified baseline and available link evidence.
+2. **First pass.** Implement the requested functionality with the existing
+   resource and realtime constraints in effect from the start.
+3. **Second pass.** Review the actual implementation and linked resource
+   delta for avoidable cost. Check buffer ownership, allocations, duplicated
+   code, redundant work and code placement. Use ELF, link maps or symbol
+   attribution where necessary to explain significant ITCM growth. Make
+   narrowly scoped improvements where justified. Keep unrelated code outside
+   the change and preserve realtime behavior, data integrity, protocol
+   guarantees and maintainability.
+4. **Final verification.** Report final linked values and deltas, and explain
+   necessary remaining growth. Distinguish linked measurements, runtime
+   observations, estimates and theoretical capacities.
+
+The second pass requires a review. Reuse successful builds and verification
+when relevant code is unchanged. A second implementation or build is needed
+only when justified by the review and the resulting changes. Host-only and
+documentation-only tasks require a Teensy rebuild only if they affect
+production firmware inputs.
+
+### Resource reporting
+
+For applicable firmware tasks, report Flash including headers, ITCM code and
+bank count, static RAM1 (DTCM), available RAM1 for local variables, static
+RAM2 and available RAM2 heap capacity. Compare against the preceding verified
+implementation and the latest consolidated production qualification baseline
+where available and applicable. Include runtime measurements when required by
+the task, especially for changes affecting realtime execution. Scale profiling
+to the affected paths and the timing risk.
+
 ## D0066 - Direct named Tune Save with one backup
 
 The owner approved one previous valid version for a named BTT Save or Save As
