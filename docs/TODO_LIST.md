@@ -129,7 +129,12 @@ and ownership workflows. Deploy matching artifacts.
    The follow-up binary 2.1 STOP regression covers admission and audio
    application with device TX blocked, separate audio acknowledgement
    collection, and terminal delivery after TX recovers. Physical CDC
-   blockage and proof of on-device frame retention remain open.
+   blockage and proof of on-device frame retention remain open. The
+   Step 9C.2.4 MOD run covered stalled credit and split host writes.
+   Physical device CDC TX saturation and device-side STOP latency
+   during storage work remain deferred. Record device timing from valid
+   STOP input available on the device through audio acknowledgement
+   separately from host receipt of the terminal reply.
 
 7. **Completed.** Measure and optimize production Teensy resources, including
    the 128-entry MIDI queue, O1 named overwrite validation reuse and O2 typed
@@ -169,6 +174,11 @@ and ownership workflows. Deploy matching artifacts.
    cancellation and disconnect recovery, priority STOP and storage arbitration.
    exFAT and a complete 8 MiB physical transfer remain deferred.
    SD publication and BTX Load/Save integration remain pending.
+   BTX-local storage browsing, offline native editing and saving, and
+   deployment of native content with dependencies are future work under
+   the [BTX and Teensy storage policy](ARCHITECTURE_DECISIONS.md#btx-local-storage-and-teensy-sd).
+   General deployment admission and cross-storage path rules need a
+   separate design decision.
 
 ## Other development work
 

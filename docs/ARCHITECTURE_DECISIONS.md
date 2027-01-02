@@ -87,6 +87,30 @@ Particular attention should be given to:
 
 The internal sample representation may differ from the imported file format if it provides advantages for playback performance or storage efficiency.
 
+### BTX-local storage and Teensy SD
+
+BTX owns file management and browsing, import and export, external format
+parsing and conversion, source and destination selection, dependency resolution
+and preparation for playback. BTX also owns future container packaging and
+extraction. User-directed file management runs with transport Stopped.
+
+BTX presents Teensy SD as a distinct storage location alongside BTX-local
+locations. Host locations follow the conventions of their operating system.
+BTX-local file management, import and export can run without playback or
+access to Teensy SD. MOD import may start from either location, and converted
+BTT and Sample assets can be saved to either location. Labels, navigation and
+path compatibility for host-local content remain to be designed.
+
+The user's persistent Save destination and preparation of a playable copy
+are separate. Before playback admission, the selected native content and
+its required file dependencies must be available on Teensy SD. Teensy owns
+realtime execution. Playback uses local prepared data and local SD resources,
+independently of the BTX filesystem, host file serving, USB file streaming
+and host connection continuity. This policy adds no arrangement execution
+capability. Deployment, synchronization and local-copy management remain
+deferred. See [D0032](#d0032---brotracker-file-and-container-formats) for
+format and rights decisions.
+
 ## D0009 — Project Memory
 
 The GitHub repository is the primary source of truth for the BroTracker project.
@@ -1215,8 +1239,11 @@ see [bulk snapshot transfer](FILE_FORMATS.md#proposed-bidirectional-bulk-snapsho
 Full-file storage transfer remains stopped-only. Upload/commit does not apply
 playback, reconcile working models or authorize automatic START/CONTINUE.
 
-BTT music files and exactly one current session remain on Teensy SD. BTX loads
-complete BTT contents and returns complete snapshots for verified storage; it
+BTT music files used for device playback and exactly one current session
+remain on Teensy SD. The future BTX-local storage policy in
+[D0008](#d0008--project-and-sample-storage) also allows host-local BTT
+editing and persistence. BTX loads complete BTT contents and returns complete
+snapshots for verified storage. It
 composes session music and portable UI while Teensy stores/returns it with checked
 completion. Another terminal must continue from the SD without previous-terminal
 files. Host RAM/cache is not durable storage: unsent or uncheckpointed work is

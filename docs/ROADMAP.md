@@ -53,6 +53,12 @@ The scheduler timing model must remain independent of CPU frequency and platform
   exFAT, a full 8 MiB physical transfer, Teensy SD publication and
   Load/Save integration remain pending.
   [Step 9 status](TODO_LIST.md#mod-import-remaining-work)
+- BTX-local file browsing, import, export and native saving alongside the
+  separate Teensy SD location. Prepare required native files on Teensy SD
+  before playback through a separately designed deployment workflow.
+  Cross-storage path compatibility, shared asset reuse, local-copy
+  management and future Project and BTM deployment remain deferred.
+  [Storage policy](ARCHITECTURE_DECISIONS.md#btx-local-storage-and-teensy-sd)
 
 External module import is not a core engine priority. MOD may be supported first, with XM and other tracker formats considered later as independent importer functionality.
 
