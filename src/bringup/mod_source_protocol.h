@@ -6,6 +6,7 @@ namespace BroTracker::ModSource {
 constexpr uint16_t kObject = 4;
 constexpr uint32_t kMaxBytes = 8 * 1024 * 1024;
 constexpr uint32_t kDownload = 1;
+constexpr unsigned kMaxSelectorBytes = kSamplePathMaximum + 1;
 
 inline bool SameName(std::string_view a, std::string_view b) noexcept {
     if(a.size()!=b.size())return false;
@@ -37,7 +38,7 @@ inline bool DescriptorValid(const Bulk::Descriptor& d,bool request) noexcept {
     return d.object==kObject && !d.revision && !d.raw_crc && !d.btt_crc &&
         !d.base_present && !d.base_length && !d.base_crc &&
         (request?!d.total:d.total && d.total<=kMaxBytes) &&
-        d.path.data && d.path.size>=6 && d.path.size<=kSamplePathMaximum+1 && d.path.data[0]==0;
+        d.path.data && d.path.size>=6 && d.path.size<=kMaxSelectorBytes && d.path.data[0]==0;
 }
 
 inline std::string_view Path(Bulk::Bytes selector) noexcept {

@@ -365,6 +365,15 @@ the opened regular file's length from 1 to 8,388,608 bytes, with zero
 revision, CRCs, base fields and initial device credit. Maximum OPEN and
 ACCEPT payload sizes for this selector are 313 and 300 bytes.
 
+Step 9C.2.2 found that the original descriptor decoder allowed only 245
+selector bytes for object 4, including the scope byte. A 244-byte source path
+reached the device's file admission check, while 245- and 255-byte source
+paths received no correlated OPEN reply. Step 9C.2.3 corrects the shared
+OPEN and ACCEPT decoder to admit the full 256-byte selector. Native wire
+tests cover a complete download and a correlated missing-file error at the
+255-byte source path boundary. Physical verification of the corrected firmware
+remains pending.
+
 The endpoint is read-only and requires Stopped transport and settled storage.
 A checked SD lease prevents competing writes, and the foreground admission
 gates reject restart and conflicting work while the file is owned. DATA,

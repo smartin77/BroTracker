@@ -6,7 +6,7 @@ namespace BroTracker::ModSource {
 struct StandaloneDownloadPolicy {
     static constexpr auto kObject = ModSource::kObject;
     static constexpr auto kMaxFileBytes = ModSource::kMaxBytes;
-    static constexpr auto kMaxSelectorBytes = kSamplePathMaximum + 1;
+    static constexpr auto kMaxSelectorBytes = ModSource::kMaxSelectorBytes;
     static constexpr unsigned kPathOffset = 1;
 
     static bool Accepts(const Bulk::Descriptor& descriptor) {

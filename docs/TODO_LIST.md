@@ -162,7 +162,13 @@ and ownership workflows. Deploy matching artifacts.
    explicit capacity and conversion diagnostics. **Step 9B complete.** The
    standalone CLI uses shared host-local preparation and checked Tune-directory
    publication. **Step 9C.2** adds capability-gated stopped MOD download to a
-   verified host temp file. Physical qualification awaits upload approval.
+   verified host temp file. **Step 9C.2.2 partial.** Optimized firmware
+   negotiated the capability on Teensy 4.1 and completed native read-only
+   operations on FAT32. **Step 9C.2.3** corrects the
+   [MOD path limit defect](USB_APPLICATION_PROTOCOL.md#read-only-mod-download)
+   and covers the advertised boundary in native wire tests. Physical
+   verification of the corrected firmware, successful transfer and recovery
+   qualification, and exFAT coverage remain pending.
    SD publication and BTX Load/Save integration remain pending.
 
 ## Other development work

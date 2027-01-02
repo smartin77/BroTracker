@@ -848,11 +848,12 @@ TEST_CASE(BinaryBttMeasuresBulkWireUsingReferenceSizedObject) {
 namespace {
 struct ModFixtureBackend {
     std::vector<uint8_t> bytes=std::vector<uint8_t>(1084+1024+4);
+    std::string expected_path="/Songs/Fixture.MOD";
     uint64_t size_override=0;
     unsigned reads=0, opens=0, closes=0, position=0;
     PatternTransportState transport=PatternTransportState::Stopped;
     bool held=false, storage_ready=true, advertised=false;
-    bool directory=false, fail_read=false, fail_close=false;
+    bool directory=false, missing=false, fail_read=false, fail_close=false;
     ModFixtureBackend() {
         bytes[43]=2;
         bytes[45]=64;
@@ -864,10 +865,11 @@ struct ModFixtureBackend {
     bool Owned() const {return held;}
     Fault Open(const char* path,uint64_t& size) {
         ++opens;
-        CHECK_EQ(std::string_view(path),"/Songs/Fixture.MOD");
+        CHECK_EQ(std::string_view(path),expected_path);
         held=true;
         position=0;
         size=size_override?size_override:bytes.size();
+        if(missing)return Fault::Io;
         return directory?Fault::Bounds:Fault{};
     }
     bool Read(uint8_t* out,unsigned n,uint32_t length,bool last) {
@@ -979,7 +981,9 @@ struct ModLinkFixture {
         REQUIRE(sink.Probe(pair.host,host_app.packet,pair.now));
         if(supported)Until([&]{return sink.Supported(pair.host);});
     }
-    bool Start() {return sink.Begin(pair.host,pair.a,Id{operation++},"Songs/Fixture.MOD",root,pair.now,sink);}
+    bool Start(std::string_view path="Songs/Fixture.MOD") {
+        return sink.Begin(pair.host,pair.a,Id{operation++},path,root,pair.now,sink);
+    }
     void Finish() {Until([&]{return !sink.Active() && !pair.a.Handle() && !pair.b.Handle();});}
     void Download() {
         if(!Start())throw std::runtime_error(sink.Error());
@@ -988,6 +992,115 @@ struct ModLinkFixture {
         successful.push_back(sink.Candidate().file);
     }
 };
+
+std::string ModPath(unsigned length) {
+    const std::string suffix="/Fixture.MOD";
+    return std::string(length-suffix.size(),'D')+suffix;
+}
+
+std::vector<uint8_t> DescriptorBytes(uint16_t object, const std::string& selector) {
+    Descriptor descriptor;
+    descriptor.object=object;
+    descriptor.path={reinterpret_cast<const uint8_t*>(selector.data()),uint16_t(selector.size())};
+    const auto payload=DescribePayload(descriptor);
+    std::vector<uint8_t> result(payload.size);
+    for(unsigned i=0;i<payload.size;++i)result[i]=payload.byte(payload.context,i);
+    return result;
+}
+}
+
+TEST_CASE(ModDownloadPathBoundariesOnSharedWire) {
+    for(const auto length:{244u,245u,255u}) {
+        ModLinkFixture f;
+        const auto path=ModPath(length);
+        f.storage.expected_path="/"+path;
+        f.Probe();
+        REQUIRE(f.Start(path));
+        f.Until([&]{return f.pair.a.Transfer().Accepted();});
+        f.Finish();
+        const auto& candidate=f.sink.Candidate();
+        REQUIRE(!candidate.file.empty());
+        f.successful.push_back(candidate.file);
+        CHECK_EQ(candidate.source,path);
+        CHECK_EQ(candidate.size,f.storage.bytes.size());
+        CHECK_EQ(candidate.raw_crc,FullCrc(f.storage.bytes));
+        std::ifstream saved(candidate.file,std::ios::binary);
+        const std::vector<uint8_t> received{std::istreambuf_iterator<char>(saved),{}};
+        CHECK(received==f.storage.bytes);
+        CHECK_EQ(Measure(f.pair.ba,true).data,5u);
+        CHECK_EQ(f.storage.opens,1u);
+        CHECK_EQ(f.storage.closes,1u);
+        CHECK(!f.storage.held);
+    }
+}
+
+TEST_CASE(ModDownloadMaximumMissingPathReturnsCorrelatedIo) {
+    ModLinkFixture f;
+    const auto path=ModPath(255);
+    f.storage.expected_path="/"+path;
+    f.storage.missing=true;
+    f.Probe();
+    REQUIRE(f.Start(path));
+    const auto handle=f.pair.a.Handle();
+    REQUIRE(handle);
+    f.Finish();
+    Usb::Decoder decoder;
+    std::array<uint8_t,Usb::kDecoded> raw{};
+    bool matched=false;
+    for(auto byte:f.pair.ba.log) {
+        Usb::Frame frame;
+        if(decoder.Feed(byte,raw.data(),frame)!=Decoder::Event::Frame ||
+           frame.message!=Usb::Message::TransferError)continue;
+        CHECK_EQ(frame.request,handle);
+        CHECK_EQ(frame.epoch,f.pair.host.ReadyEpoch());
+        REQUIRE(frame.body.size==36);
+        CHECK_EQ(frame.body.data[0],uint8_t(Fault::Io));
+        matched=true;
+    }
+    CHECK(matched);
+    CHECK_EQ(f.storage.opens,1u);
+    CHECK_EQ(f.storage.closes,1u);
+    CHECK(!f.storage.held);
+    CHECK(f.sink.Candidate().file.empty());
+}
+
+TEST_CASE(ModDownloadRejectsOversizeAndMalformedSelectorsOnWire) {
+    ModLinkFixture f;
+    f.Probe();
+    CHECK(!f.Start(ModPath(256)));
+    const auto selector=std::string(1,'\0')+ModPath(255);
+    auto truncated=DescriptorBytes(ModSource::kObject,selector);
+    truncated.pop_back();
+    auto wrong_length=DescriptorBytes(ModSource::kObject,selector);
+    wrong_length[36]=1;
+    auto bad_reserved=DescriptorBytes(ModSource::kObject,selector);
+    bad_reserved[38]=1;
+    auto bad_scope=DescriptorBytes(ModSource::kObject,selector);
+    bad_scope[40]=1;
+    auto bad_path=DescriptorBytes(ModSource::kObject,selector);
+    bad_path[41]='.';
+    for(const auto& descriptor:{DescriptorBytes(ModSource::kObject,std::string(1,'\0')+ModPath(256)),
+                               truncated,wrong_length,bad_reserved,bad_scope,bad_path}) {
+        const auto request=f.pair.host.IssueTransfer();
+        REQUIRE(request);
+        std::vector<uint8_t> open(17);
+        open[1]=1;
+        open.insert(open.end(),descriptor.begin(),descriptor.end());
+        f.pair.Inject(Usb::Message::TransferOpen,request,f.pair.host.ReadyEpoch(),open);
+        for(unsigned i=0;i<20;++i)f.Tick();
+        REQUIRE(f.pair.host.FinishTransfer(request));
+        CHECK_EQ(f.storage.opens,0u);
+        CHECK(!f.storage.held);
+        CHECK(!f.pair.b.Handle());
+    }
+    for(const uint16_t object:{1,2,3}) {
+        const unsigned limit=object==3?329u:245u;
+        for(const auto length:{limit,limit+1}) {
+            const auto body=DescriptorBytes(object,std::string(length,'A'));
+            Descriptor decoded;
+            CHECK_EQ(ParseDescriptor({body.data(),uint16_t(body.size())},decoded),length==limit);
+        }
+    }
 }
 
 TEST_CASE(ModDownloadCapabilityStoppedWireAndNativeHandoff) {

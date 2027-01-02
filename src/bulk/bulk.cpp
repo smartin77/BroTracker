@@ -130,8 +130,10 @@ BROTRACKER_BULK_FLASH Decoder::Event Decoder::Feed(uint8_t b,uint8_t* raw) noexc
 BROTRACKER_BULK_FLASH bool ParseDescriptor(Bytes bytes,Descriptor& d) noexcept {
     if(bytes.size<40 || !bytes.data)return false;
     const auto* p=bytes.data;const auto n=Le(p+36,2);
-    if(n>(Le(p,2)==3?329u:245u) || bytes.size!=40+n || Le(p+2,2) || Le(p+38,2))return false;
-    Descriptor candidate;candidate.object=uint16_t(Le(p,2));
+    const auto object=uint16_t(Le(p,2));
+    const auto max_selector=object==3?329u:object==ModSource::kObject?ModSource::kMaxSelectorBytes:245u;
+    if(n>max_selector || bytes.size!=40+n || Le(p+2,2) || Le(p+38,2))return false;
+    Descriptor candidate;candidate.object=object;
     candidate.revision=uint64_t(Le(p+4,4))|(uint64_t(Le(p+8,4))<<32);
     candidate.total=Le(p+12,4);candidate.raw_crc=Le(p+16,4);candidate.btt_crc=Le(p+20,4);
     candidate.base_present=Le(p+24,4);candidate.base_length=Le(p+28,4);candidate.base_crc=Le(p+32,4);
