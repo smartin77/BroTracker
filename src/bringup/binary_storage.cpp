@@ -1,4 +1,5 @@
 #include "binary_storage.h"
+#include "mod_source_protocol.h"
 
 namespace BroTracker::BinaryStorage {
 namespace {
@@ -25,7 +26,7 @@ bool ValidQuery(const Query& q) noexcept {
         return !q.offset && !q.fallback && !q.sample_metadata && ValidPatternTarget(q.directory);
     if (q.operation == Operation::TuneContext || q.operation == Operation::CleanupState ||
         q.operation == Operation::CleanupRetry || q.operation == Operation::RestoreRuntimePattern ||
-        q.operation == Operation::Media)
+        q.operation == Operation::Media || q.operation == Operation::ModCaps)
         return !q.offset && !q.fallback && !q.sample_metadata && q.directory.empty();
     if (q.operation == Operation::TuneMap)
         return q.offset < 99 && !q.fallback && !q.sample_metadata && q.directory.empty();
@@ -264,6 +265,30 @@ bool ReadMedia(const BinaryUsb::Host& host, const Frame& frame, RequestId id, Me
     std::copy_n(p + 2, next.cid.size(), next.cid.begin());
     if (p[0] != uint8_t(Operation::Media) || !ValidMedia(next)) return false;
     facts = next;
+    return true;
+}
+
+bool WriteModCaps(const BinaryUsb::Device& device, Packet& packet, RequestId id, uint64_t epoch) noexcept {
+    auto* p=packet.Init(BinaryUsb::Message::StorageReply,id,32);
+    packet.frame.epoch=epoch;
+    std::memset(p,0,32);
+    p[0]=uint8_t(Operation::ModCaps);
+    p[1]=1;
+    Write(p+4,ModSource::kDownload);
+    Write(p+8,ModSource::kMaxBytes);
+    Write(p+30,kSamplePathMaximum,2);
+    return device.StampStorage(packet.frame);
+}
+
+bool ReadModCaps(const BinaryUsb::Host& host,const Frame& frame,RequestId id,uint32_t& max_source) noexcept {
+    if(frame.request!=id || frame.body.size!=32 || !host.MatchStorage(frame))return false;
+    const auto* p=frame.body.data;
+    const auto features=Read(p+4);
+    if(p[0]!=uint8_t(Operation::ModCaps) || p[1]!=1 || p[2] || p[3] ||
+       !(features&ModSource::kDownload) || Read(p+8)!=ModSource::kMaxBytes ||
+       Read(p+30,2)!=kSamplePathMaximum)return false;
+    if(!(features&2u))for(unsigned i=12;i<30;++i)if(p[i])return false;
+    max_source=Read(p+8);
     return true;
 }
 

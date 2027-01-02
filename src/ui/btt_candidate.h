@@ -13,6 +13,7 @@ struct BttCandidateIo {
     virtual bool Flush(FILE*) noexcept;
     virtual bool Sync(FILE*) noexcept;
     virtual bool Close(FILE*) noexcept;
+    virtual FILE* CreateExclusive(const std::filesystem::path&) noexcept;
     virtual FILE* OpenRead(const std::filesystem::path&) noexcept;
     virtual void Remove(const std::filesystem::path&,std::error_code&) noexcept;
     virtual void Report(const std::string&) noexcept;

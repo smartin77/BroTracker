@@ -161,7 +161,9 @@ and ownership workflows. Deploy matching artifacts.
    and WAV assets into a common Tune directory, with expanded Orders and
    explicit capacity and conversion diagnostics. **Step 9B complete.** The
    standalone CLI uses shared host-local preparation and checked Tune-directory
-   publication. BTX Load/Save integration remains pending.
+   publication. **Step 9C.2** adds capability-gated stopped MOD download to a
+   verified host temp file. Physical qualification awaits upload approval.
+   SD publication and BTX Load/Save integration remain pending.
 
 ## Other development work
 

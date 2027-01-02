@@ -1,4 +1,5 @@
 #include "bulk.h"
+#include "../bringup/mod_source_protocol.h"
 #include "cobs.h"
 #include "bringup/btt_export_protocol.h"
 #include <algorithm>
@@ -42,6 +43,7 @@ BROTRACKER_BULK_FLASH uint8_t DescriptorByte(const void* p,unsigned i) {
     return uint8_t(v>>(8*(i-start)));
 }
 BROTRACKER_BULK_FLASH bool DescriptorValid(const Descriptor& d,bool download_request) {
+    if(d.object==ModSource::kObject)return ModSource::DescriptorValid(d,download_request);
     // Capability-gated direct BTT sink. Binary envelope metadata fits the same
     // 512-byte OPEN frame; legacy UTF-8 path validation remains unchanged.
     if(d.object==3) {
@@ -199,6 +201,7 @@ BROTRACKER_BULK_FLASH bool Pump::Reset(bool observed,Endpoint& endpoint) {
 BROTRACKER_BULK_FLASH bool Pump::Open(const Id& id,Direction direction,const Descriptor& requested,Endpoint& endpoint,uint32_t now) {
     if(role_!=Role::Host || mode_!=Mode::Framed || Active() || control_count_ || tx_size_ || Zero(id) ||
        uint16_t(direction)>1 ||
+       (requested.object==ModSource::kObject && direction!=Direction::Download) ||
        !DescriptorValid(requested,direction==Direction::Download))return false;
     if(!endpoint.Open(requested,direction==Direction::Upload))return false;
     id_=id;direction_=uint16_t(direction);object_=requested.object;revision_=requested.revision;
@@ -273,6 +276,7 @@ BROTRACKER_BULK_FLASH void Pump::Dispatch(const Header& h,Bytes body,Endpoint& e
     if(h.kind==Kind::Open) {
         Descriptor requested;
         if(role_!=Role::Device || Zero(h.operation) || h.offset || h.value || !ParseDescriptor(body,requested) ||
+           (requested.object==ModSource::kObject && h.flags) ||
            !DescriptorValid(requested,h.flags==0))return;
         if(Active() || tx_size_ || control_count_) {
             // Only response storage changes. No adapter call, active rebind,
@@ -380,9 +384,16 @@ BROTRACKER_BULK_FLASH void Pump::Dispatch(const Header& h,Bytes body,Endpoint& e
     }
     if(h.kind==Kind::Status || h.kind==Kind::Error || h.kind==Kind::Result) {
         if(h.offset || body.size<32 || body.size!=32+Le(body.data+22,2) || Le(body.data+22,2)>245 ||
-           (h.kind!=Kind::Result && Le(body.data+16,4)>63) || Le(body.data+20,2)>3 ||
+           (h.kind!=Kind::Result && Le(body.data+16,4)>63) || Le(body.data+20,2)>4 ||
            Le(body.data+4,4)>Le(body.data,4) || Le(body.data,4)>Le(body.data+8,4))return;
         if((h.kind==Kind::Status && h.value>9) || (h.kind==Kind::Error && (h.value<1 || h.value>9)))return;
+        // A MOD OPEN refused before ACCEPT has no device transfer to cancel.
+        if(object_==ModSource::kObject && phase_==Phase::Opening &&
+           (h.kind==Kind::Error || (h.kind==Kind::Status && h.value==9))) {
+            phase_=Phase::Idle;
+            endpoint.Finished(Outcome::Failed);
+            return;
+        }
         if(h.kind==Kind::Status)return; // Busy/QUERY cannot fail or rebind active work.
         if(h.kind==Kind::Error){recovery_|=kPeerError;phase_=Phase::Retained;return;}
         if(h.value!=5 || phase_!=Phase::AwaitResult || Le(body.data+8,4)!=total_ || Le(body.data+12,4)!=raw_ ||

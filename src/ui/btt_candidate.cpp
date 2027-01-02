@@ -23,6 +23,18 @@ bool BttCandidateIo::Sync(FILE* file) noexcept {
 #endif
 }
 bool BttCandidateIo::Close(FILE* file) noexcept {return std::fclose(file)==0;}
+FILE* BttCandidateIo::CreateExclusive(const fs::path& path) noexcept {
+#ifdef _WIN32
+    const int fd=_wopen(path.c_str(),_O_WRONLY|_O_CREAT|_O_EXCL|_O_BINARY,_S_IREAD|_S_IWRITE);
+    auto* file=fd<0?nullptr:_fdopen(fd,"wb");
+    if(fd>=0 && !file)_close(fd);
+#else
+    const int fd=open(path.c_str(),O_WRONLY|O_CREAT|O_EXCL,0600);
+    auto* file=fd<0?nullptr:fdopen(fd,"wb");
+    if(fd>=0 && !file)close(fd);
+#endif
+    return file;
+}
 FILE* BttCandidateIo::OpenRead(const fs::path& path) noexcept {
 #ifdef _WIN32
     return _wfsopen(path.c_str(),L"rb",_SH_DENYWR);
@@ -111,13 +123,7 @@ bool BttCandidateReceiver::Begin(const fs::path& root,uint32_t id,const char* bo
         directory_=root/name;
         if(!fs::create_directory(directory_)){directory_.clear();SetStatus("Candidate directory collision");return false;}
         path_=directory_/"candidate.btt";
-#ifdef _WIN32
-        const int fd=_wopen(path_.c_str(),_O_WRONLY|_O_CREAT|_O_EXCL|_O_BINARY,_S_IREAD|_S_IWRITE);
-        if(fd>=0){file_=_fdopen(fd,"wb");if(!file_)_close(fd);}
-#else
-        const int fd=open(path_.c_str(),O_WRONLY|O_CREAT|O_EXCL,0600);
-        if(fd>=0){file_=fdopen(fd,"wb");if(!file_)close(fd);}
-#endif
+        file_=io_->CreateExclusive(path_);
         if(!file_){SetStatus("Candidate create failed");Cleanup();return false;}
         std::setvbuf(file_,nullptr,_IONBF,0);
     } catch(const std::exception& e){SetStatus(e.what());Cleanup();return false;}

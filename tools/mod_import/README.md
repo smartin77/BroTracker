@@ -20,6 +20,16 @@ reopened and compared before atomic promotion to an absent destination. Failures
 after staging retain `.partial` for diagnosis. The local filesystem must support
 atomic directory promotion without replacement.
 
+## Read-only USB diagnostic
+
+`BroTrackerModDownload PORT SD_RELATIVE_MOD PRIVATE_LOCAL_DIRECTORY` uses the
+existing USB 2.1 link to download an SD MOD while the device is Stopped. Supply
+an absolute private host directory. The tool prints the verified host file,
+source size and raw CRC32. Its optional `cancel` or `stop` argument exercises
+the matching control during transfer. An explicit fresh run starts from byte
+zero. Use the existing offline converter on the reported host path. This
+diagnostic leaves the source, active Tune and session alone.
+
 ## Shared host workflow
 
 The CLI uses the [shared workflow API](workflow.h). `PrepareImport` reads a

@@ -1,6 +1,7 @@
 #pragma once
 #include "serial_transport.h"
 #include "btt_working_tune.h"
+#include "mod_download.h"
 #include "bulk/binary_btt.h"
 #include "bringup/binary_pattern.h"
 #include "bringup/btt_commit_protocol.h"
@@ -51,6 +52,10 @@ public:
 #endif
     }
     void Poll(uint32_t now);
+    bool ProbeModDownload(uint32_t now);
+    bool DownloadMod(std::string_view sd_path,const std::filesystem::path& private_root,uint32_t now);
+    bool CancelModDownload(){return mod_.RequestCancel(binary_link_);}
+    const BroTracker::ModDownload& ModSourceDownload() const {return mod_;}
     bool Download(const char* boot,uint64_t generation,uint32_t now);
     // Explicit backend-only upload. Naming/commit is separately capability gated;
     // neither path adopts a document or advances a host saved revision.
@@ -102,16 +107,18 @@ private:
     BroTracker::BinaryUsb::Host binary_host_;
     BroTracker::BinaryBtt::Link binary_link_{binary_host_, buffers_, this};
     BroTracker::BinaryPattern::Packet binary_packet_{text_.data()};
+    BroTracker::ModDownload mod_;
     bool binary_open_pending_ = false;
     FrameReceiver receiver_;
     void* receiver_context_;
     bool Receive(const BroTracker::BinaryUsb::Frame& frame) override {
+        if(mod_.Receive(binary_host_,frame))return true;
         if(receiver_)receiver_(receiver_context_, frame);
         return true;
     }
     bool Next(BroTracker::BinaryUsb::Frame& frame) override { frame = binary_packet_.frame; return !BinaryTxIdle(); }
     void Queued(const BroTracker::BinaryUsb::Frame&) override { binary_packet_.frame = {}; }
-    void Disconnected() override { binary_packet_.frame = {}; }
+    void Disconnected() override { binary_packet_.frame = {}; mod_.Disconnected(); }
     const BroTracker::Bulk::Pump& Transfer() const {
 #ifdef BROTRACKER_BTX_BINARY_ONLY
         return binary_link_.Transfer();

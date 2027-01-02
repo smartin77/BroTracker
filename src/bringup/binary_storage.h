@@ -17,7 +17,7 @@ enum class Operation : uint8_t {
     PatternList, TuneList, SampleList, SampleBrowse, SdStatus, WaitReady, InspectTune, BindTune, TuneOutcome,
     LoadTune, CancelLoad, ReadPatternFile, CancelPatternRead, NewTune, TuneMap, TuneContext,
     CleanupState, CleanupRetry, LoadDevelopmentPattern, BlankRuntimePattern,
-    ApplyPatternFile, RestoreRuntimePattern, Media
+    ApplyPatternFile, RestoreRuntimePattern, Media, ModCaps
 };
 enum class Status : uint8_t { Ok, Busy, Missing, Io, NotDirectory, InvalidPath, Unavailable, Timeout };
 enum class LoadStatus : uint8_t { Complete, Rejected, Failed, Cancelled, OutcomeUnknown };
@@ -100,6 +100,8 @@ struct MediaFacts {
 };
 bool WriteMedia(const BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch, const MediaFacts&) noexcept;
 bool ReadMedia(const BinaryUsb::Host&, const Frame&, RequestId, MediaFacts&) noexcept;
+bool WriteModCaps(const BinaryUsb::Device&, Packet&, RequestId, uint64_t epoch) noexcept;
+bool ReadModCaps(const BinaryUsb::Host&, const Frame&, RequestId, uint32_t& max_source) noexcept;
 
 template<class Files, class Backend, class MakeBlank>
 PatternFileResult ReadRuntimePattern(const Query& query, Files& files, Backend& backend,

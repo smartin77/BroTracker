@@ -47,7 +47,8 @@ The scheduler timing model must remain independent of CPU frequency and platform
 - Additional playback engines
 - Host-side MOD import through BTX Load/Save. Step 9A delivers fixed-32 BTT v2
   conversion. Step 9B delivers the shared host-local workflow used by the CLI.
-  Load/Save integration and Teensy SD publication remain pending.
+  Step 9C.2 adds stopped, read-only MOD download over USB 2.1. Physical
+  qualification, Teensy SD publication and Load/Save integration remain pending.
   [Step 9 status](TODO_LIST.md#mod-import-remaining-work)
 
 External module import is not a core engine priority. MOD may be supported first, with XM and other tracker formats considered later as independent importer functionality.

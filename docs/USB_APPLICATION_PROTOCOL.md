@@ -52,7 +52,7 @@ budgets from the existing transport.
 | 93 | STARTUP_REPORT | Device | 0 | Assigned | kind u8, typed SD/WAV results |
 | 60 | RESULT | Device | Echoed | Assigned | result u8 |
 | 6A | APPLICATION_BUSY | Device | First rejected ID | Assigned | last rejected ID u32, inclusive |
-| C0 | TRANSFER_DATA | Transfer sender | Nonzero | Assigned | offset u32 and 1–512 native BTT bytes |
+| C0 | TRANSFER_DATA | Transfer sender | Nonzero | Assigned | offset u32 and 1-512 object bytes |
 
 IDs are hexadecimal. Allocation reserves `01–0f` for link control, `10–5f`
 for commands, `60–8f` for responses, `90–bf` for events and `c0–ef` for transfer
@@ -278,7 +278,7 @@ coordinated cutover.
 A binary BTT link attaches after STATE_CONFIRMED. The existing bulk pump owns
 the four receive slots, cumulative credit, source/sink scheduling, partial
 writes, integrity verification and commit barrier. The byte stream carries one
-BTT object at a time. OPEN consumes a normal request ID. That ID serves as the
+object at a time. OPEN consumes a normal request ID. That ID serves as the
 connection-local transfer handle for every subsequent record in either
 direction. Every record validates the current nonzero connection ID. OPEN alone carries the separate 16-byte application
 operation ID. A competing OPEN can receive a bounded Busy status on its own
@@ -287,7 +287,7 @@ handles and frames from a previous connection are ignored.
 
 | ID | Name | Payload |
 | --- | --- | --- |
-| C0 | TRANSFER_DATA | offset u32 and 1–512 native BTT bytes |
+| C0 | TRANSFER_DATA | offset u32 and 1-512 object bytes |
 | C3 | TRANSFER_OPEN | direction u8, application operation ID 16 bytes, descriptor |
 | C4 | TRANSFER_ACCEPT | initial cumulative credit u32, descriptor |
 | C5 | TRANSFER_WINDOW | accepted u32, grant u32, staged u32 |
@@ -334,6 +334,53 @@ The binary adapter is used by native fixtures. Production retains its deployed
 CDC application path until coordinated cutover. Session ownership, checkpoint
 commands, storage admission and durable outcome queries are separate migration
 work.
+
+## Read-only MOD download
+
+USB 2.1 retains its existing handshake. A host that needs MOD download probes
+Storage operation 23 after STATE_CONFIRMED. The request uses the normal
+seven-byte Storage prefix with zero cursor, flags and path length. A peer
+without this operation may ignore it. The host retires the probe after two
+seconds, keeps normal native operations available and negotiates again on a
+new connection.
+
+The Storage reply is 32 bytes, with the usual echoed request and connection IDs.
+
+| Offset | Field | Step 9C.2 value |
+| ---: | --- | --- |
+| 0 | Operations, layout, status, reserved (four u8) | 23, 1, 0, 0 |
+| 4 | Feature mask u32 | 1, read-only download |
+| 8 | Max MOD bytes u32 | 8,388,608 |
+| 12 | Max BTT, WAV, report and total publication bytes (four u32) | All zero |
+| 28 | Max WAV slots and destination basename bytes (two u8) | Both zero |
+| 30 | Max source path bytes u16 | 255 |
+
+After negotiation, object 4 uses direction 0 and descriptor selector
+`scope u8, SD-relative source path bytes`. Scope is 0 for this standalone
+download. The path has conservative FAT syntax and a case-insensitive
+`.mod` extension, with no NUL or leading slash. Reserved and private
+components and directory entries are rejected. OPEN has zero revision,
+length, CRCs and base fields. ACCEPT echoes the exact selector and returns
+the opened regular file's length from 1 to 8,388,608 bytes, with zero
+revision, CRCs, base fields and initial device credit. Maximum OPEN and
+ACCEPT payload sizes for this selector are 313 and 300 bytes.
+
+The endpoint is read-only and requires Stopped transport and settled storage.
+A checked SD lease prevents competing writes, and the foreground admission
+gates reject restart and conflicting work while the file is owned. DATA,
+WINDOW, END and VERIFIED use the existing transfer records and 512-byte
+blocks. The device reads through one handle sequentially into the existing
+send slot and checks the length and media identity, with no preliminary
+whole-file SD CRC pass. The host closes, reopens and verifies its private
+temporary file against the END byte count and raw CRC before sending VERIFIED.
+The transfer then releases ownership. Cancel or disconnect retires the
+candidate and releases the handle when close succeeds. An uncertain device
+close fences ownership until reset. A retry is an explicit new transfer from
+offset zero. STOP retains its existing priority slot.
+
+The approved publication design is future work. Scope 1, object 5,
+selectors 24 through 28, destination publication, and BTX Load/Save
+integration remain outside this capability.
 
 ## Session ownership and recovery
 
@@ -457,6 +504,8 @@ assembles fragments into its staging page and publishes after the terminal
 fragment. Each fragment must echo the original page cursor, scan count,
 fallback and end-of-directory facts. A different request or connection ID cannot
 complete the staged page.
+
+Operation 23 is the [read-only MOD capability query](#read-only-mod-download).
 
 Operations 4 and 5 are SD status and a readiness wait. Both use a zero
 cursor, no path and no command flags. A reply is a single empty page with

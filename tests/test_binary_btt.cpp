@@ -8,12 +8,17 @@
 #include "bringup/variable_rate_player_adapter.h"
 #include "btt_pattern_layout.h"
 #include "foundation.h"
+#include "bringup/mod_source_download.h"
+#include "ui/mod_download.h"
+#include "workflow.h"
 
 #include <algorithm>
 #include <cstdlib>
 #include <deque>
 #include <fstream>
 #include <iterator>
+#include <random>
+#include <chrono>
 #include <stdexcept>
 
 namespace {
@@ -173,6 +178,8 @@ struct Pair {
     Usb::Device device{boot};
     BinaryBtt::Link a, b;
     SinkSource he, de;
+    Endpoint* host_endpoint=&he;
+    Endpoint* device_endpoint=&de;
     Pipe ab, ba;
     Port hp{ba, ab}, dp{ab, ba};
     Time clock;
@@ -192,8 +199,8 @@ struct Pair {
         ba.log.clear();
     }
     void Tick() {
-        a.Tick(hp, he, clock, now);
-        b.Tick(dp, de, clock, now++);
+        a.Tick(hp, *host_endpoint, clock, now);
+        b.Tick(dp, *device_endpoint, clock, now++);
     }
     template<class Predicate> void Until(Predicate predicate) {
         for (unsigned i = 0; i < 12000 && !predicate(); ++i) Tick();
@@ -835,4 +842,275 @@ TEST_CASE(BinaryBttMeasuresBulkWireUsingReferenceSizedObject) {
         actual ? "JOES04" : "synthetic",
         old_host.frames + old_device.frames, old_device.data, old_host.bytes + old_device.bytes,
         new_host.frames + new_device.frames, new_device.data, new_host.bytes + new_device.bytes);
+}
+
+
+namespace {
+struct ModFixtureBackend {
+    std::vector<uint8_t> bytes=std::vector<uint8_t>(1084+1024+4);
+    uint64_t size_override=0;
+    unsigned reads=0, opens=0, closes=0, position=0;
+    PatternTransportState transport=PatternTransportState::Stopped;
+    bool held=false, storage_ready=true, advertised=false;
+    bool directory=false, fail_read=false, fail_close=false;
+    ModFixtureBackend() {
+        bytes[43]=2;
+        bytes[45]=64;
+        bytes[950]=1;
+        std::memcpy(bytes.data()+1080,"M.K.",4);
+        bytes.back()=127;
+    }
+    bool Ready() const {return advertised && transport==PatternTransportState::Stopped && storage_ready;}
+    bool Owned() const {return held;}
+    Fault Open(const char* path,uint64_t& size) {
+        ++opens;
+        CHECK_EQ(std::string_view(path),"/Songs/Fixture.MOD");
+        held=true;
+        position=0;
+        size=size_override?size_override:bytes.size();
+        return directory?Fault::Bounds:Fault{};
+    }
+    bool Read(uint8_t* out,unsigned n,uint32_t length,bool last) {
+        ++reads;
+        CHECK_EQ(length,bytes.size());
+        CHECK_EQ(last,position+n==length);
+        if(fail_read || position+n>bytes.size())return false;
+        std::memcpy(out,bytes.data()+position,n);
+        position+=n;
+        return true;
+    }
+    bool Close() {
+        ++closes;
+        if(fail_close)return false;
+        held=false;
+        return true;
+    }
+};
+
+struct ModTestIo : BttCandidateIo {
+    enum class Failure { None, Create, Write, Close, Reopen, Length, Crc } fail=Failure::None;
+    FILE* CreateExclusive(const std::filesystem::path& path) noexcept override {
+        return fail==Failure::Create?nullptr:BttCandidateIo::CreateExclusive(path);
+    }
+    unsigned Write(FILE* file,const void* bytes,unsigned n) noexcept override {
+        if(fail==Failure::Write)return 0;
+        if(fail==Failure::Length)
+            return BttCandidateIo::Write(file,bytes,n-1)==n-1?n:0;
+        if(fail==Failure::Crc) {
+            uint8_t altered[Bulk::kPayload];
+            std::memcpy(altered,bytes,n);
+            altered[0]^=1;
+            return BttCandidateIo::Write(file,altered,n);
+        }
+        return BttCandidateIo::Write(file,bytes,n);
+    }
+    bool Close(FILE* file) noexcept override {
+        const auto closed=BttCandidateIo::Close(file);
+        return closed && fail!=Failure::Close;
+    }
+    FILE* OpenRead(const std::filesystem::path& path) noexcept override {
+        return fail==Failure::Reopen?nullptr:BttCandidateIo::OpenRead(path);
+    }
+};
+
+struct ModLinkFixture {
+    struct Side final : BinaryBtt::Link::Application {
+        ModLinkFixture& owner;
+        bool device;
+        uint8_t scratch[Usb::kMaxPayload]{};
+        BinaryPattern::Packet packet{scratch};
+        Side(ModLinkFixture& parent,bool is_device):owner(parent),device(is_device){}
+        bool Receive(const Usb::Frame& frame) override {
+            if(!device){owner.sink.Receive(owner.pair.host,frame);return true;}
+            if(!owner.supported)return true;
+            if(packet.frame.message!=Usb::Message::Invalid)return false;
+            BinaryStorage::Query query;
+            if(BinaryStorage::Admit(owner.pair.device,frame,query)==Usb::Result::Accepted) {
+                if(query.operation==BinaryStorage::Operation::ModCaps)
+                    owner.storage.advertised=BinaryStorage::WriteModCaps(owner.pair.device,packet,frame.request,frame.epoch);
+                owner.pair.device.FinishStorage(frame.epoch,frame.request);
+            }
+            return true;
+        }
+        bool Next(Usb::Frame& frame) override {frame=packet.frame;return frame.message!=Usb::Message::Invalid;}
+        void Queued(const Usb::Frame&) override {packet.frame={};}
+        void Disconnected() override {
+            packet.frame={};
+            if(device)owner.storage.advertised=false;
+            else owner.sink.Disconnected();
+        }
+    };
+    ModFixtureBackend storage;
+    bool supported;
+    std::shared_ptr<ModTestIo> io=std::make_shared<ModTestIo>();
+    ModDownload sink{io};
+    ModSource::Download<ModFixtureBackend> source{storage};
+    Side host_app{*this,false}, device_app{*this,true};
+    Pair pair{&host_app,&device_app};
+    std::filesystem::path root;
+    std::vector<std::filesystem::path> successful;
+    uint8_t operation=1;
+    explicit ModLinkFixture(bool caps=true):supported(caps) {
+        pair.host_endpoint=&sink;
+        pair.device_endpoint=&source;
+        root=std::filesystem::temp_directory_path()/("bt-mod-wire-"+std::to_string(std::random_device{}()));
+        REQUIRE(std::filesystem::create_directory(root));
+    }
+    ~ModLinkFixture(){
+        pair.a.Disconnect(sink);
+        pair.b.Disconnect(source);
+        for(const auto& file:successful){
+            std::error_code ec;
+            std::filesystem::remove(file,ec);
+            std::filesystem::remove(file.parent_path(),ec);
+        }
+        std::error_code ec;
+        std::filesystem::remove(root,ec);
+    }
+    void Tick() {
+        pair.Tick();
+        sink.Poll(pair.host,pair.a,host_app.packet,pair.now);
+    }
+    template<class Predicate> void Until(Predicate predicate) {
+        for(unsigned i=0;i<12000 && !predicate();++i)Tick();
+        REQUIRE(predicate());
+    }
+    void Probe() {
+        REQUIRE(sink.Probe(pair.host,host_app.packet,pair.now));
+        if(supported)Until([&]{return sink.Supported(pair.host);});
+    }
+    bool Start() {return sink.Begin(pair.host,pair.a,Id{operation++},"Songs/Fixture.MOD",root,pair.now,sink);}
+    void Finish() {Until([&]{return !sink.Active() && !pair.a.Handle() && !pair.b.Handle();});}
+    void Download() {
+        if(!Start())throw std::runtime_error(sink.Error());
+        Finish();
+        REQUIRE(sink.Error().empty());
+        successful.push_back(sink.Candidate().file);
+    }
+};
+}
+
+TEST_CASE(ModDownloadCapabilityStoppedWireAndNativeHandoff) {
+    ModLinkFixture legacy(false);
+    legacy.Probe();
+    for(unsigned i=0;i<2010;++i)legacy.Tick();
+    CHECK(!legacy.sink.Supported(legacy.pair.host));
+    CHECK(!legacy.Start());
+    CHECK(legacy.pair.a.Ready());
+    REQUIRE(legacy.pair.a.Stop());
+    legacy.Until([&]{return legacy.pair.b.PendingStop().request!=0;});
+    REQUIRE(legacy.pair.b.CompleteStop(legacy.pair.b.PendingStop(),Usb::Result::Completed));
+
+    ModLinkFixture f;
+    REQUIRE(!f.Start());
+    f.Probe();
+    f.Download();
+    const auto& candidate=f.sink.Candidate();
+    CHECK_EQ(candidate.file.filename().string(),"Fixture.MOD");
+    CHECK_EQ(candidate.source,"Songs/Fixture.MOD");
+    CHECK_EQ(candidate.boot,f.pair.boot);
+    CHECK_EQ(candidate.size,f.storage.bytes.size());
+    CHECK_EQ(candidate.raw_crc,FullCrc(f.storage.bytes));
+    CHECK_EQ(f.storage.reads,5u);
+    CHECK_EQ(f.storage.closes,1u);
+    CHECK(!f.storage.held);
+    std::ifstream saved(candidate.file,std::ios::binary);
+    const std::vector<uint8_t> received{std::istreambuf_iterator<char>(saved),{}};
+    CHECK(received==f.storage.bytes);
+    mod_import::PreparedImport imported;
+    REQUIRE(bool(mod_import::PrepareImport(candidate.file,"BroTracker/Fixture",imported)));
+    CHECK_EQ(imported.Counts().patterns,1u);
+    CHECK_EQ(imported.Counts().samples,1u);
+}
+
+TEST_CASE(ModDownloadRejectsInvalidInputsAndKeepsPriorCandidate) {
+    ModLinkFixture f;
+    f.Probe();
+    f.Download();
+    const auto previous=f.sink.Candidate().file;
+    for(const auto* path:{"../Fixture.mod","Songs/Fixture.wav","BroTracker/BTIMPORT/Fixture.mod","Songs/.partial/Fixture.mod"})
+        CHECK(!f.sink.Begin(f.pair.host,f.pair.a,Id{100},path,f.root,f.pair.now,f.sink));
+    for(auto state:{PatternTransportState::Playing,PatternTransportState::Paused}) {
+        f.storage.transport=state;
+        REQUIRE(f.Start());
+        f.Finish();
+        CHECK_EQ(f.storage.opens,1u);
+    }
+    f.storage.transport=PatternTransportState::Stopped;
+    f.storage.storage_ready=false;
+    REQUIRE(f.Start());
+    f.Finish();
+    CHECK_EQ(f.storage.opens,1u);
+    f.storage.storage_ready=true;
+
+    uint8_t selector[]{0,'F','.','m','o','d'};
+    Descriptor d;
+    d.object=ModSource::kObject;
+    d.path={selector,sizeof(selector)};
+    REQUIRE(!f.pair.a.Open(Id{30},Direction::Upload,d,f.sink,f.pair.now));
+    selector[0]=1;
+    REQUIRE(!f.pair.a.Open(Id{31},Direction::Download,d,f.sink,f.pair.now));
+
+    f.storage.directory=true;
+    REQUIRE(f.Start());f.Finish();
+    f.storage.directory=false;
+    f.storage.size_override=ModSource::kMaxBytes+1;
+    REQUIRE(f.Start());f.Finish();
+    f.storage.size_override=ModSource::kMaxBytes;
+    REQUIRE(f.Start());
+    f.Until([&]{return f.storage.held;});
+    CHECK_EQ(f.source.Describe().total,ModSource::kMaxBytes);
+    REQUIRE(f.sink.RequestCancel(f.pair.a));
+    f.Finish();
+    f.storage.size_override=0;
+    f.storage.fail_read=true;
+    REQUIRE(f.Start());f.Finish();
+    f.storage.fail_read=false;
+    for(auto fault:{ModTestIo::Failure::Create,ModTestIo::Failure::Write,ModTestIo::Failure::Close,
+                    ModTestIo::Failure::Reopen,ModTestIo::Failure::Length,ModTestIo::Failure::Crc}) {
+        f.io->fail=fault;
+        if(fault==ModTestIo::Failure::Create)CHECK(!f.Start());
+        else {REQUIRE(f.Start());f.Finish();}
+        CHECK(!f.sink.Error().empty());
+        CHECK(!f.storage.held);
+        CHECK_EQ(f.sink.Candidate().file,previous);
+        CHECK(std::filesystem::is_regular_file(previous));
+    }
+}
+
+TEST_CASE(ModDownloadPriorityStopAndFreshReconnect) {
+    ModLinkFixture f;
+    f.Probe();
+    const auto epoch=f.pair.host.ReadyEpoch();
+    const auto old_source=f.storage.bytes;
+    REQUIRE(f.Start());
+    f.Until([&]{return f.storage.held && f.storage.reads!=0;});
+    f.pair.Inject(Usb::Message::TransferCancel,f.pair.a.Handle(),epoch+1,{});
+    f.pair.dp.stalled=true;
+    REQUIRE(f.pair.a.Stop());
+    f.Until([&]{return f.pair.b.PendingStop().request!=0;});
+    REQUIRE(f.pair.b.CompleteStop(f.pair.b.PendingStop(),Usb::Result::Completed));
+    CHECK(f.storage.held);
+    f.pair.a.Disconnect(f.sink);
+    f.pair.b.Disconnect(f.source);
+    CHECK(!f.storage.held);
+    CHECK(f.sink.Candidate().file.empty());
+    f.pair.dp.stalled=false;
+    f.pair.ab.bytes.clear();
+    f.pair.ba.bytes.clear();
+    f.pair.Connect(44);
+    REQUIRE(f.pair.host.ReadyEpoch()!=epoch);
+    CHECK(!f.Start());
+    f.Probe();
+    f.Download();
+    CHECK(f.storage.bytes==old_source);
+    CHECK(!f.storage.held);
+
+    f.storage.fail_close=true;
+    f.Download();
+    CHECK(f.storage.held);
+    const auto opens=f.storage.opens;
+    REQUIRE(f.Start());f.Finish();
+    CHECK_EQ(f.storage.opens,opens);
+    CHECK(f.storage.held);
 }

@@ -1,4 +1,5 @@
 #include "binary_btt.h"
+#include "../bringup/mod_source_protocol.h"
 
 #include <algorithm>
 
@@ -151,7 +152,8 @@ bool Link::Attach() noexcept {
 bool Link::Open(const Bulk::Id& id, Bulk::Direction direction, const Bulk::Descriptor& descriptor,
                 Bulk::Endpoint& endpoint, uint32_t now) {
     if (!host_ || !Current() || handle_ || !pump_.WireIdle() ||
-        (descriptor.object != 1 && descriptor.object != 3)) return false;
+        (descriptor.object != 1 && descriptor.object != 3 &&
+         !(descriptor.object == ModSource::kObject && direction == Bulk::Direction::Download))) return false;
     handle_ = host_->IssueTransfer();
     if (!handle_) return false;
     if (!pump_.Open(id, direction, descriptor, endpoint, now)) {
@@ -371,7 +373,8 @@ Bulk::Decoder::Event Link::Feed(uint8_t byte, uint8_t* raw) {
         const auto* p = received_.body.data;
         Bulk::Descriptor descriptor;
         if (p[0] > 1 || !Bulk::ParseDescriptor({p + 17, uint16_t(received_.body.size - 17)}, descriptor) ||
-            (descriptor.object != 1 && descriptor.object != 3) ||
+            (descriptor.object != 1 && descriptor.object != 3 &&
+             !(descriptor.object == ModSource::kObject && p[0] == 0)) ||
             std::all_of(p + 1, p + 17, [](uint8_t b) { return b == 0; }))
             return Event::Empty;
         if (handle_ || pump_.Active() || !pump_.ControlRoom()) {
